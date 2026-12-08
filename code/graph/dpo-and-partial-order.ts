@@ -603,12 +603,14 @@ function provenanceJoin(a: ProvenanceValue, b: ProvenanceValue): ProvenanceValue
 }
 
 function provenanceTensor(a: ProvenanceValue, b: ProvenanceValue): ProvenanceValue {
-  if (a.length === 0 || b.length === 0) {
+  const ca = canonicalizeProvenance(a)
+  const cb = canonicalizeProvenance(b)
+  if (ca.length === 0 || cb.length === 0) {
     return Object.freeze([])
   }
   const products: ProvenanceWitnessSet[] = []
-  for (const wa of a) {
-    for (const wb of b) {
+  for (const wa of ca) {
+    for (const wb of cb) {
       products.push(unionWitnessSets(wa, wb))
     }
   }
@@ -616,9 +618,11 @@ function provenanceTensor(a: ProvenanceValue, b: ProvenanceValue): ProvenanceVal
 }
 
 function provenanceLe(a: ProvenanceValue, b: ProvenanceValue): boolean {
-  for (const wa of a) {
+  const ca = canonicalizeProvenance(a)
+  const cb = canonicalizeProvenance(b)
+  for (const wa of ca) {
     let covered = false
-    for (const wb of b) {
+    for (const wb of cb) {
       if (isSubsetWitnessSet(wb, wa)) {
         covered = true
         break
@@ -649,17 +653,19 @@ function provenanceResiduatedLeft(
   target: ProvenanceValue,
   step: ProvenanceValue,
 ): ProvenanceValue {
+  const cTarget = canonicalizeProvenance(target)
+  const cStep = canonicalizeProvenance(step)
   const oneVal: ProvenanceValue = Object.freeze([Object.freeze([])])
-  if (step.length === 0) {
+  if (cStep.length === 0) {
     return oneVal
   }
-  if (target.length === 0) {
+  if (cTarget.length === 0) {
     return Object.freeze([])
   }
   let acc: ProvenanceValue = oneVal
-  for (const s of step) {
+  for (const s of cStep) {
     const diffs: ProvenanceWitnessSet[] = []
-    for (const t of target) {
+    for (const t of cTarget) {
       diffs.push(diffWitnessSets(t, s))
     }
     const uStep = canonicalizeProvenance(diffs)
@@ -1406,7 +1412,10 @@ export function findGraphIsomorphism(
   if (g1.nodes.size !== g2.nodes.size || g1.edges.size !== g2.edges.size) {
     return null
   }
-  if (g1.nodes.size === 0) {
+  if (g1.nodes.size === 0 && g1.edges.size === 0) {
+    if ((fixedNodeMap?.size ?? 0) > 0 || (fixedEdgeMap?.size ?? 0) > 0) {
+      return null
+    }
     return Object.freeze({
       nodeMap: new Map<string, string>(),
       edgeMap: new Map<string, string>(),
@@ -1616,6 +1625,292 @@ export function findGraphIsomorphism(
 
 export function areGraphsIsomorphic(g1: TypedGraph, g2: TypedGraph): boolean {
   return findGraphIsomorphism(g1, g2) !== null
+}
+
+function isValidGraphIsomorphism(
+  g1: TypedGraph,
+  g2: TypedGraph,
+  iso: GraphIsomorphism,
+): boolean {
+  if (
+    g1.nodes.size !== g2.nodes.size ||
+    g1.edges.size !== g2.edges.size ||
+    iso.nodeMap.size !== g1.nodes.size ||
+    iso.edgeMap.size !== g1.edges.size
+  ) {
+    return false
+  }
+  const usedNodes = new Set<string>()
+  for (const [u, n1] of g1.nodes.entries()) {
+    const v = iso.nodeMap.get(u)
+    if (v === undefined || usedNodes.has(v)) {
+      return false
+    }
+    const n2 = g2.nodes.get(v)
+    if (n2 === undefined || n1.type !== n2.type || !attrMapsEqual(n1.attrs, n2.attrs)) {
+      return false
+    }
+    usedNodes.add(v)
+  }
+  const usedEdges = new Set<string>()
+  for (const [e1Id, e1] of g1.edges.entries()) {
+    const e2Id = iso.edgeMap.get(e1Id)
+    if (e2Id === undefined || usedEdges.has(e2Id)) {
+      return false
+    }
+    const e2 = g2.edges.get(e2Id)
+    if (
+      e2 === undefined ||
+      e1.type !== e2.type ||
+      iso.nodeMap.get(e1.src) !== e2.src ||
+      iso.nodeMap.get(e1.dst) !== e2.dst ||
+      !attrMapsEqual(e1.attrs, e2.attrs)
+    ) {
+      return false
+    }
+    usedEdges.add(e2Id)
+  }
+  return true
+}
+
+function enumerateGraphIsomorphisms(
+  g1: TypedGraph,
+  g2: TypedGraph,
+  onIso: (iso: GraphIsomorphism) => boolean,
+  options?: {
+    readonly fixedNodeMap?: ReadonlyMap<string, string>
+    readonly fixedEdgeMap?: ReadonlyMap<string, string>
+    readonly nodeCompatibility?: (u: string, v: string) => boolean
+    readonly edgeCompatibility?: (e1Id: string, e2Id: string) => boolean
+  },
+): void {
+  const fixedNodeMap = options?.fixedNodeMap
+  const fixedEdgeMap = options?.fixedEdgeMap
+  const nodeCompatibility = options?.nodeCompatibility
+  const edgeCompatibility = options?.edgeCompatibility
+
+  if (g1.nodes.size !== g2.nodes.size || g1.edges.size !== g2.edges.size) {
+    return
+  }
+  if (g1.nodes.size === 0 && g1.edges.size === 0) {
+    if ((fixedNodeMap?.size ?? 0) > 0 || (fixedEdgeMap?.size ?? 0) > 0) {
+      return
+    }
+    onIso(
+      Object.freeze({
+        nodeMap: new Map<string, string>(),
+        edgeMap: new Map<string, string>(),
+      }),
+    )
+    return
+  }
+
+  const rounds = BigInt(g1.nodes.size + 1)
+  const wl1 = computeWlColors(g1, rounds)
+  const wl2 = computeWlColors(g2, rounds)
+  if (wl1.canonicalColorSignature !== wl2.canonicalColorSignature) {
+    return
+  }
+
+  const adj1 = buildAdjacencyMultisets(g1)
+  const adj2 = buildAdjacencyMultisets(g2)
+
+  const g2ByColor = new Map<bigint, string[]>()
+  const g2NodeIds = [...g2.nodes.keys()].sort(compareStrings)
+  for (const v of g2NodeIds) {
+    const color = wl2.nodeColors.get(v)!
+    let bucket = g2ByColor.get(color)
+    if (bucket === undefined) {
+      bucket = []
+      g2ByColor.set(color, bucket)
+    }
+    bucket.push(v)
+  }
+
+  const assigned = new Map<string, string>()
+  const usedInG2 = new Set<string>()
+  const assignedList: string[] = []
+
+  const isNodePairConsistent = (u: string, v: string): boolean => {
+    const n1 = g1.nodes.get(u)
+    const n2 = g2.nodes.get(v)
+    if (n1 === undefined || n2 === undefined) {
+      return false
+    }
+    if (n1.type !== n2.type || !attrMapsEqual(n1.attrs, n2.attrs)) {
+      return false
+    }
+    if (wl1.nodeColors.get(u) !== wl2.nodeColors.get(v)) {
+      return false
+    }
+    if (nodeCompatibility !== undefined && !nodeCompatibility(u, v)) {
+      return false
+    }
+    const self1 = adj1.sigByPair.get(`${encodeString(u)}->${encodeString(u)}`)
+    const self2 = adj2.sigByPair.get(`${encodeString(v)}->${encodeString(v)}`)
+    if (!stringArraysEqual(self1, self2)) {
+      return false
+    }
+    for (const uPrev of assignedList) {
+      const vPrev = assigned.get(uPrev)!
+      const out1 = adj1.sigByPair.get(`${encodeString(u)}->${encodeString(uPrev)}`)
+      const out2 = adj2.sigByPair.get(`${encodeString(v)}->${encodeString(vPrev)}`)
+      if (!stringArraysEqual(out1, out2)) {
+        return false
+      }
+      const in1 = adj1.sigByPair.get(`${encodeString(uPrev)}->${encodeString(u)}`)
+      const in2 = adj2.sigByPair.get(`${encodeString(vPrev)}->${encodeString(v)}`)
+      if (!stringArraysEqual(in1, in2)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  if (fixedNodeMap !== undefined) {
+    const fixedKeys = [...fixedNodeMap.keys()].sort(compareStrings)
+    for (const u of fixedKeys) {
+      const v = fixedNodeMap.get(u)!
+      if (assigned.has(u)) {
+        if (assigned.get(u) !== v) {
+          return
+        }
+        continue
+      }
+      if (usedInG2.has(v) || !isNodePairConsistent(u, v)) {
+        return
+      }
+      assigned.set(u, v)
+      usedInG2.add(v)
+      assignedList.push(u)
+    }
+  }
+
+  const remaining = [...g1.nodes.keys()]
+    .filter(u => !assigned.has(u))
+    .sort((a, b) => {
+      const ca = wl1.nodeColors.get(a)!
+      const cb = wl1.nodeColors.get(b)!
+      const sizeA = g2ByColor.get(ca)?.length ?? 0
+      const sizeB = g2ByColor.get(cb)?.length ?? 0
+      if (sizeA !== sizeB) {
+        return sizeA - sizeB
+      }
+      const cCmp = compareBigInts(ca, cb)
+      if (cCmp !== 0) {
+        return cCmp
+      }
+      return compareStrings(a, b)
+    })
+
+  const sortedG1EdgeIds = [...g1.edges.keys()].sort(compareStrings)
+  let stopped = false
+
+  const enumerateEdges = (): void => {
+    const edgeMap = new Map<string, string>()
+    const usedEdgesG2 = new Set<string>()
+
+    if (fixedEdgeMap !== undefined) {
+      for (const e1Id of [...fixedEdgeMap.keys()].sort(compareStrings)) {
+        const e2Id = fixedEdgeMap.get(e1Id)!
+        const e1 = g1.edges.get(e1Id)
+        const e2 = g2.edges.get(e2Id)
+        if (e1 === undefined || e2 === undefined) {
+          return
+        }
+        if (
+          e1.type !== e2.type ||
+          assigned.get(e1.src) !== e2.src ||
+          assigned.get(e1.dst) !== e2.dst ||
+          !attrMapsEqual(e1.attrs, e2.attrs) ||
+          (edgeCompatibility !== undefined && !edgeCompatibility(e1Id, e2Id))
+        ) {
+          return
+        }
+        if (usedEdgesG2.has(e2Id)) {
+          return
+        }
+        edgeMap.set(e1Id, e2Id)
+        usedEdgesG2.add(e2Id)
+      }
+    }
+
+    const remainingEdges = sortedG1EdgeIds.filter(eid => !edgeMap.has(eid))
+
+    const matchEdge = (eIdx: number): void => {
+      if (stopped) {
+        return
+      }
+      if (eIdx === remainingEdges.length) {
+        const done = onIso(
+          Object.freeze({
+            nodeMap: new Map(assigned),
+            edgeMap: new Map(edgeMap),
+          }),
+        )
+        if (done) {
+          stopped = true
+        }
+        return
+      }
+      const e1Id = remainingEdges[eIdx]!
+      const e1 = g1.edges.get(e1Id)!
+      const mappedPairKey = `${encodeString(assigned.get(e1.src)!)}->${encodeString(assigned.get(e1.dst)!)}`
+      const candidates = adj2.byPair.get(mappedPairKey) ?? []
+      const sig1 = edgeLabelSignature(e1)
+      for (const e2 of candidates) {
+        if (usedEdgesG2.has(e2.id) || edgeLabelSignature(e2) !== sig1) {
+          continue
+        }
+        if (edgeCompatibility !== undefined && !edgeCompatibility(e1Id, e2.id)) {
+          continue
+        }
+        edgeMap.set(e1Id, e2.id)
+        usedEdgesG2.add(e2.id)
+        matchEdge(eIdx + 1)
+        usedEdgesG2.delete(e2.id)
+        edgeMap.delete(e1Id)
+        if (stopped) {
+          return
+        }
+      }
+    }
+
+    matchEdge(0)
+  }
+
+  const search = (idx: number): void => {
+    if (stopped) {
+      return
+    }
+    if (idx === remaining.length) {
+      enumerateEdges()
+      return
+    }
+    const u = remaining[idx]!
+    const color = wl1.nodeColors.get(u)!
+    const candidates = g2ByColor.get(color) ?? []
+    for (const v of candidates) {
+      if (usedInG2.has(v)) {
+        continue
+      }
+      if (!isNodePairConsistent(u, v)) {
+        continue
+      }
+      assigned.set(u, v)
+      usedInG2.add(v)
+      assignedList.push(u)
+      search(idx + 1)
+      assignedList.pop()
+      usedInG2.delete(v)
+      assigned.delete(u)
+      if (stopped) {
+        return
+      }
+    }
+  }
+
+  search(0)
 }
 
 // Flat-Tuple Embedding: Base v2 factored states S subseteq X_1 x ... x X_m as edgeless TypedGraphs
@@ -2028,8 +2323,54 @@ export function checkDpoGluingCondition(
     matchedHostEdges.add(hEdgeId)
   }
 
-  // 3. Identification condition: any host element hit by >= 2 distinct LHS elements
-  //    where at least one of those LHS elements is deleted fails closed!
+  // 3. Identification condition:
+  //    (a) any host element hit by >= 2 distinct LHS elements where at least one is deleted fails closed;
+  //    (b) any host element hit by >= 2 distinct preserved K elements with conflicting concrete RHS/K
+  //        attribute values fails closed (attributed adhesive pushout identification condition).
+  const hostNodeKPreimages = new Map<
+    string,
+    Array<{ readonly kId: string; readonly lId: string; readonly rId: string }>
+  >()
+  for (const kNodeId of [...rule.interfaceGraph.nodes.keys()].sort(compareStrings)) {
+    const lId = rule.lhsInclusion.get(kNodeId)
+    const rId = rule.rhsInclusion.get(kNodeId)
+    if (lId === undefined || rId === undefined) {
+      continue
+    }
+    const hNodeId = match.nodeMap.get(lId)
+    if (hNodeId === undefined) {
+      continue
+    }
+    let list = hostNodeKPreimages.get(hNodeId)
+    if (list === undefined) {
+      list = []
+      hostNodeKPreimages.set(hNodeId, list)
+    }
+    list.push({ kId: kNodeId, lId, rId })
+  }
+
+  const hostEdgeKPreimages = new Map<
+    string,
+    Array<{ readonly kId: string; readonly lId: string; readonly rId: string }>
+  >()
+  for (const kEdgeId of [...rule.interfaceGraph.edges.keys()].sort(compareStrings)) {
+    const lId = resolveLhsEdgeTarget(rule, kEdgeId)
+    const rId = resolveRhsEdgeTarget(rule, kEdgeId)
+    if (lId === undefined || rId === undefined) {
+      continue
+    }
+    const hEdgeId = match.edgeMap.get(lId)
+    if (hEdgeId === undefined) {
+      continue
+    }
+    let list = hostEdgeKPreimages.get(hEdgeId)
+    if (list === undefined) {
+      list = []
+      hostEdgeKPreimages.set(hEdgeId, list)
+    }
+    list.push({ kId: kEdgeId, lId, rId })
+  }
+
   for (const hNodeId of [...hostNodePreimages.keys()].sort(compareStrings)) {
     const pre = hostNodePreimages.get(hNodeId)!
     if (pre.length > 1) {
@@ -2038,6 +2379,36 @@ export function checkDpoGluingCondition(
         identificationViolations.push(
           `Node identification violation at host '${hNodeId}' from LHS nodes [${pre.join(', ')}]`,
         )
+      } else {
+        const kPre = hostNodeKPreimages.get(hNodeId) ?? []
+        if (kPre.length > 1) {
+          const concreteAttrByKey = new Map<string, { readonly val: GraphAttrValue; readonly kId: string }>()
+          for (const entry of kPre) {
+            const kNode = rule.interfaceGraph.nodes.get(entry.kId)
+            const rNode = rule.rhs.nodes.get(entry.rId)
+            const checkAttrSource = (attrs: GraphAttrMap | undefined): void => {
+              if (attrs === undefined) {
+                return
+              }
+              for (const aKey of Object.keys(attrs).sort(compareStrings)) {
+                const val = attrs[aKey]
+                if (val === undefined || val === ATTR_WILDCARD) {
+                  continue
+                }
+                const prev = concreteAttrByKey.get(aKey)
+                if (prev !== undefined && prev.val !== val) {
+                  identificationViolations.push(
+                    `Node attribute identification conflict at host '${hNodeId}' attr '${aKey}': K '${prev.kId}' (${encodeAttrValue(prev.val)}) vs K '${entry.kId}' (${encodeAttrValue(val)})`,
+                  )
+                } else if (prev === undefined) {
+                  concreteAttrByKey.set(aKey, { val, kId: entry.kId })
+                }
+              }
+            }
+            checkAttrSource(kNode?.attrs)
+            checkAttrSource(rNode?.attrs)
+          }
+        }
       }
     }
   }
@@ -2049,6 +2420,36 @@ export function checkDpoGluingCondition(
         identificationViolations.push(
           `Edge identification violation at host '${hEdgeId}' from LHS edges [${pre.join(', ')}]`,
         )
+      } else {
+        const kPre = hostEdgeKPreimages.get(hEdgeId) ?? []
+        if (kPre.length > 1) {
+          const concreteAttrByKey = new Map<string, { readonly val: GraphAttrValue; readonly kId: string }>()
+          for (const entry of kPre) {
+            const kEdge = rule.interfaceGraph.edges.get(entry.kId)
+            const rEdge = rule.rhs.edges.get(entry.rId)
+            const checkAttrSource = (attrs: GraphAttrMap | undefined): void => {
+              if (attrs === undefined) {
+                return
+              }
+              for (const aKey of Object.keys(attrs).sort(compareStrings)) {
+                const val = attrs[aKey]
+                if (val === undefined || val === ATTR_WILDCARD) {
+                  continue
+                }
+                const prev = concreteAttrByKey.get(aKey)
+                if (prev !== undefined && prev.val !== val) {
+                  identificationViolations.push(
+                    `Edge attribute identification conflict at host '${hEdgeId}' attr '${aKey}': K '${prev.kId}' (${encodeAttrValue(prev.val)}) vs K '${entry.kId}' (${encodeAttrValue(val)})`,
+                  )
+                } else if (prev === undefined) {
+                  concreteAttrByKey.set(aKey, { val, kId: entry.kId })
+                }
+              }
+            }
+            checkAttrSource(kEdge?.attrs)
+            checkAttrSource(rEdge?.attrs)
+          }
+        }
       }
     }
   }
@@ -2652,35 +3053,94 @@ export interface ParallelIndependenceResult {
   readonly attributeConflicts: readonly string[]
 }
 
+interface AttrKeyEntry {
+  readonly kind: 'node' | 'edge'
+  readonly id: string
+  readonly key: string
+  readonly fullKey: string
+}
+
+interface RuleMatchAttrFootprint {
+  readonly readAttrKeys: ReadonlySet<string>
+  readonly writeAttrKeys: ReadonlySet<string>
+  readonly readAttrEntries: readonly AttrKeyEntry[]
+  readonly writeAttrEntries: readonly AttrKeyEntry[]
+  readonly readAllAttrsNodeIds: ReadonlySet<string>
+  readonly readAllAttrsEdgeIds: ReadonlySet<string>
+  readonly readNodeIds: ReadonlySet<string>
+  readonly readEdgeIds: ReadonlySet<string>
+  readonly writeNodeIds: ReadonlySet<string>
+  readonly writeEdgeIds: ReadonlySet<string>
+  readonly queriedMissingNodeIds: ReadonlySet<string>
+  readonly queriedMissingEdgeIds: ReadonlySet<string>
+  readonly readsWholeGraph: boolean
+  readonly mutatesStructure: boolean
+  readonly hookThrew: boolean
+}
+
 function collectRuleMatchAttrFootprint(
   host: TypedGraph,
   rule: DpoRule,
   match: DpoMatch,
-): {
-  readonly readAttrKeys: ReadonlySet<string>
-  readonly writeAttrKeys: ReadonlySet<string>
-} {
+): RuleMatchAttrFootprint {
   const readAttrKeys = new Set<string>()
   const writeAttrKeys = new Set<string>()
+  const readAttrEntries: AttrKeyEntry[] = []
+  const writeAttrEntries: AttrKeyEntry[] = []
+  const readAllAttrsNodeIds = new Set<string>()
+  const readAllAttrsEdgeIds = new Set<string>()
+  const readNodeIds = new Set<string>()
+  const readEdgeIds = new Set<string>()
+  const writeNodeIds = new Set<string>()
+  const writeEdgeIds = new Set<string>()
+  const queriedMissingNodeIds = new Set<string>()
+  const queriedMissingEdgeIds = new Set<string>()
+  let readsWholeGraph = false
+  let hookThrew = false
+
+  const recordReadAttr = (kind: 'node' | 'edge', id: string, key: string): void => {
+    const fullKey = `${kind}:${id}.${key}`
+    if (!readAttrKeys.has(fullKey)) {
+      readAttrKeys.add(fullKey)
+      readAttrEntries.push({ kind, id, key, fullKey })
+    }
+  }
+
+  const recordWriteAttr = (kind: 'node' | 'edge', id: string, key: string): void => {
+    const fullKey = `${kind}:${id}.${key}`
+    if (!writeAttrKeys.has(fullKey)) {
+      writeAttrKeys.add(fullKey)
+      writeAttrEntries.push({ kind, id, key, fullKey })
+    }
+    if (kind === 'node') {
+      writeNodeIds.add(id)
+    } else {
+      writeEdgeIds.add(id)
+    }
+  }
 
   for (const [lNodeId, hNodeId] of match.nodeMap.entries()) {
+    readNodeIds.add(hNodeId)
     const lNode = rule.lhs.nodes.get(lNodeId)
     if (lNode !== undefined) {
       for (const key of Object.keys(lNode.attrs)) {
-        readAttrKeys.add(`node:${hNodeId}.${key}`)
+        recordReadAttr('node', hNodeId, key)
       }
     }
   }
   for (const [lEdgeId, hEdgeId] of match.edgeMap.entries()) {
+    readEdgeIds.add(hEdgeId)
     const lEdge = rule.lhs.edges.get(lEdgeId)
     if (lEdge !== undefined) {
       for (const key of Object.keys(lEdge.attrs)) {
-        readAttrKeys.add(`edge:${hEdgeId}.${key}`)
+        recordReadAttr('edge', hEdgeId, key)
       }
     }
   }
 
-  // Static RHS concrete attribute writes on preserved K elements
+  // Static RHS concrete attribute writes on preserved K elements:
+  // Record EVERY concrete (non-wildcard) RHS attribute unconditionally unless L
+  // already requires that exact same concrete value (pure read-preservation).
   for (const kNodeId of rule.interfaceGraph.nodes.keys()) {
     const lId = rule.lhsInclusion.get(kNodeId)
     const rId = rule.rhsInclusion.get(kNodeId)
@@ -2688,13 +3148,20 @@ function collectRuleMatchAttrFootprint(
       continue
     }
     const hId = match.nodeMap.get(lId)
+    const lNode = rule.lhs.nodes.get(lId)
     const rNode = rule.rhs.nodes.get(rId)
     const hNode = hId !== undefined ? host.nodes.get(hId) : undefined
     if (hId !== undefined && rNode !== undefined && hNode !== undefined) {
       for (const key of Object.keys(rNode.attrs)) {
         const val = rNode.attrs[key]!
-        if (val !== ATTR_WILDCARD && hNode.attrs[key] !== val) {
-          writeAttrKeys.add(`node:${hId}.${key}`)
+        if (val === ATTR_WILDCARD) {
+          continue
+        }
+        const lVal = lNode?.attrs[key]
+        const isPureReadPreserve =
+          lVal !== undefined && lVal !== ATTR_WILDCARD && lVal === val && hNode.attrs[key] === val
+        if (!isPureReadPreserve) {
+          recordWriteAttr('node', hId, key)
         }
       }
     }
@@ -2706,56 +3173,272 @@ function collectRuleMatchAttrFootprint(
       continue
     }
     const hId = match.edgeMap.get(lId)
+    const lEdge = rule.lhs.edges.get(lId)
     const rEdge = rule.rhs.edges.get(rId)
     const hEdge = hId !== undefined ? host.edges.get(hId) : undefined
     if (hId !== undefined && rEdge !== undefined && hEdge !== undefined) {
       for (const key of Object.keys(rEdge.attrs)) {
         const val = rEdge.attrs[key]!
-        if (val !== ATTR_WILDCARD && hEdge.attrs[key] !== val) {
-          writeAttrKeys.add(`edge:${hId}.${key}`)
+        if (val === ATTR_WILDCARD) {
+          continue
+        }
+        const lVal = lEdge?.attrs[key]
+        const isPureReadPreserve =
+          lVal !== undefined && lVal !== ATTR_WILDCARD && lVal === val && hEdge.attrs[key] === val
+        if (!isPureReadPreserve) {
+          recordWriteAttr('edge', hId, key)
         }
       }
     }
   }
 
-  // If dynamic attrUpdate exists, compute exact diff on host via dry application
+  // Proxy-tracked read-only host view to capture exact reads inside opaque guard / attrUpdate hooks
+  const buildTrackedHost = (): TypedGraph => {
+    const wrapAttrs = (
+      kind: 'node' | 'edge',
+      elemId: string,
+      attrs: GraphAttrMap,
+    ): GraphAttrMap =>
+      new Proxy(attrs, {
+        get(target, prop, receiver) {
+          if (
+            typeof prop === 'string' &&
+            (Object.prototype.hasOwnProperty.call(target, prop) || !(prop in Object.prototype))
+          ) {
+            recordReadAttr(kind, elemId, prop)
+          }
+          return Reflect.get(target, prop, receiver)
+        },
+        has(target, prop) {
+          if (typeof prop === 'string') {
+            recordReadAttr(kind, elemId, prop)
+          }
+          return Reflect.has(target, prop)
+        },
+        ownKeys(target) {
+          if (kind === 'node') {
+            readAllAttrsNodeIds.add(elemId)
+          } else {
+            readAllAttrsEdgeIds.add(elemId)
+          }
+          recordReadAttr(kind, elemId, '*')
+          return Reflect.ownKeys(target)
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          if (typeof prop === 'string') {
+            recordReadAttr(kind, elemId, prop)
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop)
+        },
+      })
+
+    const wrapNode = (n: GraphNode): GraphNode =>
+      Object.freeze({
+        id: n.id,
+        type: n.type,
+        attrs: wrapAttrs('node', n.id, n.attrs),
+      })
+
+    const wrapEdge = (e: GraphEdge): GraphEdge =>
+      Object.freeze({
+        id: e.id,
+        type: e.type,
+        src: e.src,
+        dst: e.dst,
+        attrs: wrapAttrs('edge', e.id, e.attrs),
+      })
+
+    const nodesProxy = new Proxy(host.nodes, {
+      get(target, prop) {
+        if (prop === 'get') {
+          return (id: string): GraphNode | undefined => {
+            readNodeIds.add(id)
+            const n = target.get(id)
+            if (n === undefined) {
+              queriedMissingNodeIds.add(id)
+              return undefined
+            }
+            return wrapNode(n)
+          }
+        }
+        if (prop === 'has') {
+          return (id: string): boolean => {
+            readNodeIds.add(id)
+            const present = target.has(id)
+            if (!present) {
+              queriedMissingNodeIds.add(id)
+            }
+            return present
+          }
+        }
+        if (
+          prop === 'size' ||
+          prop === 'keys' ||
+          prop === 'values' ||
+          prop === 'entries' ||
+          prop === 'forEach' ||
+          prop === Symbol.iterator
+        ) {
+          readsWholeGraph = true
+        }
+        const val = Reflect.get(target, prop)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+
+    const edgesProxy = new Proxy(host.edges, {
+      get(target, prop) {
+        if (prop === 'get') {
+          return (id: string): GraphEdge | undefined => {
+            readEdgeIds.add(id)
+            const e = target.get(id)
+            if (e === undefined) {
+              queriedMissingEdgeIds.add(id)
+              return undefined
+            }
+            return wrapEdge(e)
+          }
+        }
+        if (prop === 'has') {
+          return (id: string): boolean => {
+            readEdgeIds.add(id)
+            const present = target.has(id)
+            if (!present) {
+              queriedMissingEdgeIds.add(id)
+            }
+            return present
+          }
+        }
+        if (
+          prop === 'size' ||
+          prop === 'keys' ||
+          prop === 'values' ||
+          prop === 'entries' ||
+          prop === 'forEach' ||
+          prop === Symbol.iterator
+        ) {
+          readsWholeGraph = true
+        }
+        const val = Reflect.get(target, prop)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+
+    return Object.freeze({
+      nodes: nodesProxy,
+      edges: edgesProxy,
+    })
+  }
+
+  if (rule.guard !== undefined) {
+    const tracked = buildTrackedHost()
+    try {
+      rule.guard(match, tracked)
+    } catch {
+      readsWholeGraph = true
+      hookThrew = true
+    }
+  }
+
+  // If dynamic attrUpdate exists, capture BOTH proxy-traced reads AND every written key unconditionally
   if (rule.attrUpdate !== undefined) {
-    const dry = applyDpoRule(host, rule, match)
-    if (dry.applied) {
-      for (const [hId, before] of host.nodes.entries()) {
-        const after = dry.result.nodes.get(hId)
-        if (after === undefined) {
-          continue
+    try {
+      const dry = applyDpoRule(host, rule, match)
+      if (dry.applied) {
+        const tracked = buildTrackedHost()
+        const updates = rule.attrUpdate(tracked, match, dry.createdNodeMap, dry.createdEdgeMap)
+        if (updates.nodeAttrs !== undefined) {
+          for (const [targetId, extraAttrs] of updates.nodeAttrs.entries()) {
+            const hostId =
+              dry.preservedNodeMap.get(targetId) ?? dry.createdNodeMap.get(targetId) ?? targetId
+            if (host.nodes.has(hostId)) {
+              writeNodeIds.add(hostId)
+            }
+            for (const key of Object.keys(extraAttrs)) {
+              const val = extraAttrs[key]
+              if (val !== undefined && val !== ATTR_WILDCARD) {
+                recordWriteAttr('node', hostId, key)
+              }
+            }
+          }
         }
-        const allKeys = new Set([...Object.keys(before.attrs), ...Object.keys(after.attrs)])
-        for (const key of allKeys) {
-          if (before.attrs[key] !== after.attrs[key]) {
-            writeAttrKeys.add(`node:${hId}.${key}`)
+        if (updates.edgeAttrs !== undefined) {
+          for (const [targetId, extraAttrs] of updates.edgeAttrs.entries()) {
+            const hostId =
+              dry.preservedEdgeMap.get(targetId) ?? dry.createdEdgeMap.get(targetId) ?? targetId
+            if (host.edges.has(hostId)) {
+              writeEdgeIds.add(hostId)
+            }
+            for (const key of Object.keys(extraAttrs)) {
+              const val = extraAttrs[key]
+              if (val !== undefined && val !== ATTR_WILDCARD) {
+                recordWriteAttr('edge', hostId, key)
+              }
+            }
+          }
+        }
+        for (const [hId, before] of host.nodes.entries()) {
+          const after = dry.result.nodes.get(hId)
+          if (after === undefined) {
+            continue
+          }
+          const allKeys = new Set([...Object.keys(before.attrs), ...Object.keys(after.attrs)])
+          for (const key of allKeys) {
+            if (before.attrs[key] !== after.attrs[key]) {
+              recordWriteAttr('node', hId, key)
+            }
+          }
+        }
+        for (const [hId, before] of host.edges.entries()) {
+          const after = dry.result.edges.get(hId)
+          if (after === undefined) {
+            continue
+          }
+          const allKeys = new Set([...Object.keys(before.attrs), ...Object.keys(after.attrs)])
+          for (const key of allKeys) {
+            if (before.attrs[key] !== after.attrs[key]) {
+              recordWriteAttr('edge', hId, key)
+            }
           }
         }
       }
-      for (const [hId, before] of host.edges.entries()) {
-        const after = dry.result.edges.get(hId)
-        if (after === undefined) {
-          continue
-        }
-        const allKeys = new Set([...Object.keys(before.attrs), ...Object.keys(after.attrs)])
-        for (const key of allKeys) {
-          if (before.attrs[key] !== after.attrs[key]) {
-            writeAttrKeys.add(`edge:${hId}.${key}`)
-          }
-        }
-      }
+    } catch {
+      readsWholeGraph = true
+      hookThrew = true
     }
   }
 
-  return { readAttrKeys, writeAttrKeys }
+  const mutatesStructure =
+    rule.lhs.nodes.size !== rule.interfaceGraph.nodes.size ||
+    rule.rhs.nodes.size !== rule.interfaceGraph.nodes.size ||
+    rule.lhs.edges.size !== rule.interfaceGraph.edges.size ||
+    rule.rhs.edges.size !== rule.interfaceGraph.edges.size
+
+  return {
+    readAttrKeys,
+    writeAttrKeys,
+    readAttrEntries,
+    writeAttrEntries,
+    readAllAttrsNodeIds,
+    readAllAttrsEdgeIds,
+    readNodeIds,
+    readEdgeIds,
+    writeNodeIds,
+    writeEdgeIds,
+    queriedMissingNodeIds,
+    queriedMissingEdgeIds,
+    readsWholeGraph,
+    mutatesStructure,
+    hookThrew,
+  }
 }
 
 /**
  * Exact Adhesive DPO Parallel Independence checker:
  *   `m1(L1) n m2(L2) subseteq m1(K1) n m2(K2)` (for both nodes and edges)
- *   AND no conflicting attribute read/write on shared preserved elements.
+ *   AND no conflicting attribute/hook read/write on shared preserved elements
+ *   AND direct both-order commutation & applicability verification whenever
+ *   either rule carries an opaque `guard` or `attrUpdate`.
  */
 export function checkParallelIndependence(
   host: TypedGraph,
@@ -2783,10 +3466,16 @@ export function checkParallelIndependence(
     }
   }
 
-  const sharedDeletedNodes: string[] = []
-  for (const hNode of [...m1Nodes].sort(compareStrings)) {
-    if (m2Nodes.has(hNode) && (!k1Nodes.has(hNode) || !k2Nodes.has(hNode))) {
-      sharedDeletedNodes.push(hNode)
+  const del1Nodes = new Set<string>()
+  for (const hNode of m1Nodes) {
+    if (!k1Nodes.has(hNode)) {
+      del1Nodes.add(hNode)
+    }
+  }
+  const del2Nodes = new Set<string>()
+  for (const hNode of m2Nodes) {
+    if (!k2Nodes.has(hNode)) {
+      del2Nodes.add(hNode)
     }
   }
 
@@ -2809,26 +3498,164 @@ export function checkParallelIndependence(
     }
   }
 
-  const sharedDeletedEdges: string[] = []
-  for (const hEdge of [...m1Edges].sort(compareStrings)) {
-    if (m2Edges.has(hEdge) && (!k1Edges.has(hEdge) || !k2Edges.has(hEdge))) {
-      sharedDeletedEdges.push(hEdge)
+  const del1Edges = new Set<string>()
+  for (const hEdge of m1Edges) {
+    if (!k1Edges.has(hEdge)) {
+      del1Edges.add(hEdge)
+    }
+  }
+  const del2Edges = new Set<string>()
+  for (const hEdge of m2Edges) {
+    if (!k2Edges.has(hEdge)) {
+      del2Edges.add(hEdge)
     }
   }
 
   const fp1 = collectRuleMatchAttrFootprint(host, r1, m1)
   const fp2 = collectRuleMatchAttrFootprint(host, r2, m2)
+
+  const sharedDeletedNodeSet = new Set<string>()
+  for (const hNode of m1Nodes) {
+    if (m2Nodes.has(hNode) && (!k1Nodes.has(hNode) || !k2Nodes.has(hNode))) {
+      sharedDeletedNodeSet.add(hNode)
+    }
+  }
+  for (const hNode of del1Nodes) {
+    if (fp2.readNodeIds.has(hNode) || fp2.writeNodeIds.has(hNode)) {
+      sharedDeletedNodeSet.add(hNode)
+    }
+  }
+  for (const hNode of del2Nodes) {
+    if (fp1.readNodeIds.has(hNode) || fp1.writeNodeIds.has(hNode)) {
+      sharedDeletedNodeSet.add(hNode)
+    }
+  }
+  const sharedDeletedNodes = [...sharedDeletedNodeSet].sort(compareStrings)
+
+  const sharedDeletedEdgeSet = new Set<string>()
+  for (const hEdge of m1Edges) {
+    if (m2Edges.has(hEdge) && (!k1Edges.has(hEdge) || !k2Edges.has(hEdge))) {
+      sharedDeletedEdgeSet.add(hEdge)
+    }
+  }
+  for (const hEdge of del1Edges) {
+    if (fp2.readEdgeIds.has(hEdge) || fp2.writeEdgeIds.has(hEdge)) {
+      sharedDeletedEdgeSet.add(hEdge)
+    }
+  }
+  for (const hEdge of del2Edges) {
+    if (fp1.readEdgeIds.has(hEdge) || fp1.writeEdgeIds.has(hEdge)) {
+      sharedDeletedEdgeSet.add(hEdge)
+    }
+  }
+  const sharedDeletedEdges = [...sharedDeletedEdgeSet].sort(compareStrings)
+
   const attrConflictSet = new Set<string>()
-  for (const w1 of fp1.writeAttrKeys) {
-    if (fp2.readAttrKeys.has(w1) || fp2.writeAttrKeys.has(w1)) {
-      attrConflictSet.add(w1)
+  for (const w1 of fp1.writeAttrEntries) {
+    if (
+      fp2.readAttrKeys.has(w1.fullKey) ||
+      fp2.writeAttrKeys.has(w1.fullKey) ||
+      (w1.kind === 'node'
+        ? fp2.readAllAttrsNodeIds.has(w1.id)
+        : fp2.readAllAttrsEdgeIds.has(w1.id))
+    ) {
+      attrConflictSet.add(w1.fullKey)
     }
   }
-  for (const w2 of fp2.writeAttrKeys) {
-    if (fp1.readAttrKeys.has(w2) || fp1.writeAttrKeys.has(w2)) {
-      attrConflictSet.add(w2)
+  for (const w2 of fp2.writeAttrEntries) {
+    if (
+      fp1.readAttrKeys.has(w2.fullKey) ||
+      fp1.writeAttrKeys.has(w2.fullKey) ||
+      (w2.kind === 'node'
+        ? fp1.readAllAttrsNodeIds.has(w2.id)
+        : fp1.readAllAttrsEdgeIds.has(w2.id))
+    ) {
+      attrConflictSet.add(w2.fullKey)
     }
   }
+
+  if (fp1.hookThrew || fp2.hookThrew) {
+    attrConflictSet.add('opaque_hook_threw')
+  }
+
+  const r1MutatesAny = fp1.mutatesStructure || fp1.writeAttrKeys.size > 0
+  const r2MutatesAny = fp2.mutatesStructure || fp2.writeAttrKeys.size > 0
+  if ((fp1.readsWholeGraph && r2MutatesAny) || (fp2.readsWholeGraph && r1MutatesAny)) {
+    attrConflictSet.add('whole_graph_read_conflict')
+  }
+
+  // Whenever either rule carries an opaque guard or attrUpdate, directly verify
+  // both-order applicability and surviving-host-pinned isomorphism on `host`.
+  const hasOpaqueHook =
+    r1.guard !== undefined ||
+    r2.guard !== undefined ||
+    r1.attrUpdate !== undefined ||
+    r2.attrUpdate !== undefined
+  if (
+    hasOpaqueHook &&
+    sharedDeletedNodes.length === 0 &&
+    sharedDeletedEdges.length === 0 &&
+    attrConflictSet.size === 0
+  ) {
+    try {
+      const s1 = applyDpoRule(host, r1, m1)
+      const s12 = s1.applied ? applyDpoRule(s1.result, r2, m2) : null
+      const s2 = applyDpoRule(host, r2, m2)
+      const s21 = s2.applied ? applyDpoRule(s2.result, r1, m1) : null
+
+      if (
+        !s1.applied ||
+        s12 === null ||
+        !s12.applied ||
+        !s2.applied ||
+        s21 === null ||
+        !s21.applied
+      ) {
+        attrConflictSet.add('opaque_hook_composition_failed')
+      } else {
+        const deletedNodesAll = new Set<string>([
+          ...s1.deletedHostNodes,
+          ...s2.deletedHostNodes,
+        ])
+        const deletedEdgesAll = new Set<string>([
+          ...s1.deletedHostEdges,
+          ...s2.deletedHostEdges,
+        ])
+        const survivingNodes = new Map<string, string>()
+        for (const hId of host.nodes.keys()) {
+          if (
+            !deletedNodesAll.has(hId) &&
+            s12.result.nodes.has(hId) &&
+            s21.result.nodes.has(hId)
+          ) {
+            survivingNodes.set(hId, hId)
+          }
+        }
+        const survivingEdges = new Map<string, string>()
+        for (const eId of host.edges.keys()) {
+          if (
+            !deletedEdgesAll.has(eId) &&
+            s12.result.edges.has(eId) &&
+            s21.result.edges.has(eId)
+          ) {
+            survivingEdges.set(eId, eId)
+          }
+        }
+        const commIso = findGraphIsomorphism(
+          s12.result,
+          s21.result,
+          survivingNodes,
+          survivingEdges,
+        )
+        if (commIso === null) {
+          attrConflictSet.add('opaque_hook_non_commuting')
+        }
+      }
+    } catch {
+      attrConflictSet.add('opaque_hook_threw')
+    }
+  }
+
   const attributeConflicts = [...attrConflictSet].sort(compareStrings)
 
   return Object.freeze({
@@ -2935,6 +3762,8 @@ export interface PlanStep {
   readonly writeAttrKeys: readonly string[]
   readonly expectedCreatedNodeMap: ReadonlyMap<string, string>
   readonly expectedCreatedEdgeMap: ReadonlyMap<string, string>
+  readonly matchNodeIncarnations?: ReadonlyMap<string, string>
+  readonly matchEdgeIncarnations?: ReadonlyMap<string, string>
 }
 
 export interface CausalEdge {
@@ -2958,6 +3787,33 @@ function setsIntersect(a: readonly string[], b: ReadonlySet<string>): boolean {
   return false
 }
 
+function setPairIntersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  for (const x of a) {
+    if (b.has(x)) {
+      return true
+    }
+  }
+  return false
+}
+
+interface InternalStepDeps {
+  readonly readNodeIncs: ReadonlySet<string>
+  readonly deleteNodeIncs: ReadonlySet<string>
+  readonly createNodeIncs: ReadonlySet<string>
+  readonly readEdgeIncs: ReadonlySet<string>
+  readonly deleteEdgeIncs: ReadonlySet<string>
+  readonly createEdgeIncs: ReadonlySet<string>
+  readonly readAttrIncKeys: ReadonlySet<string>
+  readonly writeAttrIncKeys: ReadonlySet<string>
+  readonly writeAttrIncOwners: ReadonlySet<string>
+  readonly readAllAttrIncOwners: ReadonlySet<string>
+  readonly queriedMissingNodes: ReadonlySet<string>
+  readonly queriedMissingEdges: ReadonlySet<string>
+  readonly readsWholeGraph: boolean
+  readonly mutatesAny: boolean
+  readonly hookThrew: boolean
+}
+
 /**
  * Converts a valid sequential DPO rewrite trace into its exact minimal causal
  * partial-order DAG `Π = (A, ≺)` (transitive-reduced Hasse diagram).
@@ -2967,10 +3823,21 @@ export function derivePartialOrderFromTrace(
   trace: readonly DpoTraceEntry[],
 ): { readonly plan: PartialOrderPlan; readonly finalGraph: TypedGraph } {
   const steps: PlanStep[] = []
+  const stepDeps: InternalStepDeps[] = []
   let current = initialGraph
+
+  const liveNodeInc = new Map<string, string>()
+  for (const nid of initialGraph.nodes.keys()) {
+    liveNodeInc.set(nid, `init:${nid}`)
+  }
+  const liveEdgeInc = new Map<string, string>()
+  for (const eid of initialGraph.edges.keys()) {
+    liveEdgeInc.set(eid, `init:${eid}`)
+  }
 
   for (let i = 0; i < trace.length; i += 1) {
     const entry = trace[i]!
+    const attrFp = collectRuleMatchAttrFootprint(current, entry.rule, entry.match)
     const applied = applyDpoRule(current, entry.rule, entry.match)
     if (!applied.applied) {
       throw new Error(
@@ -2978,14 +3845,31 @@ export function derivePartialOrderFromTrace(
       )
     }
 
-    const readsNodes = sortedUniqueStrings([...entry.match.nodeMap.values()])
-    const readsEdges = sortedUniqueStrings([...entry.match.edgeMap.values()])
+    const matchNodeIncarnations = new Map<string, string>()
+    for (const [lId, hId] of entry.match.nodeMap.entries()) {
+      matchNodeIncarnations.set(lId, liveNodeInc.get(hId) ?? `init:${hId}`)
+    }
+    const matchEdgeIncarnations = new Map<string, string>()
+    for (const [lId, hId] of entry.match.edgeMap.entries()) {
+      matchEdgeIncarnations.set(lId, liveEdgeInc.get(hId) ?? `init:${hId}`)
+    }
+
+    const readsNodesBase = sortedUniqueStrings([
+      ...entry.match.nodeMap.values(),
+      ...attrFp.readNodeIds,
+      ...attrFp.writeNodeIds,
+    ])
+    const readsEdges = sortedUniqueStrings([
+      ...entry.match.edgeMap.values(),
+      ...attrFp.readEdgeIds,
+      ...attrFp.writeEdgeIds,
+    ])
     const createsNodes = sortedUniqueStrings([...applied.createdNodeMap.values()])
     const createsEdges = sortedUniqueStrings([...applied.createdEdgeMap.values()])
 
     // Also include endpoints of deleted/created edges as touched nodes so dangling-edge
     // dependencies are strictly captured even if an endpoint was matched only via edge!
-    const touchedEndpointNodes = new Set<string>(readsNodes)
+    const touchedEndpointNodes = new Set<string>(readsNodesBase)
     for (const delEdgeId of applied.deletedHostEdges) {
       const e = current.edges.get(delEdgeId)
       if (e !== undefined) {
@@ -3001,7 +3885,113 @@ export function derivePartialOrderFromTrace(
       }
     }
 
-    const attrFp = collectRuleMatchAttrFootprint(current, entry.rule, entry.match)
+    const readNodeIncs = new Set<string>()
+    for (const nid of touchedEndpointNodes) {
+      const inc = liveNodeInc.get(nid)
+      if (inc !== undefined) {
+        readNodeIncs.add(inc)
+      }
+    }
+    const readEdgeIncs = new Set<string>()
+    for (const eid of readsEdges) {
+      const inc = liveEdgeInc.get(eid)
+      if (inc !== undefined) {
+        readEdgeIncs.add(inc)
+      }
+    }
+
+    const deleteNodeIncs = new Set<string>()
+    for (const nid of applied.deletedHostNodes) {
+      const inc = liveNodeInc.get(nid)
+      if (inc !== undefined) {
+        deleteNodeIncs.add(inc)
+      }
+    }
+    const deleteEdgeIncs = new Set<string>()
+    for (const eid of applied.deletedHostEdges) {
+      const inc = liveEdgeInc.get(eid)
+      if (inc !== undefined) {
+        deleteEdgeIncs.add(inc)
+      }
+    }
+
+    const readAttrIncKeys = new Set<string>()
+    for (const a of attrFp.readAttrEntries) {
+      const inc = a.kind === 'node' ? liveNodeInc.get(a.id) : liveEdgeInc.get(a.id)
+      if (inc !== undefined) {
+        readAttrIncKeys.add(`${a.kind}:${encodeString(inc)}:${encodeString(a.key)}`)
+      }
+    }
+    const readAllAttrIncOwners = new Set<string>()
+    for (const nid of attrFp.readAllAttrsNodeIds) {
+      const inc = liveNodeInc.get(nid)
+      if (inc !== undefined) {
+        readAllAttrIncOwners.add(`node:${encodeString(inc)}`)
+      }
+    }
+    for (const eid of attrFp.readAllAttrsEdgeIds) {
+      const inc = liveEdgeInc.get(eid)
+      if (inc !== undefined) {
+        readAllAttrIncOwners.add(`edge:${encodeString(inc)}`)
+      }
+    }
+
+    const writeAttrIncKeys = new Set<string>()
+    const writeAttrIncOwners = new Set<string>()
+    for (const a of attrFp.writeAttrEntries) {
+      const inc = a.kind === 'node' ? liveNodeInc.get(a.id) : liveEdgeInc.get(a.id)
+      if (inc !== undefined) {
+        writeAttrIncKeys.add(`${a.kind}:${encodeString(inc)}:${encodeString(a.key)}`)
+        writeAttrIncOwners.add(`${a.kind}:${encodeString(inc)}`)
+      }
+    }
+
+    // Advance live incarnation maps after deletions and creations
+    for (const nid of applied.deletedHostNodes) {
+      liveNodeInc.delete(nid)
+    }
+    for (const eid of applied.deletedHostEdges) {
+      liveEdgeInc.delete(eid)
+    }
+    const createNodeIncs = new Set<string>()
+    for (const [rhsId, createdHostId] of applied.createdNodeMap.entries()) {
+      const inc = `step:${i}:${rhsId}`
+      liveNodeInc.set(createdHostId, inc)
+      createNodeIncs.add(inc)
+    }
+    const createEdgeIncs = new Set<string>()
+    for (const [rhsId, createdHostId] of applied.createdEdgeMap.entries()) {
+      const inc = `step:${i}:${rhsId}`
+      liveEdgeInc.set(createdHostId, inc)
+      createEdgeIncs.add(inc)
+    }
+
+    // Also include newly created elements if attrUpdate wrote to them
+    for (const a of attrFp.writeAttrEntries) {
+      const inc = a.kind === 'node' ? liveNodeInc.get(a.id) : liveEdgeInc.get(a.id)
+      if (inc !== undefined) {
+        writeAttrIncKeys.add(`${a.kind}:${encodeString(inc)}:${encodeString(a.key)}`)
+        writeAttrIncOwners.add(`${a.kind}:${encodeString(inc)}`)
+      }
+    }
+
+    stepDeps.push({
+      readNodeIncs,
+      deleteNodeIncs,
+      createNodeIncs,
+      readEdgeIncs,
+      deleteEdgeIncs,
+      createEdgeIncs,
+      readAttrIncKeys,
+      writeAttrIncKeys,
+      writeAttrIncOwners,
+      readAllAttrIncOwners,
+      queriedMissingNodes: attrFp.queriedMissingNodeIds,
+      queriedMissingEdges: attrFp.queriedMissingEdgeIds,
+      readsWholeGraph: attrFp.readsWholeGraph,
+      mutatesAny: attrFp.mutatesStructure || attrFp.writeAttrKeys.size > 0,
+      hookThrew: attrFp.hookThrew,
+    })
 
     steps.push(
       Object.freeze({
@@ -3019,6 +4009,8 @@ export function derivePartialOrderFromTrace(
         writeAttrKeys: sortedUniqueStrings([...attrFp.writeAttrKeys]),
         expectedCreatedNodeMap: applied.createdNodeMap,
         expectedCreatedEdgeMap: applied.createdEdgeMap,
+        matchNodeIncarnations,
+        matchEdgeIncarnations,
       }),
     )
     current = applied.result
@@ -3029,59 +4021,71 @@ export function derivePartialOrderFromTrace(
 
   for (let i = 0; i < n; i += 1) {
     const si = steps[i]!
-    const siCreatesNodes = new Set<string>(si.createsNodes)
-    const siCreatesEdges = new Set<string>(si.createsEdges)
+    const di = stepDeps[i]!
     const siDeletesNodes = new Set<string>(si.deletesNodes)
     const siDeletesEdges = new Set<string>(si.deletesEdges)
-    const siReadsNodes = new Set<string>(si.readsNodes)
-    const siReadsEdges = new Set<string>(si.readsEdges)
-    const siReadsAttrs = new Set<string>(si.readAttrKeys)
-    const siWritesAttrs = new Set<string>(si.writeAttrKeys)
     const siHasOpaqueGuard = si.rule.guard !== undefined
 
     for (let j = i + 1; j < n; j += 1) {
       const sj = steps[j]!
+      const dj = stepDeps[j]!
       const sjHasOpaqueGuard = sj.rule.guard !== undefined
 
       let dependent = false
-      // Guard barrier when opaque host-level guards are present
-      if (siHasOpaqueGuard || sjHasOpaqueGuard) {
-        dependent = true
-      }
-      // Create -> Use (RAW) on nodes or edges
+      // Guard barrier, hook exception barrier, or whole-graph read barrier
       if (
-        !dependent &&
-        (setsIntersect(sj.readsNodes, siCreatesNodes) ||
-          setsIntersect(sj.deletesNodes, siCreatesNodes) ||
-          setsIntersect(sj.readsEdges, siCreatesEdges) ||
-          setsIntersect(sj.deletesEdges, siCreatesEdges))
+        siHasOpaqueGuard ||
+        sjHasOpaqueGuard ||
+        di.hookThrew ||
+        dj.hookThrew ||
+        (di.readsWholeGraph && dj.mutatesAny) ||
+        (dj.readsWholeGraph && di.mutatesAny)
       ) {
         dependent = true
       }
-      // Use -> Delete (WAR) on nodes or edges (includes dangling-edge safety)
+      // Create -> Use/Delete (RAW) on exact node/edge incarnations
       if (
         !dependent &&
-        (setsIntersect(sj.deletesNodes, siReadsNodes) ||
-          setsIntersect(sj.deletesEdges, siReadsEdges))
+        (setPairIntersects(dj.readNodeIncs, di.createNodeIncs) ||
+          setPairIntersects(dj.deleteNodeIncs, di.createNodeIncs) ||
+          setPairIntersects(dj.readEdgeIncs, di.createEdgeIncs) ||
+          setPairIntersects(dj.deleteEdgeIncs, di.createEdgeIncs))
       ) {
         dependent = true
       }
-      // Delete -> Any touch
+      // Use -> Delete (WAR) on exact node/edge incarnations (includes dangling-edge safety)
       if (
         !dependent &&
-        (setsIntersect(sj.readsNodes, siDeletesNodes) ||
-          setsIntersect(sj.deletesNodes, siDeletesNodes) ||
-          setsIntersect(sj.readsEdges, siDeletesEdges) ||
-          setsIntersect(sj.deletesEdges, siDeletesEdges))
+        (setPairIntersects(dj.deleteNodeIncs, di.readNodeIncs) ||
+          setPairIntersects(dj.deleteEdgeIncs, di.readEdgeIncs))
       ) {
         dependent = true
       }
-      // Attribute RAW / WAR / WAW
+      // Delete -> Any touch on incarnations, Delete -> Create / Create-after-queriedMissing,
+      // and Delete -> queriedMissing anti-dependencies on raw IDs
       if (
         !dependent &&
-        (setsIntersect(sj.readAttrKeys, siWritesAttrs) ||
-          setsIntersect(sj.writeAttrKeys, siWritesAttrs) ||
-          setsIntersect(sj.writeAttrKeys, siReadsAttrs))
+        (setPairIntersects(dj.readNodeIncs, di.deleteNodeIncs) ||
+          setPairIntersects(dj.deleteNodeIncs, di.deleteNodeIncs) ||
+          setPairIntersects(dj.readEdgeIncs, di.deleteEdgeIncs) ||
+          setPairIntersects(dj.deleteEdgeIncs, di.deleteEdgeIncs) ||
+          setsIntersect(sj.createsNodes, siDeletesNodes) ||
+          setsIntersect(sj.createsEdges, siDeletesEdges) ||
+          setsIntersect(sj.createsNodes, di.queriedMissingNodes) ||
+          setsIntersect(sj.createsEdges, di.queriedMissingEdges) ||
+          setsIntersect(si.deletesNodes, dj.queriedMissingNodes) ||
+          setsIntersect(si.deletesEdges, dj.queriedMissingEdges))
+      ) {
+        dependent = true
+      }
+      // Attribute RAW / WAR / WAW on exact incarnation-scoped keys (plus readAllAttrs wildcards)
+      if (
+        !dependent &&
+        (setPairIntersects(dj.readAttrIncKeys, di.writeAttrIncKeys) ||
+          setPairIntersects(dj.writeAttrIncKeys, di.writeAttrIncKeys) ||
+          setPairIntersects(dj.writeAttrIncKeys, di.readAttrIncKeys) ||
+          setPairIntersects(dj.readAllAttrIncOwners, di.writeAttrIncOwners) ||
+          setPairIntersects(dj.writeAttrIncOwners, di.readAllAttrIncOwners))
       ) {
         dependent = true
       }
@@ -3400,15 +4404,76 @@ export function executePartialOrderPlan(
     executionOrder = computeTopologicalOrder(plan, true)
   }
 
+  const incarnationToHostNode = new Map<string, string>()
+  for (const nid of initialGraph.nodes.keys()) {
+    incarnationToHostNode.set(`init:${nid}`, nid)
+  }
+  const incarnationToHostEdge = new Map<string, string>()
+  for (const eid of initialGraph.edges.keys()) {
+    incarnationToHostEdge.set(`init:${eid}`, eid)
+  }
   const nodeRemap = new Map<string, string>()
   const edgeRemap = new Map<string, string>()
   let current = initialGraph
+
+  const resolveStepMatch = (step: PlanStep): DpoMatch => {
+    if (
+      step.matchNodeIncarnations !== undefined &&
+      step.matchEdgeIncarnations !== undefined
+    ) {
+      const newNodeMap = new Map<string, string>()
+      for (const [lId, hId] of step.match.nodeMap.entries()) {
+        const inc = step.matchNodeIncarnations.get(lId)
+        const resolved =
+          inc !== undefined
+            ? (incarnationToHostNode.get(inc) ?? hId)
+            : (nodeRemap.get(hId) ?? hId)
+        newNodeMap.set(lId, resolved)
+      }
+      const newEdgeMap = new Map<string, string>()
+      for (const [lId, hId] of step.match.edgeMap.entries()) {
+        const inc = step.matchEdgeIncarnations.get(lId)
+        const resolved =
+          inc !== undefined
+            ? (incarnationToHostEdge.get(inc) ?? hId)
+            : (edgeRemap.get(hId) ?? hId)
+        newEdgeMap.set(lId, resolved)
+      }
+      return Object.freeze({ nodeMap: newNodeMap, edgeMap: newEdgeMap })
+    }
+    return remapMatchIds(step.match, nodeRemap, edgeRemap)
+  }
+
+  const recordStepCreations = (
+    step: PlanStep,
+    createdNodeMap: ReadonlyMap<string, string>,
+    createdEdgeMap: ReadonlyMap<string, string>,
+  ): void => {
+    for (const [rhsId, actualHostId] of createdNodeMap.entries()) {
+      incarnationToHostNode.set(`step:${step.id}:${rhsId}`, actualHostId)
+    }
+    for (const [rhsId, actualHostId] of createdEdgeMap.entries()) {
+      incarnationToHostEdge.set(`step:${step.id}:${rhsId}`, actualHostId)
+    }
+    for (const [rhsId, recordedHostId] of step.expectedCreatedNodeMap.entries()) {
+      const actualHostId = createdNodeMap.get(rhsId)
+      if (actualHostId !== undefined) {
+        nodeRemap.set(recordedHostId, actualHostId)
+      }
+    }
+    for (const [rhsId, recordedHostId] of step.expectedCreatedEdgeMap.entries()) {
+      const actualHostId = createdEdgeMap.get(rhsId)
+      if (actualHostId !== undefined) {
+        edgeRemap.set(recordedHostId, actualHostId)
+      }
+    }
+  }
 
   if (mode === 'wave_parallel') {
     for (const wave of waves) {
       // Verify pairwise parallel independence among remapped steps within the wave
       const waveSteps = wave.stepIds.map(id => stepById.get(id)!)
-      const remappedMatches = waveSteps.map(s => remapMatchIds(s.match, nodeRemap, edgeRemap))
+      const remappedMatches = waveSteps.map(s => resolveStepMatch(s))
       for (let i = 0; i < waveSteps.length; i += 1) {
         for (let j = i + 1; j < waveSteps.length; j += 1) {
           const ind = checkParallelIndependence(
@@ -3434,43 +4499,21 @@ export function executePartialOrderPlan(
             `Wave ${wave.waveIndex} step ${step.id} ('${step.rule.name}') failed: ${res.reason}`,
           )
         }
-        for (const [rhsId, recordedHostId] of step.expectedCreatedNodeMap.entries()) {
-          const actualHostId = res.createdNodeMap.get(rhsId)
-          if (actualHostId !== undefined) {
-            nodeRemap.set(recordedHostId, actualHostId)
-          }
-        }
-        for (const [rhsId, recordedHostId] of step.expectedCreatedEdgeMap.entries()) {
-          const actualHostId = res.createdEdgeMap.get(rhsId)
-          if (actualHostId !== undefined) {
-            edgeRemap.set(recordedHostId, actualHostId)
-          }
-        }
+        recordStepCreations(step, res.createdNodeMap, res.createdEdgeMap)
         current = res.result
       }
     }
   } else {
     for (const stepId of executionOrder) {
       const step = stepById.get(stepId)!
-      const m = remapMatchIds(step.match, nodeRemap, edgeRemap)
+      const m = resolveStepMatch(step)
       const res = applyDpoRule(current, step.rule, m)
       if (!res.applied) {
         throw new Error(
           `Step ${step.id} ('${step.rule.name}') failed under ${mode}: ${res.reason}`,
         )
       }
-      for (const [rhsId, recordedHostId] of step.expectedCreatedNodeMap.entries()) {
-        const actualHostId = res.createdNodeMap.get(rhsId)
-        if (actualHostId !== undefined) {
-          nodeRemap.set(recordedHostId, actualHostId)
-        }
-      }
-      for (const [rhsId, recordedHostId] of step.expectedCreatedEdgeMap.entries()) {
-        const actualHostId = res.createdEdgeMap.get(rhsId)
-        if (actualHostId !== undefined) {
-          edgeRemap.set(recordedHostId, actualHostId)
-        }
-      }
+      recordStepCreations(step, res.createdNodeMap, res.createdEdgeMap)
       current = res.result
     }
   }
@@ -3497,7 +4540,13 @@ export interface DpoPlanProblem {
   readonly protectedNodes?: ReadonlySet<string>
   /** Optional host edge IDs that rules may read/preserve but must not delete or mutate */
   readonly protectedEdges?: ReadonlySet<string>
+  /** Optional host node IDs allowed to mutate while remaining fixed in isomorphism deduplication */
+  readonly pinnedNodes?: ReadonlySet<string>
+  /** Optional host edge IDs allowed to mutate while remaining fixed in isomorphism deduplication */
+  readonly pinnedEdges?: ReadonlySet<string>
 }
+
+export type PartialOrderPlannerOptions = DpoPlanProblem
 
 function matchPreservesProtectedBoundary(
   host: TypedGraph,
@@ -3540,16 +4589,18 @@ function matchPreservesProtectedBoundary(
     }
   }
   const fp = collectRuleMatchAttrFootprint(host, rule, match)
-  for (const wKey of fp.writeAttrKeys) {
-    if (hasNodes && wKey.startsWith('node:')) {
-      const dotIdx = wKey.indexOf('.')
-      const hId = dotIdx >= 0 ? wKey.slice(5, dotIdx) : ''
+  if (fp.hookThrew) {
+    return false
+  }
+  if (hasNodes) {
+    for (const hId of fp.writeNodeIds) {
       if (protectedNodes.has(hId)) {
         return false
       }
-    } else if (hasEdges && wKey.startsWith('edge:')) {
-      const dotIdx = wKey.indexOf('.')
-      const hId = dotIdx >= 0 ? wKey.slice(5, dotIdx) : ''
+    }
+  }
+  if (hasEdges) {
+    for (const hId of fp.writeEdgeIds) {
       if (protectedEdges.has(hId)) {
         return false
       }
@@ -3587,6 +4638,7 @@ interface SearchNode {
   readonly incomingAction: DpoTraceEntry | null
   readonly sleep: readonly ConcreteDpoAction[]
   readonly sleepKeys: ReadonlySet<string>
+  readonly isGoal: boolean
 }
 
 interface VisitedBucketEntry {
@@ -3668,24 +4720,133 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
     if (gCmp !== 0) {
       return gCmp
     }
+    if (a.isGoal !== b.isGoal) {
+      return a.isGoal ? -1 : 1
+    }
     if (a.depth !== b.depth) {
       return a.depth - b.depth
     }
     return compareBigInts(a.id, b.id)
   })
 
+  const isoPinnedNodeSet = new Set<string>()
+  if (problem.protectedNodes !== undefined) {
+    for (const nid of problem.protectedNodes) {
+      isoPinnedNodeSet.add(nid)
+    }
+  }
+  if (problem.pinnedNodes !== undefined) {
+    for (const nid of problem.pinnedNodes) {
+      isoPinnedNodeSet.add(nid)
+    }
+  }
+  const isoPinnedEdgeSet = new Set<string>()
+  if (problem.protectedEdges !== undefined) {
+    for (const eid of problem.protectedEdges) {
+      isoPinnedEdgeSet.add(eid)
+    }
+  }
+  if (problem.pinnedEdges !== undefined) {
+    for (const eid of problem.pinnedEdges) {
+      isoPinnedEdgeSet.add(eid)
+    }
+  }
+  const isoPinnedNodeList =
+    isoPinnedNodeSet.size > 0 ? [...isoPinnedNodeSet].sort(compareStrings) : []
+  const isoPinnedEdgeList =
+    isoPinnedEdgeSet.size > 0 ? [...isoPinnedEdgeSet].sort(compareStrings) : []
+  const hasIsoPins = isoPinnedNodeList.length > 0 || isoPinnedEdgeList.length > 0
+
+  const buildIsoPinMaps = (
+    g: TypedGraph,
+  ): {
+    readonly fixedNodeMap: ReadonlyMap<string, string> | undefined
+    readonly fixedEdgeMap: ReadonlyMap<string, string> | undefined
+  } => {
+    if (!hasIsoPins) {
+      return { fixedNodeMap: undefined, fixedEdgeMap: undefined }
+    }
+    const fixedNodeMap = new Map<string, string>()
+    for (const nid of isoPinnedNodeList) {
+      if (g.nodes.has(nid)) {
+        fixedNodeMap.set(nid, nid)
+      }
+    }
+    const fixedEdgeMap = new Map<string, string>()
+    for (const eid of isoPinnedEdgeList) {
+      if (g.edges.has(eid)) {
+        fixedEdgeMap.set(eid, eid)
+      }
+    }
+    return {
+      fixedNodeMap: fixedNodeMap.size > 0 ? fixedNodeMap : undefined,
+      fixedEdgeMap: fixedEdgeMap.size > 0 ? fixedEdgeMap : undefined,
+    }
+  }
+
+  const visitedExact = new Map<string, VisitedBucketEntry>()
   const visitedBuckets = new Map<string, VisitedBucketEntry[]>()
-  const isoBucketKey = (g: TypedGraph): string =>
-    computeWlColors(g, BigInt(g.nodes.size + 1)).canonicalColorSignature
+  const isoBucketKey = (g: TypedGraph): string => {
+    const wl = computeWlColors(g, BigInt(g.nodes.size + 1))
+    if (!hasIsoPins) {
+      return wl.canonicalColorSignature
+    }
+    const pnParts: string[] = []
+    for (const nid of isoPinnedNodeList) {
+      if (g.nodes.has(nid)) {
+        pnParts.push(`PN(${encodeString(nid)}=${wl.nodeColors.get(nid)!.toString()})`)
+      }
+    }
+    const peParts: string[] = []
+    for (const eid of isoPinnedEdgeList) {
+      const e = g.edges.get(eid)
+      if (e !== undefined) {
+        const srcPin = isoPinnedNodeSet.has(e.src) ? encodeString(e.src) : '*'
+        const dstPin = isoPinnedNodeSet.has(e.dst) ? encodeString(e.dst) : '*'
+        peParts.push(
+          `PE(${encodeString(eid)}=${encodeString(e.type)},${srcPin}->${dstPin},${wl.nodeColors.get(e.src)!.toString()}->${wl.nodeColors.get(e.dst)!.toString()},${canonicalAttrsSignature(e.attrs)})`,
+        )
+      }
+    }
+    return `${wl.canonicalColorSignature}|P[${pnParts.join(',')}|${peParts.join(',')}]`
+  }
+
+  const makeActionKey = (ruleIndex: number, ruleName: string, match: DpoMatch): string =>
+    `${ruleIndex}:${encodeString(ruleName)}:${canonicalMatchSignature(match)}`
+
+  const transportActionKey = (
+    act: ConcreteDpoAction,
+    nodeMap: ReadonlyMap<string, string>,
+    edgeMap: ReadonlyMap<string, string>,
+  ): string => {
+    const mappedNodes = new Map<string, string>()
+    for (const [lId, gId] of act.match.nodeMap.entries()) {
+      mappedNodes.set(lId, nodeMap.get(gId) ?? gId)
+    }
+    const mappedEdges = new Map<string, string>()
+    for (const [lId, gId] of act.match.edgeMap.entries()) {
+      mappedEdges.set(lId, edgeMap.get(gId) ?? gId)
+    }
+    return makeActionKey(
+      act.ruleIndex,
+      act.rule.name,
+      Object.freeze({ nodeMap: mappedNodes, edgeMap: mappedEdges }),
+    )
+  }
 
   const findVisitedEntry = (g: TypedGraph): VisitedBucketEntry | null => {
+    if (!useSymmetry) {
+      return visitedExact.get(canonicalGraphSignature(g)) ?? null
+    }
     const bKey = isoBucketKey(g)
     const bucket = visitedBuckets.get(bKey)
     if (bucket === undefined) {
       return null
     }
+    const { fixedNodeMap, fixedEdgeMap } = buildIsoPinMaps(g)
     for (const entry of bucket) {
-      if (areGraphsIsomorphic(entry.graph, g)) {
+      const iso = findGraphIsomorphism(g, entry.graph, fixedNodeMap, fixedEdgeMap)
+      if (iso !== null) {
         return entry
       }
     }
@@ -3695,35 +4856,100 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
   const recordVisited = (
     g: TypedGraph,
     gCost: DiscreteCost,
-    sleepKeys: ReadonlySet<string>,
-  ): { readonly shouldPush: boolean; readonly effectiveSleepKeys: ReadonlySet<string> } => {
+    sleep: readonly ConcreteDpoAction[],
+  ): {
+    readonly shouldPush: boolean
+    readonly effectiveSleep: readonly ConcreteDpoAction[]
+    readonly effectiveSleepKeys: ReadonlySet<string>
+  } => {
+    if (!useSymmetry) {
+      const sig = canonicalGraphSignature(g)
+      const existing = visitedExact.get(sig)
+      if (existing !== undefined) {
+        if (costCmp(gCost, existing.bestG) >= 0) {
+          return {
+            shouldPush: false,
+            effectiveSleep: Object.freeze([]),
+            effectiveSleepKeys: emptySleepKeys,
+          }
+        }
+        existing.bestG = gCost
+        return {
+          shouldPush: true,
+          effectiveSleep: Object.freeze([]),
+          effectiveSleepKeys: emptySleepKeys,
+        }
+      }
+      visitedExact.set(sig, { graph: g, bestG: gCost, sleepKeys: emptySleepKeys })
+      return {
+        shouldPush: true,
+        effectiveSleep: Object.freeze([]),
+        effectiveSleepKeys: emptySleepKeys,
+      }
+    }
+
     const bKey = isoBucketKey(g)
     let bucket = visitedBuckets.get(bKey)
     if (bucket === undefined) {
       bucket = []
       visitedBuckets.set(bKey, bucket)
     }
+    const { fixedNodeMap, fixedEdgeMap } = buildIsoPinMaps(g)
     for (const entry of bucket) {
-      if (areGraphsIsomorphic(entry.graph, g)) {
+      const iso = findGraphIsomorphism(g, entry.graph, fixedNodeMap, fixedEdgeMap)
+      if (iso !== null) {
         const cmp = costCmp(gCost, entry.bestG)
         if (cmp > 0) {
-          return { shouldPush: false, effectiveSleepKeys: sleepKeys }
+          return {
+            shouldPush: false,
+            effectiveSleep: Object.freeze([]),
+            effectiveSleepKeys: emptySleepKeys,
+          }
+        }
+        const transportedByOrigKey = new Map<string, string>()
+        const transportedKeys = new Set<string>()
+        for (const s of sleep) {
+          const tk = transportActionKey(s, iso.nodeMap, iso.edgeMap)
+          transportedByOrigKey.set(s.key, tk)
+          transportedKeys.add(tk)
         }
         if (cmp === 0) {
-          if (!useSymmetry || isSubsetKeySet(entry.sleepKeys, sleepKeys)) {
-            return { shouldPush: false, effectiveSleepKeys: sleepKeys }
+          if (isSubsetKeySet(entry.sleepKeys, transportedKeys)) {
+            return {
+              shouldPush: false,
+              effectiveSleep: Object.freeze([]),
+              effectiveSleepKeys: emptySleepKeys,
+            }
           }
-          const intersected = intersectKeySets(entry.sleepKeys, sleepKeys)
-          entry.sleepKeys = intersected
-          return { shouldPush: true, effectiveSleepKeys: intersected }
+          const intersectedInEntry = intersectKeySets(entry.sleepKeys, transportedKeys)
+          entry.sleepKeys = intersectedInEntry
+          const effectiveSleep = sleep.filter(s =>
+            intersectedInEntry.has(transportedByOrigKey.get(s.key)!),
+          )
+          const effectiveSleepKeys = new Set<string>(effectiveSleep.map(s => s.key))
+          return {
+            shouldPush: true,
+            effectiveSleep: Object.freeze(effectiveSleep),
+            effectiveSleepKeys,
+          }
         }
         entry.bestG = gCost
-        entry.sleepKeys = sleepKeys
-        return { shouldPush: true, effectiveSleepKeys: sleepKeys }
+        entry.sleepKeys = transportedKeys
+        const ownSleepKeys = new Set<string>(sleep.map(s => s.key))
+        return {
+          shouldPush: true,
+          effectiveSleep: Object.freeze([...sleep]),
+          effectiveSleepKeys: ownSleepKeys,
+        }
       }
     }
-    bucket.push({ graph: g, bestG: gCost, sleepKeys })
-    return { shouldPush: true, effectiveSleepKeys: sleepKeys }
+    const ownSleepKeys = new Set<string>(sleep.map(s => s.key))
+    bucket.push({ graph: g, bestG: gCost, sleepKeys: ownSleepKeys })
+    return {
+      shouldPush: true,
+      effectiveSleep: Object.freeze([...sleep]),
+      effectiveSleepKeys: ownSleepKeys,
+    }
   }
 
   let nextNodeId = 1n
@@ -3739,8 +4965,9 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
     incomingAction: null,
     sleep: Object.freeze([]),
     sleepKeys: emptySleepKeys,
+    isGoal: false,
   }
-  recordVisited(problem.initialGraph, ZERO_COST, emptySleepKeys)
+  recordVisited(problem.initialGraph, ZERO_COST, Object.freeze([]))
   heap.push(rootNode)
 
   let expansions = 0n
@@ -3759,16 +4986,10 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
     return Object.freeze(rev)
   }
 
-  while (!heap.isEmpty() && expansions < problem.maxExpansions) {
+  while (!heap.isEmpty()) {
     const node = heap.pop()!
 
-    // Skip stale queue entries dominated by a better g-cost path
-    const curVisited = findVisitedEntry(node.graph)
-    if (curVisited !== null && costCmp(node.gCost, curVisited.bestG) > 0) {
-      continue
-    }
-
-    if (problem.isGoal(node.graph)) {
+    if (node.isGoal) {
       const trace = reconstructTrace(node)
       const derived = derivePartialOrderFromTrace(problem.initialGraph, trace)
       const wd = computeWorkAndDepth(derived.plan)
@@ -3783,6 +5004,16 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
         transitionsApplied,
         statesGenerated,
       })
+    }
+
+    // Skip stale queue entries dominated by a better g-cost path
+    const curVisited = findVisitedEntry(node.graph)
+    if (curVisited !== null && costCmp(node.gCost, curVisited.bestG) > 0) {
+      continue
+    }
+
+    if (expansions >= problem.maxExpansions) {
+      break
     }
 
     expansions += 1n
@@ -3808,7 +5039,7 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
         ) {
           continue
         }
-        const key = `${rIdx}:${encodeString(rule.name)}:${canonicalMatchSignature(match)}`
+        const key = makeActionKey(rIdx, rule.name, match)
         enabledActions.push({
           ruleIndex: rIdx,
           rule,
@@ -3869,15 +5100,22 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
         exploredSoFar.push(act)
       }
 
-      const visitDecision = recordVisited(applied.result, nextG, childSleepKeys)
-      if (!visitDecision.shouldPush) {
-        continue
+      // Check isGoal BEFORE recordVisited so a direct goal reached on an
+      // otherwise-symmetric child state is never dropped by closed-set dedup.
+      const childIsGoal = problem.isGoal(applied.result)
+      let effectiveSleep: readonly ConcreteDpoAction[]
+      let effectiveSleepKeys: ReadonlySet<string>
+      if (childIsGoal) {
+        effectiveSleep = Object.freeze([...childSleep])
+        effectiveSleepKeys = new Set<string>(childSleep.map(s => s.key))
+      } else {
+        const visitDecision = recordVisited(applied.result, nextG, childSleep)
+        if (!visitDecision.shouldPush) {
+          continue
+        }
+        effectiveSleep = visitDecision.effectiveSleep
+        effectiveSleepKeys = visitDecision.effectiveSleepKeys
       }
-
-      const filteredSleep =
-        visitDecision.effectiveSleepKeys.size === childSleepKeys.size
-          ? childSleep
-          : childSleep.filter(s => visitDecision.effectiveSleepKeys.has(s.key))
 
       const childNode: SearchNode = {
         id: nextNodeId,
@@ -3887,8 +5125,9 @@ export function planDpoPartialOrder(problem: DpoPlanProblem): DpoPlanResult {
         depth: node.depth + 1,
         parent: node,
         incomingAction: Object.freeze({ rule: act.rule, match: act.match }),
-        sleep: Object.freeze(filteredSleep),
-        sleepKeys: visitDecision.effectiveSleepKeys,
+        sleep: effectiveSleep,
+        sleepKeys: effectiveSleepKeys,
+        isGoal: childIsGoal,
       }
       nextNodeId += 1n
       statesGenerated += 1n
@@ -4060,49 +5299,41 @@ class StringUnionFind {
   }
 }
 
-function findIdentityOrGeneralBoundaryIso(
-  b1: TypedGraph,
-  b2: TypedGraph,
-): GraphIsomorphism | null {
+function isExactIdentityBoundary(b1: TypedGraph, b2: TypedGraph): boolean {
   if (b1.nodes.size !== b2.nodes.size || b1.edges.size !== b2.edges.size) {
-    return null
+    return false
   }
-  // Prefer exact identity isomorphism when boundary IDs coincide cleanly
-  let identityValid = true
   for (const [id, n1] of b1.nodes.entries()) {
     const n2 = b2.nodes.get(id)
     if (n2 === undefined || n1.type !== n2.type || !attrMapsEqual(n1.attrs, n2.attrs)) {
-      identityValid = false
-      break
+      return false
     }
   }
-  if (identityValid) {
-    for (const [id, e1] of b1.edges.entries()) {
-      const e2 = b2.edges.get(id)
-      if (
-        e2 === undefined ||
-        e1.type !== e2.type ||
-        e1.src !== e2.src ||
-        e1.dst !== e2.dst ||
-        !attrMapsEqual(e1.attrs, e2.attrs)
-      ) {
-        identityValid = false
-        break
-      }
+  for (const [id, e1] of b1.edges.entries()) {
+    const e2 = b2.edges.get(id)
+    if (
+      e2 === undefined ||
+      e1.type !== e2.type ||
+      e1.src !== e2.src ||
+      e1.dst !== e2.dst ||
+      !attrMapsEqual(e1.attrs, e2.attrs)
+    ) {
+      return false
     }
   }
-  if (identityValid) {
-    const nodeMap = new Map<string, string>()
-    for (const id of [...b1.nodes.keys()].sort(compareStrings)) {
-      nodeMap.set(id, id)
-    }
-    const edgeMap = new Map<string, string>()
-    for (const id of [...b1.edges.keys()].sort(compareStrings)) {
-      edgeMap.set(id, id)
-    }
-    return Object.freeze({ nodeMap, edgeMap })
+  return true
+}
+
+function buildIdentityIsomorphism(b: TypedGraph): GraphIsomorphism {
+  const nodeMap = new Map<string, string>()
+  for (const id of [...b.nodes.keys()].sort(compareStrings)) {
+    nodeMap.set(id, id)
   }
-  return findGraphIsomorphism(b1, b2)
+  const edgeMap = new Map<string, string>()
+  for (const id of [...b.edges.keys()].sort(compareStrings)) {
+    edgeMap.set(id, id)
+  }
+  return Object.freeze({ nodeMap, edgeMap })
 }
 
 export interface CospanCompositionWithInjections {
@@ -4117,12 +5348,14 @@ export interface CospanCompositionWithInjections {
  * Exact categorical pushout composition `c1 ; c2` gluing `c1.apex` and `c2.apex`
  * along their shared separator interface `c1.rightBoundary ≅ c2.leftBoundary`.
  *
- * Returns the composed cospan together with exact pushout injections from
- * `c1.apex` and `c2.apex` into the glued apex.
+ * Uses exact identity alignment when boundary IDs match, an explicit `boundaryIso`
+ * when supplied, or the unique isomorphism for asymmetric renamed boundaries;
+ * fails closed if renamed symmetric boundaries have multiple ambiguous alignments.
  */
 export function composeCospansWithInjections(
   c1: GraphCospan,
   c2: GraphCospan,
+  explicitBoundaryIso?: GraphIsomorphism,
 ): CospanCompositionWithInjections {
   const v1 = validateCospan(c1)
   if (!v1.valid) {
@@ -4133,11 +5366,33 @@ export function composeCospansWithInjections(
     throw new Error(`Invalid right cospan '${c2.name}': ${v2.errors.join('; ')}`)
   }
 
-  const boundaryIso = findIdentityOrGeneralBoundaryIso(c1.rightBoundary, c2.leftBoundary)
-  if (boundaryIso === null) {
-    throw new Error(
-      `Incompatible cospan separator boundaries: '${c1.name}'.rightBoundary is not isomorphic to '${c2.name}'.leftBoundary`,
-    )
+  let boundaryIso: GraphIsomorphism | null = null
+  if (explicitBoundaryIso !== undefined) {
+    if (!isValidGraphIsomorphism(c1.rightBoundary, c2.leftBoundary, explicitBoundaryIso)) {
+      throw new Error(
+        `Invalid explicit boundaryIso between '${c1.name}'.rightBoundary and '${c2.name}'.leftBoundary`,
+      )
+    }
+    boundaryIso = explicitBoundaryIso
+  } else if (isExactIdentityBoundary(c1.rightBoundary, c2.leftBoundary)) {
+    boundaryIso = buildIdentityIsomorphism(c1.rightBoundary)
+  } else {
+    const foundIsos: GraphIsomorphism[] = []
+    enumerateGraphIsomorphisms(c1.rightBoundary, c2.leftBoundary, iso => {
+      foundIsos.push(iso)
+      return foundIsos.length >= 2
+    })
+    if (foundIsos.length === 0) {
+      throw new Error(
+        `Incompatible cospan separator boundaries: '${c1.name}'.rightBoundary is not isomorphic to '${c2.name}'.leftBoundary`,
+      )
+    }
+    if (foundIsos.length > 1) {
+      throw new Error(
+        `Ambiguous cospan composition: '${c1.name}'.rightBoundary and '${c2.name}'.leftBoundary have renamed symmetric boundaries with multiple isomorphisms; pass an explicit boundaryIso or use matching boundary IDs`,
+      )
+    }
+    boundaryIso = foundIsos[0]!
   }
 
   const nodeUf = new StringUnionFind()
@@ -4362,75 +5617,250 @@ export function composeCospansWithInjections(
   })
 }
 
-export function composeCospans(c1: GraphCospan, c2: GraphCospan): GraphCospan {
-  return composeCospansWithInjections(c1, c2).cospan
+export function composeCospans(
+  c1: GraphCospan,
+  c2: GraphCospan,
+  explicitBoundaryIso?: GraphIsomorphism,
+): GraphCospan {
+  return composeCospansWithInjections(c1, c2, explicitBoundaryIso).cospan
+}
+
+export interface CospanIsomorphismOptions {
+  readonly leftBoundaryIso?: GraphIsomorphism
+  readonly rightBoundaryIso?: GraphIsomorphism
+  readonly allowBoundaryRelabeling?: boolean
 }
 
 /**
  * Exact structured cospan isomorphism check: verifies that `a` and `b` share
  * compatible left/right boundaries AND there exists an apex graph isomorphism
- * `phi : a.apex ~= b.apex` commuting strictly with both left and right legs!
+ * `phi : a.apex ~= b.apex` commuting strictly with both left and right legs.
+ *
+ * When left/right boundary IDs coincide identically (and `allowBoundaryRelabeling`
+ * is not forced `true`), enforces strict categorical identity boundary commutation;
+ * when boundaries are renamed (or `allowBoundaryRelabeling === true`), backtracks
+ * over all apex-WL-compatible boundary isomorphisms!
  */
-export function areCospansIsomorphic(a: GraphCospan, b: GraphCospan): boolean {
-  const leftIso = findIdentityOrGeneralBoundaryIso(a.leftBoundary, b.leftBoundary)
-  if (leftIso === null) {
+export function areCospansIsomorphic(
+  a: GraphCospan,
+  b: GraphCospan,
+  options?: CospanIsomorphismOptions,
+): boolean {
+  if (!validateCospan(a).valid || !validateCospan(b).valid) {
     return false
   }
-  const rightIso = findIdentityOrGeneralBoundaryIso(a.rightBoundary, b.rightBoundary)
-  if (rightIso === null) {
+  if (
+    a.leftBoundary.nodes.size !== b.leftBoundary.nodes.size ||
+    a.leftBoundary.edges.size !== b.leftBoundary.edges.size ||
+    a.rightBoundary.nodes.size !== b.rightBoundary.nodes.size ||
+    a.rightBoundary.edges.size !== b.rightBoundary.edges.size ||
+    a.apex.nodes.size !== b.apex.nodes.size ||
+    a.apex.edges.size !== b.apex.edges.size
+  ) {
     return false
   }
 
-  const fixedNodeMap = new Map<string, string>()
-  const fixedEdgeMap = new Map<string, string>()
-
-  const pinNode = (aApexId: string, bApexId: string): boolean => {
-    const prev = fixedNodeMap.get(aApexId)
-    if (prev !== undefined && prev !== bApexId) {
-      return false
-    }
-    fixedNodeMap.set(aApexId, bApexId)
-    return true
-  }
-  const pinEdge = (aApexId: string, bApexId: string): boolean => {
-    const prev = fixedEdgeMap.get(aApexId)
-    if (prev !== undefined && prev !== bApexId) {
-      return false
-    }
-    fixedEdgeMap.set(aApexId, bApexId)
-    return true
+  const wlApexA = computeWlColors(a.apex, BigInt(a.apex.nodes.size + 1))
+  const wlApexB = computeWlColors(b.apex, BigInt(b.apex.nodes.size + 1))
+  if (wlApexA.canonicalColorSignature !== wlApexB.canonicalColorSignature) {
+    return false
   }
 
-  for (const [b1NodeId, b2NodeId] of leftIso.nodeMap.entries()) {
+  const leftNodeCompat = (b1NodeId: string, b2NodeId: string): boolean => {
     const aApexId = a.leftMap.get(b1NodeId)
     const bApexId = b.leftMap.get(b2NodeId)
-    if (aApexId === undefined || bApexId === undefined || !pinNode(aApexId, bApexId)) {
+    if (aApexId === undefined || bApexId === undefined) {
       return false
     }
-  }
-  for (const [b1EdgeId, b2EdgeId] of leftIso.edgeMap.entries()) {
-    const aApexId = resolveCospanLeftEdge(a, b1EdgeId)
-    const bApexId = resolveCospanLeftEdge(b, b2EdgeId)
-    if (aApexId === undefined || bApexId === undefined || !pinEdge(aApexId, bApexId)) {
+    const aNode = a.apex.nodes.get(aApexId)
+    const bNode = b.apex.nodes.get(bApexId)
+    if (aNode === undefined || bNode === undefined) {
       return false
     }
-  }
-  for (const [b1NodeId, b2NodeId] of rightIso.nodeMap.entries()) {
-    const aApexId = a.rightMap.get(b1NodeId)
-    const bApexId = b.rightMap.get(b2NodeId)
-    if (aApexId === undefined || bApexId === undefined || !pinNode(aApexId, bApexId)) {
-      return false
-    }
-  }
-  for (const [b1EdgeId, b2EdgeId] of rightIso.edgeMap.entries()) {
-    const aApexId = resolveCospanRightEdge(a, b1EdgeId)
-    const bApexId = resolveCospanRightEdge(b, b2EdgeId)
-    if (aApexId === undefined || bApexId === undefined || !pinEdge(aApexId, bApexId)) {
-      return false
-    }
+    return (
+      wlApexA.nodeColors.get(aApexId) === wlApexB.nodeColors.get(bApexId) &&
+      aNode.type === bNode.type &&
+      attrMapsEqual(aNode.attrs, bNode.attrs)
+    )
   }
 
-  return findGraphIsomorphism(a.apex, b.apex, fixedNodeMap, fixedEdgeMap) !== null
+  const leftEdgeCompat = (b1EdgeId: string, b2EdgeId: string): boolean => {
+    const aApexId = resolveCospanLeftEdge(a, b1EdgeId)
+    const bApexId = resolveCospanLeftEdge(b, b2EdgeId)
+    if (aApexId === undefined || bApexId === undefined) {
+      return false
+    }
+    const aEdge = a.apex.edges.get(aApexId)
+    const bEdge = b.apex.edges.get(bApexId)
+    if (aEdge === undefined || bEdge === undefined) {
+      return false
+    }
+    return (
+      edgeLabelSignature(aEdge) === edgeLabelSignature(bEdge) &&
+      wlApexA.nodeColors.get(aEdge.src) === wlApexB.nodeColors.get(bEdge.src) &&
+      wlApexA.nodeColors.get(aEdge.dst) === wlApexB.nodeColors.get(bEdge.dst)
+    )
+  }
+
+  const rightNodeCompat = (b1NodeId: string, b2NodeId: string): boolean => {
+    const aApexId = a.rightMap.get(b1NodeId)
+    const bApexId = b.rightMap.get(b2NodeId)
+    if (aApexId === undefined || bApexId === undefined) {
+      return false
+    }
+    const aNode = a.apex.nodes.get(aApexId)
+    const bNode = b.apex.nodes.get(bApexId)
+    if (aNode === undefined || bNode === undefined) {
+      return false
+    }
+    return (
+      wlApexA.nodeColors.get(aApexId) === wlApexB.nodeColors.get(bApexId) &&
+      aNode.type === bNode.type &&
+      attrMapsEqual(aNode.attrs, bNode.attrs)
+    )
+  }
+
+  const rightEdgeCompat = (b1EdgeId: string, b2EdgeId: string): boolean => {
+    const aApexId = resolveCospanRightEdge(a, b1EdgeId)
+    const bApexId = resolveCospanRightEdge(b, b2EdgeId)
+    if (aApexId === undefined || bApexId === undefined) {
+      return false
+    }
+    const aEdge = a.apex.edges.get(aApexId)
+    const bEdge = b.apex.edges.get(bApexId)
+    if (aEdge === undefined || bEdge === undefined) {
+      return false
+    }
+    return (
+      edgeLabelSignature(aEdge) === edgeLabelSignature(bEdge) &&
+      wlApexA.nodeColors.get(aEdge.src) === wlApexB.nodeColors.get(bEdge.src) &&
+      wlApexA.nodeColors.get(aEdge.dst) === wlApexB.nodeColors.get(bEdge.dst)
+    )
+  }
+
+  const testPair = (leftIso: GraphIsomorphism, rightIso: GraphIsomorphism): boolean => {
+    const fixedNodeMap = new Map<string, string>()
+    const usedBApexNodes = new Map<string, string>()
+    const fixedEdgeMap = new Map<string, string>()
+    const usedBApexEdges = new Map<string, string>()
+
+    const pinNode = (aApexId: string, bApexId: string): boolean => {
+      const prev = fixedNodeMap.get(aApexId)
+      if (prev !== undefined) {
+        return prev === bApexId
+      }
+      const prevRev = usedBApexNodes.get(bApexId)
+      if (prevRev !== undefined && prevRev !== aApexId) {
+        return false
+      }
+      fixedNodeMap.set(aApexId, bApexId)
+      usedBApexNodes.set(bApexId, aApexId)
+      return true
+    }
+    const pinEdge = (aApexId: string, bApexId: string): boolean => {
+      const prev = fixedEdgeMap.get(aApexId)
+      if (prev !== undefined) {
+        return prev === bApexId
+      }
+      const prevRev = usedBApexEdges.get(bApexId)
+      if (prevRev !== undefined && prevRev !== aApexId) {
+        return false
+      }
+      fixedEdgeMap.set(aApexId, bApexId)
+      usedBApexEdges.set(bApexId, aApexId)
+      return true
+    }
+
+    for (const [b1NodeId, b2NodeId] of leftIso.nodeMap.entries()) {
+      const aApexId = a.leftMap.get(b1NodeId)
+      const bApexId = b.leftMap.get(b2NodeId)
+      if (aApexId === undefined || bApexId === undefined || !pinNode(aApexId, bApexId)) {
+        return false
+      }
+    }
+    for (const [b1EdgeId, b2EdgeId] of leftIso.edgeMap.entries()) {
+      const aApexId = resolveCospanLeftEdge(a, b1EdgeId)
+      const bApexId = resolveCospanLeftEdge(b, b2EdgeId)
+      if (aApexId === undefined || bApexId === undefined || !pinEdge(aApexId, bApexId)) {
+        return false
+      }
+    }
+    for (const [b1NodeId, b2NodeId] of rightIso.nodeMap.entries()) {
+      const aApexId = a.rightMap.get(b1NodeId)
+      const bApexId = b.rightMap.get(b2NodeId)
+      if (aApexId === undefined || bApexId === undefined || !pinNode(aApexId, bApexId)) {
+        return false
+      }
+    }
+    for (const [b1EdgeId, b2EdgeId] of rightIso.edgeMap.entries()) {
+      const aApexId = resolveCospanRightEdge(a, b1EdgeId)
+      const bApexId = resolveCospanRightEdge(b, b2EdgeId)
+      if (aApexId === undefined || bApexId === undefined || !pinEdge(aApexId, bApexId)) {
+        return false
+      }
+    }
+
+    return findGraphIsomorphism(a.apex, b.apex, fixedNodeMap, fixedEdgeMap) !== null
+  }
+
+  const visitBoundaryIsos = (
+    b1: TypedGraph,
+    b2: TypedGraph,
+    explicitIso: GraphIsomorphism | undefined,
+    nodeCompat: (u: string, v: string) => boolean,
+    edgeCompat: (e1: string, e2: string) => boolean,
+    onIso: (iso: GraphIsomorphism) => boolean,
+  ): void => {
+    if (explicitIso !== undefined) {
+      if (isValidGraphIsomorphism(b1, b2, explicitIso)) {
+        onIso(explicitIso)
+      }
+      return
+    }
+    const exactId = isExactIdentityBoundary(b1, b2)
+    if (options?.allowBoundaryRelabeling === false) {
+      if (exactId) {
+        onIso(buildIdentityIsomorphism(b1))
+      }
+      return
+    }
+    if (options?.allowBoundaryRelabeling !== true && exactId) {
+      onIso(buildIdentityIsomorphism(b1))
+      return
+    }
+    enumerateGraphIsomorphisms(b1, b2, onIso, {
+      nodeCompatibility: nodeCompat,
+      edgeCompatibility: edgeCompat,
+    })
+  }
+
+  let matched = false
+  visitBoundaryIsos(
+    a.leftBoundary,
+    b.leftBoundary,
+    options?.leftBoundaryIso,
+    leftNodeCompat,
+    leftEdgeCompat,
+    leftIso => {
+      visitBoundaryIsos(
+        a.rightBoundary,
+        b.rightBoundary,
+        options?.rightBoundaryIso,
+        rightNodeCompat,
+        rightEdgeCompat,
+        rightIso => {
+          if (testPair(leftIso, rightIso)) {
+            matched = true
+            return true
+          }
+          return false
+        },
+      )
+      return matched
+    },
+  )
+
+  return matched
 }
 
 export interface CospanSubproblemSpec {
@@ -4442,10 +5872,16 @@ export interface CospanSubproblemSpec {
   readonly maxMatchesPerRule?: number
 }
 
+export interface DecomposedCospanOptions {
+  readonly totalMaxExpansions?: bigint
+  readonly boundaryIso?: GraphIsomorphism
+}
+
 export interface DecomposedCospanSolution {
   readonly solved: boolean
   readonly leftResult: DpoPlanResult
   readonly rightResult: DpoPlanResult
+  readonly totalExpansions: bigint
   readonly gluedInitialCospan: GraphCospan
   readonly gluedFinalCospan: GraphCospan | null
   readonly gluedPlan: PartialOrderPlan | null
@@ -4456,11 +5892,46 @@ export interface DecomposedCospanSolution {
   readonly reason?: string
 }
 
+function collectCospanBoundaryProtection(cospan: GraphCospan): {
+  readonly nodes: Set<string>
+  readonly edges: Set<string>
+} {
+  const nodes = new Set<string>()
+  const edges = new Set<string>()
+  for (const bNodeId of cospan.leftBoundary.nodes.keys()) {
+    const hId = cospan.leftMap.get(bNodeId)
+    if (hId !== undefined) {
+      nodes.add(hId)
+    }
+  }
+  for (const bEdgeId of cospan.leftBoundary.edges.keys()) {
+    const hId = resolveCospanLeftEdge(cospan, bEdgeId)
+    if (hId !== undefined) {
+      edges.add(hId)
+    }
+  }
+  for (const bNodeId of cospan.rightBoundary.nodes.keys()) {
+    const hId = cospan.rightMap.get(bNodeId)
+    if (hId !== undefined) {
+      nodes.add(hId)
+    }
+  }
+  for (const bEdgeId of cospan.rightBoundary.edges.keys()) {
+    const hId = resolveCospanRightEdge(cospan, bEdgeId)
+    if (hId !== undefined) {
+      edges.add(hId)
+    }
+  }
+  return { nodes, edges }
+}
+
 /**
  * Cospan-lifted DPO problem decomposition:
  * 1. Verifies and glues initial cospans `c1 ; c2` along their separator interface `M`.
  * 2. Solves the left and right boundary-preserving sub-problems independently on
- *    `c1.apex` and `c2.apex` (with full internal partial-order parallelism and sleep sets).
+ *    `c1.apex` and `c2.apex` (protecting BOTH inner separator and outer boundaries,
+ *    with full internal partial-order parallelism, pinned isomorphism, and optional
+ *    shared cumulative expansion budget `totalMaxExpansions`).
  * 3. Glues both the resulting solved cospans AND lifts their partial-order `(W, D)`
  *    plans into the glued apex `G_1 +_M G_2`, achieving `W = W_1 + W_2` and
  *    `D = max(D_1, D_2)`, and verifies that executing the lifted wave-parallel plan
@@ -4469,63 +5940,63 @@ export interface DecomposedCospanSolution {
 export function solveDecomposedCospanProblem(
   leftSpec: CospanSubproblemSpec,
   rightSpec: CospanSubproblemSpec,
+  options?: DecomposedCospanOptions,
 ): DecomposedCospanSolution {
-  const gluedInit = composeCospansWithInjections(leftSpec.cospan, rightSpec.cospan)
-
-  // Separator elements in leftSpec.cospan (image of rightBoundary) and rightSpec.cospan (image of leftBoundary)
-  const leftProtectedNodes = new Set<string>()
-  const leftProtectedEdges = new Set<string>()
-  for (const bNodeId of leftSpec.cospan.rightBoundary.nodes.keys()) {
-    const hId = leftSpec.cospan.rightMap.get(bNodeId)
-    if (hId !== undefined) {
-      leftProtectedNodes.add(hId)
-    }
-  }
-  for (const bEdgeId of leftSpec.cospan.rightBoundary.edges.keys()) {
-    const hId = resolveCospanRightEdge(leftSpec.cospan, bEdgeId)
-    if (hId !== undefined) {
-      leftProtectedEdges.add(hId)
-    }
+  if (options?.totalMaxExpansions !== undefined && options.totalMaxExpansions < 0n) {
+    throw new Error(
+      `totalMaxExpansions must be non-negative, received ${options.totalMaxExpansions.toString()}`,
+    )
   }
 
-  const rightProtectedNodes = new Set<string>()
-  const rightProtectedEdges = new Set<string>()
-  for (const bNodeId of rightSpec.cospan.leftBoundary.nodes.keys()) {
-    const hId = rightSpec.cospan.leftMap.get(bNodeId)
-    if (hId !== undefined) {
-      rightProtectedNodes.add(hId)
-    }
-  }
-  for (const bEdgeId of rightSpec.cospan.leftBoundary.edges.keys()) {
-    const hId = resolveCospanLeftEdge(rightSpec.cospan, bEdgeId)
-    if (hId !== undefined) {
-      rightProtectedEdges.add(hId)
-    }
-  }
+  const gluedInit = composeCospansWithInjections(
+    leftSpec.cospan,
+    rightSpec.cospan,
+    options?.boundaryIso,
+  )
+
+  // Protect BOTH leftBoundary and rightBoundary images in each sub-cospan so neither
+  // the shared separator M nor outer cospan boundaries I, O can ever be deleted/mutated.
+  const leftProtected = collectCospanBoundaryProtection(leftSpec.cospan)
+  const rightProtected = collectCospanBoundaryProtection(rightSpec.cospan)
+
+  const sharedBudget = options?.totalMaxExpansions
+  const leftBudget =
+    sharedBudget !== undefined && sharedBudget < leftSpec.maxExpansions
+      ? sharedBudget
+      : leftSpec.maxExpansions
 
   const leftResult = planDpoPartialOrder({
     initialGraph: leftSpec.cospan.apex,
     rules: leftSpec.rules,
     isGoal: leftSpec.isGoal,
     heuristic: leftSpec.heuristic,
-    maxExpansions: leftSpec.maxExpansions,
+    maxExpansions: leftBudget,
     maxMatchesPerRule: leftSpec.maxMatchesPerRule,
     enableSymmetryReduction: true,
-    protectedNodes: leftProtectedNodes,
-    protectedEdges: leftProtectedEdges,
+    protectedNodes: leftProtected.nodes,
+    protectedEdges: leftProtected.edges,
   })
+
+  let rightBudget = rightSpec.maxExpansions
+  if (sharedBudget !== undefined) {
+    const remaining =
+      sharedBudget > leftResult.expansions ? sharedBudget - leftResult.expansions : 0n
+    rightBudget = remaining < rightBudget ? remaining : rightBudget
+  }
 
   const rightResult = planDpoPartialOrder({
     initialGraph: rightSpec.cospan.apex,
     rules: rightSpec.rules,
     isGoal: rightSpec.isGoal,
     heuristic: rightSpec.heuristic,
-    maxExpansions: rightSpec.maxExpansions,
+    maxExpansions: rightBudget,
     maxMatchesPerRule: rightSpec.maxMatchesPerRule,
     enableSymmetryReduction: true,
-    protectedNodes: rightProtectedNodes,
-    protectedEdges: rightProtectedEdges,
+    protectedNodes: rightProtected.nodes,
+    protectedEdges: rightProtected.edges,
   })
+
+  const totalExpansions = leftResult.expansions + rightResult.expansions
 
   if (
     !leftResult.solved ||
@@ -4539,6 +6010,7 @@ export function solveDecomposedCospanProblem(
       solved: false,
       leftResult,
       rightResult,
+      totalExpansions,
       gluedInitialCospan: gluedInit.cospan,
       gluedFinalCospan: null,
       gluedPlan: null,
@@ -4560,7 +6032,11 @@ export function solveDecomposedCospanProblem(
     ...rightSpec.cospan,
     apex: rightResult.finalGraph,
   })
-  const gluedFinalCospan = composeCospans(leftSolvedCospan, rightSolvedCospan)
+  const gluedFinalCospan = composeCospans(
+    leftSolvedCospan,
+    rightSolvedCospan,
+    options?.boundaryIso,
+  )
 
   // Lift both local partial-order plans into the glued apex via pushout injections
   const liftedTrace: DpoTraceEntry[] = []
@@ -4571,6 +6047,14 @@ export function solveDecomposedCospanProblem(
     nodeInj: ReadonlyMap<string, string>,
     edgeInj: ReadonlyMap<string, string>,
   ): void => {
+    const incNodeMap = new Map<string, string>()
+    for (const [localId, gluedId] of nodeInj.entries()) {
+      incNodeMap.set(`init:${localId}`, gluedId)
+    }
+    const incEdgeMap = new Map<string, string>()
+    for (const [localId, gluedId] of edgeInj.entries()) {
+      incEdgeMap.set(`init:${localId}`, gluedId)
+    }
     const localNodeMap = new Map<string, string>(nodeInj)
     const localEdgeMap = new Map<string, string>(edgeInj)
     const topo = computeTopologicalOrder(localPlan, false)
@@ -4581,12 +6065,42 @@ export function solveDecomposedCospanProblem(
 
     for (const stepId of topo) {
       const step = byId.get(stepId)!
-      const liftedMatch = remapMatchIds(step.match, localNodeMap, localEdgeMap)
+      let liftedMatch: DpoMatch
+      if (
+        step.matchNodeIncarnations !== undefined &&
+        step.matchEdgeIncarnations !== undefined
+      ) {
+        const nm = new Map<string, string>()
+        for (const [lId, hId] of step.match.nodeMap.entries()) {
+          const inc = step.matchNodeIncarnations.get(lId)
+          nm.set(
+            lId,
+            inc !== undefined ? (incNodeMap.get(inc) ?? hId) : (localNodeMap.get(hId) ?? hId),
+          )
+        }
+        const em = new Map<string, string>()
+        for (const [lId, hId] of step.match.edgeMap.entries()) {
+          const inc = step.matchEdgeIncarnations.get(lId)
+          em.set(
+            lId,
+            inc !== undefined ? (incEdgeMap.get(inc) ?? hId) : (localEdgeMap.get(hId) ?? hId),
+          )
+        }
+        liftedMatch = Object.freeze({ nodeMap: nm, edgeMap: em })
+      } else {
+        liftedMatch = remapMatchIds(step.match, localNodeMap, localEdgeMap)
+      }
       const applied = applyDpoRule(simGraph, step.rule, liftedMatch)
       if (!applied.applied) {
         throw new Error(
           `Failed to lift step ${stepId} ('${step.rule.name}') into glued cospan apex: ${applied.reason}`,
         )
+      }
+      for (const [rhsId, gluedCreatedId] of applied.createdNodeMap.entries()) {
+        incNodeMap.set(`step:${step.id}:${rhsId}`, gluedCreatedId)
+      }
+      for (const [rhsId, gluedCreatedId] of applied.createdEdgeMap.entries()) {
+        incEdgeMap.set(`step:${step.id}:${rhsId}`, gluedCreatedId)
       }
       for (const [rhsId, localCreatedId] of step.expectedCreatedNodeMap.entries()) {
         const gluedCreatedId = applied.createdNodeMap.get(rhsId)
@@ -4623,6 +6137,7 @@ export function solveDecomposedCospanProblem(
     solved: true,
     leftResult,
     rightResult,
+    totalExpansions,
     gluedInitialCospan: gluedInit.cospan,
     gluedFinalCospan,
     gluedPlan: derivedGlued.plan,
@@ -4630,5 +6145,806 @@ export function solveDecomposedCospanProblem(
     combinedDepth: executed.criticalPathDepth,
     executedGluedGraph: executed.finalGraph,
     executionMatchesGluedFinal,
+  })
+}
+
+export interface DiscoverCospanSeparatorOptions {
+  readonly maxSeparatorSize?: number
+  readonly forbiddenSeparatorNodes?: ReadonlySet<string>
+  readonly preferredSeparatorNodes?: ReadonlySet<string>
+}
+
+export interface DiscoveredCospanSplit {
+  readonly found: boolean
+  readonly separatorNodeIds: readonly string[]
+  readonly separatorEdgeIds: readonly string[]
+  readonly leftInteriorNodeIds: readonly string[]
+  readonly rightInteriorNodeIds: readonly string[]
+  readonly leftCospan: GraphCospan | null
+  readonly rightCospan: GraphCospan | null
+  readonly separatorSize: bigint
+  readonly balanceDifference: bigint
+  readonly compositionVerified: boolean
+  readonly reason?: string
+}
+
+function absInt(x: number): number {
+  return x < 0 ? -x : x
+}
+
+function compareStringArraysLex(a: readonly string[], b: readonly string[]): -1 | 0 | 1 {
+  const minLen = a.length < b.length ? a.length : b.length
+  for (let i = 0; i < minLen; i += 1) {
+    const cmp = compareStrings(a[i]!, b[i]!)
+    if (cmp !== 0) {
+      return cmp
+    }
+  }
+  if (a.length < b.length) {
+    return -1
+  }
+  if (a.length > b.length) {
+    return 1
+  }
+  return 0
+}
+
+/**
+ * Pure-discrete automatic minimum-vertex-separator & cospan decomposition discovery
+ * (`G ≅ (∅ -> G_L <- M) ; (M -> G_R <- ∅)`).
+ *
+ * Eliminates the need for hand-precomputed `cospanSplit` oracles:
+ * - Detects disconnected components (`|M| = 0`).
+ * - Computes exact minimum vertex separators via deterministic pure-integer
+ *   vertex-split Edmonds-Karp max-flow / min-cut across terminal pairs,
+ *   prioritizing separators that avoid `goalNodes`, split `goalNodes` across
+ *   both halves, minimize `|M|`, and balance both halves cleanly.
+ * - Preserves induced separator edges (and self-loops) inside `M` and self-verifies
+ *   `areGraphsIsomorphic(composeCospans(leftCospan, rightCospan).apex, graph)` fail-closed!
+ */
+export function discoverGraphCospanSeparator(
+  graph: TypedGraph,
+  goalNodes?: ReadonlySet<string> | readonly string[],
+  options?: DiscoverCospanSeparatorOptions,
+): DiscoveredCospanSplit {
+  const fail = (reason: string): DiscoveredCospanSplit =>
+    Object.freeze({
+      found: false,
+      separatorNodeIds: Object.freeze([]),
+      separatorEdgeIds: Object.freeze([]),
+      leftInteriorNodeIds: Object.freeze([]),
+      rightInteriorNodeIds: Object.freeze([]),
+      leftCospan: null,
+      rightCospan: null,
+      separatorSize: 0n,
+      balanceDifference: 0n,
+      compositionVerified: false,
+      reason,
+    })
+
+  const nodeIds = [...graph.nodes.keys()].sort(compareStrings)
+  const n = nodeIds.length
+  if (n <= 1) {
+    return fail('graph_too_small_for_separator')
+  }
+
+  const nodeIdx = new Map<string, number>()
+  for (let i = 0; i < n; i += 1) {
+    nodeIdx.set(nodeIds[i]!, i)
+  }
+
+  const goalSet = new Set<string>()
+  if (goalNodes !== undefined) {
+    for (const gid of goalNodes) {
+      if (graph.nodes.has(gid)) {
+        goalSet.add(gid)
+      }
+    }
+  }
+  const forbiddenSet = options?.forbiddenSeparatorNodes ?? new Set<string>()
+  const preferredSet = options?.preferredSeparatorNodes ?? new Set<string>()
+  const maxSepSize = options?.maxSeparatorSize
+
+  // Build undirected simple adjacency (ignoring self-loops, collapsing multiedges)
+  const adjSet: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
+  for (const edge of graph.edges.values()) {
+    const u = nodeIdx.get(edge.src)
+    const v = nodeIdx.get(edge.dst)
+    if (u !== undefined && v !== undefined && u !== v) {
+      adjSet[u]!.add(v)
+      adjSet[v]!.add(u)
+    }
+  }
+  const adj: readonly number[][] = adjSet.map(s => [...s].sort((a, b) => a - b))
+
+  const connectedComponentsExcluding = (excluded: ReadonlySet<number>): number[][] => {
+    const visited = new Uint8Array(n)
+    for (const ex of excluded) {
+      visited[ex] = 1
+    }
+    const comps: number[][] = []
+    for (let i = 0; i < n; i += 1) {
+      if (visited[i] === 1) {
+        continue
+      }
+      const comp: number[] = []
+      const queue: number[] = [i]
+      visited[i] = 1
+      let qHead = 0
+      while (qHead < queue.length) {
+        const cur = queue[qHead]!
+        qHead += 1
+        comp.push(cur)
+        for (const nxt of adj[cur]!) {
+          if (visited[nxt] === 0) {
+            visited[nxt] = 1
+            queue.push(nxt)
+          }
+        }
+      }
+      comp.sort((a, b) => a - b)
+      comps.push(comp)
+    }
+    return comps
+  }
+
+  const countGoals = (indices: readonly number[]): number => {
+    let count = 0
+    for (const idx of indices) {
+      if (goalSet.has(nodeIds[idx]!)) {
+        count += 1
+      }
+    }
+    return count
+  }
+
+  const partitionComponentsBalanced = (
+    comps: readonly (readonly number[])[],
+    seedLeftCompIdx?: number,
+    seedRightCompIdx?: number,
+  ): { readonly left: number[]; readonly right: number[] } => {
+    const left: number[] = []
+    const right: number[] = []
+    let leftGoals = 0
+    let rightGoals = 0
+
+    const remainingIndices: number[] = []
+    for (let c = 0; c < comps.length; c += 1) {
+      if (c === seedLeftCompIdx) {
+        for (const v of comps[c]!) {
+          left.push(v)
+        }
+        leftGoals += countGoals(comps[c]!)
+      } else if (c === seedRightCompIdx) {
+        for (const v of comps[c]!) {
+          right.push(v)
+        }
+        rightGoals += countGoals(comps[c]!)
+      } else {
+        remainingIndices.push(c)
+      }
+    }
+
+    // Sort remaining components largest-first (by goal count, then vertex count, then min node index)
+    remainingIndices.sort((ca, cb) => {
+      const ga = countGoals(comps[ca]!)
+      const gb = countGoals(comps[cb]!)
+      if (ga !== gb) {
+        return gb - ga
+      }
+      const sa = comps[ca]!.length
+      const sb = comps[cb]!.length
+      if (sa !== sb) {
+        return sb - sa
+      }
+      return comps[ca]![0]! - comps[cb]![0]!
+    })
+
+    for (const cIdx of remainingIndices) {
+      const comp = comps[cIdx]!
+      const compGoals = countGoals(comp)
+      let assignLeft: boolean
+      if (left.length === 0) {
+        assignLeft = true
+      } else if (right.length === 0) {
+        assignLeft = false
+      } else if (goalSet.size >= 2 && leftGoals !== rightGoals) {
+        assignLeft = leftGoals < rightGoals
+      } else {
+        assignLeft = left.length <= right.length
+      }
+      if (assignLeft) {
+        for (const v of comp) {
+          left.push(v)
+        }
+        leftGoals += compGoals
+      } else {
+        for (const v of comp) {
+          right.push(v)
+        }
+        rightGoals += compGoals
+      }
+    }
+
+    left.sort((a, b) => a - b)
+    right.sort((a, b) => a - b)
+    return { left, right }
+  }
+
+  interface CandidateSplit {
+    readonly sepIds: readonly string[]
+    readonly leftIds: readonly string[]
+    readonly rightIds: readonly string[]
+    readonly splitsGoals: boolean
+    readonly goalsInSep: number
+    readonly sepSize: number
+    readonly preferredHits: number
+    readonly goalBalanceDiff: number
+    readonly nodeBalanceDiff: number
+  }
+
+  const makeCandidate = (
+    sepIdx: readonly number[],
+    leftIdx: readonly number[],
+    rightIdx: readonly number[],
+  ): CandidateSplit => {
+    const sepIds = sepIdx.map(i => nodeIds[i]!).sort(compareStrings)
+    let leftIds = leftIdx.map(i => nodeIds[i]!).sort(compareStrings)
+    let rightIds = rightIdx.map(i => nodeIds[i]!).sort(compareStrings)
+    // Canonicalize left/right orientation so leftIds[0] < rightIds[0]
+    if (
+      leftIds.length > 0 &&
+      rightIds.length > 0 &&
+      compareStrings(leftIds[0]!, rightIds[0]!) > 0
+    ) {
+      const tmp = leftIds
+      leftIds = rightIds
+      rightIds = tmp
+    }
+    let goalL = 0
+    for (const id of leftIds) {
+      if (goalSet.has(id)) {
+        goalL += 1
+      }
+    }
+    let goalR = 0
+    for (const id of rightIds) {
+      if (goalSet.has(id)) {
+        goalR += 1
+      }
+    }
+    let goalsInSep = 0
+    let preferredHits = 0
+    for (const id of sepIds) {
+      if (goalSet.has(id)) {
+        goalsInSep += 1
+      }
+      if (preferredSet.has(id)) {
+        preferredHits += 1
+      }
+    }
+    return {
+      sepIds,
+      leftIds,
+      rightIds,
+      splitsGoals: goalL > 0 && goalR > 0,
+      goalsInSep,
+      sepSize: sepIds.length,
+      preferredHits,
+      goalBalanceDiff: absInt(goalL - goalR),
+      nodeBalanceDiff: absInt(leftIds.length - rightIds.length),
+    }
+  }
+
+  const isBetterCandidate = (cand: CandidateSplit, best: CandidateSplit | null): boolean => {
+    if (best === null) {
+      return true
+    }
+    if (goalSet.size >= 2 && cand.splitsGoals !== best.splitsGoals) {
+      return cand.splitsGoals
+    }
+    if (cand.goalsInSep !== best.goalsInSep) {
+      return cand.goalsInSep < best.goalsInSep
+    }
+    if (cand.sepSize !== best.sepSize) {
+      return cand.sepSize < best.sepSize
+    }
+    if (cand.preferredHits !== best.preferredHits) {
+      return cand.preferredHits > best.preferredHits
+    }
+    if (goalSet.size >= 2 && cand.goalBalanceDiff !== best.goalBalanceDiff) {
+      return cand.goalBalanceDiff < best.goalBalanceDiff
+    }
+    if (cand.nodeBalanceDiff !== best.nodeBalanceDiff) {
+      return cand.nodeBalanceDiff < best.nodeBalanceDiff
+    }
+    const sepCmp = compareStringArraysLex(cand.sepIds, best.sepIds)
+    if (sepCmp !== 0) {
+      return sepCmp < 0
+    }
+    return compareStringArraysLex(cand.leftIds, best.leftIds) < 0
+  }
+
+  let bestCandidate: CandidateSplit | null = null
+
+  // Case 0: Already disconnected graph -> empty separator M = ∅!
+  const initialComps = connectedComponentsExcluding(new Set<number>())
+  if (initialComps.length >= 2) {
+    const part = partitionComponentsBalanced(initialComps)
+    if (part.left.length > 0 && part.right.length > 0) {
+      bestCandidate = makeCandidate([], part.left, part.right)
+    }
+  } else {
+    // Connected graph: need at least 3 vertices and at least one non-adjacent pair
+    if (n <= 2) {
+      return fail('complete_graph_no_separator')
+    }
+
+    // Exact vertex-split Edmonds-Karp min vertex cut between non-adjacent terminal sets (srcSet, sinkSet)
+    const computeMinVertexCutBetweenSets = (
+      srcSet: ReadonlySet<number>,
+      sinkSet: ReadonlySet<number>,
+      avoidGoalsInCut: boolean,
+    ): readonly number[] | null => {
+      if (srcSet.size === 0 || sinkSet.size === 0) {
+        return null
+      }
+      for (const s of srcSet) {
+        if (sinkSet.has(s)) {
+          return null
+        }
+        for (const nb of adj[s]!) {
+          if (sinkSet.has(nb)) {
+            return null
+          }
+        }
+      }
+
+      const superSrc = 2 * n
+      const superSink = 2 * n + 1
+      const totalNodes = 2 * n + 2
+      const INF_CAP = n + 2
+      interface FlowEdge {
+        readonly to: number
+        readonly rev: number
+        cap: number
+      }
+      const net: FlowEdge[][] = Array.from({ length: totalNodes }, () => [])
+      const addEdge = (u: number, v: number, cap: number): void => {
+        const uIdx = net[u]!.length
+        const vIdx = net[v]!.length
+        net[u]!.push({ to: v, rev: vIdx, cap })
+        net[v]!.push({ to: u, rev: uIdx, cap: 0 })
+      }
+
+      for (let i = 0; i < n; i += 1) {
+        const nid = nodeIds[i]!
+        const pinned =
+          srcSet.has(i) ||
+          sinkSet.has(i) ||
+          forbiddenSet.has(nid) ||
+          (avoidGoalsInCut && goalSet.has(nid))
+        addEdge(2 * i, 2 * i + 1, pinned ? INF_CAP : 1)
+      }
+      for (const s of srcSet) {
+        addEdge(superSrc, 2 * s + 1, INF_CAP)
+      }
+      for (const t of sinkSet) {
+        addEdge(2 * t, superSink, INF_CAP)
+      }
+      for (let u = 0; u < n; u += 1) {
+        for (const v of adj[u]!) {
+          addEdge(2 * u + 1, 2 * v, INF_CAP)
+        }
+      }
+
+      let flow = 0
+      const capLimit = maxSepSize !== undefined ? maxSepSize : n - 2
+
+      while (true) {
+        const parentNode = new Int32Array(totalNodes).fill(-1)
+        const parentEdge = new Int32Array(totalNodes).fill(-1)
+        const queue: number[] = [superSrc]
+        parentNode[superSrc] = superSrc
+        let qHead = 0
+        while (qHead < queue.length && parentNode[superSink] === -1) {
+          const u = queue[qHead]!
+          qHead += 1
+          const edges = net[u]!
+          for (let ei = 0; ei < edges.length; ei += 1) {
+            const e = edges[ei]!
+            if (e.cap > 0 && parentNode[e.to] === -1) {
+              parentNode[e.to] = u
+              parentEdge[e.to] = ei
+              queue.push(e.to)
+            }
+          }
+        }
+        if (parentNode[superSink] === -1) {
+          break
+        }
+        let aug = INF_CAP
+        let cur = superSink
+        while (cur !== superSrc) {
+          const p = parentNode[cur]!
+          const ei = parentEdge[cur]!
+          const e = net[p]![ei]!
+          if (e.cap < aug) {
+            aug = e.cap
+          }
+          cur = p
+        }
+        if (aug >= INF_CAP || flow + aug > capLimit) {
+          return null
+        }
+        flow += aug
+        cur = superSink
+        while (cur !== superSrc) {
+          const p = parentNode[cur]!
+          const ei = parentEdge[cur]!
+          const e = net[p]![ei]!
+          e.cap -= aug
+          net[cur]![e.rev]!.cap += aug
+          cur = p
+        }
+      }
+
+      if (flow === 0 || flow >= INF_CAP || flow > capLimit) {
+        return null
+      }
+
+      // Residual BFS from superSrc to extract exact minimum vertex cut
+      const reachable = new Uint8Array(totalNodes)
+      const q: number[] = [superSrc]
+      reachable[superSrc] = 1
+      let qHead = 0
+      while (qHead < q.length) {
+        const u = q[qHead]!
+        qHead += 1
+        for (const e of net[u]!) {
+          if (e.cap > 0 && reachable[e.to] === 0) {
+            reachable[e.to] = 1
+            q.push(e.to)
+          }
+        }
+      }
+
+      const sep: number[] = []
+      for (let i = 0; i < n; i += 1) {
+        if (
+          !srcSet.has(i) &&
+          !sinkSet.has(i) &&
+          reachable[2 * i] === 1 &&
+          reachable[2 * i + 1] === 0
+        ) {
+          sep.push(i)
+        }
+      }
+      if (sep.length !== flow) {
+        return null
+      }
+      return sep
+    }
+
+    const evaluateSeparatorCut = (
+      sep: readonly number[],
+      srcAnchor: number,
+      sinkAnchor: number,
+    ): void => {
+      const sepSet = new Set<number>(sep)
+      const comps = connectedComponentsExcluding(sepSet)
+      if (comps.length < 2) {
+        return
+      }
+      let sComp = -1
+      let tComp = -1
+      for (let ci = 0; ci < comps.length; ci += 1) {
+        for (const v of comps[ci]!) {
+          if (v === srcAnchor) {
+            sComp = ci
+          }
+          if (v === sinkAnchor) {
+            tComp = ci
+          }
+        }
+      }
+      if (sComp === -1 || tComp === -1 || sComp === tComp) {
+        return
+      }
+      const part = partitionComponentsBalanced(comps, sComp, tComp)
+      if (part.left.length === 0 || part.right.length === 0) {
+        return
+      }
+      const cand = makeCandidate(sep, part.left, part.right)
+      if (isBetterCandidate(cand, bestCandidate)) {
+        bestCandidate = cand
+      }
+    }
+
+    // Build deterministic terminal set (all vertices if n <= 40, else deterministic spread + goals)
+    const selectTerminalIndices = (): readonly number[] => {
+      if (n <= 40) {
+        const all: number[] = []
+        for (let i = 0; i < n; i += 1) {
+          all.push(i)
+        }
+        return all
+      }
+      const selected = new Set<number>()
+      for (const gid of [...goalSet].sort(compareStrings)) {
+        const idx = nodeIdx.get(gid)
+        if (idx !== undefined && selected.size < 24) {
+          selected.add(idx)
+        }
+      }
+      if (selected.size === 0) {
+        selected.add(0)
+      }
+      // Deterministic furthest-point sampling by unweighted BFS distance
+      while (selected.size < 24 && selected.size < n) {
+        const dist = new Int32Array(n).fill(-1)
+        const q: number[] = []
+        for (const startIdx of selected) {
+          dist[startIdx] = 0
+          q.push(startIdx)
+        }
+        let qHead = 0
+        while (qHead < q.length) {
+          const u = q[qHead]!
+          qHead += 1
+          for (const v of adj[u]!) {
+            if (dist[v] === -1) {
+              dist[v] = dist[u]! + 1
+              q.push(v)
+            }
+          }
+        }
+        let bestIdx = -1
+        let bestDist = -1
+        for (let i = 0; i < n; i += 1) {
+          if (!selected.has(i) && dist[i]! > bestDist) {
+            bestDist = dist[i]!
+            bestIdx = i
+          }
+        }
+        if (bestIdx === -1) {
+          break
+        }
+        selected.add(bestIdx)
+      }
+      return [...selected].sort((a, b) => a - b)
+    }
+
+    const terminals = selectTerminalIndices()
+    const goalTerminals = terminals.filter(i => goalSet.has(nodeIds[i]!))
+
+    const tryTerminalPairs = (
+      pairSource: readonly number[],
+      avoidGoalsInCut: boolean,
+    ): void => {
+      for (let a = 0; a < pairSource.length; a += 1) {
+        const s = pairSource[a]!
+        for (let b = a + 1; b < pairSource.length; b += 1) {
+          const t = pairSource[b]!
+          if (adjSet[s]!.has(t)) {
+            continue
+          }
+          const sep = computeMinVertexCutBetweenSets(
+            new Set<number>([s]),
+            new Set<number>([t]),
+            avoidGoalsInCut,
+          )
+          if (sep !== null) {
+            evaluateSeparatorCut(sep, s, t)
+          }
+        }
+      }
+    }
+
+    // Balanced BFS ball/shell min-vertex-cuts seeded from vertices and edges (discovers balanced 2-cuts on cycles/grids/ladders)
+    const tryBalancedBfsBallCuts = (
+      seedNodes: readonly number[],
+      avoidGoalsInCut: boolean,
+    ): void => {
+      const testSeedSet = (seeds: readonly number[]): void => {
+        const dist = new Int32Array(n).fill(-1)
+        const q: number[] = []
+        for (const sv of seeds) {
+          if (dist[sv] === -1) {
+            dist[sv] = 0
+            q.push(sv)
+          }
+        }
+        let qHead = 0
+        let maxD = 0
+        while (qHead < q.length) {
+          const u = q[qHead]!
+          qHead += 1
+          if (dist[u]! > maxD) {
+            maxD = dist[u]!
+          }
+          for (const v of adj[u]!) {
+            if (dist[v] === -1) {
+              dist[v] = dist[u]! + 1
+              q.push(v)
+            }
+          }
+        }
+        if (maxD < 2) {
+          return
+        }
+        for (let r = 0; r <= maxD - 2; r += 1) {
+          const srcSet = new Set<number>()
+          const sinkSet = new Set<number>()
+          let srcAnchor = -1
+          let sinkAnchor = -1
+          for (let i = 0; i < n; i += 1) {
+            const d = dist[i]!
+            if (d >= 0 && d <= r) {
+              srcSet.add(i)
+              if (srcAnchor === -1) {
+                srcAnchor = i
+              }
+            } else if (d >= r + 2) {
+              sinkSet.add(i)
+              if (sinkAnchor === -1) {
+                sinkAnchor = i
+              }
+            }
+          }
+          if (srcAnchor !== -1 && sinkAnchor !== -1) {
+            const sep = computeMinVertexCutBetweenSets(srcSet, sinkSet, avoidGoalsInCut)
+            if (sep !== null) {
+              evaluateSeparatorCut(sep, srcAnchor, sinkAnchor)
+            }
+          }
+        }
+      }
+
+      for (const s of seedNodes) {
+        testSeedSet([s])
+        for (const nb of adj[s]!) {
+          if (nb > s) {
+            testSeedSet([s, nb])
+          }
+        }
+      }
+    }
+
+    // Pass 1: if goalNodes has >= 2 vertices, prioritize goal-disjoint separators splitting goals
+    if (goalTerminals.length >= 2) {
+      tryTerminalPairs(goalTerminals, true)
+      tryBalancedBfsBallCuts(goalTerminals, true)
+    }
+    // Pass 2: general vertex pairs & balanced BFS balls avoiding goalNodes in separator when possible
+    if (bestCandidate === null && goalSet.size > 0) {
+      tryTerminalPairs(terminals, true)
+      tryBalancedBfsBallCuts(terminals, true)
+    }
+    // Pass 3: allow any non-forbidden separator across all terminal pairs & balanced BFS balls
+    if (bestCandidate === null) {
+      tryTerminalPairs(terminals, false)
+      tryBalancedBfsBallCuts(terminals, false)
+    }
+
+    if (bestCandidate === null) {
+      // Distinguish complete graph from maxSeparatorSize / forbidden rejection
+      let hasNonEdge = false
+      for (let i = 0; i < n && !hasNonEdge; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          if (!adjSet[i]!.has(j)) {
+            hasNonEdge = true
+            break
+          }
+        }
+      }
+      return fail(hasNonEdge ? 'no_separator_within_constraints' : 'complete_graph_no_separator')
+    }
+  }
+
+  if (bestCandidate === null) {
+    return fail('no_separator_found')
+  }
+
+  const sepNodeSet = new Set<string>(bestCandidate.sepIds)
+  const leftNodeSet = new Set<string>(bestCandidate.leftIds)
+  const rightNodeSet = new Set<string>(bestCandidate.rightIds)
+
+  const sepNodes: GraphNode[] = []
+  const leftApexNodes: GraphNode[] = []
+  const rightApexNodes: GraphNode[] = []
+  for (const id of nodeIds) {
+    const node = graph.nodes.get(id)!
+    if (sepNodeSet.has(id)) {
+      sepNodes.push(node)
+      leftApexNodes.push(node)
+      rightApexNodes.push(node)
+    } else if (leftNodeSet.has(id)) {
+      leftApexNodes.push(node)
+    } else if (rightNodeSet.has(id)) {
+      rightApexNodes.push(node)
+    }
+  }
+
+  const sepEdges: GraphEdge[] = []
+  const leftApexEdges: GraphEdge[] = []
+  const rightApexEdges: GraphEdge[] = []
+  for (const eid of [...graph.edges.keys()].sort(compareStrings)) {
+    const edge = graph.edges.get(eid)!
+    const srcInSep = sepNodeSet.has(edge.src)
+    const dstInSep = sepNodeSet.has(edge.dst)
+    const srcInLeft = leftNodeSet.has(edge.src)
+    const dstInLeft = leftNodeSet.has(edge.dst)
+    const srcInRight = rightNodeSet.has(edge.src)
+    const dstInRight = rightNodeSet.has(edge.dst)
+
+    if (srcInSep && dstInSep) {
+      sepEdges.push(edge)
+      leftApexEdges.push(edge)
+      rightApexEdges.push(edge)
+    } else if ((srcInLeft || srcInSep) && (dstInLeft || dstInSep)) {
+      leftApexEdges.push(edge)
+    } else if ((srcInRight || srcInSep) && (dstInRight || dstInSep)) {
+      rightApexEdges.push(edge)
+    } else {
+      return fail('crossing_edge_detected')
+    }
+  }
+
+  const emptyBoundary = emptyTypedGraph()
+  const sepBoundary = makeTypedGraph(sepNodes, sepEdges)
+  const leftApex = makeTypedGraph(leftApexNodes, leftApexEdges)
+  const rightApex = makeTypedGraph(rightApexNodes, rightApexEdges)
+
+  const sepNodeMap = new Map<string, string>()
+  for (const id of bestCandidate.sepIds) {
+    sepNodeMap.set(id, id)
+  }
+  const sepEdgeMap = new Map<string, string>()
+  const sepEdgeIds: string[] = []
+  for (const e of sepEdges) {
+    sepEdgeMap.set(e.id, e.id)
+    sepEdgeIds.push(e.id)
+  }
+  sepEdgeIds.sort(compareStrings)
+
+  const leftCospan: GraphCospan = Object.freeze({
+    name: 'discovered_left',
+    leftBoundary: emptyBoundary,
+    apex: leftApex,
+    rightBoundary: sepBoundary,
+    leftMap: new Map<string, string>(),
+    leftEdgeMap: new Map<string, string>(),
+    rightMap: sepNodeMap,
+    rightEdgeMap: sepEdgeMap,
+  })
+  const rightCospan: GraphCospan = Object.freeze({
+    name: 'discovered_right',
+    leftBoundary: sepBoundary,
+    apex: rightApex,
+    rightBoundary: emptyBoundary,
+    leftMap: sepNodeMap,
+    leftEdgeMap: sepEdgeMap,
+    rightMap: new Map<string, string>(),
+    rightEdgeMap: new Map<string, string>(),
+  })
+
+  const glued = composeCospans(leftCospan, rightCospan)
+  const compositionVerified = areGraphsIsomorphic(glued.apex, graph)
+  if (!compositionVerified) {
+    return fail('pushout_reconstruction_mismatch')
+  }
+
+  return Object.freeze({
+    found: true,
+    separatorNodeIds: Object.freeze(bestCandidate.sepIds),
+    separatorEdgeIds: Object.freeze(sepEdgeIds),
+    leftInteriorNodeIds: Object.freeze(bestCandidate.leftIds),
+    rightInteriorNodeIds: Object.freeze(bestCandidate.rightIds),
+    leftCospan,
+    rightCospan,
+    separatorSize: BigInt(bestCandidate.sepIds.length),
+    balanceDifference: BigInt(bestCandidate.nodeBalanceDiff),
+    compositionVerified,
   })
 }

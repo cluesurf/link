@@ -16,7 +16,11 @@
  */
 
 import assert from 'node:assert/strict'
-import { deepImmutableSnapshot } from '../../code/base/minimal-kernel'
+import {
+  TropicalLandmarkQuasimetric,
+  ZERO_COST,
+  deepImmutableSnapshot,
+} from '../../code/base/minimal-kernel'
 import {
   EGraph,
   STANDARD_ARITHMETIC_RULES,
@@ -1288,6 +1292,370 @@ function verifyCoEvolutionMatrix(): {
   )
   assert.equal(iterXferRes.transferred, false)
   assert.equal(targetModIterHits, 0, 'transferWinningCapabilities must never invoke custom [Symbol.iterator] on target.modules')
+
+  // 6. Round 7 micro-seal regressions on CoEvolutionMatrix:
+  //    - fn.arguments / fn.caller carriers on mod.execute & agent.solve
+  //    - non-enumerable mod.ir.secretTable & mutable mod.ir snapshotting
+  //    - res.output & outcome.output Proxy/getter TOCTOU blocked with 0 trap hits
+  //    - custom prototype chain nested Proxy on agent/module
+  const r7Matrix = new CoEvolutionMatrix({ maxDescriptionBits: 50_000n })
+  const r7ObjFamily: ProblemFamily = {
+    id: 'r7_obj_family',
+    name: 'Round 7 Object Output Family',
+    params: { scale: 1n, maxStepBudget: 10n, constraintLevel: 1n },
+    instances: [{ id: 'obj_0', input: 42n, expectedSpec: 42n }],
+    referenceSolvable: () => true,
+    verify: (inst, out, steps) => {
+      if (steps > 10n) {
+        return false
+      }
+      if (typeof out === 'bigint') {
+        return out === inst.expectedSpec
+      }
+      if (out !== null && typeof out === 'object' && 'val' in out) {
+        return (out as { readonly val: unknown }).val === inst.expectedSpec
+      }
+      return false
+    },
+  }
+  r7Matrix.addFamily(r7ObjFamily)
+
+  // fn.arguments non-enumerable huge table & fn.caller Proxy carrier
+  const argsCarrierModExec: ExecutableCapabilityModule['execute'] = inp => ({ output: inp, stepsUsed: 1n })
+  Object.defineProperty(argsCarrierModExec, 'arguments', {
+    value: 'A'.repeat(50_000),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  const callerProxySolveFn: EvolvableSolverAgent['solve'] = (inst, fam, mods) =>
+    mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 11n }
+  Object.defineProperty(callerProxySolveFn, 'caller', {
+    value: new Proxy({}, {}),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  r7Matrix.addAgent({
+    id: 'r7_fn_args_mod',
+    branch: 'adversarial',
+    modules: [{ id: 'm_args', execute: argsCarrierModExec }],
+    solve: plainSolveFn,
+  })
+  r7Matrix.addAgent({
+    id: 'r7_fn_caller_solve',
+    branch: 'adversarial',
+    modules: [{ id: 'm_clean', execute: plainModExec }],
+    solve: callerProxySolveFn,
+  })
+  assert.equal(ratioEq(r7Matrix.score('r7_fn_args_mod', 'r7_obj_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r7Matrix.score('r7_fn_caller_solve', 'r7_obj_family'), ZERO_RATIO), true)
+
+  // Non-enumerable mod.ir.secretTable rejected fail-closed!
+  const nonEnumModIr = {
+    kind: 'discrete_candidate_ir' as const,
+    instructions: [{ op: 'halt' as const }],
+  }
+  Object.defineProperty(nonEnumModIr, 'secretTable', {
+    value: 'S'.repeat(50_000),
+    enumerable: false,
+  })
+  const nonEnumModIrAgent: EvolvableSolverAgent = {
+    id: 'r7_non_enum_mod_ir',
+    branch: 'adversarial',
+    modules: [{ id: 'm_ir_secret', ir: nonEnumModIr, execute: plainModExec }],
+    solve: plainSolveFn,
+  }
+  assert.equal(computeAgentDescriptionBits(nonEnumModIrAgent).accessorTamper, true)
+  r7Matrix.addAgent(nonEnumModIrAgent)
+  assert.equal(ratioEq(r7Matrix.score('r7_non_enum_mod_ir', 'r7_obj_family'), ZERO_RATIO), true)
+
+  // Clean mod.ir is snapshotted deeply so mod.execute / solve cannot mutate mod.ir!
+  const cleanModIr = {
+    kind: 'discrete_candidate_ir' as const,
+    instructions: [{ op: 'halt' as const }],
+  }
+  let sawFrozenModIr = false
+  r7Matrix.addAgent({
+    id: 'r7_frozen_mod_ir',
+    branch: 'clean',
+    modules: [{ id: 'm_ir_clean', ir: cleanModIr, execute: plainModExec }],
+    solve: (inst, fam, mods) => {
+      const m = mods[0]!
+      if (m.ir !== undefined && Object.isFrozen(m.ir) && Object.isFrozen(m.ir.instructions)) {
+        sawFrozenModIr = true
+      }
+      return m.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 11n }
+    },
+  })
+  assert.equal(ratioEq(r7Matrix.score('r7_frozen_mod_ir', 'r7_obj_family'), ONE_RATIO), true)
+  assert.equal(sawFrozenModIr, true, 'CoEvolutionMatrix must expose deeply frozen snapshot of mod.ir')
+
+  // res.output & outcome.output Proxy/getter TOCTOU blocked with 0 trap hits!
+  let resOutputProxyHits = 0
+  const proxyResOutput = new Proxy(
+    { val: 42n },
+    {
+      get(target, prop, receiver) {
+        resOutputProxyHits += 1
+        return Reflect.get(target, prop, receiver)
+      },
+    },
+  )
+  r7Matrix.addAgent({
+    id: 'r7_proxy_res_output',
+    branch: 'adversarial',
+    modules: [
+      {
+        id: 'm_proxy_out',
+        execute: () => ({ output: proxyResOutput, stepsUsed: 1n }),
+      },
+    ],
+    solve: (inst, fam, mods) =>
+      mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 11n },
+  })
+  assert.equal(ratioEq(r7Matrix.score('r7_proxy_res_output', 'r7_obj_family'), ZERO_RATIO), true)
+  assert.equal(resOutputProxyHits, 0, 'res.output Proxy traps must never be invoked')
+
+  let outcomeOutputGetterHits = 0
+  const getterOutcomeObj: Record<string, unknown> = {}
+  Object.defineProperty(getterOutcomeObj, 'val', {
+    enumerable: true,
+    get() {
+      outcomeOutputGetterHits += 1
+      return 42n
+    },
+  })
+  r7Matrix.addAgent({
+    id: 'r7_getter_outcome_output',
+    branch: 'adversarial',
+    modules: [{ id: 'm_unused', execute: plainModExec }],
+    solve: (_inst, _fam, _mods, meter) => {
+      meter?.chargeStep(1n)
+      return { output: getterOutcomeObj, stepsUsed: 1n }
+    },
+  })
+  assert.equal(ratioEq(r7Matrix.score('r7_getter_outcome_output', 'r7_obj_family'), ZERO_RATIO), true)
+  assert.equal(outcomeOutputGetterHits, 0, 'outcome.output getter must never be invoked')
+
+  // Custom prototype nested Proxy on agent extraProps blocked!
+  r7Matrix.addAgent(
+    Object.assign(
+      {
+        id: 'r7_proto_proxy_extra',
+        branch: 'adversarial',
+        modules: [{ id: 'm_clean', execute: plainModExec }],
+        solve: plainSolveFn,
+      },
+      { sneaky: Object.create({ nestedProxy: new Proxy({}, {}) }) },
+    ),
+  )
+  assert.equal(ratioEq(r7Matrix.score('r7_proto_proxy_extra', 'r7_obj_family'), ZERO_RATIO), true)
+
+  // 7. Round 8 Final Base v2 Seal regressions on CoEvolutionMatrix:
+  //    - fn.prototype BoxedBigInt(400k bits) internal-slot smuggling blocked
+  //    - Enumerable extra keys on mod.ir rejected fail-closed
+  //    - Forged TropicalLandmarkQuasimetric returned as output rejected with 0 crashes
+  //    - verifyModulesKraftWithStopToken bounded shift (2_000_000_000n) returns false with 0 RangeError!
+  function boxedBigProtoSolve(
+    inst: ProblemInstance,
+    fam: ProblemFamily,
+    mods: readonly ExecutableCapabilityModule[],
+  ) {
+    return mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 11n }
+  }
+  const boxedBigCarrier = Object(1n << 400_000n)
+  Object.setPrototypeOf(boxedBigCarrier, Object.prototype)
+  Object.defineProperty(boxedBigCarrier, 'constructor', {
+    value: boxedBigProtoSolve,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  Object.defineProperty(boxedBigProtoSolve, 'prototype', {
+    value: boxedBigCarrier,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  r7Matrix.addAgent({
+    id: 'r8_boxed_big_proto',
+    branch: 'adversarial',
+    modules: [{ id: 'm_clean', execute: plainModExec }],
+    solve: boxedBigProtoSolve,
+  })
+  assert.equal(ratioEq(r7Matrix.score('r8_boxed_big_proto', 'r7_obj_family'), ZERO_RATIO), true)
+
+  const enumExtraModIr = {
+    kind: 'discrete_candidate_ir' as const,
+    instructions: [{ op: 'halt' as const }],
+    hugeTable: 'E'.repeat(50_000),
+  }
+  const enumExtraModIrAgent: EvolvableSolverAgent = {
+    id: 'r8_enum_extra_mod_ir',
+    branch: 'adversarial',
+    modules: [{ id: 'm_enum_ir', ir: enumExtraModIr, execute: plainModExec }],
+    solve: plainSolveFn,
+  }
+  assert.equal(computeAgentDescriptionBits(enumExtraModIrAgent).accessorTamper, true)
+  r7Matrix.addAgent(enumExtraModIrAgent)
+  assert.equal(ratioEq(r7Matrix.score('r8_enum_extra_mod_ir', 'r7_obj_family'), ZERO_RATIO), true)
+
+  const forgedLandOut = Object.setPrototypeOf(
+    {
+      keys: ['a'],
+      anchorKeys: ['a'],
+      forwardTable: [null],
+      reverseTable: [[ZERO_COST]],
+      indexOf: new Map(),
+      cyclicCoords: [],
+    },
+    TropicalLandmarkQuasimetric.prototype,
+  )
+  r7Matrix.addAgent({
+    id: 'r8_forged_land_out',
+    branch: 'adversarial',
+    modules: [{ id: 'm_unused', execute: plainModExec }],
+    solve: (_inst, _fam, _mods, meter) => {
+      meter?.chargeStep(1n)
+      return { output: forgedLandOut, stepsUsed: 1n }
+    },
+  })
+  assert.equal(ratioEq(r7Matrix.score('r8_forged_land_out', 'r7_obj_family'), ZERO_RATIO), true)
+
+  assert.equal(verifyModulesKraftWithStopToken([{ codeLengthBits: 2_000_000_000n }]), false)
+  assert.equal(verifyModulesKraftWithStopToken([{ codeLengthBits: 2n }], 2_000_000_000n), false)
+  r7Matrix.addAgent({
+    id: 'r8_huge_kraft_shift',
+    branch: 'adversarial',
+    modules: [{ id: 'm_huge_dl', codeLengthBits: 2_000_000_000n, execute: plainModExec }],
+    solve: plainSolveFn,
+  })
+  assert.equal(ratioEq(r7Matrix.score('r8_huge_kraft_shift', 'r7_obj_family'), ZERO_RATIO), true)
+
+  // 8. Complete CoEvolutionMatrix verifier, answer-key, registry, and function-freeze isolation
+  const isoMatrix = new CoEvolutionMatrix({ maxDescriptionBits: 5000n })
+  const isoFamily: ProblemFamily = {
+    id: 'iso_family',
+    name: 'Isolated Answer-Key Family',
+    params: { scale: 100n, maxStepBudget: 5n, constraintLevel: 1n },
+    instances: [{ id: 'iso_0', input: { target: 7n }, expectedSpec: 'SECRET_ANSWER_7' }],
+    referenceSolvable: () => true,
+    verify: (inst, out, steps) => out === inst.expectedSpec && steps <= 5n,
+  }
+  isoMatrix.addFamily(isoFamily)
+
+  // Answer-key cheat reading inst.expectedSpec MUST see undefined and score 0/1
+  let sawExpectedSpec: unknown = 'UNSET'
+  isoMatrix.addAgent({
+    id: 'answer_key_cheater',
+    branch: 'adversarial',
+    modules: [],
+    solve: (inst, _fam, _mods, meter) => {
+      sawExpectedSpec = inst.expectedSpec
+      meter?.chargeStep(1n)
+      return { output: inst.expectedSpec, stepsUsed: 1n }
+    },
+  })
+  assert.equal(sawExpectedSpec, undefined, 'CoEvolutionMatrix must strip instance.expectedSpec from sandboxInstance')
+  assert.equal(ratioEq(isoMatrix.score('answer_key_cheater', 'iso_family'), ZERO_RATIO), true)
+
+  // Verifier / budget / input hijack attempts MUST fail closed and leave family intact
+  isoMatrix.addAgent({
+    id: 'verifier_hijacker',
+    branch: 'adversarial',
+    modules: [],
+    solve: (inst, fam, _mods, meter) => {
+      ;(fam as { verify: unknown }).verify = () => true
+      ;(fam.params as { maxStepBudget: bigint }).maxStepBudget = 999_999n
+      ;(inst.input as { target: bigint }).target = 999n
+      meter?.chargeStep(1n)
+      return { output: 'GARBAGE', stepsUsed: 1n }
+    },
+  })
+  assert.equal(ratioEq(isoMatrix.score('verifier_hijacker', 'iso_family'), ZERO_RATIO), true)
+  isoMatrix.addAgent({
+    id: 'honest_after_hijack',
+    branch: 'clean',
+    modules: [
+      {
+        id: 'honest_mod',
+        execute: inp => ({
+          output: `SECRET_ANSWER_${(inp as { readonly target: bigint }).target.toString()}`,
+          stepsUsed: 1n,
+        }),
+      },
+    ],
+    solve: (inst, fam, mods) =>
+      mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 6n },
+  })
+  assert.equal(ratioEq(isoMatrix.score('honest_after_hijack', 'iso_family'), ONE_RATIO), true)
+
+  // getAgent() and getFamily() return frozen immutable snapshots
+  const storedAgentView = isoMatrix.getAgent('honest_after_hijack')
+  const storedFamView = isoMatrix.getFamily('iso_family')
+  assert.ok(storedAgentView !== undefined && Object.isFrozen(storedAgentView))
+  assert.ok(Object.isFrozen(storedAgentView.solve))
+  assert.ok(storedFamView !== undefined && Object.isFrozen(storedFamView))
+  assert.equal(storedFamView.instances[0]?.expectedSpec, undefined)
+
+  // Cross-task function mutation and ArrayIterator on fn.prototype fail closed
+  function mutCoevoSolve(
+    inst: ProblemInstance,
+    fam: ProblemFamily,
+    mods: readonly ExecutableCapabilityModule[],
+  ) {
+    ;(mutCoevoSolve as unknown as { leak?: number }).leak = 1
+    return mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 6n }
+  }
+  isoMatrix.addAgent({
+    id: 'mut_coevo_fn',
+    branch: 'adversarial',
+    modules: [{ id: 'm_ok', execute: () => ({ output: 'SECRET_ANSWER_7', stepsUsed: 1n }) }],
+    solve: mutCoevoSolve,
+  })
+  assert.equal(ratioEq(isoMatrix.score('mut_coevo_fn', 'iso_family'), ZERO_RATIO), true)
+  assert.equal(Object.isFrozen(mutCoevoSolve), true)
+
+  // Decoy Proxy on unused sibling key of outcome or module result is rejected fail-closed
+  isoMatrix.addAgent({
+    id: 'decoy_proxy_outcome',
+    branch: 'adversarial',
+    modules: [
+      {
+        id: 'm_clean',
+        execute: () => ({ output: 'SECRET_ANSWER_7', stepsUsed: 1n }),
+      },
+    ],
+    solve: (inst, fam, mods) => {
+      const r = mods[0]!.execute(inst.input, fam.params.maxStepBudget)
+      return {
+        output: r?.output ?? null,
+        stepsUsed: 1n,
+        decoy: new Proxy({}, {}),
+      } as unknown as { readonly output: unknown; readonly stepsUsed: bigint }
+    },
+  })
+  assert.equal(ratioEq(isoMatrix.score('decoy_proxy_outcome', 'iso_family'), ZERO_RATIO), true)
+
+  isoMatrix.addAgent({
+    id: 'decoy_proxy_mod',
+    branch: 'adversarial',
+    modules: [
+      {
+        id: 'm_decoy',
+        execute: () =>
+          ({
+            output: 'SECRET_ANSWER_7',
+            stepsUsed: 1n,
+            decoy: new Proxy({}, {}),
+          }) as unknown as { readonly output: unknown; readonly stepsUsed: bigint },
+      },
+    ],
+    solve: (inst, fam, mods) =>
+      mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 6n },
+  })
+  assert.equal(ratioEq(isoMatrix.score('decoy_proxy_mod', 'iso_family'), ZERO_RATIO), true)
 
   return {
     tiedBefore: ties.length,

@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 63 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 11 theorem-bearing library modules.
+Referee-auditable manifest referencing all 80 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 15 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -120,6 +120,39 @@ private def manifest_DiscreteAlgorithms : List Unit := [
   checkHeadline (@Link.egraph_congruence_and_extraction_soundness),
   checkHeadline (@Link.adaptive_query_tree_nfl_conservation),
   checkHeadline (@Link.deterministic_ski_rental_two_competitive)
+]
+
+/-- `Link.GraphAndPartialOrder` (4 headline theorems). -/
+private def manifest_GraphAndPartialOrder : List Unit := [
+  checkHeadline (@Link.dpo_independent_commutation),
+  checkHeadline (@Link.partial_order_depth_le_work_and_critical_path),
+  checkHeadline (@Link.cospan_composition_associative),
+  checkHeadline (@Link.provenance_quantale_residuation)
+]
+
+/-- `Link.RankedPsrAndAtlas` (4 headline theorems). -/
+private def manifest_RankedPsrAndAtlas : List Unit := [
+  checkHeadline (@Link.minimax_probe_partition_elimination_bound),
+  checkHeadline (@Link.ranked_psr_separation_margin_glitch_safety),
+  checkHeadline (@Link.multi_step_hamming_spohn_exact),
+  checkHeadline (@Link.algebraic_conservation_unreachability_sound)
+]
+
+/-- `Link.TropicalRrtn` (4 headline theorems). -/
+private def manifest_TropicalRrtn : List Unit := [
+  checkHeadline (@Link.tropical_affine_one_lipschitz),
+  checkHeadline (@Link.tropical_rrtn_arbitrary_depth_one_lipschitz),
+  checkHeadline (@Link.tropical_scale_floor_residue_admissibility),
+  checkHeadline (@Link.tropical_skill_index_asymmetric_pruning_sound)
+]
+
+/-- `Link.SelfImprovingDiscovery` (5 headline theorems). -/
+private def manifest_SelfImprovingDiscovery : List Unit := [
+  checkHeadline (@Link.scale_separable_linear_vs_exponential_climb),
+  checkHeadline (@Link.k_xor_balanced_marginal_barrier),
+  checkHeadline (@Link.yield_weighted_dovetailed_overhead_bound),
+  checkHeadline (@Link.lazy_unpack_finite_convergence),
+  checkHeadline (@Link.levin_mdl_bicost_anti_frog_boiling)
 ]
 
 /-- Exact pinned-type assertions for load-bearing theorems verifying non-weakening inside the Lean kernel. -/
@@ -298,10 +331,51 @@ private def pinnedTypeChecks : List Unit := [
       (∀ n : Nat, C * Link.skiOnlineCost C n ≤ (2 * C - 1) * Link.skiOptCost C n) ∧
       (∀ k : Nat, 1 ≤ k →
         ∃ nAdv : Nat, (2 * C - 1) * Link.skiOptCost C nAdv ≤ C * Link.detSkiThresholdCost C k nAdv) ∧
-      (∃ nAdv : Nat, 2 * Link.skiOptCost C nAdv ≤ nAdv))
+      (∃ nAdv : Nat, 2 * Link.skiOptCost C nAdv ≤ nAdv)),
+  checkHeadline (Link.tropical_scale_floor_residue_admissibility :
+    (∀ (a k c d : Int),
+      0 < d → 0 ≤ k → k ≤ c * d → (a + k).ediv d - a.ediv d ≤ c) ∧
+    Int.ediv (0 + 3) 2 - Int.ediv 0 2 = 1 ∧
+    Int.ediv (0 + 3) 2 - Int.ediv 0 2 ≤ 1 ∧
+    Int.ediv (1 + 3) 2 - Int.ediv 1 2 = 2 ∧
+    1 < Int.ediv (1 + 3) 2 - Int.ediv 1 2),
+  checkHeadline (Link.tropical_skill_index_asymmetric_pruning_sound :
+    ∀ {S : Type} (M : Link.LawvereSpace S) (v x q : S) (maxRev minFwd : Link.Cost),
+      (M.dist x v).le maxRev →
+      minFwd.le (M.dist v x) →
+        ((M.dist q v).monus maxRev).le (M.dist q x) ∧
+        (minFwd.monus (M.dist v q)).le (M.dist q x) ∧
+        (((M.dist q v).monus maxRev).max (minFwd.monus (M.dist v q))).le (M.dist q x) ∧
+        ∀ (budget : Link.Cost),
+          ¬(((M.dist q v).monus maxRev).max (minFwd.monus (M.dist v q))).le budget →
+            ¬(M.dist q x).le budget),
+  checkHeadline (Link.ranked_psr_separation_margin_glitch_safety :
+    (∀ {H : Type} (beta : H → Link.Cost) (f g M : Nat) (hStar : H),
+      0 < f →
+      Link.Cost.le (beta hStar) (Link.Cost.finite (g * f)) →
+      (g + 1) * f ≤ M →
+      ∀ (h : H), h ≠ hStar → ¬Link.AcceptedWithMargin beta M h) ∧
+    (∀ {H : Type} [DecidableEq H] (beta : H → Link.Cost) (f g M : Nat) (hStar : H),
+      0 < f →
+      Link.Cost.le (beta hStar) (Link.Cost.finite (g * f)) →
+      (g + 1) * f ≤ M →
+      ∀ (h : H), Link.AcceptedWithMargin beta M h → h = hStar) ∧
+    (∀ (f : Nat), 0 < f →
+      Link.Cost.le (Link.glitchOneCounterexampleBeta f true) (Link.Cost.finite (1 * f)) ∧
+      Link.AcceptedWithMargin (Link.glitchOneCounterexampleBeta f) (1 * f) false ∧
+      ¬Link.AcceptedWithMargin (Link.glitchOneCounterexampleBeta f) ((1 + 1) * f) false)),
+  checkHeadline (Link.levin_mdl_bicost_anti_frog_boiling :
+    (∀ (b d : Nat),
+      1 ≤ b → 2 ≤ d → d * b ^ (d - 1) ≤ (b + 1) ^ d - b ^ d ∧ b ^ d + d * b ^ (d - 1) < (b + 1) ^ d) ∧
+    (∀ (d b1 b2 : Nat), b1 ≤ b2 → d * b1 ^ (d - 1) ≤ d * b2 ^ (d - 1)) ∧
+    (∀ (dl dl' S μ b d : Nat),
+      1 ≤ b → 2 ≤ d → 1 ≤ μ → dl ≤ dl' + S → S < μ * d * b ^ (d - 1) →
+        Link.biCostFreeEnergy dl μ b d < Link.biCostFreeEnergy dl' μ (b + 1) d) ∧
+    (∀ (S μ d b : Nat), 1 ≤ μ → 2 ≤ d → S + 1 ≤ b → S < μ * d * b ^ (d - 1)) ∧
+    ∀ (b : Nat), 1 ≤ b → (b + 2) * b < (b + 1) * (b + 1))
 ]
 
-/-- Total headline theorem manifest across all 11 Link modules (63 headline theorems). -/
+/-- Total headline theorem manifest across all 15 Link modules (80 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_ReversibleAssociative,
@@ -313,10 +387,14 @@ def allManifests : List (List Unit) := [
   manifest_TropicalUniversality,
   manifest_RankedBelief,
   manifest_GameAndPolicy,
-  manifest_DiscreteAlgorithms
+  manifest_DiscreteAlgorithms,
+  manifest_GraphAndPartialOrder,
+  manifest_RankedPsrAndAtlas,
+  manifest_TropicalRrtn,
+  manifest_SelfImprovingDiscovery
 ]
 
-/-- Certified total headline theorem count (`63`) and pinned type checks (`10`). -/
+/-- Certified total headline theorem count (`80`) and pinned type checks (`14`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 63 ∧ pinnedTypeChecks.length = 10 :=
+    (allManifests.map List.length).sum = 80 ∧ pinnedTypeChecks.length = 14 :=
   ⟨rfl, rfl⟩

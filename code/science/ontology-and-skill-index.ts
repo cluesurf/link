@@ -17,17 +17,20 @@
  *   2. Closed-Loop Scientific Theory Discovery Engine (`ScientificInvariantEngine`,
  *      `discoverAndCompileInvariants`, `falsifyInvariantAdversarially`, `compileInvariantPruner`):
  *      Discovers linear conservation laws (via exact rational Gauss-Jordan nullspace over `ExactRatio`),
- *      modular parity laws (`m in {2, 3, 4}`), bitwise XOR parity laws, and monotone Lyapunov potentials
+ *      modular parity laws (via exact integer Smith Normal Form & delta-lattice GCDs), bitwise XOR
+ *      parity laws (via `O(dim^3)` exact `GF(2)` Gaussian elimination), and monotone Lyapunov potentials
  *      from opaque transition systems; adversarially falsifies overfit conjectures with minimal-depth
- *      counterexamples; performs `k = 1` conditional action/state-guard refinement; and compiles
- *      verified laws into `O(1)` admissible reachability pruners (`INF_COST` without search).
+ *      counterexamples; performs `k = 1` conditional action/state-guard refinement (including `channel_eq`);
+ *      and compiles exhaustively verified laws into sound `O(1)` admissible reachability pruners
+ *      (`INF_COST` without search, keeping `bounded_verified` laws strictly advisory).
  *   3. Sub-Linear Tropical Metric-Tree Skill Index, Global Refactoring & Distribution-Shift Eviction
  *      (`TropicalSkillIndex`, `refactorSkillLibraryGlobally`, `OnlineSkillEvictor`):
  *      Solves symbolic skill swamping at `|L| = 1,024+` with exact triangle-inequality + tropical
  *      bounding-box pruning (100% bit-identical to linear scan), collapses redundant specialized
  *      skills into single parameterized families via Plotkin anti-unification with certified strict
  *      two-part MDL reduction + full-alphabet Kraft validity + 100% behavioral preservation, and
- *      adapts across non-stationary regime shifts via exact integer recency-weighted Ski-Rental eviction.
+ *      adapts across non-stationary regime shifts via bounded shadow memory, exact integer
+ *      recency-weighted Ski-Rental eviction, and `TropicalSkillIndex`-backed `L_cold` recall.
  */
 
 import {
@@ -338,6 +341,371 @@ export function computeExactIntegerNullspace(
   return Object.freeze(basis)
 }
 
+export function bigintModInverse(a: bigint, modulus: bigint): bigint | null {
+  if (modulus <= 1n) {
+    return null
+  }
+  let t = 0n
+  let newT = 1n
+  let r = modulus
+  let newR = bigintMod(a, modulus)
+  while (newR !== 0n) {
+    const q = r / newR
+    const tmpT = t - q * newT
+    t = newT
+    newT = tmpT
+    const tmpR = r - q * newR
+    r = newR
+    newR = tmpR
+  }
+  if (r !== 1n) {
+    return null
+  }
+  return t < 0n ? t + modulus : t
+}
+
+/**
+ * Exact `O(dim^3)` Gaussian elimination over `GF(2)` returning a basis of the right nullspace
+ * `{ mask in GF(2)^dim | popcount(mask & rowMask) is even for every rowMask }`.
+ */
+export function computeExactGf2NullspaceMasks(
+  rowMasks: readonly bigint[],
+  dim: number,
+): readonly bigint[] {
+  if (dim <= 0) {
+    return Object.freeze([])
+  }
+  const seen = new Set<bigint>()
+  const mat: bigint[] = []
+  for (const rm of rowMasks) {
+    if (rm !== 0n && !seen.has(rm)) {
+      seen.add(rm)
+      mat.push(rm)
+    }
+  }
+
+  const pivotCols: number[] = []
+  const isPivotCol = new Set<number>()
+  let pivotRow = 0
+
+  for (let col = 0; col < dim && pivotRow < mat.length; col += 1) {
+    const bit = 1n << BigInt(col)
+    let found = -1
+    for (let r = pivotRow; r < mat.length; r += 1) {
+      if ((mat[r]! & bit) !== 0n) {
+        found = r
+        break
+      }
+    }
+    if (found === -1) {
+      continue
+    }
+    if (found !== pivotRow) {
+      const tmp = mat[pivotRow]!
+      mat[pivotRow] = mat[found]!
+      mat[found] = tmp
+    }
+    const pMask = mat[pivotRow]!
+    for (let r = 0; r < mat.length; r += 1) {
+      if (r !== pivotRow && (mat[r]! & bit) !== 0n) {
+        mat[r] = mat[r]! ^ pMask
+      }
+    }
+    pivotCols.push(col)
+    isPivotCol.add(col)
+    pivotRow += 1
+  }
+
+  const nullBasis: bigint[] = []
+  for (let freeCol = 0; freeCol < dim; freeCol += 1) {
+    if (isPivotCol.has(freeCol)) {
+      continue
+    }
+    const freeBit = 1n << BigInt(freeCol)
+    let mask = freeBit
+    for (let i = 0; i < pivotCols.length; i += 1) {
+      if ((mat[i]! & freeBit) !== 0n) {
+        mask |= 1n << BigInt(pivotCols[i]!)
+      }
+    }
+    nullBasis.push(mask)
+  }
+  return Object.freeze(nullBasis)
+}
+
+export interface ExactSmithNormalFormResult {
+  readonly invariantFactors: readonly bigint[]
+  readonly rightTransformColumns: readonly (readonly bigint[])[]
+}
+
+/**
+ * Pure-integer Smith Normal Form (`U * A * V = diag(s_0, ..., s_{r-1}, 0, ...)`) tracking the
+ * unimodular right transform `V` so each column `v_k` with invariant factor `s_k >= 2` yields an
+ * exact modular conservation vector `A * v_k === 0 (mod s_k)` for arbitrary moduli and dimensions.
+ */
+export function computeExactSmithNormalForm(
+  rows: readonly (readonly bigint[])[],
+  dim: number,
+): ExactSmithNormalFormResult {
+  if (dim <= 0 || rows.length === 0) {
+    return Object.freeze({
+      invariantFactors: Object.freeze([]),
+      rightTransformColumns: Object.freeze([]),
+    })
+  }
+
+  const seen = new Set<string>()
+  const mat: bigint[][] = []
+  for (const row of rows) {
+    let anyNonZero = false
+    const copy: bigint[] = []
+    for (let c = 0; c < dim; c += 1) {
+      const v = row[c] ?? 0n
+      if (v !== 0n) {
+        anyNonZero = true
+      }
+      copy.push(v)
+    }
+    if (!anyNonZero) {
+      continue
+    }
+    const k = vectorKey(copy)
+    if (!seen.has(k)) {
+      seen.add(k)
+      mat.push(copy)
+    }
+  }
+
+  const m = mat.length
+  if (m === 0) {
+    return Object.freeze({
+      invariantFactors: Object.freeze([]),
+      rightTransformColumns: Object.freeze([]),
+    })
+  }
+
+  // Column-major unimodular right transform V (initially identity)
+  const vCols: bigint[][] = Array.from({ length: dim }, (_, c) =>
+    Array.from({ length: dim }, (_, r) => (r === c ? 1n : 0n)),
+  )
+
+  const maxEntryCap = 1n << 256n
+  let aborted = false
+
+  const swapRows = (r1: number, r2: number): void => {
+    if (r1 === r2) {
+      return
+    }
+    const tmp = mat[r1]!
+    mat[r1] = mat[r2]!
+    mat[r2] = tmp
+  }
+
+  const negateRow = (r: number): void => {
+    const row = mat[r]!
+    for (let c = 0; c < dim; c += 1) {
+      row[c] = -row[c]!
+    }
+  }
+
+  const addScaledRow = (dst: number, src: number, scale: bigint): void => {
+    if (scale === 0n) {
+      return
+    }
+    const dRow = mat[dst]!
+    const sRow = mat[src]!
+    for (let c = 0; c < dim; c += 1) {
+      const next = dRow[c]! + scale * sRow[c]!
+      if (bigintAbs(next) > maxEntryCap) {
+        aborted = true
+      }
+      dRow[c] = next
+    }
+  }
+
+  const swapCols = (c1: number, c2: number): void => {
+    if (c1 === c2) {
+      return
+    }
+    for (let r = 0; r < m; r += 1) {
+      const row = mat[r]!
+      const tmp = row[c1]!
+      row[c1] = row[c2]!
+      row[c2] = tmp
+    }
+    const tmpV = vCols[c1]!
+    vCols[c1] = vCols[c2]!
+    vCols[c2] = tmpV
+  }
+
+  const addScaledCol = (dst: number, src: number, scale: bigint): void => {
+    if (scale === 0n) {
+      return
+    }
+    for (let r = 0; r < m; r += 1) {
+      const row = mat[r]!
+      const next = row[dst]! + scale * row[src]!
+      if (bigintAbs(next) > maxEntryCap) {
+        aborted = true
+      }
+      row[dst] = next
+    }
+    const dCol = vCols[dst]!
+    const sCol = vCols[src]!
+    for (let i = 0; i < dim; i += 1) {
+      const next = dCol[i]! + scale * sCol[i]!
+      if (bigintAbs(next) > maxEntryCap) {
+        aborted = true
+      }
+      dCol[i] = next
+    }
+  }
+
+  const limit = m < dim ? m : dim
+  const factors: bigint[] = []
+
+  for (let k = 0; k < limit && !aborted; k += 1) {
+    let bestR = -1
+    let bestC = -1
+    let bestAbs = 0n
+    for (let r = k; r < m; r += 1) {
+      const row = mat[r]!
+      for (let c = k; c < dim; c += 1) {
+        const av = bigintAbs(row[c]!)
+        if (av !== 0n && (bestR === -1 || av < bestAbs)) {
+          bestR = r
+          bestC = c
+          bestAbs = av
+        }
+      }
+    }
+    if (bestR === -1) {
+      break
+    }
+    swapRows(k, bestR)
+    swapCols(k, bestC)
+    if (mat[k]![k]! < 0n) {
+      negateRow(k)
+    }
+
+    let iter = 0
+    while (!aborted && iter < 4096) {
+      iter += 1
+      let pivotShrank = false
+
+      // Clear column k below row k
+      for (let r = k + 1; r < m && !aborted; r += 1) {
+        const val = mat[r]![k]!
+        if (val === 0n) {
+          continue
+        }
+        const pivot = mat[k]![k]!
+        const q = val / pivot
+        addScaledRow(r, k, -q)
+        if (mat[r]![k]! !== 0n) {
+          swapRows(k, r)
+          if (mat[k]![k]! < 0n) {
+            negateRow(k)
+          }
+          pivotShrank = true
+          break
+        }
+      }
+      if (pivotShrank) {
+        continue
+      }
+
+      // Clear row k to the right of column k
+      for (let c = k + 1; c < dim && !aborted; c += 1) {
+        const val = mat[k]![c]!
+        if (val === 0n) {
+          continue
+        }
+        const pivot = mat[k]![k]!
+        const q = val / pivot
+        addScaledCol(c, k, -q)
+        if (mat[k]![c]! !== 0n) {
+          swapCols(k, c)
+          if (mat[k]![k]! < 0n) {
+            negateRow(k)
+          }
+          pivotShrank = true
+          break
+        }
+      }
+      if (pivotShrank) {
+        continue
+      }
+
+      // Enforce divisibility of trailing submatrix
+      const pivot = mat[k]![k]!
+      let badRow = -1
+      for (let r = k + 1; r < m && badRow === -1; r += 1) {
+        const row = mat[r]!
+        for (let c = k + 1; c < dim; c += 1) {
+          if (row[c]! % pivot !== 0n) {
+            badRow = r
+            break
+          }
+        }
+      }
+      if (badRow !== -1) {
+        addScaledRow(k, badRow, 1n)
+        continue
+      }
+
+      break
+    }
+
+    if (aborted) {
+      break
+    }
+    factors.push(bigintAbs(mat[k]![k]!))
+  }
+
+  if (aborted) {
+    return Object.freeze({
+      invariantFactors: Object.freeze([]),
+      rightTransformColumns: Object.freeze([]),
+    })
+  }
+
+  return Object.freeze({
+    invariantFactors: Object.freeze(factors),
+    rightTransformColumns: Object.freeze(vCols.map(col => Object.freeze([...col]))),
+  })
+}
+
+function extractCandidateModuliFromFactor(factor: bigint): readonly bigint[] {
+  const f = bigintAbs(factor)
+  if (f < 2n) {
+    return Object.freeze([])
+  }
+  const out = new Set<bigint>([f])
+  let rem = f
+  const trialFactor = (p: bigint): void => {
+    if (rem % p !== 0n) {
+      return
+    }
+    out.add(p)
+    let pow = p
+    rem /= p
+    while (rem % p === 0n) {
+      pow *= p
+      out.add(pow)
+      rem /= p
+    }
+  }
+  trialFactor(2n)
+  for (let p = 3n; p <= 1000n && p * p <= rem; p += 2n) {
+    trialFactor(p)
+  }
+  if (rem > 1n) {
+    out.add(rem)
+  }
+  return Object.freeze([...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+}
+
 // ============================================================================
 // 1. Engine 1: From-Scratch Ontology & Type-Schema Invention
 // ============================================================================
@@ -478,6 +846,7 @@ function detectCyclicModularDomain(
   deltas: readonly bigint[],
   minVal: bigint,
   maxVal: bigint,
+  distinctCount: bigint,
 ): ModularDomainHypothesis | null {
   const span = maxVal - minVal + 1n
   if (span < 3n || deltas.length === 0) {
@@ -503,7 +872,9 @@ function detectCyclicModularDomain(
   for (const cand of candidatePairs) {
     const m = cand.modulus
     const offset = cand.offset
-    if (m < 3n) {
+    // Require genuine modular ring population (at least half the residues observed) so sparse
+    // categorical enums like {10, 20, 30} never falsely fit a large modulus like mod 21.
+    if (m < 3n || distinctCount * 2n < m) {
       continue
     }
     let allInRange = true
@@ -644,12 +1015,12 @@ function discoverPairwiseSymmetries(
         const toSwapped = swapVec(edge.to, i, j)
         const fsk = vectorKey(fromSwapped)
         const tsk = vectorKey(toSwapped)
-        if ((edge.from[i] ?? 0n) !== (edge.from[j] ?? 0n) || (edge.to[i] ?? 0n) !== (edge.to[j] ?? 0n)) {
-          nonTrivial += 1n
-        }
         const swappedTargets = transitionMap.get(fsk)
         if (swappedTargets !== undefined) {
           supported += 1n
+          if ((edge.from[i] ?? 0n) !== (edge.from[j] ?? 0n) || (edge.to[i] ?? 0n) !== (edge.to[j] ?? 0n)) {
+            nonTrivial += 1n
+          }
           if (swappedTargets.has(tsk)) {
             commuting += 1n
           } else {
@@ -660,7 +1031,7 @@ function discoverPairwiseSymmetries(
 
       // Certify exact permutation equivariance when witnessed on >= 2 supported non-trivial
       // transitions with ZERO equivariance violations.
-      if (supported >= 2n && violations === 0n && commuting === supported && nonTrivial >= 1n) {
+      if (nonTrivial >= 2n && violations === 0n && commuting === supported) {
         certified.push(
           Object.freeze({
             channelA: i,
@@ -809,7 +1180,9 @@ export function induceOntologyFromRawEpisodes(
     maxAbsSteps.push(maxStep)
     const isConst = uniq.length === 1
     constantMask.push(isConst)
-    modularHypotheses.push(isConst ? null : detectCyclicModularDomain(c, vals, deltas, minV, maxV))
+    modularHypotheses.push(
+      isConst ? null : detectCyclicModularDomain(c, vals, deltas, minV, maxV, BigInt(uniq.length)),
+    )
   }
 
   // Discover exact permutation symmetry group across channels
@@ -879,23 +1252,50 @@ export function induceOntologyFromRawEpisodes(
         }
       }
       const coupling = either === 0n ? ZERO_RATIO : makeRatio(both, either)
+      const neither = transitionCount - either
       pairCouplings.set(`${i},${j}`, coupling)
-      // Link channels when they co-mutate strongly, exchange conserved flow, or are monotone-excluding
-      // coupled pairs (skip linking two unrelated deterministic counters that both tick +1 every step!)
-      const bothStrictMonotone =
-        (positiveSteps[i] === transitionCount && positiveSteps[j] === transitionCount) ||
-        (negativeSteps[i] === transitionCount && negativeSteps[j] === transitionCount)
-      const isModularI = modularHypotheses[i] !== null
-      const isModularJ = modularHypotheses[j] !== null
+      // Link channels ONLY on genuine relational coupling:
+      //   1. Exact pairwise permutation symmetry (swap(i, j) commutes with observed dynamics),
+      //   2. Exact zero-sum conserved exchange (Delta_i + Delta_j == 0 on every active step), OR
+      //   3. Specific sparse co-mutation (both > 0 AND neither > 0 with high Jaccard coupling,
+      //      excluding independent ticks/clocks/counters that merely mutate on every single step).
       const symmetricPair =
         channelToOrbit.has(i) && channelToOrbit.get(i) === channelToOrbit.get(j)
+      const sparseSync =
+        both > 0n && neither > 0n && ratioCmp(coupling, minBlockCoupling) >= 0
       const strongCoupling =
-        both > 0n &&
-        !bothStrictMonotone &&
-        !(isModularI && isModularJ && !symmetricPair && !exactZeroSum) &&
-        (ratioCmp(coupling, minBlockCoupling) >= 0 || exactZeroSum || symmetricPair)
+        symmetricPair || (both > 0n && exactZeroSum) || sparseSync
       if (strongCoupling) {
         unionBlock(i, j)
+      }
+    }
+  }
+
+  // Also link any multi-channel conserved linear block discovered by exact rational nullspace
+  // over non-constant, non-strict-monotone channels (e.g. 3-vessel conservation v0 + v1 + v2 = C).
+  const candidateBlockChannels: number[] = []
+  for (let c = 0; c < dim; c += 1) {
+    const strictMono =
+      (positiveSteps[c] === transitionCount && negativeSteps[c] === 0n) ||
+      (negativeSteps[c] === transitionCount && positiveSteps[c] === 0n)
+    if (!constantMask[c] && !strictMono) {
+      candidateBlockChannels.push(c)
+    }
+  }
+  if (candidateBlockChannels.length >= 2 && deltaFrames.length > 0) {
+    const subDeltas = deltaFrames.map(df => candidateBlockChannels.map(c => df[c] ?? 0n))
+    const globalNull = computeExactIntegerNullspace(subDeltas, candidateBlockChannels.length)
+    for (const w of globalNull) {
+      const supportCols: number[] = []
+      for (let k = 0; k < candidateBlockChannels.length; k += 1) {
+        if ((w[k] ?? 0n) !== 0n) {
+          supportCols.push(candidateBlockChannels[k]!)
+        }
+      }
+      if (supportCols.length >= 2) {
+        for (let k = 1; k < supportCols.length; k += 1) {
+          unionBlock(supportCols[0]!, supportCols[k]!)
+        }
       }
     }
   }
@@ -977,15 +1377,26 @@ export function induceOntologyFromRawEpisodes(
       if (!holdsAcrossAllEpisodes) {
         continue
       }
-      // If any channel in this law has unit weight |w_k| === 1n and is not yet eliminated,
-      // that channel can be reconstructed with 0 bits on every frame!
-      let elimChan: number | null = null
-      for (let k = members.length - 1; k >= 0; k -= 1) {
-        const ch = members[k]!
-        if (bigintAbs(w[k] ?? 0n) === 1n && !eliminatedByLawSet.has(ch)) {
-          elimChan = ch
-          eliminatedByLawSet.add(ch)
+      // Only eliminate channel c via law w if |w[c]| === 1n AND w has zero weight on every
+      // previously eliminated channel. This guarantees an upper-triangular unimodular submatrix
+      // W[:, E] with |det(W[:, E])| === 1n so every eliminated channel is 100% losslessly
+      // reconstructible in exact integers by reverse-order back-substitution.
+      let touchesEliminated = false
+      for (let k = 0; k < members.length; k += 1) {
+        if ((w[k] ?? 0n) !== 0n && eliminatedByLawSet.has(members[k]!)) {
+          touchesEliminated = true
           break
+        }
+      }
+      let elimChan: number | null = null
+      if (!touchesEliminated) {
+        for (let k = members.length - 1; k >= 0; k -= 1) {
+          const ch = members[k]!
+          if (bigintAbs(w[k] ?? 0n) === 1n && !eliminatedByLawSet.has(ch)) {
+            elimChan = ch
+            eliminatedByLawSet.add(ch)
+            break
+          }
         }
       }
       const terms: string[] = []
@@ -1007,12 +1418,14 @@ export function induceOntologyFromRawEpisodes(
           formula,
         }),
       )
-      // Account exact prefix-free header bits for this block conservation law
-      blockLawHeaderBits += eliasGammaBits(BigInt(members.length))
-      for (let k = 0; k < members.length; k += 1) {
-        blockLawHeaderBits += eliasGammaNonNegBits(BigInt(members[k]!)) + eliasGammaSignedBits(w[k] ?? 0n)
+      // Charge exact prefix-free header bits for each law used to reconstruct an eliminated channel
+      if (elimChan !== null) {
+        blockLawHeaderBits += eliasGammaBits(BigInt(members.length))
+        for (let k = 0; k < members.length; k += 1) {
+          blockLawHeaderBits += eliasGammaNonNegBits(BigInt(members[k]!)) + eliasGammaSignedBits(w[k] ?? 0n)
+        }
+        blockLawHeaderBits += eliasGammaSignedBits(constVal)
       }
-      blockLawHeaderBits += eliasGammaSignedBits(constVal)
     }
 
     blocks.push(
@@ -1191,13 +1604,69 @@ export function induceOntologyFromRawEpisodes(
     )
   }
 
-  // Account symmetry-group header overhead if non-trivial orbits were certified
+  // Only emit symmetry-group orbit headers into the compressed bitstream when orbit header
+  // sharing (deduplicating identical enum codebooks or modular domain parameters across orbit
+  // members) strictly saves more bits than the orbit header itself, never penalizing symmetric streams.
   if (symmetryGroup.orbits.length > 0) {
-    totalSchemaHeaderBits += eliasGammaBits(BigInt(symmetryGroup.orbits.length))
+    let beneficialOrbitHeaderBits = 0n
+    let beneficialSavingsBits = 0n
+    let beneficialOrbitCount = 0n
+
     for (const orb of symmetryGroup.orbits) {
-      totalSchemaHeaderBits += eliasGammaBits(BigInt(orb.length))
+      if (orb.length < 2) {
+        continue
+      }
+      let orbHeaderBits = eliasGammaBits(BigInt(orb.length))
       for (const c of orb) {
-        totalSchemaHeaderBits += eliasGammaNonNegBits(BigInt(c))
+        orbHeaderBits += eliasGammaNonNegBits(BigInt(c))
+      }
+
+      const firstSchema = channelSchemas[orb[0]!]!
+      let sharedDomainBits = 0n
+      if (
+        (firstSchema.encodingMode === 'enum_direct' || firstSchema.encodingMode === 'enum_change_flag') &&
+        orb.every(c => {
+          const sc = channelSchemas[c]!
+          return (
+            (sc.encodingMode === 'enum_direct' || sc.encodingMode === 'enum_change_flag') &&
+            vectorKey(sc.distinctValues) === vectorKey(firstSchema.distinctValues)
+          )
+        })
+      ) {
+        sharedDomainBits = eliasGammaBits(firstSchema.supportSize)
+        for (const v of firstSchema.distinctValues) {
+          sharedDomainBits += eliasGammaSignedBits(v)
+        }
+      } else if (
+        (firstSchema.encodingMode === 'modular_direct' || firstSchema.encodingMode === 'modular_delta') &&
+        firstSchema.modularDomain !== null &&
+        orb.every(c => {
+          const sc = channelSchemas[c]!
+          return (
+            (sc.encodingMode === 'modular_direct' || sc.encodingMode === 'modular_delta') &&
+            sc.modularDomain !== null &&
+            sc.modularDomain.offset === firstSchema.modularDomain!.offset &&
+            sc.modularDomain.modulus === firstSchema.modularDomain!.modulus
+          )
+        })
+      ) {
+        sharedDomainBits =
+          eliasGammaSignedBits(firstSchema.modularDomain.offset) +
+          eliasGammaBits(firstSchema.modularDomain.modulus)
+      }
+
+      const orbSavings = BigInt(orb.length - 1) * sharedDomainBits
+      if (orbSavings > orbHeaderBits) {
+        beneficialOrbitCount += 1n
+        beneficialOrbitHeaderBits += orbHeaderBits
+        beneficialSavingsBits += orbSavings
+      }
+    }
+
+    if (beneficialOrbitCount > 0n) {
+      const totalOrbitHeader = eliasGammaBits(beneficialOrbitCount) + beneficialOrbitHeaderBits
+      if (beneficialSavingsBits > totalOrbitHeader) {
+        totalSchemaHeaderBits = totalSchemaHeaderBits - beneficialSavingsBits + totalOrbitHeader
       }
     }
   }
@@ -1309,6 +1778,7 @@ export interface FalsificationReport {
   readonly transitionsChecked: bigint
   readonly maxAbsTransitionDelta: bigint
   readonly observedTransitions: readonly ObservedTransition[]
+  readonly verifiedReachableStateKeys?: ReadonlySet<string>
 }
 
 export interface ObservedTransition {
@@ -1326,6 +1796,8 @@ export interface VerifiedInvariant {
   readonly statesExplored: bigint
   readonly transitionsChecked: bigint
   readonly maxAbsTransitionDelta: bigint
+  readonly verifiedReachableStates?: ReadonlySet<string> | null
+  readonly globalInductiveProof?: boolean
 }
 
 export interface RefutedConjectureRecord {
@@ -1341,10 +1813,12 @@ export interface ReachabilityCheckResult {
   readonly obstructingFormula: string | null
   readonly stepsUsed: bigint
   readonly reason: string
+  readonly advisoryWarnings?: readonly string[]
 }
 
 export interface CompiledInvariantPruner {
   readonly invariants: readonly VerifiedInvariant[]
+  readonly advisoryInvariants?: readonly VerifiedInvariant[]
   readonly canReachGoal: (start: readonly bigint[], goal: readonly bigint[]) => ReachabilityCheckResult
   readonly lowerBoundCost: (start: readonly bigint[], goal: readonly bigint[]) => DiscreteCost
 }
@@ -1502,7 +1976,11 @@ export function buildCandidateInvariant(
         descriptionBits,
         formula,
         evaluate,
-        holdsOnTransition: (from, _action, to) => evaluate(to) === evaluate(from),
+        holdsOnTransition: (
+          from: readonly bigint[],
+          _action: string,
+          to: readonly bigint[],
+        ): boolean => evaluate(to) === evaluate(from),
       })
     }
     case 'modular_parity': {
@@ -1515,7 +1993,11 @@ export function buildCandidateInvariant(
         descriptionBits,
         formula,
         evaluate,
-        holdsOnTransition: (from, _action, to) => evaluate(to) === evaluate(from),
+        holdsOnTransition: (
+          from: readonly bigint[],
+          _action: string,
+          to: readonly bigint[],
+        ): boolean => evaluate(to) === evaluate(from),
       })
     }
     case 'bitwise_xor_parity': {
@@ -1542,7 +2024,11 @@ export function buildCandidateInvariant(
         descriptionBits,
         formula,
         evaluate,
-        holdsOnTransition: (from, _action, to) => evaluate(to) === evaluate(from),
+        holdsOnTransition: (
+          from: readonly bigint[],
+          _action: string,
+          to: readonly bigint[],
+        ): boolean => evaluate(to) === evaluate(from),
       })
     }
     case 'monotone_lyapunov': {
@@ -1558,7 +2044,11 @@ export function buildCandidateInvariant(
         descriptionBits,
         formula,
         evaluate,
-        holdsOnTransition: (from, _action, to) =>
+        holdsOnTransition: (
+          from: readonly bigint[],
+          _action: string,
+          to: readonly bigint[],
+        ): boolean =>
           spec.direction === 'non_increasing'
             ? evaluate(to) <= evaluate(from)
             : evaluate(to) >= evaluate(from),
@@ -1582,7 +2072,11 @@ export function buildCandidateInvariant(
         descriptionBits,
         formula,
         evaluate: baseInv.evaluate,
-        holdsOnTransition: (from, action, to) => {
+        holdsOnTransition: (
+          from: readonly bigint[],
+          action: string,
+          to: readonly bigint[],
+        ): boolean => {
           if (!actionSet.has(action) || !evaluateStateGuard(spec.guard, from)) {
             return true
           }
@@ -1605,6 +2099,17 @@ function canonicalizeModWeights(weights: readonly bigint[], modulus: bigint): re
   }
   if (!anyNonZero || g !== 1n) {
     return null
+  }
+  if (modulus > 64n) {
+    for (const w of norm) {
+      if (w !== 0n && bigintGcd(w, modulus) === 1n) {
+        const inv = bigintModInverse(w, modulus)
+        if (inv !== null) {
+          return Object.freeze(norm.map(v => bigintMod(v * inv, modulus)))
+        }
+      }
+    }
+    return Object.freeze(norm)
   }
   let best = norm
   let bestKey = vectorKey(norm)
@@ -1760,29 +2265,93 @@ export function falsifyInvariantAdversarially(
     transitionsChecked,
     maxAbsTransitionDelta: maxAbsDelta,
     observedTransitions: Object.freeze(observedTransitions),
+    verifiedReachableStateKeys: !hitBudget ? visited : undefined,
   })
 }
 
 /**
- * Compiles verified global invariants into an `O(|laws|)` admissible reachability pruner.
- * Proves unreachable states `INF_COST` in `1` step without expanding any search graph,
- * and computes exact admissible lower bounds from verified monotone Lyapunov potentials.
+ * Compiles verified global invariants into a sound `O(|laws|)` admissible reachability pruner.
+ * Hard `INF_COST` unreachability proofs and admissible Lyapunov finite lower bounds are emitted
+ * ONLY for exhaustively verified (within their verified reachable state set) or inductively proved
+ * global laws. Any `bounded_verified` law (or exhaustive law queried from outside its verified
+ * reachable component) is kept strictly advisory (`reachable: true`, `costLowerBound: 0n`) and
+ * reported in `advisoryWarnings`.
  */
 export function compileInvariantPruner(
   verifiedInvariants: readonly VerifiedInvariant[],
+  verifiedReachableStates?: ReadonlySet<string>,
 ): CompiledInvariantPruner {
-  // Only global (unconditional) verified invariants are unconditionally sound reachability obstructions
-  const globalLaws = Object.freeze(
-    verifiedInvariants.filter(v => v.invariant.spec.kind !== 'conditional_action_law'),
+  const globalLaws = verifiedInvariants.filter(v => v.invariant.spec.kind !== 'conditional_action_law')
+  const soundLaws = Object.freeze(
+    globalLaws.filter(
+      v => v.verificationKind === 'exhaustively_verified' || v.globalInductiveProof === true,
+    ),
   )
+  const advisoryLaws = Object.freeze(
+    globalLaws.filter(
+      v => v.verificationKind !== 'exhaustively_verified' && v.globalInductiveProof !== true,
+    ),
+  )
+
+  const recordAdvisory = (
+    entry: VerifiedInvariant,
+    tag: string,
+    sVal: bigint,
+    gVal: bigint,
+    warnings: string[],
+  ): void => {
+    const inv = entry.invariant
+    switch (inv.spec.kind) {
+      case 'linear_conservation':
+      case 'modular_parity':
+      case 'bitwise_xor_parity': {
+        if (sVal !== gVal) {
+          warnings.push(
+            `Advisory (${tag}, uncertified): Invariant mismatch (${inv.formula}): start=${sVal.toString()} != goal=${gVal.toString()}`,
+          )
+        }
+        break
+      }
+      case 'monotone_lyapunov': {
+        if (inv.spec.direction === 'non_increasing' && gVal > sVal) {
+          warnings.push(
+            `Advisory (${tag}, uncertified): Monotone drift warning (${inv.formula}): goal=${gVal.toString()} > start=${sVal.toString()}`,
+          )
+        } else if (inv.spec.direction === 'non_decreasing' && gVal < sVal) {
+          warnings.push(
+            `Advisory (${tag}, uncertified): Monotone drift warning (${inv.formula}): goal=${gVal.toString()} < start=${sVal.toString()}`,
+          )
+        } else if (entry.maxAbsTransitionDelta > 0n && gVal !== sVal) {
+          const gap = bigintAbs(gVal - sVal)
+          const estSteps = bigintDivCeil(gap, entry.maxAbsTransitionDelta)
+          warnings.push(
+            `Advisory (${tag}, uncertified): Heuristic Lyapunov estimate (${inv.formula}) ~ ${estSteps.toString()} steps`,
+          )
+        }
+        break
+      }
+      case 'conditional_action_law':
+        break
+    }
+  }
 
   const canReachGoal = (start: readonly bigint[], goal: readonly bigint[]): ReachabilityCheckResult => {
     let bestLowerBound = 0n
+    const startKey = vectorKey(start)
+    const advisoryWarnings: string[] = []
 
-    for (const entry of globalLaws) {
+    for (const entry of soundLaws) {
       const inv = entry.invariant
       const sVal = inv.evaluate(start)
       const gVal = inv.evaluate(goal)
+      const domainSet = entry.verifiedReachableStates ?? verifiedReachableStates ?? null
+      const startCertified =
+        entry.globalInductiveProof === true || (domainSet !== null && domainSet.has(startKey))
+
+      if (!startCertified) {
+        recordAdvisory(entry, 'start_outside_verified_component', sVal, gVal, advisoryWarnings)
+        continue
+      }
 
       switch (inv.spec.kind) {
         case 'linear_conservation':
@@ -1796,6 +2365,7 @@ export function compileInvariantPruner(
               obstructingFormula: inv.formula,
               stepsUsed: 1n,
               reason: `Invariant obstruction (${inv.formula}): start=${sVal.toString()} != goal=${gVal.toString()}`,
+              advisoryWarnings: Object.freeze(advisoryWarnings),
             })
           }
           break
@@ -1809,6 +2379,7 @@ export function compileInvariantPruner(
               obstructingFormula: inv.formula,
               stepsUsed: 1n,
               reason: `Monotone Lyapunov obstruction (${inv.formula}): goal=${gVal.toString()} > start=${sVal.toString()}`,
+              advisoryWarnings: Object.freeze(advisoryWarnings),
             })
           }
           if (inv.spec.direction === 'non_decreasing' && gVal < sVal) {
@@ -1819,6 +2390,18 @@ export function compileInvariantPruner(
               obstructingFormula: inv.formula,
               stepsUsed: 1n,
               reason: `Monotone Lyapunov obstruction (${inv.formula}): goal=${gVal.toString()} < start=${sVal.toString()}`,
+              advisoryWarnings: Object.freeze(advisoryWarnings),
+            })
+          }
+          if (entry.maxAbsTransitionDelta === 0n && gVal !== sVal) {
+            return Object.freeze({
+              reachable: false,
+              costLowerBound: INF_COST,
+              obstructingInvariantId: inv.id,
+              obstructingFormula: inv.formula,
+              stepsUsed: 1n,
+              reason: `Zero-drift Lyapunov obstruction (${inv.formula}): start=${sVal.toString()} != goal=${gVal.toString()}`,
+              advisoryWarnings: Object.freeze(advisoryWarnings),
             })
           }
           if (entry.maxAbsTransitionDelta > 0n) {
@@ -1835,20 +2418,31 @@ export function compileInvariantPruner(
       }
     }
 
+    for (const entry of advisoryLaws) {
+      const inv = entry.invariant
+      recordAdvisory(entry, entry.verificationKind, inv.evaluate(start), inv.evaluate(goal), advisoryWarnings)
+    }
+
     return Object.freeze({
       reachable: true,
       costLowerBound: finiteCost(bestLowerBound),
       obstructingInvariantId: null,
       obstructingFormula: null,
       stepsUsed: 1n,
-      reason: 'Consistent with all compiled invariants',
+      reason:
+        advisoryWarnings.length > 0
+          ? 'Consistent with all exhaustively verified invariants (advisory bounded warnings present)'
+          : 'Consistent with all compiled invariants',
+      advisoryWarnings: Object.freeze(advisoryWarnings),
     })
   }
 
   return Object.freeze({
-    invariants: globalLaws,
+    invariants: soundLaws,
+    advisoryInvariants: advisoryLaws,
     canReachGoal,
-    lowerBoundCost: (start, goal) => canReachGoal(start, goal).costLowerBound,
+    lowerBoundCost: (start: readonly bigint[], goal: readonly bigint[]): DiscreteCost =>
+      canReachGoal(start, goal).costLowerBound,
   })
 }
 
@@ -1885,8 +2479,8 @@ export class ScientificInvariantEngine {
     const verifiedGlobal: VerifiedInvariant[] = []
     const verifiedConditional: VerifiedInvariant[] = []
     const refutedRecords: RefutedConjectureRecord[] = []
+    const seenGlobalIds = new Set<string>()
     const seenConditionalIds = new Set<string>()
-    const verifiedLinearWeightKeys = new Set<string>()
 
     // Lazily explore a shared full transition trace if any conjecture gets refuted (for k = 1 refinement)
     let fullTraceCache: readonly ObservedTransition[] | null = null
@@ -1901,23 +2495,96 @@ export class ScientificInvariantEngine {
     for (const conjecture of conjectures) {
       const report = falsifyInvariantAdversarially(system, conjecture, this.verificationStateBudget, false)
       if (!report.falsified) {
-        // Avoid trivial duplication of a modular law whose exact weights already hold linearly,
-        // while keeping ALL genuinely distinct modular/XOR/Lyapunov/linear laws.
-        if (conjecture.spec.kind === 'linear_conservation') {
-          verifiedLinearWeightKeys.add(vectorKey(conjecture.spec.weights))
+        if (!seenGlobalIds.has(conjecture.id)) {
+          seenGlobalIds.add(conjecture.id)
+          verifiedGlobal.push(
+            Object.freeze({
+              invariant: conjecture,
+              verificationKind: report.exhaustive ? 'exhaustively_verified' : 'bounded_verified',
+              refinedFromId: null,
+              triggeringCounterexample: null,
+              statesExplored: report.statesExplored,
+              transitionsChecked: report.transitionsChecked,
+              maxAbsTransitionDelta: report.maxAbsTransitionDelta,
+              verifiedReachableStates: report.exhaustive
+                ? (report.verifiedReachableStateKeys ?? null)
+                : null,
+            }),
+          )
         }
-        verifiedGlobal.push(
-          Object.freeze({
-            invariant: conjecture,
-            verificationKind: report.exhaustive ? 'exhaustively_verified' : 'bounded_verified',
-            refinedFromId: null,
-            triggeringCounterexample: null,
-            statesExplored: report.statesExplored,
-            transitionsChecked: report.transitionsChecked,
-            maxAbsTransitionDelta: report.maxAbsTransitionDelta,
-          }),
-        )
       } else if (report.counterexample !== null) {
+        // If a linear conservation conjecture fails only via modular wraparound (e.g. delayed wrap),
+        // compute the exact GCD of its transition deltas over the full trace and test modular relaxations.
+        if (conjecture.spec.kind === 'linear_conservation') {
+          const trace = getFullTrace()
+          let deltaGcd = 0n
+          for (const tr of trace) {
+            const diff = bigintAbs(conjecture.evaluate(tr.to) - conjecture.evaluate(tr.from))
+            if (diff !== 0n) {
+              deltaGcd = deltaGcd === 0n ? diff : bigintGcd(deltaGcd, diff)
+              if (deltaGcd === 1n) {
+                break
+              }
+            }
+          }
+          if (deltaGcd >= 2n) {
+            const candidateMods = extractCandidateModuliFromFactor(deltaGcd)
+            for (const m of candidateMods) {
+              const norm = conjecture.spec.weights.map(w => bigintMod(w, m))
+              let g = m
+              let anyNonZero = false
+              for (const w of norm) {
+                if (w !== 0n) {
+                  anyNonZero = true
+                  g = bigintGcd(g, w)
+                }
+              }
+              if (!anyNonZero) {
+                continue
+              }
+              const effMod = m / g
+              if (effMod < 2n) {
+                continue
+              }
+              const reduced = g === 1n ? norm : norm.map(w => w / g)
+              const canon = canonicalizeModWeights(reduced, effMod)
+              if (canon === null) {
+                continue
+              }
+              const modCand = buildCandidateInvariant(
+                { kind: 'modular_parity', weights: canon, modulus: effMod },
+                system.channelNames,
+              )
+              if (seenGlobalIds.has(modCand.id)) {
+                continue
+              }
+              const modReport = falsifyInvariantAdversarially(
+                system,
+                modCand,
+                this.verificationStateBudget,
+                false,
+              )
+              if (!modReport.falsified) {
+                seenGlobalIds.add(modCand.id)
+                verifiedGlobal.push(
+                  Object.freeze({
+                    invariant: modCand,
+                    verificationKind: modReport.exhaustive ? 'exhaustively_verified' : 'bounded_verified',
+                    refinedFromId: conjecture.id,
+                    triggeringCounterexample: report.counterexample,
+                    statesExplored: modReport.statesExplored,
+                    transitionsChecked: modReport.transitionsChecked,
+                    maxAbsTransitionDelta: modReport.maxAbsTransitionDelta,
+                    verifiedReachableStates: modReport.exhaustive
+                      ? (modReport.verifiedReachableStateKeys ?? null)
+                      : null,
+                  }),
+                )
+              }
+            }
+          }
+        }
+
         const refinements: VerifiedInvariant[] = []
         if (this.enableConditionalRefinement && conjecture.spec.kind !== 'conditional_action_law') {
           const trace = getFullTrace()
@@ -1942,6 +2609,9 @@ export class ScientificInvariantEngine {
                 statesExplored: refReport.statesExplored,
                 transitionsChecked: refReport.transitionsChecked,
                 maxAbsTransitionDelta: refReport.maxAbsTransitionDelta,
+                verifiedReachableStates: refReport.exhaustive
+                  ? (refReport.verifiedReachableStateKeys ?? null)
+                  : null,
               })
               refinements.push(verifiedRef)
               verifiedConditional.push(verifiedRef)
@@ -1958,7 +2628,6 @@ export class ScientificInvariantEngine {
       }
     }
 
-    void verifiedLinearWeightKeys
     const pruner = compileInvariantPruner(verifiedGlobal)
 
     return Object.freeze({
@@ -2080,17 +2749,21 @@ export class ScientificInvariantEngine {
       Object.freeze(Array.from({ length: dim }, (_, i) => (tr.to[i] ?? 0n) - (tr.from[i] ?? 0n))),
     )
     const byId = new Map<string, CandidateInvariant>()
-    const addCandidate = (spec: CandidateInvariantSpec): void => {
+    const algebraicPriorityIds = new Set<string>()
+    const addCandidate = (spec: CandidateInvariantSpec, isAlgebraicPriority: boolean = false): void => {
       const inv = buildCandidateInvariant(spec, system.channelNames)
       if (!byId.has(inv.id)) {
         byId.set(inv.id, inv)
+      }
+      if (isAlgebraicPriority) {
+        algebraicPriorityIds.add(inv.id)
       }
     }
 
     // 1. Exact rational nullspace linear conservation laws (+ sparse pairwise basis combinations)
     const nullBasis = computeExactIntegerNullspace(deltas, dim)
     for (const w of nullBasis) {
-      addCandidate({ kind: 'linear_conservation', weights: w })
+      addCandidate({ kind: 'linear_conservation', weights: w }, true)
     }
     for (let i = 0; i < nullBasis.length; i += 1) {
       for (let j = i + 1; j < nullBasis.length; j += 1) {
@@ -2107,72 +2780,177 @@ export class ScientificInvariantEngine {
       }
     }
 
-    // 2. Modular parity laws for m in {2, 3, 4}
-    const maxModSupport = dim <= 5 ? dim : 4
-    const moduli: readonly bigint[] = [2n, 3n, 4n]
-    for (const m of moduli) {
+    // 2. Modular parity laws via exact Smith Normal Form + delta-lattice GCD moduli inference
+    const seenModIds = new Set<string>()
+    const tryAddModularLaw = (
+      rawW: readonly bigint[],
+      modulus: bigint,
+      isAlgebraicPriority: boolean = false,
+    ): void => {
+      if (modulus < 2n) {
+        return
+      }
+      const norm = rawW.map(w => bigintMod(w, modulus))
+      let g = modulus
+      let anyNonZero = false
+      for (const w of norm) {
+        if (w !== 0n) {
+          anyNonZero = true
+          g = bigintGcd(g, w)
+        }
+      }
+      if (!anyNonZero) {
+        return
+      }
+      const effMod = modulus / g
+      if (effMod < 2n) {
+        return
+      }
+      const reduced = g === 1n ? norm : norm.map(w => w / g)
+      const canon = canonicalizeModWeights(reduced, effMod)
+      if (canon === null) {
+        return
+      }
+      const mk = `${effMod.toString()}:${vectorKey(canon)}`
+      if (seenModIds.has(mk)) {
+        if (isAlgebraicPriority) {
+          addCandidate({ kind: 'modular_parity', weights: canon, modulus: effMod }, true)
+        }
+        return
+      }
+      seenModIds.add(mk)
+      let holds = true
+      let hasNonZeroLinearDelta = false
+      for (const d of deltas) {
+        const dp = dotProduct(canon, d)
+        if (bigintMod(dp, effMod) !== 0n) {
+          holds = false
+          break
+        }
+        if (dp !== 0n) {
+          hasNonZeroLinearDelta = true
+        }
+      }
+      // Keep modular laws that are genuinely modular (or single/pair low-complexity parities
+      // even if initial sample had zero linear delta, so they survive if linear later breaks).
+      if (holds && (hasNonZeroLinearDelta || effMod === 2n)) {
+        addCandidate({ kind: 'modular_parity', weights: canon, modulus: effMod }, isAlgebraicPriority)
+      }
+    }
+
+    const inferredModuli = new Set<bigint>([2n, 3n, 4n])
+    // Infer moduli from per-channel transition step GCDs
+    for (let c = 0; c < dim; c += 1) {
+      let chGcd = 0n
+      for (const d of deltas) {
+        const v = bigintAbs(d[c] ?? 0n)
+        if (v !== 0n) {
+          chGcd = chGcd === 0n ? v : bigintGcd(chGcd, v)
+          if (chGcd === 1n) {
+            break
+          }
+        }
+      }
+      if (chGcd >= 2n) {
+        for (const fac of extractCandidateModuliFromFactor(chGcd)) {
+          inferredModuli.add(fac)
+        }
+      }
+    }
+
+    // Exact integer Smith Normal Form directly recovers arbitrary-modulus / arbitrary-support laws
+    if (dim <= 24 && deltas.length > 0) {
+      const snf = computeExactSmithNormalForm(deltas, dim)
+      const modFactorIndices: number[] = []
+      for (let k = 0; k < snf.invariantFactors.length; k += 1) {
+        const factor = snf.invariantFactors[k]!
+        if (factor >= 2n) {
+          modFactorIndices.push(k)
+          const col = snf.rightTransformColumns[k]!
+          const subMods = extractCandidateModuliFromFactor(factor)
+          for (const m of subMods) {
+            inferredModuli.add(m)
+            tryAddModularLaw(col, m, true)
+          }
+        }
+      }
+      for (let i = 0; i < modFactorIndices.length; i += 1) {
+        for (let j = i + 1; j < modFactorIndices.length; j += 1) {
+          const ki = modFactorIndices[i]!
+          const kj = modFactorIndices[j]!
+          const g = bigintGcd(snf.invariantFactors[ki]!, snf.invariantFactors[kj]!)
+          if (g < 2n) {
+            continue
+          }
+          const ci = snf.rightTransformColumns[ki]!
+          const cj = snf.rightTransformColumns[kj]!
+          const plus = ci.map((v, idx) => v + (cj[idx] ?? 0n))
+          const minus = ci.map((v, idx) => v - (cj[idx] ?? 0n))
+          for (const m of extractCandidateModuliFromFactor(g)) {
+            tryAddModularLaw(plus, m)
+            tryAddModularLaw(minus, m)
+          }
+        }
+      }
+    }
+
+    // Low-support enumeration over small inferred moduli (capped at <= 7 to stay sub-millisecond)
+    const sortedSmallModuli = [...inferredModuli]
+      .filter(m => m >= 2n && m <= 7n)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    for (const m of sortedSmallModuli) {
+      const maxModSupport = m <= 4n ? (dim <= 5 ? dim : 4) : dim <= 4 ? dim : 3
       const coeffs: bigint[] = []
       for (let c = 1n; c < m; c += 1n) {
         coeffs.push(c)
       }
       const candidates = enumerateBoundedWeightVectors(dim, coeffs, maxModSupport)
-      const seenCanon = new Set<string>()
       for (const rawW of candidates) {
-        const canon = canonicalizeModWeights(rawW, m)
-        if (canon === null) {
-          continue
-        }
-        const ck = vectorKey(canon)
-        if (seenCanon.has(ck)) {
-          continue
-        }
-        seenCanon.add(ck)
-        let holds = true
-        let hasNonZeroLinearDelta = false
-        for (const d of deltas) {
-          const dp = dotProduct(canon, d)
-          if (bigintMod(dp, m) !== 0n) {
-            holds = false
-            break
-          }
-          if (dp !== 0n) {
-            hasNonZeroLinearDelta = true
-          }
-        }
-        // Keep modular laws that are genuinely modular (or single/pair low-complexity parities
-        // even if initial sample had zero linear delta, so they survive if linear later breaks).
-        if (holds && (hasNonZeroLinearDelta || m === 2n)) {
-          addCandidate({ kind: 'modular_parity', weights: canon, modulus: m })
-        }
+        tryAddModularLaw(rawW, m)
       }
     }
 
-    // 3. Bitwise XOR parity invariants over channel masks
-    const maxXorSupport = dim <= 6 ? dim : 4
-    const xorVectors = enumerateBoundedWeightVectors(dim, [1n], maxXorSupport)
-    for (const xv of xorVectors) {
-      let mask = 0n
+    // 3. Bitwise XOR parity invariants via exact O(dim^3) GF(2) Gaussian elimination
+    const parityRowMasks: bigint[] = []
+    for (const tr of sampleTransitions) {
+      let rowMask = 0n
       for (let i = 0; i < dim; i += 1) {
-        if ((xv[i] ?? 0n) !== 0n) {
-          mask |= 1n << BigInt(i)
+        const bitDelta = ((tr.from[i] ?? 0n) & 1n) ^ ((tr.to[i] ?? 0n) & 1n)
+        if (bitDelta !== 0n) {
+          rowMask |= 1n << BigInt(i)
         }
       }
-      let holds = true
-      for (const tr of sampleTransitions) {
-        let parityDelta = 0n
-        for (let i = 0; i < dim; i += 1) {
-          if (((mask >> BigInt(i)) & 1n) === 1n) {
-            parityDelta ^= ((tr.from[i] ?? 0n) & 1n) ^ ((tr.to[i] ?? 0n) & 1n)
-          }
-        }
-        if (parityDelta !== 0n) {
-          holds = false
-          break
+      if (rowMask !== 0n) {
+        parityRowMasks.push(rowMask)
+      }
+    }
+    const xorNullBasis = computeExactGf2NullspaceMasks(parityRowMasks, dim)
+    const priorityXorMasks = new Set<bigint>()
+    const candidateXorMasks = new Set<bigint>()
+    let combinedXorMask = 0n
+    for (const mask of xorNullBasis) {
+      if (mask !== 0n) {
+        priorityXorMasks.add(mask)
+        candidateXorMasks.add(mask)
+        combinedXorMask ^= mask
+      }
+    }
+    if (xorNullBasis.length >= 2 && combinedXorMask !== 0n) {
+      priorityXorMasks.add(combinedXorMask)
+      candidateXorMasks.add(combinedXorMask)
+    }
+    const pairLimit = xorNullBasis.length < 16 ? xorNullBasis.length : 16
+    for (let i = 0; i < pairLimit; i += 1) {
+      for (let j = i + 1; j < pairLimit; j += 1) {
+        const combo = xorNullBasis[i]! ^ xorNullBasis[j]!
+        if (combo !== 0n) {
+          candidateXorMasks.add(combo)
         }
       }
-      if (holds) {
-        addCandidate({ kind: 'bitwise_xor_parity', mask, dimension: dim })
-      }
+    }
+    const sortedXorMasks = [...candidateXorMasks].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    for (const mask of sortedXorMasks) {
+      addCandidate({ kind: 'bitwise_xor_parity', mask, dimension: dim }, priorityXorMasks.has(mask))
     }
 
     // 4. Monotone Lyapunov potentials (strictly non-trivial: at least one strict step on sample)
@@ -2210,8 +2988,9 @@ export class ScientificInvariantEngine {
       }
     }
 
-    // Sort deterministically in ascending B_dl, then canonical id
-    const sorted = [...byId.values()].sort((a, b) => {
+    // Sort deterministically in ascending B_dl, reserving priority slots for exact algebraic basis
+    // laws (exact rational nullspace, Smith Normal Form, GF(2) elimination) before combinatorial scans.
+    const cmpCandidate = (a: CandidateInvariant, b: CandidateInvariant): number => {
       if (a.descriptionBits < b.descriptionBits) {
         return -1
       }
@@ -2219,9 +2998,17 @@ export class ScientificInvariantEngine {
         return 1
       }
       return compareCodepoint(a.id, b.id)
-    })
+    }
+    const priorityCandidates = [...byId.values()]
+      .filter(inv => algebraicPriorityIds.has(inv.id))
+      .sort(cmpCandidate)
+    const otherCandidates = [...byId.values()]
+      .filter(inv => !algebraicPriorityIds.has(inv.id))
+      .sort(cmpCandidate)
 
-    return sorted.slice(0, this.maxConjectures)
+    const selected = [...priorityCandidates, ...otherCandidates].slice(0, this.maxConjectures)
+    selected.sort(cmpCandidate)
+    return selected
   }
 
   /**
@@ -2302,6 +3089,26 @@ export class ScientificInvariantEngine {
         const badVal = minViol
         if (holding.some(h => (h.from[c] ?? 0n) !== badVal)) {
           candidateGuards.push({ kind: 'channel_neq', channel: c, value: badVal })
+        }
+      }
+      // Check channel_eq for values appearing in holding transitions that never occur in violations
+      const safeHoldCounts = new Map<bigint, bigint>()
+      for (const ht of holding) {
+        const hv = ht.from[c] ?? 0n
+        if (!violVals.has(hv)) {
+          safeHoldCounts.set(hv, (safeHoldCounts.get(hv) ?? 0n) + 1n)
+        }
+      }
+      if (safeHoldCounts.size > 0) {
+        const rankedSafe = [...safeHoldCounts.entries()].sort((a, b) => {
+          if (a[1] !== b[1]) {
+            return a[1] > b[1] ? -1 : 1
+          }
+          return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0
+        })
+        const limit = rankedSafe.length < 8 ? rankedSafe.length : 8
+        for (let i = 0; i < limit; i += 1) {
+          candidateGuards.push({ kind: 'channel_eq', channel: c, value: rankedSafe[i]![0] })
         }
       }
       // Check channel_mod_eq when all violations share a single parity mod 2
@@ -2660,12 +3467,8 @@ interface TropicalTreeNode<Payload> {
   readonly left?: TropicalTreeNode<Payload>
   readonly right?: TropicalTreeNode<Payload>
   readonly leftMinFwd?: bigint
-  readonly leftMaxFwd?: bigint
-  readonly leftMinRev?: bigint
   readonly leftMaxRev?: bigint
   readonly rightMinFwd?: bigint
-  readonly rightMaxFwd?: bigint
-  readonly rightMinRev?: bigint
   readonly rightMaxRev?: bigint
 }
 
@@ -2701,10 +3504,10 @@ export function computeTropicalSkillDistance(
  * Exact pure-integer Balanced Vantage-Point / Tropical Metric Tree solving symbolic skill
  * swamping at `|L| = 1,024+` skills.
  *
- * Every internal node maintains BOTH exact vantage-point metric ball shells `[minFwd, maxFwd]`
- * / `[minRev, maxRev]` AND exact `d`-dimensional tropical bounding boxes `[boxMin, boxMax]` plus
- * subtree `minId` for canonical tie-breaking, guaranteeing `100%` bit-identical top-`k` results
- * to `O(|L|)` linear scan while pruning irrelevant subtrees via exact triangle-inequality bounds.
+ * Every internal node maintains BOTH exact directed vantage-point metric bounds (`minFwd`, `maxRev`)
+ * AND exact `d`-dimensional tropical bounding boxes `[boxMin, boxMax]` plus subtree `minId` for
+ * canonical tie-breaking, guaranteeing `100%` bit-identical top-`k` results to `O(|L|)` linear
+ * scan while pruning irrelevant subtrees via exact triangle-inequality bounds.
  */
 export class TropicalSkillIndex<Payload> {
   readonly metric: TropicalSkillMetricMode
@@ -2882,12 +3685,10 @@ export class TropicalSkillIndex<Payload> {
       group: readonly IndexedSkill<Payload>[],
     ): {
       readonly minFwd: bigint
-      readonly maxFwd: bigint
-      readonly minRev: bigint
       readonly maxRev: bigint
     } => {
       if (group.length === 0) {
-        return { minFwd: 0n, maxFwd: 0n, minRev: 0n, maxRev: 0n }
+        return { minFwd: 0n, maxRev: 0n }
       }
       const firstFwd = this.distance(vantage.signature, group[0]!.signature)
       const firstRev =
@@ -2895,8 +3696,6 @@ export class TropicalSkillIndex<Payload> {
           ? firstFwd
           : this.distance(group[0]!.signature, vantage.signature)
       let minFwd = firstFwd
-      let maxFwd = firstFwd
-      let minRev = firstRev
       let maxRev = firstRev
       for (let i = 1; i < group.length; i += 1) {
         const s = group[i]!
@@ -2906,17 +3705,11 @@ export class TropicalSkillIndex<Payload> {
         if (fwd < minFwd) {
           minFwd = fwd
         }
-        if (fwd > maxFwd) {
-          maxFwd = fwd
-        }
-        if (rev < minRev) {
-          minRev = rev
-        }
         if (rev > maxRev) {
           maxRev = rev
         }
       }
-      return { minFwd, maxFwd, minRev, maxRev }
+      return { minFwd, maxRev }
     }
 
     const leftBounds = computeShellBounds(leftItems)
@@ -2935,12 +3728,8 @@ export class TropicalSkillIndex<Payload> {
       left: leftNode,
       right: rightNode,
       leftMinFwd: leftBounds.minFwd,
-      leftMaxFwd: leftBounds.maxFwd,
-      leftMinRev: leftBounds.minRev,
       leftMaxRev: leftBounds.maxRev,
       rightMinFwd: rightBounds.minFwd,
-      rightMaxFwd: rightBounds.maxFwd,
-      rightMinRev: rightBounds.minRev,
       rightMaxRev: rightBounds.maxRev,
     })
   }
@@ -3376,18 +4165,59 @@ export interface AntiUnificationResult {
   readonly template: SkillProgram | null
   readonly arity: number
   readonly argTuples: readonly (readonly bigint[])[]
+  readonly paramSlotOffset?: number
+}
+
+function maxParamSlotInProgram(program: SkillProgram): number {
+  switch (program.kind) {
+    case 'input':
+    case 'const':
+      return -1
+    case 'param':
+      return program.slot
+    case 'op': {
+      const l = maxParamSlotInProgram(program.left)
+      const r = maxParamSlotInProgram(program.right)
+      return l >= r ? l : r
+    }
+    case 'seq': {
+      let best = -1
+      for (const step of program.steps) {
+        const s = maxParamSlotInProgram(step)
+        if (s > best) {
+          best = s
+        }
+      }
+      return best
+    }
+  }
 }
 
 /**
  * Exact Plotkin parametric anti-unification over a family of `SkillProgram` ASTs.
  * Identical constant tuples across multiple AST sites collapse cleanly to a SINGLE shared
- * parameter slot `param(slot)`.
+ * parameter slot `param(slot)`, allocated strictly above `maxExistingParamSlot` so existing
+ * `param(k)` slots are never overwritten or collided.
  */
 export function antiUnifySkillPrograms(programs: readonly SkillProgram[]): AntiUnificationResult {
   if (programs.length === 0) {
-    return Object.freeze({ compatible: false, template: null, arity: 0, argTuples: Object.freeze([]) })
+    return Object.freeze({
+      compatible: false,
+      template: null,
+      arity: 0,
+      argTuples: Object.freeze([]),
+      paramSlotOffset: 0,
+    })
   }
   const n = programs.length
+  let maxExistingParamSlot = -1
+  for (const prog of programs) {
+    const m = maxParamSlotInProgram(prog)
+    if (m > maxExistingParamSlot) {
+      maxExistingParamSlot = m
+    }
+  }
+  const nextSlotBase = maxExistingParamSlot + 1
   const slotByTupleKey = new Map<string, number>()
   const paramColumns: (readonly bigint[])[] = []
   let compatible = true
@@ -3441,7 +4271,7 @@ export function antiUnifySkillPrograms(programs: readonly SkillProgram[]): AntiU
         const key = vectorKey(vals)
         let slot = slotByTupleKey.get(key)
         if (slot === undefined) {
-          slot = paramColumns.length
+          slot = nextSlotBase + paramColumns.length
           slotByTupleKey.set(key, slot)
           paramColumns.push(Object.freeze(vals))
         }
@@ -3493,7 +4323,13 @@ export function antiUnifySkillPrograms(programs: readonly SkillProgram[]): AntiU
 
   const template = merge(programs)
   if (!compatible) {
-    return Object.freeze({ compatible: false, template: null, arity: 0, argTuples: Object.freeze([]) })
+    return Object.freeze({
+      compatible: false,
+      template: null,
+      arity: 0,
+      argTuples: Object.freeze([]),
+      paramSlotOffset: nextSlotBase,
+    })
   }
 
   const arity = paramColumns.length
@@ -3511,6 +4347,7 @@ export function antiUnifySkillPrograms(programs: readonly SkillProgram[]): AntiU
     template,
     arity,
     argTuples: Object.freeze(argTuples),
+    paramSlotOffset: nextSlotBase,
   })
 }
 
@@ -3519,7 +4356,8 @@ export function antiUnifySkillPrograms(programs: readonly SkillProgram[]): AntiU
  * Partitions a library of `N` concrete skills into structural equivalence families, applies
  * exact Plotkin parametric anti-unification to collapse redundant specializations into single
  * parameterized general skills + compact instantiations, and certifies:
- *   1. Strict two-part MDL reduction (`afterBits < beforeBits`),
+ *   1. Strict global two-part MDL non-regression (`afterBits <= beforeBits` always, rolling back
+ *      families whenever exact final symbol widths + 2-list header overhead fail to reduce bits),
  *   2. Exact full-alphabet Kraft validity (`sum 2^{-l_i} + 2^{-l_stop} <= 1`),
  *   3. 100% behavioral preservation on every original skill across all test inputs.
  */
@@ -3534,9 +4372,12 @@ export function refactorSkillLibraryGlobally(
   const kraftBefore = verifyFullAlphabetKraft(beforeBitLengths, beforeSymbolBits)
 
   let beforeBits = eliasGammaNonNegBits(BigInt(n))
+  const perSkillProgramBits = new Map<string, bigint>()
   const perSkillBeforeBits = new Map<string, bigint>()
   for (const s of sortedSkills) {
-    const bits = beforeSymbolBits + skillProgramBits(s.program)
+    const pBits = skillProgramBits(s.program)
+    perSkillProgramBits.set(s.id, pBits)
+    const bits = beforeSymbolBits + pBits
     perSkillBeforeBits.set(s.id, bits)
     beforeBits += bits
   }
@@ -3554,15 +4395,20 @@ export function refactorSkillLibraryGlobally(
   }
 
   const sortedBucketKeys = [...buckets.keys()].sort(compareCodepoint)
-  const preliminaryFamilies: {
+  interface PreliminaryFamily {
     readonly members: readonly ConcreteSkillDefinition[]
     readonly template: SkillProgram
     readonly arity: number
     readonly argTuples: readonly (readonly bigint[])[]
-  }[] = []
+    readonly templateBodyBits: bigint
+    readonly totalArgBits: bigint
+    readonly familyBeforeBits: bigint
+    readonly membersProgramBits: bigint
+  }
+  const preliminaryFamilies: PreliminaryFamily[] = []
   const singletons: ConcreteSkillDefinition[] = []
 
-  // First pass: identify candidate families that are anti-unifiable and behaviorally exact
+  // First pass: identify candidate families that are closed, anti-unifiable, and behaviorally exact
   let verifiedChecks = 0n
   let allBehaviorsExact = true
 
@@ -3573,7 +4419,7 @@ export function refactorSkillLibraryGlobally(
       continue
     }
     const au = antiUnifySkillPrograms(members.map(m => m.program))
-    if (!au.compatible || au.template === null) {
+    if (!au.compatible || au.template === null || (au.paramSlotOffset ?? 0) > 0) {
       singletons.push(...members)
       continue
     }
@@ -3600,125 +4446,165 @@ export function refactorSkillLibraryGlobally(
       singletons.push(...members)
       continue
     }
+    const templateBodyBits = skillProgramBits(au.template) + eliasGammaNonNegBits(BigInt(au.arity))
+    let totalArgBits = 0n
+    for (const args of au.argTuples) {
+      for (const a of args) {
+        totalArgBits += eliasGammaSignedBits(a)
+      }
+    }
+    let familyBeforeBits = 0n
+    let membersProgramBits = 0n
+    for (const m of members) {
+      familyBeforeBits += perSkillBeforeBits.get(m.id) ?? 0n
+      membersProgramBits += perSkillProgramBits.get(m.id) ?? 0n
+    }
     preliminaryFamilies.push({
       members,
       template: au.template,
       arity: au.arity,
       argTuples: au.argTuples,
+      templateBodyBits,
+      totalArgBits,
+      familyBeforeBits,
+      membersProgramBits,
     })
   }
 
-  // Compute refactored alphabet size (accepted templates + singletons + KRAFT_STOP_TOKEN)
-  // Filter families greedily on exact MDL reduction using the true post-refactor symbol code length
-  const acceptedFamilies: RefactoredSkillFamily[] = []
+  // Exact global two-part MDL evaluator (accounting for final symbol width + 2-list header overhead)
+  const computeExactGlobalBits = (
+    activeFams: readonly PreliminaryFamily[],
+    singletonCount: number,
+    singletonProgBits: bigint,
+  ): bigint => {
+    if (activeFams.length === 0) {
+      return beforeBits
+    }
+    const alphaCount = activeFams.length + singletonCount
+    const symBits = alphaCount === 0 ? 1n : bigintIntLog2Ceil(BigInt(alphaCount + 1))
+    let bits =
+      eliasGammaNonNegBits(BigInt(activeFams.length)) +
+      eliasGammaNonNegBits(BigInt(singletonCount)) +
+      BigInt(singletonCount) * symBits +
+      singletonProgBits
+    for (const fam of activeFams) {
+      bits += (BigInt(fam.members.length) + 1n) * symBits + fam.templateBodyBits + fam.totalArgBits
+    }
+    return bits
+  }
+
+  // Iteratively drop any family whose retention does not strictly improve exact global MDL bits
+  let activeFams: PreliminaryFamily[] = [...preliminaryFamilies]
   const finalSingletons: ConcreteSkillDefinition[] = [...singletons]
+  let singletonProgBits = 0n
+  for (const s of finalSingletons) {
+    singletonProgBits += perSkillProgramBits.get(s.id) ?? 0n
+  }
 
-  // Upper bound symbol bits for exact admission gating
-  const tentativeSymbolCount = preliminaryFamilies.length + finalSingletons.length
-  const tentativeRefBits = tentativeSymbolCount === 0 ? 1n : bigintIntLog2Ceil(BigInt(tentativeSymbolCount + 1))
-
-  for (let fIdx = 0; fIdx < preliminaryFamilies.length; fIdx += 1) {
-    const fam = preliminaryFamilies[fIdx]!
-    const templateId = `family_${fIdx}`
-    const templateBodyBits = skillProgramBits(fam.template) + eliasGammaNonNegBits(BigInt(fam.arity))
-    let familyBeforeBits = 0n
-    for (const m of fam.members) {
-      familyBeforeBits += perSkillBeforeBits.get(m.id) ?? 0n
-    }
-
-    let familyInstBits = 0n
-    const instRecords: SkillInstantiationRecord[] = []
-    for (let i = 0; i < fam.members.length; i += 1) {
-      const m = fam.members[i]!
-      const args = fam.argTuples[i]!
-      let recBits = tentativeRefBits
-      for (const a of args) {
-        recBits += eliasGammaSignedBits(a)
+  while (activeFams.length > 0) {
+    const currentBits = computeExactGlobalBits(activeFams, finalSingletons.length, singletonProgBits)
+    let worstIdx = -1
+    let worstSaving = 0n
+    for (let idx = 0; idx < activeFams.length; idx += 1) {
+      const fam = activeFams[idx]!
+      const withoutFams = activeFams.filter((_, i) => i !== idx)
+      const withoutBits = computeExactGlobalBits(
+        withoutFams,
+        finalSingletons.length + fam.members.length,
+        singletonProgBits + fam.membersProgramBits,
+      )
+      const marginalSaving = withoutBits - currentBits
+      if (marginalSaving <= 0n && (worstIdx === -1 || marginalSaving <= worstSaving)) {
+        worstIdx = idx
+        worstSaving = marginalSaving
       }
-      familyInstBits += recBits
-      instRecords.push(
-        Object.freeze({
-          originalId: m.id,
-          templateId,
-          args,
-          instantiationBits: recBits,
-        }),
-      )
     }
+    if (worstIdx === -1) {
+      break
+    }
+    const dropped = activeFams[worstIdx]!
+    activeFams = activeFams.filter((_, i) => i !== worstIdx)
+    finalSingletons.push(...dropped.members)
+    singletonProgBits += dropped.membersProgramBits
+  }
 
-    const familyAfterBits = tentativeRefBits + templateBodyBits + familyInstBits
-    if (familyAfterBits < familyBeforeBits) {
-      const tpl: ParameterizedSkillTemplate = Object.freeze({
-        id: templateId,
-        arity: fam.arity,
-        template: fam.template,
-        descriptionBits: templateBodyBits,
-        memberIds: Object.freeze(fam.members.map(m => m.id)),
-      })
-      acceptedFamilies.push(
-        Object.freeze({
-          template: tpl,
-          instantiations: Object.freeze(instRecords),
-          beforeBits: familyBeforeBits,
-          afterBits: familyAfterBits,
-          bitsSaved: familyBeforeBits - familyAfterBits,
-        }),
-      )
-    } else {
+  // Global non-regression rollback: never accept a refactor unless exact afterBits < beforeBits
+  if (
+    activeFams.length > 0 &&
+    computeExactGlobalBits(activeFams, finalSingletons.length, singletonProgBits) >= beforeBits
+  ) {
+    for (const fam of activeFams) {
       finalSingletons.push(...fam.members)
+      singletonProgBits += fam.membersProgramBits
     }
+    activeFams = []
   }
 
   finalSingletons.sort((a, b) => compareCodepoint(a.id, b.id))
 
   // Compute exact final symbol code lengths and full-alphabet Kraft proof
-  const finalAlphabetCount = acceptedFamilies.length + finalSingletons.length
+  const finalAlphabetCount = activeFams.length + finalSingletons.length
   const finalSymbolBits =
     finalAlphabetCount === 0 ? 1n : bigintIntLog2Ceil(BigInt(finalAlphabetCount + 1))
   const afterBitLengths: bigint[] = Array.from({ length: finalAlphabetCount }, () => finalSymbolBits)
   const kraftAfter = verifyFullAlphabetKraft(afterBitLengths, finalSymbolBits)
 
-  let afterBits =
-    eliasGammaNonNegBits(BigInt(acceptedFamilies.length)) +
-    eliasGammaNonNegBits(BigInt(finalSingletons.length))
   const instantiationIndex = new Map<string, SkillInstantiationRecord>()
   const templateIndex = new Map<string, ParameterizedSkillTemplate>()
-
   const finalizedFamilies: RefactoredSkillFamily[] = []
-  for (const fam of acceptedFamilies) {
-    templateIndex.set(fam.template.id, fam.template)
+
+  let afterBits =
+    activeFams.length === 0
+      ? eliasGammaNonNegBits(BigInt(finalSingletons.length))
+      : eliasGammaNonNegBits(BigInt(activeFams.length)) +
+        eliasGammaNonNegBits(BigInt(finalSingletons.length))
+
+  for (let fIdx = 0; fIdx < activeFams.length; fIdx += 1) {
+    const fam = activeFams[fIdx]!
+    const templateId = `family_${fIdx}`
+    const tpl: ParameterizedSkillTemplate = Object.freeze({
+      id: templateId,
+      arity: fam.arity,
+      template: fam.template,
+      descriptionBits: fam.templateBodyBits,
+      memberIds: Object.freeze(fam.members.map(m => m.id)),
+    })
+    templateIndex.set(tpl.id, tpl)
+
     let instTotal = 0n
     const updatedInsts: SkillInstantiationRecord[] = []
-    for (const rec of fam.instantiations) {
+    for (let i = 0; i < fam.members.length; i += 1) {
+      const m = fam.members[i]!
+      const args = fam.argTuples[i]!
       let rBits = finalSymbolBits
-      for (const a of rec.args) {
+      for (const a of args) {
         rBits += eliasGammaSignedBits(a)
       }
       instTotal += rBits
       const updated = Object.freeze({
-        originalId: rec.originalId,
-        templateId: rec.templateId,
-        args: rec.args,
+        originalId: m.id,
+        templateId,
+        args,
         instantiationBits: rBits,
       })
       updatedInsts.push(updated)
       instantiationIndex.set(updated.originalId, updated)
     }
-    const exactFamAfter = finalSymbolBits + fam.template.descriptionBits + instTotal
+    const exactFamAfter = finalSymbolBits + tpl.descriptionBits + instTotal
     afterBits += exactFamAfter
     finalizedFamilies.push(
       Object.freeze({
-        template: fam.template,
+        template: tpl,
         instantiations: Object.freeze(updatedInsts),
-        beforeBits: fam.beforeBits,
+        beforeBits: fam.familyBeforeBits,
         afterBits: exactFamAfter,
-        bitsSaved: fam.beforeBits - exactFamAfter,
+        bitsSaved: fam.familyBeforeBits - exactFamAfter,
       }),
     )
   }
 
   for (const s of finalSingletons) {
-    afterBits += finalSymbolBits + skillProgramBits(s.program)
+    afterBits += finalSymbolBits + (perSkillProgramBits.get(s.id) ?? skillProgramBits(s.program))
     for (const input of testInputs) {
       verifiedChecks += 1n
       void evalSkillProgram(s.program, input)
@@ -3761,6 +4647,8 @@ export interface EvictableSkillSpec {
   readonly regimeTag: string
   readonly descriptionBits: bigint
   readonly discoveryCost: bigint
+  /** Optional integer feature vector used to index evicted skills inside the L_cold TropicalSkillIndex. */
+  readonly featureSignature?: readonly bigint[]
 }
 
 export interface EvictorTaskEvent {
@@ -3781,6 +4669,18 @@ export interface OnlineSkillEvictorConfig {
   readonly decayDen?: bigint
   /** Strict utility margin required to evict existing skills (default 1n). */
   readonly minEvictionMargin?: bigint
+  /** Hard bounded shadow-tracker capacity cap (default max(4, 4 * maxSkills)). */
+  readonly maxShadowSkills?: number
+  /** Hard bounded L_cold cold-archive capacity cap (default max(16, 16 * maxSkills)). */
+  readonly maxColdArchiveSkills?: number
+  /** Tropical metric mode for L_cold archive retrieval (default 'symmetric_linf'). */
+  readonly coldArchiveMetric?: TropicalSkillMetricMode
+  /** Positive deficit weight for asymmetric L_cold retrieval (default 2n). */
+  readonly coldArchiveAsymmetricPosWeight?: bigint
+  /** Negative excess weight for asymmetric L_cold retrieval (default 1n). */
+  readonly coldArchiveAsymmetricNegWeight?: bigint
+  /** Re-promotion cost when recalling an already-synthesized skill from L_cold (default 0n). */
+  readonly coldRecallCost?: bigint
 }
 
 export interface ActiveSkillRecord {
@@ -3789,6 +4689,15 @@ export interface ActiveSkillRecord {
   readonly uses: bigint
   readonly admittedStep: bigint
   readonly lastUsedStep: bigint
+}
+
+export interface ColdArchiveRecord {
+  readonly spec: EvictableSkillSpec
+  readonly signature: readonly bigint[]
+  readonly evictedStep: bigint
+  readonly lastUtility: bigint
+  readonly totalUses: bigint
+  readonly recallCount: bigint
 }
 
 export interface EvictionStepResult {
@@ -3800,6 +4709,7 @@ export interface EvictionStepResult {
   readonly stepCost: bigint
   readonly activeSkillCount: number
   readonly activeDescriptionBits: bigint
+  readonly recalledFromCold?: boolean
 }
 
 export interface EvictorSummary {
@@ -3813,6 +4723,10 @@ export interface EvictorSummary {
   readonly activeSkillIds: readonly string[]
   readonly activeDescriptionBits: bigint
   readonly capacityInvariantsHeld: boolean
+  readonly totalColdRecalls?: bigint
+  readonly coldArchiveCount?: number
+  readonly shadowCount?: number
+  readonly maxShadowSizeObserved?: number
 }
 
 interface MutableSkillEntry {
@@ -3824,13 +4738,52 @@ interface MutableSkillEntry {
   lastUsedStep: bigint
 }
 
+function deterministicStringHashBigInt(text: string, seed: bigint): bigint {
+  let h = seed
+  const modMask = (1n << 31n) - 1n
+  for (let i = 0; i < text.length; i += 1) {
+    h = (h * 131n + BigInt(text.charCodeAt(i)) + 17n) & modMask
+  }
+  return h
+}
+
+function deriveSkillFeatureSignature(
+  spec: EvictableSkillSpec,
+  targetDim: number,
+): readonly bigint[] {
+  if (spec.featureSignature !== undefined && spec.featureSignature.length > 0) {
+    const out: bigint[] = []
+    for (let i = 0; i < targetDim; i += 1) {
+      out.push(spec.featureSignature[i] ?? 0n)
+    }
+    return Object.freeze(out)
+  }
+  const base: bigint[] = [
+    deterministicStringHashBigInt(spec.regimeTag, 19n),
+    deterministicStringHashBigInt(spec.id, 37n),
+    spec.descriptionBits,
+    spec.discoveryCost,
+  ]
+  const out: bigint[] = []
+  for (let i = 0; i < targetDim; i += 1) {
+    if (i < base.length) {
+      out.push(base[i]!)
+    } else {
+      out.push(deterministicStringHashBigInt(spec.id, BigInt(53 + i * 29)))
+    }
+  }
+  return Object.freeze(out)
+}
+
 /**
  * Pure-integer Recency-Weighted Ski-Rental Online Skill Evictor for non-stationary streams.
  *
- * Enforces hard `B_mem_skills` and `B_dl_cap` bounds at EVERY step using exact BigInt
- * shift-decay `u <- (decayNum * u) / decayDen + savings * SCALE` (default `3/4` decay)
- * paired with Ski-Rental promotion thresholds so 1-off noise tasks never thrash the library
- * while stale Regime-A skills are cleanly evicted when Regime B arrives.
+ * Enforces hard `B_mem_skills`, `B_dl_cap`, `maxShadowSkills`, and `maxColdArchiveSkills` bounds
+ * at EVERY step using exact BigInt shift-decay `u <- (decayNum * u) / decayDen + savings * SCALE`
+ * (default `3/4` decay) paired with Ski-Rental promotion thresholds and a `TropicalSkillIndex`-
+ * backed cold archive `L_cold` so 1-off noise tasks never leak shadow memory, stale Regime-A skills
+ * are cleanly demoted to `L_cold` when Regime B arrives, and returning regimes recall dormant skills
+ * in `O(log |L_cold|)` without re-synthesis.
  */
 export class OnlineSkillEvictor {
   readonly maxSkills: number
@@ -3838,17 +4791,29 @@ export class OnlineSkillEvictor {
   readonly decayNum: bigint
   readonly decayDen: bigint
   readonly minEvictionMargin: bigint
+  readonly maxShadowSkills: number
+  readonly maxColdArchiveSkills: number
+  readonly coldArchiveMetric: TropicalSkillMetricMode
+  readonly coldArchiveAsymmetricPosWeight: bigint
+  readonly coldArchiveAsymmetricNegWeight: bigint
+  readonly coldRecallCost: bigint
 
   private readonly active = new Map<string, MutableSkillEntry>()
   private readonly shadow = new Map<string, MutableSkillEntry>()
+  private readonly coldArchive = new Map<string, ColdArchiveRecord>()
+  private coldIndex: TropicalSkillIndex<ColdArchiveRecord> | null = null
+  private coldIndexDirty = true
+  private coldDimension: number | null = null
   private activeBits = 0n
   private totalSteps = 0n
   private totalCost = 0n
   private totalHits = 0n
   private totalPromotions = 0n
   private totalEvictions = 0n
+  private totalColdRecalls = 0n
   private maxActiveSkillsObserved = 0
   private maxActiveBitsObserved = 0n
+  private maxShadowSizeObserved = 0
 
   constructor(config: OnlineSkillEvictorConfig) {
     if (config.maxSkills < 1) {
@@ -3865,16 +4830,194 @@ export class OnlineSkillEvictor {
       throw new Error('OnlineSkillEvictor requires 0 <= decayNum < decayDen')
     }
     this.minEvictionMargin = config.minEvictionMargin ?? 1n
+    const defaultShadowCap = config.maxSkills * 4 >= 4 ? config.maxSkills * 4 : 4
+    this.maxShadowSkills = config.maxShadowSkills ?? defaultShadowCap
+    if (this.maxShadowSkills < 1) {
+      throw new Error('OnlineSkillEvictor maxShadowSkills must be >= 1')
+    }
+    const defaultColdCap = config.maxSkills * 16 >= 16 ? config.maxSkills * 16 : 16
+    this.maxColdArchiveSkills = config.maxColdArchiveSkills ?? defaultColdCap
+    if (this.maxColdArchiveSkills < 1) {
+      throw new Error('OnlineSkillEvictor maxColdArchiveSkills must be >= 1')
+    }
+    this.coldArchiveMetric = config.coldArchiveMetric ?? 'symmetric_linf'
+    this.coldArchiveAsymmetricPosWeight = config.coldArchiveAsymmetricPosWeight ?? 2n
+    this.coldArchiveAsymmetricNegWeight = config.coldArchiveAsymmetricNegWeight ?? 1n
+    this.coldRecallCost = config.coldRecallCost ?? 0n
+    if (this.coldRecallCost < 0n) {
+      throw new Error('OnlineSkillEvictor coldRecallCost must be >= 0n')
+    }
+  }
+
+  private decayUtility(u: bigint): bigint {
+    if (this.decayNum === 3n && this.decayDen === 4n) {
+      return (u * 3n) >> 2n
+    }
+    return (u * this.decayNum) / this.decayDen
   }
 
   private decayAll(): void {
     for (const entry of this.active.values()) {
-      entry.utility = (entry.utility * this.decayNum) / this.decayDen
+      entry.utility = this.decayUtility(entry.utility)
     }
-    for (const entry of this.shadow.values()) {
-      entry.utility = (entry.utility * this.decayNum) / this.decayDen
-      entry.rentAccumulated = (entry.rentAccumulated * this.decayNum) / this.decayDen
+    const cooledShadowIds: string[] = []
+    for (const [id, entry] of this.shadow.entries()) {
+      entry.utility = this.decayUtility(entry.utility)
+      // Keep Ski-Rental rent intact across active recency window; reset once cooled below unit scale
+      if (entry.utility < EVICTOR_UTILITY_SCALE) {
+        entry.rentAccumulated = 0n
+      }
+      // Reclaim fully cooled shadow entries so 1-off noise tasks never accumulate O(T) memory
+      if (entry.utility === 0n) {
+        cooledShadowIds.push(id)
+      }
     }
+    for (const id of cooledShadowIds) {
+      this.shadow.delete(id)
+    }
+  }
+
+  private enforceShadowCapacityCap(): void {
+    while (this.shadow.size >= this.maxShadowSkills) {
+      let victimId: string | null = null
+      let victimEntry: MutableSkillEntry | null = null
+      for (const [id, entry] of this.shadow.entries()) {
+        if (victimEntry === null) {
+          victimId = id
+          victimEntry = entry
+          continue
+        }
+        if (
+          entry.utility < victimEntry.utility ||
+          (entry.utility === victimEntry.utility && entry.lastUsedStep < victimEntry.lastUsedStep) ||
+          (entry.utility === victimEntry.utility &&
+            entry.lastUsedStep === victimEntry.lastUsedStep &&
+            compareCodepoint(id, victimId!) < 0)
+        ) {
+          victimId = id
+          victimEntry = entry
+        }
+      }
+      if (victimId === null) {
+        break
+      }
+      this.shadow.delete(victimId)
+    }
+  }
+
+  private demoteToColdArchive(entry: MutableSkillEntry, step: bigint): void {
+    if (this.coldDimension === null) {
+      this.coldDimension =
+        entry.spec.featureSignature !== undefined && entry.spec.featureSignature.length > 0
+          ? entry.spec.featureSignature.length
+          : 4
+    }
+    if (!this.coldArchive.has(entry.spec.id) && this.coldArchive.size >= this.maxColdArchiveSkills) {
+      let stalestId: string | null = null
+      let stalestRec: ColdArchiveRecord | null = null
+      for (const [id, rec] of this.coldArchive.entries()) {
+        if (stalestRec === null) {
+          stalestId = id
+          stalestRec = rec
+          continue
+        }
+        if (
+          rec.evictedStep < stalestRec.evictedStep ||
+          (rec.evictedStep === stalestRec.evictedStep && rec.lastUtility < stalestRec.lastUtility) ||
+          (rec.evictedStep === stalestRec.evictedStep &&
+            rec.lastUtility === stalestRec.lastUtility &&
+            compareCodepoint(id, stalestId!) < 0)
+        ) {
+          stalestId = id
+          stalestRec = rec
+        }
+      }
+      if (stalestId !== null) {
+        this.coldArchive.delete(stalestId)
+      }
+    }
+    const prev = this.coldArchive.get(entry.spec.id)
+    const sig = deriveSkillFeatureSignature(entry.spec, this.coldDimension)
+    this.coldArchive.set(
+      entry.spec.id,
+      Object.freeze({
+        spec: entry.spec,
+        signature: sig,
+        evictedStep: step,
+        lastUtility: entry.utility,
+        totalUses: entry.uses,
+        recallCount: prev?.recallCount ?? 0n,
+      }),
+    )
+    this.coldIndexDirty = true
+  }
+
+  private ensureColdIndex(): TropicalSkillIndex<ColdArchiveRecord> | null {
+    if (this.coldArchive.size === 0) {
+      this.coldIndex = null
+      this.coldIndexDirty = false
+      return null
+    }
+    if (!this.coldIndexDirty && this.coldIndex !== null) {
+      return this.coldIndex
+    }
+    const items: IndexedSkill<ColdArchiveRecord>[] = []
+    for (const rec of this.coldArchive.values()) {
+      items.push(
+        Object.freeze({
+          id: rec.spec.id,
+          signature: rec.signature,
+          descriptionLength: rec.spec.descriptionBits,
+          payload: rec,
+        }),
+      )
+    }
+    this.coldIndex = new TropicalSkillIndex<ColdArchiveRecord>(items, {
+      metric: this.coldArchiveMetric,
+      asymmetricPosWeight: this.coldArchiveAsymmetricPosWeight,
+      asymmetricNegWeight: this.coldArchiveAsymmetricNegWeight,
+    })
+    this.coldIndexDirty = false
+    return this.coldIndex
+  }
+
+  /**
+   * Sub-linear `O(log |L_cold|)` retrieval of dormant evicted skills from the bounded cold
+   * archive `L_cold` backed by `TropicalSkillIndex` (exact bit-identical recall).
+   */
+  recallFromColdArchive(
+    queryFeature: readonly bigint[],
+    k: number = 1,
+  ): SkillQueryResult<ColdArchiveRecord> {
+    const idx = this.ensureColdIndex()
+    if (idx === null || k <= 0) {
+      return Object.freeze({
+        matches: Object.freeze([]),
+        nodesVisited: 0n,
+        skillsEvaluated: 0n,
+        subtreesPruned: 0n,
+        totalSkills: 0n,
+      })
+    }
+    return idx.queryNearest(queryFeature, k)
+  }
+
+  recallByIdFromColdArchive(id: string): ColdArchiveRecord | null {
+    return this.coldArchive.get(id) ?? null
+  }
+
+  shadowSize(): number {
+    return this.shadow.size
+  }
+
+  coldArchiveSize(): number {
+    return this.coldArchive.size
+  }
+
+  coldArchiveSkills(): readonly ColdArchiveRecord[] {
+    return Object.freeze(
+      [...this.coldArchive.values()].sort((a, b) => compareCodepoint(a.spec.id, b.spec.id)),
+    )
   }
 
   observe(event: EvictorTaskEvent): EvictionStepResult {
@@ -3901,36 +5044,45 @@ export class OnlineSkillEvictor {
         stepCost: reuseCost,
         activeSkillCount: this.active.size,
         activeDescriptionBits: this.activeBits,
+        recalledFromCold: false,
       })
     }
 
-    // Skill not currently active: pay base execution cost (rent) and update shadow tracker
+    // Skill not currently active: pay base execution cost (rent) and update bounded shadow tracker
     let stepCost = baseCost
     let promotedNow = false
+    let recalledFromCold = false
     const evictedIds: string[] = []
+    const coldRecord = this.coldArchive.get(skill.id)
 
     if (savings > 0n && skill.descriptionBits <= this.maxDescriptionBits) {
       let cand = this.shadow.get(skill.id)
       if (cand === undefined) {
+        this.enforceShadowCapacityCap()
         cand = {
           spec: skill,
           utility: 0n,
           rentAccumulated: 0n,
-          uses: 0n,
+          uses: coldRecord?.totalUses ?? 0n,
           admittedStep: -1n,
           lastUsedStep: step,
         }
         this.shadow.set(skill.id, cand)
+        if (this.shadow.size > this.maxShadowSizeObserved) {
+          this.maxShadowSizeObserved = this.shadow.size
+        }
       }
       cand.utility += scaledSavings
       cand.rentAccumulated += savings
       cand.uses += 1n
       cand.lastUsedStep = step
 
-      // Ski-Rental promotion gate: promote once recency-weighted rent meets discovery cost
+      // Already-synthesized skills in L_cold skip re-synthesis cost (coldRecallCost instead of discoveryCost)
+      const effectivePromotionCost = coldRecord !== undefined ? this.coldRecallCost : skill.discoveryCost
       const skiRentalReady =
-        cand.rentAccumulated >= skill.discoveryCost ||
-        cand.utility >= skill.discoveryCost * EVICTOR_UTILITY_SCALE
+        coldRecord !== undefined ||
+        cand.rentAccumulated >= effectivePromotionCost ||
+        cand.utility >= effectivePromotionCost * EVICTOR_UTILITY_SCALE
 
       if (skiRentalReady) {
         const fitsDirectly =
@@ -3939,10 +5091,16 @@ export class OnlineSkillEvictor {
 
         if (fitsDirectly) {
           this.shadow.delete(skill.id)
+          if (coldRecord !== undefined) {
+            this.coldArchive.delete(skill.id)
+            this.coldIndexDirty = true
+            recalledFromCold = true
+            this.totalColdRecalls += 1n
+          }
           cand.admittedStep = step
           this.active.set(skill.id, cand)
           this.activeBits += skill.descriptionBits
-          stepCost += skill.discoveryCost
+          stepCost += effectivePromotionCost
           promotedNow = true
           this.totalPromotions += 1n
         } else {
@@ -3979,14 +5137,21 @@ export class OnlineSkillEvictor {
             for (const v of victims) {
               this.active.delete(v.spec.id)
               this.activeBits -= v.spec.descriptionBits
+              this.demoteToColdArchive(v, step)
               evictedIds.push(v.spec.id)
               this.totalEvictions += 1n
             }
             this.shadow.delete(skill.id)
+            if (coldRecord !== undefined) {
+              this.coldArchive.delete(skill.id)
+              this.coldIndexDirty = true
+              recalledFromCold = true
+              this.totalColdRecalls += 1n
+            }
             cand.admittedStep = step
             this.active.set(skill.id, cand)
             this.activeBits += skill.descriptionBits
-            stepCost += skill.discoveryCost
+            stepCost += effectivePromotionCost
             promotedNow = true
             this.totalPromotions += 1n
           }
@@ -4011,6 +5176,7 @@ export class OnlineSkillEvictor {
       stepCost,
       activeSkillCount: this.active.size,
       activeDescriptionBits: this.activeBits,
+      recalledFromCold,
     })
   }
 
@@ -4044,7 +5210,13 @@ export class OnlineSkillEvictor {
       activeDescriptionBits: this.activeBits,
       capacityInvariantsHeld:
         this.maxActiveSkillsObserved <= this.maxSkills &&
-        this.maxActiveBitsObserved <= this.maxDescriptionBits,
+        this.maxActiveBitsObserved <= this.maxDescriptionBits &&
+        this.maxShadowSizeObserved <= this.maxShadowSkills &&
+        this.coldArchive.size <= this.maxColdArchiveSkills,
+      totalColdRecalls: this.totalColdRecalls,
+      coldArchiveCount: this.coldArchive.size,
+      shadowCount: this.shadow.size,
+      maxShadowSizeObserved: this.maxShadowSizeObserved,
     })
   }
 }

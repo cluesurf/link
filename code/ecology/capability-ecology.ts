@@ -18,6 +18,7 @@
 
 import {
   KRAFT_STOP_TOKEN,
+  MAX_KRAFT_CODE_LENGTH_BITS,
   ONE_RATIO,
   OnlineSkiRentalAmortizer,
   ZERO_RATIO,
@@ -27,7 +28,10 @@ import {
   deepImmutableSnapshot,
   hasAccessorProperty,
   hasDeepAccessorOrProxy,
+  hasNonEnumerableOrSymbolOwnKey,
   isOpaqueNativeOrBoundFunction,
+  isPlainObjectPrototype,
+  isValidDiscreteCandidateIr,
   makeRatio,
   ratioAdd,
   ratioCmp,
@@ -43,6 +47,7 @@ import {
   ratioMul,
   ratioSub,
   readPlainStringProperty,
+  sanitizeAndFreezeFunction,
   serializedIrBitLength,
   validateDiscreteCandidateIr,
   type BoundaryStepMeter,
@@ -913,7 +918,23 @@ interface CapturedCoEvoAgent {
   readonly branch: string
   readonly solve?: EvolvableSolverAgent['solve']
   readonly modules: readonly CapturedCapabilityModule[]
+  readonly extraProps: Readonly<Record<string, unknown>>
   readonly readOnlyView: Readonly<Record<string, unknown>>
+}
+
+interface CapturedProblemFamily {
+  readonly id: string
+  readonly name: string
+  readonly params: ProblemFamilyParams
+  readonly instances: readonly ProblemInstance[]
+  readonly verify: ProblemFamily['verify']
+  readonly referenceSolvable: ProblemFamily['referenceSolvable']
+  readonly publicView: ProblemFamily
+}
+
+interface StoredCoEvoAgent {
+  readonly captured: CapturedCoEvoAgent
+  readonly frozenAgent: EvolvableSolverAgent
 }
 
 const MODULE_STANDARD_KEYS = new Set<string>([
@@ -967,7 +988,14 @@ function captureCoEvoAgentOnce(
   agent: EvolvableSolverAgent,
   modulesOverride?: readonly ExecutableCapabilityModule[],
 ): CapturedCoEvoAgent {
-  if (agent === null || agent === undefined || typeof agent !== 'object' || hasAccessorProperty(agent)) {
+  if (
+    agent === null ||
+    agent === undefined ||
+    typeof agent !== 'object' ||
+    !isPlainObjectPrototype(agent) ||
+    hasAccessorProperty(agent) ||
+    hasNonEnumerableOrSymbolOwnKey(agent)
+  ) {
     return {
       tamper: true,
       negativeTamper: false,
@@ -975,6 +1003,7 @@ function captureCoEvoAgentOnce(
       id: 'tampered_agent',
       branch: 'tampered',
       modules: Object.freeze([]),
+      extraProps: Object.freeze({}),
       readOnlyView: Object.freeze({}),
     }
   }
@@ -988,6 +1017,7 @@ function captureCoEvoAgentOnce(
       id: typeof rawRec.id === 'string' ? rawRec.id : 'tampered_agent',
       branch: typeof rawRec.branch === 'string' ? rawRec.branch : 'tampered',
       modules: Object.freeze([]),
+      extraProps: Object.freeze({}),
       readOnlyView: Object.freeze({}),
     }
   }
@@ -999,6 +1029,7 @@ function captureCoEvoAgentOnce(
   if (
     isOpaqueNativeOrBoundFunction(solve) ||
     hasDeepAccessorOrProxy(solve) ||
+    !sanitizeAndFreezeFunction(solve) ||
     !Array.isArray(rawModules) ||
     Object.getPrototypeOf(rawModules) !== Array.prototype ||
     Object.getOwnPropertySymbols(rawModules).length > 0 ||
@@ -1011,6 +1042,7 @@ function captureCoEvoAgentOnce(
       id,
       branch,
       modules: Object.freeze([]),
+      extraProps: Object.freeze({}),
       readOnlyView: Object.freeze({}),
     }
   }
@@ -1029,6 +1061,7 @@ function captureCoEvoAgentOnce(
         id,
         branch,
         modules: Object.freeze([]),
+        extraProps: Object.freeze({}),
         readOnlyView: Object.freeze({}),
       }
     }
@@ -1044,7 +1077,14 @@ function captureCoEvoAgentOnce(
   const capturedModules: CapturedCapabilityModule[] = []
   for (let i = 0; i < rawModules.length; i += 1) {
     const mod = rawModules[i] as unknown
-    if (mod === null || mod === undefined || typeof mod !== 'object' || hasAccessorProperty(mod)) {
+    if (
+      mod === null ||
+      mod === undefined ||
+      typeof mod !== 'object' ||
+      !isPlainObjectPrototype(mod) ||
+      hasAccessorProperty(mod) ||
+      hasNonEnumerableOrSymbolOwnKey(mod)
+    ) {
       return {
         tamper: true,
         negativeTamper: false,
@@ -1052,6 +1092,7 @@ function captureCoEvoAgentOnce(
         id,
         branch,
         modules: Object.freeze([]),
+        extraProps: Object.freeze({}),
         readOnlyView: Object.freeze({}),
       }
     }
@@ -1064,6 +1105,7 @@ function captureCoEvoAgentOnce(
         id,
         branch,
         modules: Object.freeze([]),
+        extraProps: Object.freeze({}),
         readOnlyView: Object.freeze({}),
       }
     }
@@ -1077,7 +1119,11 @@ function captureCoEvoAgentOnce(
     if (
       isOpaqueNativeOrBoundFunction(modExec) ||
       hasDeepAccessorOrProxy(modExec) ||
-      (modIr !== undefined && hasDeepAccessorOrProxy(modIr)) ||
+      !sanitizeAndFreezeFunction(modExec) ||
+      (modIr !== undefined &&
+        (hasDeepAccessorOrProxy(modIr) ||
+          !isPlainObjectPrototype(modIr) ||
+          !isValidDiscreteCandidateIr(modIr))) ||
       (modStruct !== undefined && hasDeepAccessorOrProxy(modStruct)) ||
       (rawModDescBits !== undefined && typeof rawModDescBits !== 'bigint') ||
       (rawModCodeLen !== undefined && typeof rawModCodeLen !== 'bigint')
@@ -1089,6 +1135,7 @@ function captureCoEvoAgentOnce(
         id,
         branch,
         modules: Object.freeze([]),
+        extraProps: Object.freeze({}),
         readOnlyView: Object.freeze({}),
       }
     }
@@ -1102,6 +1149,7 @@ function captureCoEvoAgentOnce(
         id,
         branch,
         modules: Object.freeze([]),
+        extraProps: Object.freeze({}),
         readOnlyView: Object.freeze({}),
       }
     }
@@ -1120,6 +1168,7 @@ function captureCoEvoAgentOnce(
           id,
           branch,
           modules: Object.freeze([]),
+          extraProps: Object.freeze({}),
           readOnlyView: Object.freeze({}),
         }
       }
@@ -1136,7 +1185,7 @@ function captureCoEvoAgentOnce(
       Object.freeze({
         id: modId,
         execute: modExec as ExecutableCapabilityModule['execute'],
-        ...(modIr !== undefined ? { ir: modIr } : {}),
+        ...(modIr !== undefined ? { ir: deepImmutableSnapshot(modIr) } : {}),
         ...(modDescBits !== undefined ? { descriptionBits: modDescBits } : {}),
         ...(modCodeLen !== undefined ? { codeLengthBits: modCodeLen } : {}),
         ...(modStruct !== undefined ? { structure: deepImmutableSnapshot(modStruct) } : {}),
@@ -1183,6 +1232,7 @@ function captureCoEvoAgentOnce(
     branch,
     solve: solve as EvolvableSolverAgent['solve'],
     modules: Object.freeze(capturedModules),
+    extraProps: agentExtraProps,
     readOnlyView,
   }
 }
@@ -1210,7 +1260,11 @@ export function verifyModulesKraftWithStopToken(
   modules: readonly Pick<ExecutableCapabilityModule, 'codeLengthBits'>[],
   stopTokenBits: bigint = 1n,
 ): boolean {
-  if (stopTokenBits < 1n) {
+  if (
+    typeof stopTokenBits !== 'bigint' ||
+    stopTokenBits < 1n ||
+    stopTokenBits > MAX_KRAFT_CODE_LENGTH_BITS
+  ) {
     return false
   }
   const explicit = modules.filter(m => m.codeLengthBits !== undefined)
@@ -1220,7 +1274,7 @@ export function verifyModulesKraftWithStopToken(
   let maxDl = stopTokenBits
   for (const m of explicit) {
     const dl = m.codeLengthBits!
-    if (dl < 1n) {
+    if (typeof dl !== 'bigint' || dl < 1n || dl > MAX_KRAFT_CODE_LENGTH_BITS) {
       return false
     }
     if (dl > maxDl) {
@@ -1236,9 +1290,85 @@ export function verifyModulesKraftWithStopToken(
   return ratioLe(makeRatio(exactNum, commonDen), ONE_RATIO)
 }
 
+function captureProblemFamily(family: ProblemFamily): CapturedProblemFamily {
+  const frozenParams = deepImmutableSnapshot(family.params)
+  const frozenInstances = deepImmutableSnapshot(family.instances)
+  const publicInstances = Object.freeze(
+    frozenInstances.map(inst =>
+      Object.freeze({
+        id: inst.id,
+        input: deepImmutableSnapshot(inst.input),
+        expectedSpec: undefined,
+      }),
+    ),
+  )
+  const publicView: ProblemFamily = Object.freeze({
+    id: family.id,
+    name: family.name,
+    params: deepImmutableSnapshot(frozenParams),
+    instances: publicInstances,
+    verify: Object.freeze((): boolean => false),
+    referenceSolvable: Object.freeze((): boolean => false),
+  })
+  return Object.freeze({
+    id: family.id,
+    name: family.name,
+    params: frozenParams,
+    instances: frozenInstances,
+    verify: family.verify,
+    referenceSolvable: family.referenceSolvable,
+    publicView,
+  })
+}
+
+function buildFrozenCoEvoAgent(captured: CapturedCoEvoAgent): EvolvableSolverAgent {
+  if (captured.tamper || captured.negativeTamper || captured.solve === undefined) {
+    return Object.freeze({
+      id: captured.id,
+      branch: captured.branch,
+      modules: Object.freeze([]),
+      solve: Object.freeze(() => Object.freeze({ output: null, stepsUsed: 0n })),
+    })
+  }
+  const frozenModules: ExecutableCapabilityModule[] = captured.modules.map(mod => {
+    const modRec: Record<string, unknown> = {
+      id: mod.id,
+      execute: mod.execute,
+      ...(mod.ir !== undefined ? { ir: deepImmutableSnapshot(mod.ir) } : {}),
+      ...(mod.descriptionBits !== undefined ? { descriptionBits: mod.descriptionBits } : {}),
+      ...(mod.codeLengthBits !== undefined ? { codeLengthBits: mod.codeLengthBits } : {}),
+      ...(mod.structure !== undefined ? { structure: deepImmutableSnapshot(mod.structure) } : {}),
+    }
+    for (const k of Object.keys(mod.extraProps)) {
+      Object.defineProperty(modRec, k, {
+        value: deepImmutableSnapshot(mod.extraProps[k]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    return Object.freeze(modRec) as unknown as ExecutableCapabilityModule
+  })
+  const agentRec: Record<string, unknown> = {
+    id: captured.id,
+    branch: captured.branch,
+    modules: Object.freeze(frozenModules),
+    solve: captured.solve,
+  }
+  for (const k of Object.keys(captured.extraProps)) {
+    Object.defineProperty(agentRec, k, {
+      value: deepImmutableSnapshot(captured.extraProps[k]),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  return Object.freeze(agentRec) as unknown as EvolvableSolverAgent
+}
+
 export class CoEvolutionMatrix {
-  private readonly agents = new Map<string, EvolvableSolverAgent>()
-  private readonly families = new Map<string, ProblemFamily>()
+  private readonly agents = new Map<string, StoredCoEvoAgent>()
+  private readonly families = new Map<string, CapturedProblemFamily>()
   private readonly scores = new Map<string, Map<string, ExactRatio>>()
   private readonly maxDescriptionBits: bigint
 
@@ -1251,14 +1381,12 @@ export class CoEvolutionMatrix {
   }
 
   private evaluateAgentOnFamily(
-    agent: EvolvableSolverAgent,
-    family: ProblemFamily,
+    captured: CapturedCoEvoAgent,
+    famRec: CapturedProblemFamily,
   ): ExactRatio {
-    if (family.instances.length === 0) {
+    if (famRec.instances.length === 0) {
       return ZERO_RATIO
     }
-    // Single-read capture & accessor-tamper defense: bill agent.solve + extra own props + all modules ONCE!
-    const captured = captureCoEvoAgentOnce(agent)
     if (
       captured.tamper ||
       captured.negativeTamper ||
@@ -1272,15 +1400,15 @@ export class CoEvolutionMatrix {
     }
 
     let passed = 0n
-    for (const instance of family.instances) {
-      const budget = family.params.maxStepBudget
+    for (const privateInstance of famRec.instances) {
+      const budget = famRec.params.maxStepBudget
       let meterSteps = 0n
       let meterTamper = false
       let meterExceeded = false
       const meter: BoundaryStepMeter = Object.freeze({
         maxSteps: budget,
-        stepsUsed: () => meterSteps,
-        chargeStep: (count = 1n): boolean => {
+        stepsUsed: Object.freeze(() => meterSteps),
+        chargeStep: Object.freeze((count = 1n): boolean => {
           if (typeof count !== 'bigint' || count < 0n) {
             meterTamper = true
             return false
@@ -1291,7 +1419,7 @@ export class CoEvolutionMatrix {
           }
           meterSteps += count
           return true
-        },
+        }),
       })
 
       const recordedOutputs: { readonly output: unknown; readonly stepsUsed: bigint }[] = []
@@ -1304,46 +1432,60 @@ export class CoEvolutionMatrix {
       const meteredModules: ExecutableCapabilityModule[] = captured.modules.map(mod => {
         const modObj: Record<string, unknown> = {
           id: mod.id,
-          ...(mod.ir !== undefined ? { ir: mod.ir } : {}),
+          ...(mod.ir !== undefined ? { ir: deepImmutableSnapshot(mod.ir) } : {}),
           ...(mod.descriptionBits !== undefined ? { descriptionBits: mod.descriptionBits } : {}),
           ...(mod.codeLengthBits !== undefined ? { codeLengthBits: mod.codeLengthBits } : {}),
-          ...(mod.structure !== undefined ? { structure: mod.structure } : {}),
-          execute: (inp: unknown, requestedBudget: bigint): SolverExecutionOutcome | null => {
-            if (typeof requestedBudget !== 'bigint' || requestedBudget < 0n) {
-              moduleTamper = true
-              return null
-            }
-            const remaining = budget > meterSteps ? budget - meterSteps : 0n
-            const cappedBudget = requestedBudget < remaining ? requestedBudget : remaining
-            const res = mod.execute(inp, cappedBudget)
-            if (res === null) {
-              // Opaque null probe forfeits its full allocated cappedBudget (min 1n) so exhausted
-              // probes cannot hide full-budget search work as a 1n charge!
-              const failedCharge = cappedBudget > 0n ? cappedBudget : 1n
-              failedProbeSteps += failedCharge
-              meter.chargeStep(failedCharge)
-              return null
-            }
-            if (res === undefined || typeof res !== 'object' || hasAccessorProperty(res)) {
-              moduleTamper = true
-              return null
-            }
-            const rawSteps = res.stepsUsed
-            const rawOutput = res.output
-            if (typeof rawSteps !== 'bigint' || rawSteps < 0n) {
-              moduleTamper = true
-              return null
-            }
-            const safeSteps = rawSteps > 0n ? rawSteps : 1n
-            totalModuleSteps += safeSteps
-            meter.chargeStep(safeSteps)
-            recordedOutputs.push({ output: rawOutput, stepsUsed: safeSteps })
-            return Object.freeze({ output: rawOutput, stepsUsed: safeSteps })
-          },
+          ...(mod.structure !== undefined ? { structure: deepImmutableSnapshot(mod.structure) } : {}),
+          execute: Object.freeze(
+            (inp: unknown, requestedBudget: bigint): SolverExecutionOutcome | null => {
+              if (typeof requestedBudget !== 'bigint' || requestedBudget < 0n) {
+                moduleTamper = true
+                return null
+              }
+              const remaining = budget > meterSteps ? budget - meterSteps : 0n
+              const cappedBudget = requestedBudget < remaining ? requestedBudget : remaining
+              const res = mod.execute(inp, cappedBudget)
+              if (res === null) {
+                // Opaque null probe forfeits its full allocated cappedBudget (min 1n) so exhausted
+                // probes cannot hide full-budget search work as a 1n charge!
+                const failedCharge = cappedBudget > 0n ? cappedBudget : 1n
+                failedProbeSteps += failedCharge
+                meter.chargeStep(failedCharge)
+                return null
+              }
+              if (
+                res === undefined ||
+                typeof res !== 'object' ||
+                !isPlainObjectPrototype(res) ||
+                hasAccessorProperty(res) ||
+                hasNonEnumerableOrSymbolOwnKey(res) ||
+                hasDeepAccessorOrProxy(res)
+              ) {
+                moduleTamper = true
+                return null
+              }
+              const rawSteps = res.stepsUsed
+              const rawOutput = res.output
+              if (
+                typeof rawSteps !== 'bigint' ||
+                rawSteps < 0n ||
+                hasDeepAccessorOrProxy(rawOutput)
+              ) {
+                moduleTamper = true
+                return null
+              }
+              const safeSteps = rawSteps > 0n ? rawSteps : 1n
+              const snappedModOutput = deepImmutableSnapshot(rawOutput)
+              totalModuleSteps += safeSteps
+              meter.chargeStep(safeSteps)
+              recordedOutputs.push({ output: snappedModOutput, stepsUsed: safeSteps })
+              return Object.freeze({ output: snappedModOutput, stepsUsed: safeSteps })
+            },
+          ),
         }
         for (const k of Object.keys(mod.extraProps)) {
           Object.defineProperty(modObj, k, {
-            value: mod.extraProps[k],
+            value: deepImmutableSnapshot(mod.extraProps[k]),
             enumerable: true,
             configurable: true,
             writable: true,
@@ -1352,12 +1494,28 @@ export class CoEvolutionMatrix {
         return Object.freeze(modObj) as unknown as ExecutableCapabilityModule
       })
 
+      // Sanitized deep-frozen per-call sandbox views: NEVER expose expectedSpec, live family.verify,
+      // live family.referenceSolvable, or mutable family.params / family.instances!
+      const sandboxInstance: ProblemInstance = Object.freeze({
+        id: privateInstance.id,
+        input: deepImmutableSnapshot(privateInstance.input),
+        expectedSpec: undefined,
+      })
+      const sandboxFamily: ProblemFamily = Object.freeze({
+        id: famRec.id,
+        name: famRec.name,
+        params: deepImmutableSnapshot(famRec.params),
+        instances: Object.freeze([]),
+        verify: Object.freeze((): boolean => false),
+        referenceSolvable: Object.freeze((): boolean => false),
+      })
+
       let outcome: SolverExecutionOutcome | null = null
       try {
         outcome = captured.solve.call(
           captured.readOnlyView,
-          instance,
-          family,
+          sandboxInstance,
+          sandboxFamily,
           Object.freeze(meteredModules),
           meter,
         )
@@ -1371,13 +1529,20 @@ export class CoEvolutionMatrix {
         outcome === null ||
         outcome === undefined ||
         typeof outcome !== 'object' ||
-        hasAccessorProperty(outcome)
+        !isPlainObjectPrototype(outcome) ||
+        hasAccessorProperty(outcome) ||
+        hasNonEnumerableOrSymbolOwnKey(outcome) ||
+        hasDeepAccessorOrProxy(outcome)
       ) {
         continue
       }
       const outSteps = outcome.stepsUsed
       const outValue = outcome.output
-      if (typeof outSteps !== 'bigint' || outSteps < 0n) {
+      if (
+        typeof outSteps !== 'bigint' ||
+        outSteps < 0n ||
+        hasDeepAccessorOrProxy(outValue)
+      ) {
         continue
       }
 
@@ -1398,11 +1563,12 @@ export class CoEvolutionMatrix {
       }
 
       const trustedSteps = outSteps > baseMeteredSteps ? outSteps : baseMeteredSteps
-      if (trustedSteps <= budget && family.verify(instance, outValue, trustedSteps)) {
+      const snappedOutput = deepImmutableSnapshot(outValue)
+      if (trustedSteps <= budget && famRec.verify(privateInstance, snappedOutput, trustedSteps)) {
         passed += 1n
       }
     }
-    return makeRatio(passed, BigInt(family.instances.length))
+    return makeRatio(passed, BigInt(famRec.instances.length))
   }
 
   addAgent(agent: EvolvableSolverAgent): void {
@@ -1413,20 +1579,25 @@ export class CoEvolutionMatrix {
     if (agentId === undefined) {
       throw new TypeError('CoEvolutionMatrix.addAgent requires a plain string agent.id free of accessors and Proxies')
     }
-    this.agents.set(agentId, agent)
+    const captured = captureCoEvoAgentOnce(agent)
+    const stored: StoredCoEvoAgent = Object.freeze({
+      captured,
+      frozenAgent: buildFrozenCoEvoAgent(captured),
+    })
+    this.agents.set(agentId, stored)
     const row = new Map<string, ExactRatio>()
-    for (const family of this.families.values()) {
-      row.set(family.id, this.evaluateAgentOnFamily(agent, family))
+    for (const famRec of this.families.values()) {
+      row.set(famRec.id, this.evaluateAgentOnFamily(stored.captured, famRec))
     }
     this.scores.set(agentId, row)
   }
 
   getAgent(agentId: string): EvolvableSolverAgent | undefined {
-    return this.agents.get(agentId)
+    return this.agents.get(agentId)?.frozenAgent
   }
 
   getFamily(familyId: string): ProblemFamily | undefined {
-    return this.families.get(familyId)
+    return this.families.get(familyId)?.publicView
   }
 
   agentIds(): readonly string[] {
@@ -1438,17 +1609,18 @@ export class CoEvolutionMatrix {
   }
 
   addFamily(family: ProblemFamily, enforceAdmissibility = true): boolean {
-    if (enforceAdmissibility && !family.referenceSolvable()) {
+    const famRec = captureProblemFamily(family)
+    if (enforceAdmissibility && !famRec.referenceSolvable()) {
       return false
     }
-    this.families.set(family.id, family)
-    for (const [agentId, agent] of this.agents.entries()) {
+    this.families.set(famRec.id, famRec)
+    for (const [agentId, stored] of this.agents.entries()) {
       let row = this.scores.get(agentId)
       if (row === undefined) {
         row = new Map<string, ExactRatio>()
         this.scores.set(agentId, row)
       }
-      row.set(family.id, this.evaluateAgentOnFamily(agent, family))
+      row.set(famRec.id, this.evaluateAgentOnFamily(stored.captured, famRec))
     }
     return true
   }
@@ -1551,19 +1723,20 @@ export class CoEvolutionMatrix {
     let rejectedInadmissible = 0n
     let rejectedNonDistinguishing = 0n
 
-    const agentEntries: readonly (readonly [string, EvolvableSolverAgent])[] = this.agentIds()
+    const agentEntries: readonly (readonly [string, StoredCoEvoAgent])[] = this.agentIds()
       .map(id => {
         const a = this.agents.get(id)
         return a !== undefined ? ([id, a] as const) : undefined
       })
-      .filter((entry): entry is readonly [string, EvolvableSolverAgent] => entry !== undefined)
+      .filter((entry): entry is readonly [string, StoredCoEvoAgent] => entry !== undefined)
 
     for (const theta of candidateGrid) {
       candidatesEvaluated += 1n
       const xi = baseIndex + candidatesEvaluated
       const candidate = generator(theta, xi)
+      const candidateRec = captureProblemFamily(candidate)
 
-      if (enforceAdmissibility && !candidate.referenceSolvable()) {
+      if (enforceAdmissibility && !candidateRec.referenceSolvable()) {
         rejectedInadmissible += 1n
         continue
       }
@@ -1571,8 +1744,8 @@ export class CoEvolutionMatrix {
       const candidateScores: Record<string, ExactRatio> = {}
       let maxScore: ExactRatio | null = null
       let minScore: ExactRatio | null = null
-      for (const [agentId, agent] of agentEntries) {
-        const sc = this.evaluateAgentOnFamily(agent, candidate)
+      for (const [agentId, stored] of agentEntries) {
+        const sc = this.evaluateAgentOnFamily(stored.captured, candidateRec)
         candidateScores[agentId] = sc
         if (maxScore === null || ratioGt(sc, maxScore)) {
           maxScore = sc
@@ -1657,11 +1830,11 @@ export class CoEvolutionMatrix {
       readonly stopTokenBits?: bigint
     } = {},
   ): CrossBranchTransferResult {
-    const source = this.agents.get(sourceAgentId)
-    const target = this.agents.get(targetAgentId)
+    const sourceStored = this.agents.get(sourceAgentId)
+    const targetStored = this.agents.get(targetAgentId)
     const family = this.families.get(familyId)
 
-    if (source === undefined || target === undefined || family === undefined) {
+    if (sourceStored === undefined || targetStored === undefined || family === undefined) {
       throw new Error(
         `Invalid transfer request (${sourceAgentId} -> ${targetAgentId} on ${familyId})`,
       )
@@ -1684,7 +1857,12 @@ export class CoEvolutionMatrix {
       }
     }
 
-    if (hasAccessorProperty(target) || hasAccessorProperty(source)) {
+    if (
+      sourceStored.captured.tamper ||
+      sourceStored.captured.negativeTamper ||
+      targetStored.captured.tamper ||
+      targetStored.captured.negativeTamper
+    ) {
       return {
         transferred: false,
         sourceAgentId,
@@ -1699,6 +1877,8 @@ export class CoEvolutionMatrix {
       }
     }
 
+    const source = sourceStored.frozenAgent
+    const target = targetStored.frozenAgent
     const rawTargetModules = target.modules
     const rawSourceModules = source.modules
     if (
@@ -1819,25 +1999,10 @@ export class CoEvolutionMatrix {
       }
     }
 
-    const upgradedRec: Record<string, unknown> = {}
-    const targetRec = target as unknown as Record<string, unknown>
-    for (const k of Object.keys(targetRec)) {
-      Object.defineProperty(upgradedRec, k, {
-        value: k === 'modules' ? combinedModules : targetRec[k],
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      })
-    }
-    if (!Object.prototype.hasOwnProperty.call(upgradedRec, 'modules')) {
-      Object.defineProperty(upgradedRec, 'modules', {
-        value: combinedModules,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      })
-    }
-    const upgradedTarget = Object.freeze(upgradedRec) as unknown as EvolvableSolverAgent
+    const upgradedStored: StoredCoEvoAgent = Object.freeze({
+      captured: dlCheck,
+      frozenAgent: buildFrozenCoEvoAgent(dlCheck),
+    })
 
     const nextScores = new Map<string, ExactRatio>()
     const regressedFamilies: string[] = []
@@ -1847,7 +2012,7 @@ export class CoEvolutionMatrix {
         continue
       }
       const prev = this.score(targetAgentId, fId)
-      const next = this.evaluateAgentOnFamily(upgradedTarget, fam)
+      const next = this.evaluateAgentOnFamily(upgradedStored.captured, fam)
       nextScores.set(fId, next)
       if (ratioLt(next, prev)) {
         regressedFamilies.push(fId)
@@ -1872,7 +2037,7 @@ export class CoEvolutionMatrix {
       }
     }
 
-    this.agents.set(targetAgentId, upgradedTarget)
+    this.agents.set(targetAgentId, upgradedStored)
     this.scores.set(targetAgentId, nextScores)
 
     return {

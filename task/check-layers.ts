@@ -538,6 +538,12 @@ const FORBIDDEN_BASE_IMPORT_PREFIXES: readonly string[] = [
   '../abstract',
   '../model',
   '../memory',
+  '../graph',
+  '../guide',
+  '../evolve',
+  '../vm',
+  '../science',
+  '../discover',
   'vibe',
 ]
 

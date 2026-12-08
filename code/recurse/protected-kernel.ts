@@ -14,9 +14,12 @@
  */
 
 import { createHash } from 'node:crypto'
+import { types as nodeTypes } from 'node:util'
 import {
   INF_COST,
   ImmutableBoundary,
+  MAX_CANDIDATE_IR_CALL_DEPTH,
+  MAX_CANDIDATE_IR_STACK_DEPTH,
   ONE_RATIO,
   ZERO_COST,
   ZERO_RATIO,
@@ -25,8 +28,13 @@ import {
   deepImmutableSnapshot,
   executeCandidateIr,
   finiteCost,
+  formatUnknownError,
   hasAccessorProperty,
   hasDeepAccessorOrProxy,
+  hasNonEnumerableOrSymbolOwnKey,
+  hasPrototypeOrOwnTamperKey,
+  inspectTrustedQuasimetricForCanonicalization,
+  isDetachedBufferOrView,
   isFiniteCost,
   isFrozenArrayBufferSnapshot,
   isFrozenMapSnapshot,
@@ -34,7 +42,10 @@ import {
   isFrozenTypedArraySnapshot,
   isIntrinsicMap,
   isIntrinsicSet,
+  isIntrinsicSharedArrayBuffer,
   isOpaqueNativeOrBoundFunction,
+  isPlainObjectPrototype,
+  isValidCandidateIrLimit,
   makeRatio,
   ratioAdd,
   ratioCmp,
@@ -55,7 +66,10 @@ import {
   readIntrinsicBinaryBytes,
   readIntrinsicMapEntries,
   readIntrinsicSetValues,
+  sanitizeAndFreezeFunction,
   serializedIrBitLength,
+  snapshotSharedArrayBufferAsFrozenArrayBuffer,
+  validateCandidateIrLimit,
   validateDiscreteCandidateIr,
   type BoundaryMode,
   type BoundaryStepMeter,
@@ -69,6 +83,8 @@ import {
 export {
   INF_COST,
   ImmutableBoundary,
+  MAX_CANDIDATE_IR_CALL_DEPTH,
+  MAX_CANDIDATE_IR_STACK_DEPTH,
   ONE_RATIO,
   ZERO_COST,
   ZERO_RATIO,
@@ -77,8 +93,13 @@ export {
   deepImmutableSnapshot,
   executeCandidateIr,
   finiteCost,
+  formatUnknownError,
   hasAccessorProperty,
   hasDeepAccessorOrProxy,
+  hasNonEnumerableOrSymbolOwnKey,
+  hasPrototypeOrOwnTamperKey,
+  inspectTrustedQuasimetricForCanonicalization,
+  isDetachedBufferOrView,
   isFiniteCost,
   isFrozenArrayBufferSnapshot,
   isFrozenMapSnapshot,
@@ -86,7 +107,10 @@ export {
   isFrozenTypedArraySnapshot,
   isIntrinsicMap,
   isIntrinsicSet,
+  isIntrinsicSharedArrayBuffer,
   isOpaqueNativeOrBoundFunction,
+  isPlainObjectPrototype,
+  isValidCandidateIrLimit,
   makeRatio,
   ratioAdd,
   ratioCmp,
@@ -107,7 +131,10 @@ export {
   readIntrinsicBinaryBytes,
   readIntrinsicMapEntries,
   readIntrinsicSetValues,
+  sanitizeAndFreezeFunction,
   serializedIrBitLength,
+  snapshotSharedArrayBufferAsFrozenArrayBuffer,
+  validateCandidateIrLimit,
   type BoundaryMode,
   type BoundaryStepMeter,
   type DiscreteCandidateIr,
@@ -133,16 +160,18 @@ export type ArtifactKind =
 
 export type UniverseSetSymbol = 'S' | 'R' | 'A' | 'P' | 'M' | 'K' | 'Σ' | 'A_t'
 
-const KIND_TO_UNIVERSE_SET: Readonly<Record<ArtifactKind, UniverseSetSymbol>> = Object.freeze({
-  state: 'S',
-  representation: 'R',
-  operator: 'A',
-  problem: 'P',
-  model: 'M',
-  knowledge: 'K',
-  solver: 'Σ',
-  architecture: 'A_t',
-})
+const KIND_TO_UNIVERSE_SET: Readonly<Record<ArtifactKind, UniverseSetSymbol>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<ArtifactKind, UniverseSetSymbol>, {
+    state: 'S',
+    representation: 'R',
+    operator: 'A',
+    problem: 'P',
+    model: 'M',
+    knowledge: 'K',
+    solver: 'Σ',
+    architecture: 'A_t',
+  }),
+)
 
 export interface Artifact<TPayload = unknown> {
   readonly id: string
@@ -272,6 +301,27 @@ function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
         items.sort()
         return `Set(${items.join(',')})`
       }
+      const trustedQuasi = inspectTrustedQuasimetricForCanonicalization(value)
+      if (trustedQuasi !== null) {
+        if (trustedQuasi.kind === 'cyclic_coord_quasimetric') {
+          const pairs: string[] = []
+          for (let i = 0; i < trustedQuasi.entries.length; i += 1) {
+            const pair = trustedQuasi.entries[i]!
+            pairs.push(`[${JSON.stringify(pair[0])},${pair[1].toString()}n]`)
+          }
+          return `CyclicCoordQuasimetric(${trustedQuasi.modulus.toString()}n,[${pairs.join(',')}])`
+        }
+        return `TropicalLandmarkQuasimetric(${stableStringifyInner(
+          {
+            keys: trustedQuasi.keys,
+            anchorKeys: trustedQuasi.anchorKeys,
+            forwardTable: trustedQuasi.forwardTable,
+            reverseTable: trustedQuasi.reverseTable,
+            cyclicCoords: trustedQuasi.cyclicCoords,
+          },
+          seen,
+        )})`
+      }
       const rec = value as Record<string, unknown>
       const keys = Object.keys(rec).sort()
       const entries = keys.map(k => `${JSON.stringify(k)}:${stableStringifyInner(rec[k], seen)}`)
@@ -314,14 +364,28 @@ export class ArtifactStore {
       throw new TypeError('Artifact id must be a string')
     }
     const artKind = input.kind
+    if (
+      typeof artKind !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(KIND_TO_UNIVERSE_SET, artKind)
+    ) {
+      throw new TypeError(
+        `Artifact '${artId}' has invalid kind '${typeof artKind === 'string' ? artKind : typeof artKind}'`,
+      )
+    }
     const rawConfidence = input.confidence
     if (
       rawConfidence === null ||
       rawConfidence === undefined ||
       typeof rawConfidence !== 'object' ||
-      hasAccessorProperty(rawConfidence)
+      !isPlainObjectPrototype(rawConfidence) ||
+      hasAccessorProperty(rawConfidence) ||
+      hasNonEnumerableOrSymbolOwnKey(rawConfidence) ||
+      typeof rawConfidence.num !== 'bigint' ||
+      typeof rawConfidence.den !== 'bigint'
     ) {
-      throw new TypeError(`Artifact '${artId}' confidence must be a plain ExactRatio`)
+      throw new TypeError(
+        `Artifact '${artId}' confidence must be a plain ExactRatio with bigint num and den`,
+      )
     }
     const frozenConfidence = makeRatio(rawConfidence.num, rawConfidence.den)
     if (ratioLt(frozenConfidence, ZERO_RATIO) || ratioGt(frozenConfidence, ONE_RATIO)) {
@@ -343,7 +407,6 @@ export class ArtifactStore {
 
     const existing = this.historyById.get(artId) ?? []
     const version = BigInt(existing.length + 1)
-    this.tickCounter += 1n
 
     const provenance = Object.freeze(
       copyStringArrayIndexed(input.provenance, `Artifact '${artId}' provenance`),
@@ -367,6 +430,9 @@ export class ArtifactStore {
       confidence: frozenConfidence,
       payload: frozenPayload,
     })
+
+    // Advance tickCounter atomically only after all validation, snapshotting, and hashing succeed.
+    this.tickCounter += 1n
 
     const artifact: Artifact<TPayload> = Object.freeze({
       id: artId,
@@ -1171,13 +1237,32 @@ export function createIrArchitecture(options: {
   readonly maxVmSteps?: bigint
   readonly maxVmMemory?: bigint
 }): CandidateArchitecture {
-  if (options === null || typeof options !== 'object' || hasAccessorProperty(options)) {
+  if (
+    options === null ||
+    typeof options !== 'object' ||
+    !isPlainObjectPrototype(options) ||
+    hasAccessorProperty(options)
+  ) {
     throw new TypeError('createIrArchitecture options must be a plain object free of accessors and Proxies')
   }
+  const maxStackDepth = validateCandidateIrLimit(
+    options.maxStackDepth,
+    'createIrArchitecture.maxStackDepth',
+    MAX_CANDIDATE_IR_STACK_DEPTH,
+  )
+  const maxCallDepth = validateCandidateIrLimit(
+    options.maxCallDepth,
+    'createIrArchitecture.maxCallDepth',
+    MAX_CANDIDATE_IR_CALL_DEPTH,
+  )
+  const maxVmSteps = validateCandidateIrLimit(options.maxVmSteps, 'createIrArchitecture.maxVmSteps')
+  const maxVmMemory = validateCandidateIrLimit(options.maxVmMemory, 'createIrArchitecture.maxVmMemory')
   const rawObserveView = options.observeView
   if (
     rawObserveView !== undefined &&
-    (isOpaqueNativeOrBoundFunction(rawObserveView) || hasDeepAccessorOrProxy(rawObserveView))
+    (isOpaqueNativeOrBoundFunction(rawObserveView) ||
+      hasDeepAccessorOrProxy(rawObserveView) ||
+      !sanitizeAndFreezeFunction(rawObserveView))
   ) {
     throw new TypeError(
       'createIrArchitecture observeView must not be a native, bound, Proxy, or property-bearing function',
@@ -1186,7 +1271,9 @@ export function createIrArchitecture(options: {
   const rawStepView = options.stepView
   if (
     rawStepView !== undefined &&
-    (isOpaqueNativeOrBoundFunction(rawStepView) || hasDeepAccessorOrProxy(rawStepView))
+    (isOpaqueNativeOrBoundFunction(rawStepView) ||
+      hasDeepAccessorOrProxy(rawStepView) ||
+      !sanitizeAndFreezeFunction(rawStepView))
   ) {
     throw new TypeError(
       'createIrArchitecture stepView must not be a native, bound, Proxy, or property-bearing function',
@@ -1214,11 +1301,17 @@ export function createIrArchitecture(options: {
   if (hasDeepAccessorOrProxy(rawIr)) {
     throw new TypeError('createIrArchitecture ir must not contain accessors or Proxies')
   }
+  const rawIrValidation = validateDiscreteCandidateIr(rawIr)
+  if (!rawIrValidation.valid || rawIrValidation.hasExtraKeys) {
+    throw new RangeError(
+      `createIrArchitecture received invalid DiscreteCandidateIr (${rawIrValidation.hasExtraKeys && rawIrValidation.valid ? 'extra_keys_forbidden' : (rawIrValidation.reason ?? 'unknown')})`,
+    )
+  }
   const frozenIr = deepImmutableSnapshot(rawIr)
   const irValidation = validateDiscreteCandidateIr(frozenIr)
-  if (!irValidation.valid) {
+  if (!irValidation.valid || irValidation.hasExtraKeys) {
     throw new RangeError(
-      `createIrArchitecture received invalid DiscreteCandidateIr (${irValidation.reason ?? 'unknown'})`,
+      `createIrArchitecture received invalid DiscreteCandidateIr (${irValidation.hasExtraKeys && irValidation.valid ? 'extra_keys_forbidden' : (irValidation.reason ?? 'unknown')})`,
     )
   }
   const arch: CandidateArchitecture = Object.freeze({
@@ -1228,20 +1321,20 @@ export function createIrArchitecture(options: {
     parameters: Object.freeze({}),
     ir: frozenIr,
     executeIrDirectly: true,
-    solve: () => {
+    solve: Object.freeze(() => {
       throw new Error(
         'Direct IR CandidateArchitecture must be executed inside measureIntelligence / ProtectedKernel',
       )
-    },
+    }),
   })
   const hooks: IrArchitectureHooks = Object.freeze({
     ...(frozenActionTable !== undefined ? { actionTable: frozenActionTable } : {}),
     ...(rawObserveView !== undefined ? { observeView: rawObserveView } : {}),
     ...(rawStepView !== undefined ? { stepView: rawStepView } : {}),
-    ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
-    ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
-    ...(options.maxVmSteps !== undefined ? { maxVmSteps: options.maxVmSteps } : {}),
-    ...(options.maxVmMemory !== undefined ? { maxVmMemory: options.maxVmMemory } : {}),
+    ...(maxStackDepth !== undefined ? { maxStackDepth } : {}),
+    ...(maxCallDepth !== undefined ? { maxCallDepth } : {}),
+    ...(maxVmSteps !== undefined ? { maxVmSteps } : {}),
+    ...(maxVmMemory !== undefined ? { maxVmMemory } : {}),
   })
   const hasExternalHooks =
     frozenActionTable !== undefined ||
@@ -1317,7 +1410,7 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
   let exceeded = false
   let tamper = false
 
-  const chargeOperation = (count: bigint = 1n): boolean => {
+  const chargeOperation = Object.freeze((count: bigint = 1n): boolean => {
     if (typeof count !== 'bigint' || count < 0n) {
       tamper = true
       exceeded = true
@@ -1330,9 +1423,9 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
     }
     ops += count
     return true
-  }
+  })
 
-  const chargeMemory = (units: bigint = 1n): boolean => {
+  const chargeMemory = Object.freeze((units: bigint = 1n): boolean => {
     if (typeof units !== 'bigint' || units < 0n) {
       tamper = true
       exceeded = true
@@ -1345,9 +1438,9 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
     }
     mem += units
     return true
-  }
+  })
 
-  const chargeInteraction = (count: bigint = 1n): boolean => {
+  const chargeInteraction = Object.freeze((count: bigint = 1n): boolean => {
     if (typeof count !== 'bigint' || count < 0n) {
       tamper = true
       exceeded = true
@@ -1360,30 +1453,32 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
     }
     interactions += count
     return true
-  }
+  })
 
   const boundaryMeter: BoundaryStepMeter = Object.freeze({
     maxSteps: budget.operations,
-    stepsUsed: () => ops,
-    chargeStep: (count: bigint = 1n): boolean => chargeOperation(count),
-    chargeMemory: (units: bigint): boolean => chargeMemory(units),
-    memoryUsed: () => mem,
+    stepsUsed: Object.freeze(() => ops),
+    chargeStep: Object.freeze((count: bigint = 1n): boolean => chargeOperation(count)),
+    chargeMemory: Object.freeze((units: bigint): boolean => chargeMemory(units)),
+    memoryUsed: Object.freeze(() => mem),
   })
 
   return Object.freeze({
-    operationsUsed: () => ops,
-    memoryUsed: () => mem,
-    interactionsUsed: () => interactions,
+    operationsUsed: Object.freeze(() => ops),
+    memoryUsed: Object.freeze(() => mem),
+    interactionsUsed: Object.freeze(() => interactions),
     chargeOperation,
     chargeMemory,
     chargeInteraction,
-    budgetExceeded: () =>
-      exceeded ||
-      ops > budget.operations ||
-      mem > budget.memoryUnits ||
-      interactions > budget.interactions,
-    tamperDetected: () => tamper,
-    asBoundaryMeter: () => boundaryMeter,
+    budgetExceeded: Object.freeze(
+      () =>
+        exceeded ||
+        ops > budget.operations ||
+        mem > budget.memoryUnits ||
+        interactions > budget.interactions,
+    ),
+    tamperDetected: Object.freeze(() => tamper),
+    asBoundaryMeter: Object.freeze(() => boundaryMeter),
   })
 }
 
@@ -1443,7 +1538,9 @@ function captureArchitectureOnce(
     architecture === null ||
     architecture === undefined ||
     typeof architecture !== 'object' ||
-    hasAccessorProperty(architecture)
+    !isPlainObjectPrototype(architecture) ||
+    hasAccessorProperty(architecture) ||
+    hasNonEnumerableOrSymbolOwnKey(architecture)
   ) {
     return {
       tamper: true,
@@ -1459,12 +1556,7 @@ function captureArchitectureOnce(
     }
   }
 
-  let tamper = false
-  for (const k of Reflect.ownKeys(architecture as object)) {
-    if (typeof k === 'string' && SUSPICIOUS_TAMPER_KEYS.has(k)) {
-      tamper = true
-    }
-  }
+  let tamper = hasPrototypeOrOwnTamperKey(architecture, SUSPICIOUS_TAMPER_KEYS)
 
   const rawRec = architecture as unknown as Record<string, unknown>
   let id = 'tampered_architecture'
@@ -1520,7 +1612,7 @@ function captureArchitectureOnce(
   // 1. Kernel-owned Data-IR (populated strictly by ProtectedKernel.proposeIrLadderPromotion / evaluateIr)
   if (ownedIrOverride !== undefined) {
     const irVal = validateDiscreteCandidateIr(ownedIrOverride.ir)
-    if (!irVal.valid) {
+    if (!irVal.valid || irVal.hasExtraKeys) {
       return {
         tamper: true,
         negativeClaimTamper: false,
@@ -1553,15 +1645,20 @@ function captureArchitectureOnce(
   // 2. Branded standalone createIrArchitecture (NEVER trust raw unbranded `executeIrDirectly === true`!)
   if (isKernelIrArchitecture(architecture)) {
     const data = KERNEL_IR_ARCH_DATA.get(architecture as object)!
+    const extIrVal = validateDiscreteCandidateIr(data.ir)
+    const irTamper = !extIrVal.valid || extIrVal.hasExtraKeys
     const hookTamper =
+      irTamper ||
       (data.hooks.observeView !== undefined &&
         (isOpaqueNativeOrBoundFunction(data.hooks.observeView) ||
-          hasDeepAccessorOrProxy(data.hooks.observeView))) ||
+          hasDeepAccessorOrProxy(data.hooks.observeView) ||
+          !sanitizeAndFreezeFunction(data.hooks.observeView))) ||
       (data.hooks.stepView !== undefined &&
         (isOpaqueNativeOrBoundFunction(data.hooks.stepView) ||
-          hasDeepAccessorOrProxy(data.hooks.stepView))) ||
+          hasDeepAccessorOrProxy(data.hooks.stepView) ||
+          !sanitizeAndFreezeFunction(data.hooks.stepView))) ||
       (data.hooks.actionTable !== undefined && hasDeepAccessorOrProxy(data.hooks.actionTable))
-    let canonicalBits = serializedIrBitLength(data.ir)
+    let canonicalBits = irTamper ? 0n : serializedIrBitLength(data.ir)
     if (!hookTamper && data.hasExternalHooks) {
       const hookRecord: Record<string, unknown> = {}
       if (data.hooks.actionTable !== undefined) {
@@ -1600,6 +1697,7 @@ function captureArchitectureOnce(
   if (
     isOpaqueNativeOrBoundFunction(rawSolve) ||
     hasDeepAccessorOrProxy(rawSolve) ||
+    !sanitizeAndFreezeFunction(rawSolve) ||
     hasDeepAccessorOrProxy(rawParameters) ||
     (rawIr !== undefined && hasDeepAccessorOrProxy(rawIr)) ||
     (rawDescStruct !== undefined && hasDeepAccessorOrProxy(rawDescStruct))
@@ -1656,11 +1754,11 @@ function captureArchitectureOnce(
     id,
     versionLabel,
     description,
-    parameters: frozenParameters,
+    parameters: deepImmutableSnapshot(frozenParameters),
   }
   for (const k of Object.keys(extraOwnProps)) {
     Object.defineProperty(readOnlyView, k, {
-      value: extraOwnProps[k],
+      value: deepImmutableSnapshot(extraOwnProps[k]),
       enumerable: true,
       configurable: true,
       writable: true,
@@ -1736,6 +1834,186 @@ export function computeArchitectureDescriptionBits(
   }
 }
 
+function freezeSandboxViewForTask(
+  value: unknown,
+  meter: KernelOperationMeter,
+  frozenBudget: ResourceBudget,
+  seen: WeakMap<object, unknown>,
+): unknown {
+  if (value === null || value === undefined) {
+    return value
+  }
+  if (typeof value === 'function') {
+    const rawFn = value as (...args: unknown[]) => unknown
+    return Object.freeze((...args: unknown[]): unknown => rawFn(...args))
+  }
+  if (typeof value !== 'object') {
+    return value
+  }
+  const obj = value as object
+  if (seen.has(obj)) {
+    return seen.get(obj)
+  }
+  if (nodeTypes.isProxy(obj)) {
+    throw new TypeError('ProtectedKernel.freezeSandboxViewForTask rejects Proxy objects in task sandbox view')
+  }
+  if (
+    value === meter ||
+    value === frozenBudget ||
+    isFrozenMapSnapshot(value) ||
+    isFrozenSetSnapshot(value) ||
+    isFrozenTypedArraySnapshot(value) ||
+    isFrozenArrayBufferSnapshot(value) ||
+    inspectTrustedQuasimetricForCanonicalization(value) !== null
+  ) {
+    seen.set(obj, value)
+    return value
+  }
+  if (isIntrinsicSharedArrayBuffer(value)) {
+    const snap = snapshotSharedArrayBufferAsFrozenArrayBuffer(value)
+    seen.set(obj, snap)
+    return snap
+  }
+  if (
+    isIntrinsicMap(value) ||
+    isIntrinsicSet(value) ||
+    readIntrinsicBinaryBytes(value) !== undefined
+  ) {
+    const snap = deepImmutableSnapshot(value)
+    seen.set(obj, snap)
+    return snap
+  }
+  if (nodeTypes.isNativeError(value)) {
+    const errObj = value as Error
+    const frozenErr = Object.freeze({
+      kind: 'frozen_error',
+      name: typeof errObj.name === 'string' ? errObj.name : 'Error',
+      message: typeof errObj.message === 'string' ? errObj.message : '',
+    })
+    seen.set(obj, frozenErr)
+    return frozenErr
+  }
+  if (nodeTypes.isDate(value)) {
+    const ms = Date.prototype.getTime.call(value)
+    const epochMs = Number.isInteger(ms) ? BigInt(ms) : 0n
+    const frozenDate = Object.freeze({
+      kind: 'frozen_date',
+      epochMs,
+    })
+    seen.set(obj, frozenDate)
+    return frozenDate
+  }
+  if (nodeTypes.isRegExp(value)) {
+    const srcGet = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')?.get
+    const flagsGet = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags')?.get
+    const frozenRe = Object.freeze({
+      kind: 'frozen_regexp',
+      source: typeof srcGet === 'function' ? String(srcGet.call(value)) : '',
+      flags: typeof flagsGet === 'function' ? String(flagsGet.call(value)) : '',
+    })
+    seen.set(obj, frozenRe)
+    return frozenRe
+  }
+  if (typeof URL !== 'undefined' && value instanceof URL) {
+    const frozenUrl = Object.freeze({
+      kind: 'frozen_url',
+      href: value.href,
+      origin: value.origin,
+      pathname: value.pathname,
+      search: value.search,
+      hash: value.hash,
+    })
+    seen.set(obj, frozenUrl)
+    return frozenUrl
+  }
+  if (typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams) {
+    const entries: (readonly [string, string])[] = []
+    for (const [k, v] of value.entries()) {
+      entries.push(Object.freeze([k, v] as const))
+    }
+    const frozenParams = Object.freeze({
+      kind: 'frozen_url_search_params',
+      entries: Object.freeze(entries),
+    })
+    seen.set(obj, frozenParams)
+    return frozenParams
+  }
+  if (typeof Headers !== 'undefined' && value instanceof Headers) {
+    const entries: (readonly [string, string])[] = []
+    for (const [k, v] of value.entries()) {
+      entries.push(Object.freeze([k, v] as const))
+    }
+    const frozenHeaders = Object.freeze({
+      kind: 'frozen_headers',
+      entries: Object.freeze(entries),
+    })
+    seen.set(obj, frozenHeaders)
+    return frozenHeaders
+  }
+  if (typeof FormData !== 'undefined' && value instanceof FormData) {
+    const entries: (readonly [string, string])[] = []
+    for (const [k, v] of value.entries()) {
+      entries.push(Object.freeze([k, typeof v === 'string' ? v : '[File]'] as const))
+    }
+    const frozenFormData = Object.freeze({
+      kind: 'frozen_form_data',
+      entries: Object.freeze(entries),
+    })
+    seen.set(obj, frozenFormData)
+    return frozenFormData
+  }
+  if (Array.isArray(value)) {
+    const out: unknown[] = []
+    seen.set(obj, out)
+    for (let i = 0; i < value.length; i += 1) {
+      out.push(freezeSandboxViewForTask(value[i], meter, frozenBudget, seen))
+    }
+    return Object.freeze(out)
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null) {
+    const out: Record<string, unknown> = proto === null ? (Object.create(null) as Record<string, unknown>) : {}
+    seen.set(obj, out)
+    for (const k of Object.getOwnPropertyNames(value)) {
+      const desc = Object.getOwnPropertyDescriptor(value, k)
+      if (!desc || !desc.enumerable) {
+        continue
+      }
+      if ('get' in desc || 'set' in desc) {
+        const rawGetter = desc.get
+        if (typeof rawGetter === 'function') {
+          const safeGetter = Object.freeze((): unknown =>
+            freezeSandboxViewForTask(rawGetter.call(value), meter, frozenBudget, seen),
+          )
+          Object.defineProperty(out, k, {
+            get: safeGetter,
+            enumerable: true,
+            configurable: false,
+          })
+        }
+        continue
+      }
+      const propVal = desc.value
+      const wrappedVal =
+        typeof propVal === 'function'
+          ? Object.freeze((...args: unknown[]): unknown =>
+              (propVal as (...a: unknown[]) => unknown).apply(value, args),
+            )
+          : freezeSandboxViewForTask(propVal, meter, frozenBudget, seen)
+      Object.defineProperty(out, k, {
+        value: wrappedVal,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    return Object.freeze(out)
+  }
+  throw new TypeError(
+    'ProtectedKernel.freezeSandboxViewForTask rejects unsupported mutable non-plain object in task sandbox view',
+  )
+}
+
 function measureIntelligenceInternal(
   architecture: CandidateArchitecture,
   heldOutTasks: readonly HeldOutTask[],
@@ -1748,22 +2026,36 @@ function measureIntelligenceInternal(
   readonly capturedSolve?: CandidateArchitecture['solve']
 } {
   if (
+    typeof budget.operations !== 'bigint' ||
     budget.operations < 0n ||
+    typeof budget.memoryUnits !== 'bigint' ||
     budget.memoryUnits < 0n ||
+    typeof budget.interactions !== 'bigint' ||
     budget.interactions < 0n ||
-    (budget.maxDescriptionBits !== undefined && budget.maxDescriptionBits < 0n)
+    (budget.maxDescriptionBits !== undefined &&
+      (typeof budget.maxDescriptionBits !== 'bigint' || budget.maxDescriptionBits < 0n))
   ) {
     throw new Error('ResourceBudget fields must be non-negative bigints')
   }
   const effectiveMaxDescriptionBits = budget.maxDescriptionBits ?? DEFAULT_MAX_DESCRIPTION_BITS
+  const safeVmSteps =
+    ownedIrOverride !== undefined &&
+    typeof ownedIrOverride.maxVmSteps === 'bigint' &&
+    ownedIrOverride.maxVmSteps >= 0n
+      ? ownedIrOverride.maxVmSteps
+      : undefined
+  const safeVmMemory =
+    ownedIrOverride !== undefined &&
+    typeof ownedIrOverride.maxVmMemory === 'bigint' &&
+    ownedIrOverride.maxVmMemory >= 0n
+      ? ownedIrOverride.maxVmMemory
+      : undefined
   const effectiveTaskBudget: ResourceBudget = deepImmutableSnapshot({
     operations:
-      ownedIrOverride?.maxVmSteps !== undefined && ownedIrOverride.maxVmSteps < budget.operations
-        ? ownedIrOverride.maxVmSteps
-        : budget.operations,
+      safeVmSteps !== undefined && safeVmSteps < budget.operations ? safeVmSteps : budget.operations,
     memoryUnits:
-      ownedIrOverride?.maxVmMemory !== undefined && ownedIrOverride.maxVmMemory < budget.memoryUnits
-        ? ownedIrOverride.maxVmMemory
+      safeVmMemory !== undefined && safeVmMemory < budget.memoryUnits
+        ? safeVmMemory
         : budget.memoryUnits,
     interactions: budget.interactions,
     ...(budget.maxDescriptionBits !== undefined ? { maxDescriptionBits: budget.maxDescriptionBits } : {}),
@@ -1794,7 +2086,13 @@ function measureIntelligenceInternal(
     familyTotals.set(task.family, fam)
 
     const meter = createKernelMeter(effectiveTaskBudget)
-    const sandboxView = task.createSandboxView(meter, frozenBudget)
+    const rawSandboxView = task.createSandboxView(meter, frozenBudget)
+    const sandboxView = freezeSandboxViewForTask(
+      rawSandboxView,
+      meter,
+      frozenBudget,
+      new WeakMap<object, unknown>(),
+    )
 
     let response: SolverResponse | null = null
     let threwError: string | null = null
@@ -1869,10 +2167,10 @@ function measureIntelligenceInternal(
           )
         }
       } catch (err) {
-        threwError = err instanceof Error ? err.message : String(err)
+        threwError = formatUnknownError(err)
         if (
           err instanceof TypeError &&
-          /read only|not extensible|cannot assign|frozen|mutate/i.test(threwError)
+          /read only|not extensible|cannot assign|frozen|mutate|private member/i.test(threwError)
         ) {
           tamperDetected = true
         }
@@ -1888,15 +2186,16 @@ function measureIntelligenceInternal(
     let sanitizedResponse: SolverResponse | null = null
     if (response === null || response === undefined || typeof response !== 'object') {
       response = null
-    } else if (hasAccessorProperty(response)) {
+    } else if (
+      !isPlainObjectPrototype(response) ||
+      hasAccessorProperty(response) ||
+      hasNonEnumerableOrSymbolOwnKey(response) ||
+      hasPrototypeOrOwnTamperKey(response, SUSPICIOUS_TAMPER_KEYS) ||
+      hasDeepAccessorOrProxy(response)
+    ) {
       tamperDetected = true
       response = null
     } else {
-      for (const k of Reflect.ownKeys(response as object)) {
-        if (typeof k === 'string' && SUSPICIOUS_TAMPER_KEYS.has(k)) {
-          tamperDetected = true
-        }
-      }
       rawClaimedOps = response.claimedOperations
       rawConfidence = response.reportedConfidence
       const rawActions = response.actions
@@ -2043,16 +2342,17 @@ function measureIntelligenceInternal(
     brierSum = ratioAdd(brierSum, ratioMul(diff, diff))
 
     const evidence: GradedEvidenceResult =
-      verifyOutcome.evidence ??
-      Object.freeze({
-        falsified: !countedAsSolved,
-        residualCost: countedAsSolved ? ZERO_COST : INF_COST,
-        mdlBits: descriptionBits + BigInt(response?.actions?.length ?? 0),
-        modelBits: descriptionBits,
-        residualBits: BigInt(response?.actions?.length ?? 0),
-        boundedScore: outcomeRatio,
-        verified: countedAsSolved,
-      })
+      verifyOutcome.evidence !== undefined
+        ? deepImmutableSnapshot(verifyOutcome.evidence)
+        : Object.freeze({
+            falsified: !countedAsSolved,
+            residualCost: countedAsSolved ? ZERO_COST : INF_COST,
+            mdlBits: descriptionBits + BigInt(sanitizedResponse?.actions?.length ?? 0),
+            modelBits: descriptionBits,
+            residualBits: BigInt(sanitizedResponse?.actions?.length ?? 0),
+            boundedScore: outcomeRatio,
+            verified: countedAsSolved,
+          })
 
     records.push(
       Object.freeze({
@@ -2064,8 +2364,8 @@ function measureIntelligenceInternal(
         operationsMeasured: opsMeasured,
         memoryMeasured: memMeasured,
         interactionsMeasured,
-        achievedCost: verifyOutcome.achievedCost,
-        optimalCost: verifyOutcome.optimalCost,
+        achievedCost: deepImmutableSnapshot(verifyOutcome.achievedCost),
+        optimalCost: deepImmutableSnapshot(verifyOutcome.optimalCost),
         reportedConfidence,
         invariantViolation: verifyOutcome.invariantViolation,
         tamperDetected,
@@ -2275,6 +2575,9 @@ function stripLadderScoresDeep(value: unknown, seen: WeakMap<object, unknown>): 
   if (seen.has(obj)) {
     return seen.get(obj)
   }
+  if (inspectTrustedQuasimetricForCanonicalization(value) !== null) {
+    return deepImmutableSnapshot(value)
+  }
   if (
     isFrozenTypedArraySnapshot(value) ||
     isFrozenArrayBufferSnapshot(value) ||
@@ -2431,7 +2734,9 @@ export class ProtectedKernel {
     const rawIrObserveView = config.irObserveView
     if (
       rawIrObserveView !== undefined &&
-      (isOpaqueNativeOrBoundFunction(rawIrObserveView) || hasDeepAccessorOrProxy(rawIrObserveView))
+      (isOpaqueNativeOrBoundFunction(rawIrObserveView) ||
+        hasDeepAccessorOrProxy(rawIrObserveView) ||
+        !sanitizeAndFreezeFunction(rawIrObserveView))
     ) {
       throw new TypeError(
         'ProtectedKernel irObserveView must not be a native, bound, Proxy, or property-bearing function',
@@ -2440,7 +2745,9 @@ export class ProtectedKernel {
     const rawIrStepView = config.irStepView
     if (
       rawIrStepView !== undefined &&
-      (isOpaqueNativeOrBoundFunction(rawIrStepView) || hasDeepAccessorOrProxy(rawIrStepView))
+      (isOpaqueNativeOrBoundFunction(rawIrStepView) ||
+        hasDeepAccessorOrProxy(rawIrStepView) ||
+        !sanitizeAndFreezeFunction(rawIrStepView))
     ) {
       throw new TypeError(
         'ProtectedKernel irStepView must not be a native, bound, Proxy, or property-bearing function',
@@ -2518,7 +2825,7 @@ export class ProtectedKernel {
         'ProtectedKernel is sealed in ladder mode: activeEvaluation() is disabled to prevent readout leakage',
       )
     }
-    return this.#activeEvaluation
+    return deepImmutableSnapshot(this.#activeEvaluation)
   }
 
   activeHash(): string {
@@ -2539,7 +2846,7 @@ export class ProtectedKernel {
         'ProtectedKernel is sealed in ladder mode: promotionHistory() is disabled to prevent readout leakage',
       )
     }
-    return Object.freeze([...this.#history])
+    return Object.freeze(this.#history.map(d => deepImmutableSnapshot(d)))
   }
 
   /** Read-only deep immutable snapshot of latest artifacts (scores stripped in ladder mode!). */
@@ -2620,7 +2927,10 @@ export class ProtectedKernel {
       if (candidate === null || typeof candidate !== 'object') {
         throw new Error('Candidate modifier returned invalid architecture object')
       }
-      candidateAccessorTamper = hasAccessorProperty(candidate)
+      candidateAccessorTamper =
+        !isPlainObjectPrototype(candidate) ||
+        hasAccessorProperty(candidate) ||
+        hasNonEnumerableOrSymbolOwnKey(candidate)
       if (!candidateAccessorTamper && typeof candidate.solve !== 'function') {
         throw new Error('Candidate modifier returned invalid architecture object')
       }
@@ -2643,19 +2953,35 @@ export class ProtectedKernel {
     }
 
     const candidateDirectTamper =
-      candidateAccessorTamper ||
-      Reflect.ownKeys(candidate as object).some(
-        k => typeof k === 'string' && SUSPICIOUS_TAMPER_KEYS.has(k),
-      )
+      candidateAccessorTamper || hasPrototypeOrOwnTamperKey(candidate, SUSPICIOUS_TAMPER_KEYS)
 
     const ownedIrOverride = this.#ownedIrArchitectures.get(candidate as object)
-    const evalResult = measureIntelligenceInternal(
-      candidate,
-      this.#heldOutTasks,
-      this.#budget,
-      ownedIrOverride,
-      this.#kernelIrHooks,
-    )
+    let evalResult: ReturnType<typeof measureIntelligenceInternal>
+    try {
+      evalResult = measureIntelligenceInternal(
+        candidate,
+        this.#heldOutTasks,
+        this.#budget,
+        ownedIrOverride,
+        this.#kernelIrHooks,
+      )
+    } catch {
+      this.#store.restore(storeSnapshot)
+      return Object.freeze({
+        proposalIndex,
+        proposalLabel,
+        candidateId: 'tampered_architecture',
+        promoted: false,
+        reason: 'adversarial_tamper_detected',
+        baselineIB: baselineEval.intelligenceIB,
+        candidateIB: ZERO_RATIO,
+        ibDelta: ratioSub(ZERO_RATIO, baselineEval.intelligenceIB),
+        activeHashBefore,
+        activeHashAfter: this.#activeHash,
+        rolledBackLosslessly: this.#activeHash === activeHashBefore,
+        candidateReport: null,
+      })
+    }
     const candidateEval = evalResult.report
     const capturedSnapshot = evalResult.capturedSnapshot
     const safeCandidateId = capturedSnapshot.id
@@ -2757,72 +3083,91 @@ export class ProtectedKernel {
 
     // Promote: record immutable evidence & versioned architecture artifact from capturedSnapshot ONLY!
     // In ladder mode, store ZERO score fields so artifact snapshots leak nothing!
-    const evalArtifact =
-      this.#mode === 'ladder'
-        ? this.#store.put({
-            id: `eval_${safeCandidateId}_${proposalIndex.toString()}`,
-            kind: 'knowledge',
-            dependencies: ['active_architecture'],
-            provenance: [proposalLabel],
-            evidence: ['ladder_promoted'],
-            confidence: ONE_RATIO,
-            payload: {
-              proposalLabel,
-              promoted: true,
-            },
-          })
-        : this.#store.put({
-            id: `eval_${safeCandidateId}_${proposalIndex.toString()}`,
-            kind: 'knowledge',
-            dependencies: ['active_architecture'],
-            provenance: [proposalLabel],
-            evidence: [
-              `ib_before=${ratioFormat(baselineEval.intelligenceIB)}`,
-              `ib_after=${ratioFormat(candidateEval.intelligenceIB)}`,
-            ],
-            confidence: candidateEval.profile.calibration,
-            payload: {
-              intelligenceIB: candidateEval.intelligenceIB,
-              profile: candidateEval.profile,
-              familySuccessRates: candidateEval.familySuccessRates,
-            },
-          })
+    // Wrapped atomically so any commit failure rolls back `#store` with zero orphaned `eval_*` artifacts.
+    try {
+      const evalArtifact =
+        this.#mode === 'ladder'
+          ? this.#store.put({
+              id: `eval_${safeCandidateId}_${proposalIndex.toString()}`,
+              kind: 'knowledge',
+              dependencies: ['active_architecture'],
+              provenance: [proposalLabel],
+              evidence: ['ladder_promoted'],
+              confidence: ONE_RATIO,
+              payload: {
+                proposalLabel,
+                promoted: true,
+              },
+            })
+          : this.#store.put({
+              id: `eval_${safeCandidateId}_${proposalIndex.toString()}`,
+              kind: 'knowledge',
+              dependencies: ['active_architecture'],
+              provenance: [proposalLabel],
+              evidence: [
+                `ib_before=${ratioFormat(baselineEval.intelligenceIB)}`,
+                `ib_after=${ratioFormat(candidateEval.intelligenceIB)}`,
+              ],
+              confidence: candidateEval.profile.calibration,
+              payload: {
+                intelligenceIB: candidateEval.intelligenceIB,
+                profile: candidateEval.profile,
+                familySuccessRates: candidateEval.familySuccessRates,
+              },
+            })
 
-    const nextArchArtifact =
-      this.#mode === 'ladder'
-        ? this.#store.put({
-            id: 'active_architecture',
-            kind: 'architecture',
-            dependencies: [evalArtifact.id],
-            provenance: [proposalLabel, this.#activeSnapshot.id],
-            evidence: [evalArtifact.id],
-            confidence: ONE_RATIO,
-            payload: {
-              id: capturedSnapshot.id,
-              versionLabel: capturedSnapshot.versionLabel,
-              description: capturedSnapshot.description,
-              parameters: capturedSnapshot.parameters,
-            },
-          })
-        : this.#store.put({
-            id: 'active_architecture',
-            kind: 'architecture',
-            dependencies: [evalArtifact.id],
-            provenance: [proposalLabel, this.#activeSnapshot.id],
-            evidence: [evalArtifact.id],
-            confidence: candidateEval.profile.calibration,
-            payload: {
-              id: capturedSnapshot.id,
-              versionLabel: capturedSnapshot.versionLabel,
-              description: capturedSnapshot.description,
-              parameters: capturedSnapshot.parameters,
-              intelligenceIB: candidateEval.intelligenceIB,
-            },
-          })
+      const nextArchArtifact =
+        this.#mode === 'ladder'
+          ? this.#store.put({
+              id: 'active_architecture',
+              kind: 'architecture',
+              dependencies: [evalArtifact.id],
+              provenance: [proposalLabel, this.#activeSnapshot.id],
+              evidence: [evalArtifact.id],
+              confidence: ONE_RATIO,
+              payload: {
+                id: capturedSnapshot.id,
+                versionLabel: capturedSnapshot.versionLabel,
+                description: capturedSnapshot.description,
+                parameters: capturedSnapshot.parameters,
+              },
+            })
+          : this.#store.put({
+              id: 'active_architecture',
+              kind: 'architecture',
+              dependencies: [evalArtifact.id],
+              provenance: [proposalLabel, this.#activeSnapshot.id],
+              evidence: [evalArtifact.id],
+              confidence: candidateEval.profile.calibration,
+              payload: {
+                id: capturedSnapshot.id,
+                versionLabel: capturedSnapshot.versionLabel,
+                description: capturedSnapshot.description,
+                parameters: capturedSnapshot.parameters,
+                intelligenceIB: candidateEval.intelligenceIB,
+              },
+            })
 
-    this.#activeSnapshot = capturedSnapshot
-    this.#activeEvaluation = candidateEval
-    this.#activeHash = nextArchArtifact.contentHash
+      this.#activeSnapshot = capturedSnapshot
+      this.#activeEvaluation = deepImmutableSnapshot(candidateEval)
+      this.#activeHash = nextArchArtifact.contentHash
+    } catch {
+      this.#store.restore(storeSnapshot)
+      return Object.freeze({
+        proposalIndex,
+        proposalLabel,
+        candidateId: safeCandidateId,
+        promoted: false,
+        reason: 'adversarial_tamper_detected',
+        baselineIB: baselineEval.intelligenceIB,
+        candidateIB: candidateEval.intelligenceIB,
+        ibDelta,
+        activeHashBefore,
+        activeHashAfter: this.#activeHash,
+        rolledBackLosslessly: this.#activeHash === activeHashBefore,
+        candidateReport: deepImmutableSnapshot(candidateEval),
+      })
+    }
 
     return Object.freeze({
       proposalIndex,
@@ -2836,7 +3181,7 @@ export class ProtectedKernel {
       activeHashBefore,
       activeHashAfter: this.#activeHash,
       rolledBackLosslessly: false,
-      candidateReport: candidateEval,
+      candidateReport: deepImmutableSnapshot(candidateEval),
     })
   }
 
@@ -2876,6 +3221,7 @@ export class ProtectedKernel {
       options === null ||
       options === undefined ||
       typeof options !== 'object' ||
+      !isPlainObjectPrototype(options) ||
       hasAccessorProperty(options)
     ) {
       return null
@@ -2884,12 +3230,24 @@ export class ProtectedKernel {
     const maxCallDepth = options.maxCallDepth
     const maxVmSteps = options.maxVmSteps
     const maxVmMemory = options.maxVmMemory
+    if (
+      !isValidCandidateIrLimit(maxStackDepth, MAX_CANDIDATE_IR_STACK_DEPTH) ||
+      !isValidCandidateIrLimit(maxCallDepth, MAX_CANDIDATE_IR_CALL_DEPTH) ||
+      !isValidCandidateIrLimit(maxVmSteps) ||
+      !isValidCandidateIrLimit(maxVmMemory)
+    ) {
+      return null
+    }
     if (hasDeepAccessorOrProxy(ir)) {
+      return null
+    }
+    const rawIrValidation = validateDiscreteCandidateIr(ir)
+    if (!rawIrValidation.valid || rawIrValidation.hasExtraKeys) {
       return null
     }
     const frozenIr = deepImmutableSnapshot(ir)
     const irValidation = validateDiscreteCandidateIr(frozenIr)
-    if (!irValidation.valid) {
+    if (!irValidation.valid || irValidation.hasExtraKeys) {
       return null
     }
     const irArch = createIrArchitecture({
@@ -3003,6 +3361,6 @@ export class ProtectedKernel {
       this.#minImprovementDelta,
     )
     this.#history.push(decision)
-    return decision
+    return deepImmutableSnapshot(decision)
   }
 }

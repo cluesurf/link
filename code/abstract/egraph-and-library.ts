@@ -18,6 +18,7 @@ import {
   KRAFT_DENOM,
   KRAFT_SCALE_BITS,
   KRAFT_STOP_TOKEN,
+  MAX_KRAFT_CODE_LENGTH_BITS,
   ONE_RATIO,
   OnlineSkiRentalAmortizer,
   ZERO_RATIO,
@@ -2320,8 +2321,17 @@ export function verifySymbolKraftInequality(
 ): KraftVerificationReport {
   const hasStopToken = codeLengths.has(LIBRARY_STOP_TOKEN)
   const rawStop = codeLengths.get(LIBRARY_STOP_TOKEN)
-  let hasInvalidLength = rawStop !== undefined && rawStop < 1n
-  const stopDl = rawStop !== undefined && rawStop >= 1n ? rawStop : 1n
+  const stopInvalid =
+    rawStop !== undefined &&
+    (typeof rawStop !== 'bigint' || rawStop < 1n || rawStop > MAX_KRAFT_CODE_LENGTH_BITS)
+  let hasInvalidLength = stopInvalid
+  const stopDl =
+    rawStop !== undefined &&
+    typeof rawStop === 'bigint' &&
+    rawStop >= 1n &&
+    rawStop <= MAX_KRAFT_CODE_LENGTH_BITS
+      ? rawStop
+      : 1n
 
   let missingActivePrimitive = false
   for (const prim of activePrimitives) {
@@ -2334,10 +2344,12 @@ export function verifySymbolKraftInequality(
   let scaledSum = 0n
   let maxDl = stopDl
   for (const [sym, rawDl] of codeLengths.entries()) {
-    if (rawDl < 1n) {
+    const invalidEntry =
+      typeof rawDl !== 'bigint' || rawDl < 1n || rawDl > MAX_KRAFT_CODE_LENGTH_BITS
+    if (invalidEntry) {
       hasInvalidLength = true
     }
-    const dl = rawDl < 1n ? 1n : rawDl
+    const dl = invalidEntry ? 1n : rawDl
     if (dl > maxDl) {
       maxDl = dl
     }
@@ -2353,7 +2365,9 @@ export function verifySymbolKraftInequality(
   const commonDen = 1n << maxDl
   let exactNum = hasStopToken ? 0n : 1n << (maxDl - stopDl)
   for (const rawDl of codeLengths.values()) {
-    const dl = rawDl < 1n ? 1n : rawDl
+    const invalidEntry =
+      typeof rawDl !== 'bigint' || rawDl < 1n || rawDl > MAX_KRAFT_CODE_LENGTH_BITS
+    const dl = invalidEntry ? 1n : rawDl
     exactNum += 1n << (maxDl - dl)
   }
   const exactSum = makeRatio(exactNum, commonDen)
@@ -2369,7 +2383,7 @@ export function verifySymbolKraftInequality(
     scaledDenom: KRAFT_DENOM,
     exactSum,
     entryCount: BigInt(codeLengths.size),
-    stopTokenBits: rawStop ?? stopDl,
+    stopTokenBits: typeof rawStop === 'bigint' ? rawStop : stopDl,
     includesStopToken: hasStopToken,
   })
 }

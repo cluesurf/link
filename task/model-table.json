@@ -196,6 +196,71 @@
       "ts_module": "code/abstract/egraph-and-library.ts",
       "verify_suite": "test/verify/abstraction-and-recursion.ts",
       "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "dpo_and_partial_order",
+      "name": "Adhesive DPO Parallel Independence, Partial-Order Work/Depth, Cospan Associativity, and Provenance Quantale Residuation",
+      "group": "graph-partial-order",
+      "verdict": "proved",
+      "lean_module": "Link.GraphAndPartialOrder",
+      "lean_theorems": [
+        "Link.dpo_independent_commutation",
+        "Link.partial_order_depth_le_work_and_critical_path",
+        "Link.cospan_composition_associative",
+        "Link.provenance_quantale_residuation"
+      ],
+      "ts_module": "code/graph/dpo-and-partial-order.ts",
+      "verify_suite": "test/verify/dpo-and-partial-order.ts",
+      "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "ranked_psr_and_atlas",
+      "name": "Active Minimax Probe Partition Bound, Ranked PSR Separation Margin Glitch Safety, Multi-Step Hamming Spohn Rank, and Algebraic Conservation Unreachability",
+      "group": "ranked-psr-atlas",
+      "verdict": "proved",
+      "lean_module": "Link.RankedPsrAndAtlas",
+      "lean_theorems": [
+        "Link.minimax_probe_partition_elimination_bound",
+        "Link.ranked_psr_separation_margin_glitch_safety",
+        "Link.multi_step_hamming_spohn_exact",
+        "Link.algebraic_conservation_unreachability_sound"
+      ],
+      "ts_module": "code/model/ranked-psr-and-atlas.ts",
+      "verify_suite": "test/verify/ranked-psr-and-atlas.ts",
+      "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "tropical_rrtn_and_repair",
+      "name": "Order-Preserving 1-Lipschitz Tropical RRTNs, Exact Scale-Floor Residue Admissibility, and Asymmetric Tropical Skill-Index Pruning",
+      "group": "tropical-rrtn",
+      "verdict": "proved",
+      "lean_module": "Link.TropicalRrtn",
+      "lean_theorems": [
+        "Link.tropical_affine_one_lipschitz",
+        "Link.tropical_rrtn_arbitrary_depth_one_lipschitz",
+        "Link.tropical_scale_floor_residue_admissibility",
+        "Link.tropical_skill_index_asymmetric_pruning_sound"
+      ],
+      "ts_module": "code/guide/tropical-rrtn-and-repair.ts",
+      "verify_suite": "test/verify/tropical-rrtn-and-repair.ts",
+      "rust_module": "code/rust/src/tropical_rrtn.rs"
+    },
+    {
+      "id": "self_improving_discovery",
+      "name": "Scale-Separable Linear vs Exponential Climb, k-XOR Balanced Marginal Barrier, Yield-Weighted Dovetailing Overhead, Lazy Unpack Convergence, and Levin-MDL Anti-Frog-Boiling",
+      "group": "discovery-speed",
+      "verdict": "proved",
+      "lean_module": "Link.SelfImprovingDiscovery",
+      "lean_theorems": [
+        "Link.scale_separable_linear_vs_exponential_climb",
+        "Link.k_xor_balanced_marginal_barrier",
+        "Link.yield_weighted_dovetailed_overhead_bound",
+        "Link.lazy_unpack_finite_convergence",
+        "Link.levin_mdl_bicost_anti_frog_boiling"
+      ],
+      "ts_module": "code/discover/multiscale-renormalization.ts",
+      "verify_suite": "test/verify/multiscale-renormalization.ts",
+      "rust_module": "code/rust/src/vm.rs"
     }
   ]
 }

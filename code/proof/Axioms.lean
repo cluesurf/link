@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 63 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 80 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -98,6 +98,31 @@ set_option autoImplicit false
 #print axioms Link.adaptive_query_tree_nfl_conservation
 #print axioms Link.deterministic_ski_rental_two_competitive
 
+-- Link.GraphAndPartialOrder (4)
+#print axioms Link.dpo_independent_commutation
+#print axioms Link.partial_order_depth_le_work_and_critical_path
+#print axioms Link.cospan_composition_associative
+#print axioms Link.provenance_quantale_residuation
+
+-- Link.RankedPsrAndAtlas (4)
+#print axioms Link.minimax_probe_partition_elimination_bound
+#print axioms Link.ranked_psr_separation_margin_glitch_safety
+#print axioms Link.multi_step_hamming_spohn_exact
+#print axioms Link.algebraic_conservation_unreachability_sound
+
+-- Link.TropicalRrtn (4)
+#print axioms Link.tropical_affine_one_lipschitz
+#print axioms Link.tropical_rrtn_arbitrary_depth_one_lipschitz
+#print axioms Link.tropical_scale_floor_residue_admissibility
+#print axioms Link.tropical_skill_index_asymmetric_pruning_sound
+
+-- Link.SelfImprovingDiscovery (5)
+#print axioms Link.scale_separable_linear_vs_exponential_climb
+#print axioms Link.k_xor_balanced_marginal_barrier
+#print axioms Link.yield_weighted_dovetailed_overhead_bound
+#print axioms Link.lazy_unpack_finite_convergence
+#print axioms Link.levin_mdl_bicost_anti_frog_boiling
+
 -- Manifest count check (1)
 #print axioms manifest_total_count
 
@@ -166,7 +191,24 @@ open Lean in
     ``Link.coinductive_moore_coarsest_bisimulation,
     ``Link.egraph_congruence_and_extraction_soundness,
     ``Link.adaptive_query_tree_nfl_conservation,
-    ``Link.deterministic_ski_rental_two_competitive
+    ``Link.deterministic_ski_rental_two_competitive,
+    ``Link.dpo_independent_commutation,
+    ``Link.partial_order_depth_le_work_and_critical_path,
+    ``Link.cospan_composition_associative,
+    ``Link.provenance_quantale_residuation,
+    ``Link.minimax_probe_partition_elimination_bound,
+    ``Link.ranked_psr_separation_margin_glitch_safety,
+    ``Link.multi_step_hamming_spohn_exact,
+    ``Link.algebraic_conservation_unreachability_sound,
+    ``Link.tropical_affine_one_lipschitz,
+    ``Link.tropical_rrtn_arbitrary_depth_one_lipschitz,
+    ``Link.tropical_scale_floor_residue_admissibility,
+    ``Link.tropical_skill_index_asymmetric_pruning_sound,
+    ``Link.scale_separable_linear_vs_exponential_climb,
+    ``Link.k_xor_balanced_marginal_barrier,
+    ``Link.yield_weighted_dovetailed_overhead_bound,
+    ``Link.lazy_unpack_finite_convergence,
+    ``Link.levin_mdl_bicost_anti_frog_boiling
   ]
   let allowed : List Name := [``propext, ``Quot.sound]
   let mut emptyCount := 0

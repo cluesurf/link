@@ -9,3 +9,7 @@ import Link.TropicalUniversality
 import Link.RankedBelief
 import Link.GameAndPolicy
 import Link.DiscreteAlgorithms
+import Link.GraphAndPartialOrder
+import Link.RankedPsrAndAtlas
+import Link.TropicalRrtn
+import Link.SelfImprovingDiscovery

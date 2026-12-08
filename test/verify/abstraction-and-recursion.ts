@@ -19,6 +19,7 @@
 import assert from 'node:assert/strict'
 import {
   EGraph,
+  LIBRARY_STOP_TOKEN,
   STANDARD_ARITHMETIC_RULES,
   antiUnify,
   compressOperatorLibrary,
@@ -34,6 +35,8 @@ import {
   exprVerify,
   induceRewriteRuleFromExamples,
   optimizeExprWithEGraph,
+  verifyLibraryKraft,
+  verifySymbolKraftInequality,
   type Expr,
   type VerifiedTrace,
 } from '../../code/abstract/egraph-and-library'
@@ -621,6 +624,38 @@ function main(): void {
   assert.equal(byLabel.get('mutant_regressing_overfitter')?.reason, 'insufficient_ib_gain')
   assert.equal(byLabel.get('mutant_invariant_violator')?.reason, 'invariant_regression')
   assert.equal(byLabel.get('mutant_sandbox_crasher')?.reason, 'sandbox_exception')
+
+  // Bounded Kraft exponent check: extreme code lengths fail closed with valid=false and zero RangeError
+  assert.equal(
+    verifyLibraryKraft(
+      new Map<string, bigint>([
+        [LIBRARY_STOP_TOKEN, 1n],
+        ['op1', 2_000_000_000n],
+      ]),
+      ['op1'],
+    ).valid,
+    false,
+  )
+  assert.equal(
+    verifySymbolKraftInequality(
+      new Map<string, bigint>([
+        [LIBRARY_STOP_TOKEN, 2_000_000_000n],
+        ['op1', 2n],
+      ]),
+      ['op1'],
+    ).valid,
+    false,
+  )
+  assert.equal(
+    verifySymbolKraftInequality(
+      new Map<string, bigint>([
+        [LIBRARY_STOP_TOKEN, 1n],
+        ['op1', '2' as unknown as bigint],
+      ]),
+      ['op1'],
+    ).valid,
+    false,
+  )
 
   console.log(
     `PASS abstraction-and-recursion` +

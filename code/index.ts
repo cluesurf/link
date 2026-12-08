@@ -87,3 +87,12 @@ export * as capabilityEcology from './ecology/capability-ecology'
 export * as linkAgent from './agent/link-agent'
 export * as simulation from './agent/simulation'
 export * as multimodalAndEmotion from './agent/multimodal-and-emotion'
+
+// Base v3/v4 pure-discrete graph, active PSR/atlas, tropical RRTN, self-improvement, VM, science & discovery engines
+export * as dpoAndPartialOrder from './graph/dpo-and-partial-order'
+export * as rankedPsrAndAtlas from './model/ranked-psr-and-atlas'
+export * as tropicalRrtnAndRepair from './guide/tropical-rrtn-and-repair'
+export * as selfImprovingEngine from './evolve/self-improving-engine'
+export * as selfHostingVm from './vm/self-hosting-vm'
+export * as ontologyAndSkillIndex from './science/ontology-and-skill-index'
+export * as multiscaleRenormalization from './discover/multiscale-renormalization'

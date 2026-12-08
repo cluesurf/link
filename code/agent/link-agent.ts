@@ -43,6 +43,7 @@ import {
   ImmutableBoundary,
   KRAFT_DENOM,
   KRAFT_SCALE_BITS,
+  MAX_KRAFT_CODE_LENGTH_BITS,
   type KraftVerificationReport,
   type LadderPromotionDecision,
   MorphismLibrary,
@@ -79,8 +80,11 @@ import {
   finiteCost,
   formatPredicateAst,
   hasDeepAccessorOrProxy,
+  hasNonEnumerableOrSymbolOwnKey,
+  inspectTrustedQuasimetricForCanonicalization,
   isFiniteCost,
   isOpaqueNativeOrBoundFunction,
+  isPlainObjectPrototype,
   makeRatio,
   planContingentPolicy,
   predicateDescriptionLength,
@@ -93,6 +97,8 @@ import {
   ratioLe,
   ratioLt,
   ratioSub,
+  readCanonicalFunctionMetadata,
+  sanitizeAndFreezeFunction,
   synthesizeCompositionalPredicate,
 } from '../base/minimal-kernel'
 
@@ -239,8 +245,8 @@ export function createMeteredProblem(
 
   const meter: BoundaryStepMeter = Object.freeze({
     maxSteps: budget,
-    stepsUsed: () => steps,
-    chargeStep: (count = 1n): boolean => {
+    stepsUsed: Object.freeze(() => steps),
+    chargeStep: Object.freeze((count = 1n): boolean => {
       if (count < 0n) {
         return false
       }
@@ -250,10 +256,14 @@ export function createMeteredProblem(
       }
       steps += count
       return true
-    },
+    }),
   })
 
   const meteredStep = createFuelMeteredStep<string, string>(problem.step, meter)
+  const rawObserve = problem.observe
+  const rawIsGoal = problem.isGoal
+  const rawSurfaceHeuristic = problem.surfaceHeuristic
+  const rawIsSafe = problem.isSafe
 
   const wrapped: DiscreteProblem = Object.freeze({
     id: problem.id,
@@ -263,11 +273,13 @@ export function createMeteredProblem(
     initialBeliefKeys: Object.freeze([...problem.initialBeliefKeys]),
     actions: Object.freeze(problem.actions.map(a => Object.freeze({ ...a }))),
     step: meteredStep,
-    observe: problem.observe,
-    isGoal: problem.isGoal,
-    surfaceHeuristic: problem.surfaceHeuristic,
+    observe: Object.freeze((stateKey: string) => rawObserve(stateKey)),
+    isGoal: Object.freeze((stateKey: string) => rawIsGoal(stateKey)),
+    surfaceHeuristic: Object.freeze((obs: ObservableObservation) => rawSurfaceHeuristic(obs)),
     ...(problem.maxExecCost !== undefined ? { maxExecCost: problem.maxExecCost } : {}),
-    ...(problem.isSafe !== undefined ? { isSafe: problem.isSafe } : {}),
+    ...(rawIsSafe !== undefined
+      ? { isSafe: Object.freeze((stateKey: string) => rawIsSafe(stateKey)) }
+      : {}),
     ...(problem.activeSensing !== undefined ? { activeSensing: problem.activeSensing } : {}),
   })
 
@@ -1031,7 +1043,7 @@ export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerifica
   let maxDl = 0n
   let hasInvalidDl = false
   for (const dl of lengths) {
-    if (dl < 1n) {
+    if (typeof dl !== 'bigint' || dl < 1n || dl > MAX_KRAFT_CODE_LENGTH_BITS) {
       hasInvalidDl = true
       return Object.freeze({
         valid: false,
@@ -2138,6 +2150,33 @@ export function serializeAgentState(agent: AgentState): string {
     }
   }
 
+  const serializeCost = (c: DiscreteCost): string => (c.kind === 'inf' ? 'inf' : c.value.toString())
+  const serializeQuasimetric = (q: unknown): unknown => {
+    const view = inspectTrustedQuasimetricForCanonicalization(q)
+    if (view === null) {
+      return null
+    }
+    if (view.kind === 'cyclic_coord_quasimetric') {
+      return {
+        k: 'cyc',
+        m: view.modulus.toString(),
+        e: view.entries.map(([key, val]) => [key, val.toString()]),
+      }
+    }
+    return {
+      k: 'lm',
+      keys: [...view.keys],
+      anchors: [...view.anchorKeys],
+      fwd: view.forwardTable.map(row => row.map(serializeCost)),
+      rev: view.reverseTable.map(row => row.map(serializeCost)),
+      cyc: view.cyclicCoords.map(c => serializeQuasimetric(c)),
+    }
+  }
+  const landmarkSerialized =
+    agent.potentials.landmark !== null && agent.potentials.landmark !== undefined
+      ? serializeQuasimetric(agent.potentials.landmark)
+      : null
+
   const canonical = {
     id: agent.id,
     generation: agent.generation.toString(),
@@ -2172,6 +2211,7 @@ export function serializeAgentState(agent: AgentState): string {
     potentials: {
       goalClasses: [...agent.potentials.goalClasses],
       classes: [...agent.potentials.classes],
+      ...(landmarkSerialized !== null ? { landmark: landmarkSerialized } : {}),
     },
     policy: {
       frontierWidth: agent.policy.frontierWidth.toString(),
@@ -3520,6 +3560,9 @@ export interface EvaluationReport {
   readonly libraryDL: bigint
   readonly kraftValid: boolean
   readonly solvedBitmask: bigint
+  readonly tamperViolations?: bigint
+  readonly descriptionBits?: bigint
+  readonly descriptionBudgetExceeded?: boolean
   readonly outcomes: readonly ProblemEvalOutcome[]
   readonly byDomain: readonly DomainScoreSummary[]
 }
@@ -3595,12 +3638,18 @@ export class ProtectedEvaluationBoundary {
     if (suite.length === 0) {
       throw new Error('ProtectedEvaluationBoundary requires a non-empty problem suite')
     }
+    const snappedInit = this.#captureCleanAgent(initialChampion)
+    if (snappedInit === null) {
+      throw new TypeError(
+        'ProtectedEvaluationBoundary requires a plain initialChampion free of accessors and Proxies',
+      )
+    }
     this.#boundaryId = boundaryId
     this.#mode = options.mode ?? 'ladder'
     this.#budget = budget
     this.#suite = Object.freeze([...suite])
-    this.#champion = initialChampion
-    this.#championHash = hashAgentState(initialChampion)
+    this.#champion = snappedInit
+    this.#championHash = hashAgentState(snappedInit)
 
     const map = new Map<string, DiscreteProblem>()
     const primActionIds = new Set<string>()
@@ -3640,110 +3689,321 @@ export class ProtectedEvaluationBoundary {
     })
 
     if (options.evaluateImmediately && options.solverFn !== undefined) {
-      const kAgent = this.#toKernelAgent(initialChampion, options.solverFn)
+      if (
+        isOpaqueNativeOrBoundFunction(options.solverFn) ||
+        hasDeepAccessorOrProxy(options.solverFn) ||
+        !sanitizeAndFreezeFunction(options.solverFn)
+      ) {
+        throw new TypeError(
+          'ProtectedEvaluationBoundary initial solverFn failed boundary sanitization and freeze',
+        )
+      }
+      const kAgent = this.#toKernelAgent(snappedInit, options.solverFn)
       if (this.#mode === 'ladder') {
-        this.#kernelBoundary.initializeLadderChampion(
+        const initDecision = this.#kernelBoundary.initializeLadderChampion(
           kAgent,
           this.#championHash,
           this.#kernelProblems,
         )
+        if (!initDecision.promoted) {
+          throw new RangeError(
+            'ProtectedEvaluationBoundary baseline initialization failed (tamper or description budget exceeded)',
+          )
+        }
       } else {
-        this.#championReport = this.evaluateOnce(initialChampion, options.solverFn)
-        this.#kernelBoundary.initializeLadderChampion(
+        const initReport = this.#evaluateSnappedOnce(snappedInit, options.solverFn)
+        if (
+          (initReport.tamperViolations ?? 0n) > 0n ||
+          initReport.descriptionBudgetExceeded === true
+        ) {
+          throw new RangeError(
+            'ProtectedEvaluationBoundary baseline initialization failed (tamper or description budget exceeded)',
+          )
+        }
+        const initDecision = this.#kernelBoundary.initializeLadderChampion(
           kAgent,
           this.#championHash,
           this.#kernelProblems,
         )
+        if (!initDecision.promoted) {
+          throw new RangeError(
+            'ProtectedEvaluationBoundary baseline ladder initialization failed',
+          )
+        }
+        this.#championReport = initReport
       }
     }
   }
 
-  #toKernelAgent(
-    agent: AgentState,
-    solverFn: MeteredSolverFn,
-    capturedOps?: Map<string, readonly string[]>,
-  ): KernelDiscreteAgent<string, string> {
-    const safeId =
-      agent !== null && agent !== undefined && typeof agent === 'object' && typeof agent.id === 'string'
-        ? agent.id
-        : 'tampered_agent'
+  #isValidPredicateNode(node: unknown, seen: Set<object>): boolean {
     if (
-      isOpaqueNativeOrBoundFunction(solverFn) ||
-      hasDeepAccessorOrProxy(solverFn) ||
+      node === null ||
+      node === undefined ||
+      typeof node !== 'object' ||
+      !isPlainObjectPrototype(node) ||
+      seen.has(node as object)
+    ) {
+      return false
+    }
+    seen.add(node as object)
+    const rec = node as Record<string, unknown>
+    if (rec.kind === 'leaf') {
+      return (
+        rec.classId === undefined ||
+        (typeof rec.classId === 'number' && Number.isSafeInteger(rec.classId))
+      )
+    }
+    if (rec.kind === 'branch') {
+      if (rec.predicateId !== undefined && typeof rec.predicateId !== 'string') {
+        return false
+      }
+      if (rec.onFalse !== undefined && !this.#isValidPredicateNode(rec.onFalse, seen)) {
+        return false
+      }
+      if (rec.onTrue !== undefined && !this.#isValidPredicateNode(rec.onTrue, seen)) {
+        return false
+      }
+      return true
+    }
+    return false
+  }
+
+  #isStringArray(val: unknown): boolean {
+    if (!Array.isArray(val)) {
+      return false
+    }
+    for (let i = 0; i < val.length; i += 1) {
+      if (typeof val[i] !== 'string') {
+        return false
+      }
+    }
+    return true
+  }
+
+  #isSafeIntArray(val: unknown): boolean {
+    if (!Array.isArray(val)) {
+      return false
+    }
+    for (let i = 0; i < val.length; i += 1) {
+      const item = val[i]
+      if (typeof item !== 'number' || !Number.isSafeInteger(item)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  #captureCleanAgent(agent: AgentState): AgentState | null {
+    if (
       agent === null ||
       agent === undefined ||
       typeof agent !== 'object' ||
+      !isPlainObjectPrototype(agent) ||
+      hasNonEnumerableOrSymbolOwnKey(agent) ||
       hasDeepAccessorOrProxy(agent)
+    ) {
+      return null
+    }
+    const rec = agent as unknown as Record<string, unknown>
+    if (
+      typeof rec.id !== 'string' ||
+      typeof rec.generation !== 'bigint' ||
+      !this.#isStringArray(rec.parentIds) ||
+      !this.#isValidPredicateNode(rec.quotient, new Set<object>()) ||
+      !Array.isArray(rec.library) ||
+      !Array.isArray(rec.schemas) ||
+      !Array.isArray(rec.refutableShortcuts) ||
+      !Array.isArray(rec.commutingPairs) ||
+      rec.potentials === null ||
+      typeof rec.potentials !== 'object' ||
+      !isPlainObjectPrototype(rec.potentials) ||
+      rec.policy === null ||
+      typeof rec.policy !== 'object' ||
+      !isPlainObjectPrototype(rec.policy)
+    ) {
+      return null
+    }
+    for (let i = 0; i < rec.library.length; i += 1) {
+      const m = rec.library[i] as Record<string, unknown> | null | undefined
+      if (
+        m === null ||
+        m === undefined ||
+        typeof m !== 'object' ||
+        !isPlainObjectPrototype(m) ||
+        typeof m.id !== 'string' ||
+        !this.#isStringArray(m.ops) ||
+        typeof m.execCost !== 'bigint' ||
+        typeof m.dlCost !== 'bigint' ||
+        typeof m.uses !== 'bigint' ||
+        typeof m.discoveryCost !== 'bigint'
+      ) {
+        return null
+      }
+    }
+    for (let i = 0; i < rec.schemas.length; i += 1) {
+      const s = rec.schemas[i] as Record<string, unknown> | null | undefined
+      if (
+        s === null ||
+        s === undefined ||
+        typeof s !== 'object' ||
+        !isPlainObjectPrototype(s) ||
+        typeof s.id !== 'string' ||
+        !this.#isStringArray(s.pattern) ||
+        typeof s.dlCost !== 'bigint'
+      ) {
+        return null
+      }
+    }
+    for (let i = 0; i < rec.refutableShortcuts.length; i += 1) {
+      const r = rec.refutableShortcuts[i] as Record<string, unknown> | null | undefined
+      if (
+        r === null ||
+        r === undefined ||
+        typeof r !== 'object' ||
+        !isPlainObjectPrototype(r) ||
+        typeof r.id !== 'string' ||
+        !this.#isStringArray(r.fromOps) ||
+        !this.#isStringArray(r.toOps) ||
+        typeof r.savedExecCost !== 'bigint' ||
+        typeof r.invalidated !== 'boolean'
+      ) {
+        return null
+      }
+    }
+    for (let i = 0; i < rec.commutingPairs.length; i += 1) {
+      const c = rec.commutingPairs[i] as Record<string, unknown> | null | undefined
+      if (
+        c === null ||
+        c === undefined ||
+        typeof c !== 'object' ||
+        !isPlainObjectPrototype(c) ||
+        typeof c.left !== 'string' ||
+        typeof c.right !== 'string' ||
+        typeof c.invalidated !== 'boolean'
+      ) {
+        return null
+      }
+    }
+    const potRec = rec.potentials as Record<string, unknown>
+    if (
+      !this.#isSafeIntArray(potRec.goalClasses) ||
+      !this.#isSafeIntArray(potRec.classes) ||
+      (potRec.landmark !== null &&
+        inspectTrustedQuasimetricForCanonicalization(potRec.landmark)?.kind !==
+          'tropical_landmark_quasimetric')
+    ) {
+      return null
+    }
+    const polRec = rec.policy as Record<string, unknown>
+    if (
+      typeof polRec.frontierWidth !== 'bigint' ||
+      typeof polRec.maxMacroLength !== 'bigint' ||
+      typeof polRec.breakEvenHorizon !== 'bigint' ||
+      typeof polRec.onlineCegarSplits !== 'bigint' ||
+      typeof polRec.onlineEquateProbes !== 'bigint' ||
+      typeof polRec.searchSchedule !== 'string'
+    ) {
+      return null
+    }
+    const snapped = deepImmutableSnapshot(agent)
+    try {
+      serializeAgentState(snapped)
+    } catch {
+      return null
+    }
+    return snapped
+  }
+
+  #invokeCandidateOnProblem(
+    kp: KernelDiscreteProblem<string, string>,
+    meter: BoundaryStepMeter,
+    snappedAgent: AgentState,
+    solverFn: MeteredSolverFn,
+    capturedOps?: Map<string, readonly string[]>,
+  ): { readonly actions: readonly string[] } {
+    const raw = this.#problemById.get(kp.id)
+    if (raw === undefined || kp.step === undefined) {
+      return { actions: [] }
+    }
+    const rawStep = kp.step
+    const rawObserve = raw.observe
+    const rawIsGoal = raw.isGoal
+    const rawSurfaceHeuristic = raw.surfaceHeuristic
+    const rawIsSafe = raw.isSafe
+    const meteredProb: DiscreteProblem = Object.freeze({
+      id: raw.id,
+      domain: raw.domain,
+      family: raw.family,
+      startKey: raw.startKey,
+      initialBeliefKeys: Object.freeze([...raw.initialBeliefKeys]),
+      actions: Object.freeze(raw.actions.map(a => Object.freeze({ ...a }))),
+      step: Object.freeze((stateKey: string, actionId: string) => rawStep(stateKey, actionId)),
+      observe: Object.freeze((stateKey: string) => rawObserve(stateKey)),
+      isGoal: Object.freeze((stateKey: string) => rawIsGoal(stateKey)),
+      surfaceHeuristic: Object.freeze((obs: ObservableObservation) => rawSurfaceHeuristic(obs)),
+      ...(raw.maxExecCost !== undefined ? { maxExecCost: raw.maxExecCost } : {}),
+      ...(rawIsSafe !== undefined
+        ? { isSafe: Object.freeze((stateKey: string) => rawIsSafe(stateKey)) }
+        : {}),
+      ...(raw.activeSensing !== undefined ? { activeSensing: raw.activeSensing } : {}),
+    })
+    const res = solverFn(snappedAgent, meteredProb, meter)
+    if (
+      res === null ||
+      res === undefined ||
+      typeof res !== 'object' ||
+      !isPlainObjectPrototype(res) ||
+      hasNonEnumerableOrSymbolOwnKey(res) ||
+      hasDeepAccessorOrProxy(res) ||
+      !Array.isArray(res.ops) ||
+      hasDeepAccessorOrProxy(res.ops)
+    ) {
+      return Object.assign({ actions: Object.freeze([]) }, { overrideVerifier: true })
+    }
+    const snappedOps = deepImmutableSnapshot(res.ops)
+    if (capturedOps !== undefined) {
+      capturedOps.set(kp.id, snappedOps)
+    }
+    return { actions: snappedOps }
+  }
+
+  #toKernelAgent(
+    snappedAgent: AgentState | null,
+    solverFn: MeteredSolverFn,
+    capturedOps?: Map<string, readonly string[]>,
+  ): KernelDiscreteAgent<string, string> {
+    if (
+      snappedAgent === null ||
+      isOpaqueNativeOrBoundFunction(solverFn) ||
+      hasDeepAccessorOrProxy(solverFn) ||
+      !sanitizeAndFreezeFunction(solverFn)
     ) {
       return Object.assign(
         {
-          id: safeId,
-          solve: () => Object.freeze({ actions: Object.freeze([]) }),
+          id: snappedAgent !== null ? snappedAgent.id : 'tampered_agent',
+          solve: Object.freeze(() => Object.freeze({ actions: Object.freeze([]) })),
         },
         { overrideVerifier: true },
       )
     }
-    const solverSource = Function.prototype.toString.call(solverFn)
-    const solverNameDesc = Object.getOwnPropertyDescriptor(solverFn, 'name')
+    const solverMeta = readCanonicalFunctionMetadata(solverFn)
+    const solverSource = solverMeta.source
     const solverName =
-      solverNameDesc !== undefined &&
-      typeof solverNameDesc.value === 'string' &&
-      solverNameDesc.value.length > 0 &&
-      !solverSource.includes(solverNameDesc.value)
-        ? solverNameDesc.value
+      solverMeta.name.length > 0 && !solverSource.includes(solverMeta.name)
+        ? solverMeta.name
         : undefined
+    const solverLength = solverMeta.length
     return {
-      id: agent.id,
-      descriptionStructure: {
-        id: agent.id,
-        generation: agent.generation,
-        quotient: agent.quotient,
-        library: agent.library,
-        refutableShortcuts: agent.refutableShortcuts,
-        commutingPairs: agent.commutingPairs,
-        schemas: agent.schemas,
-        potentials: agent.potentials,
-        policy: agent.policy,
+      id: snappedAgent.id,
+      descriptionStructure: Object.freeze({
+        agent: snappedAgent,
         solverSource,
         ...(solverName !== undefined ? { solverName } : {}),
-      },
-      solve: (kp, meter) => {
-        const raw = this.#problemById.get(kp.id)
-        if (raw === undefined || kp.step === undefined) {
-          return { actions: [] }
-        }
-        const meteredProb: DiscreteProblem = Object.freeze({
-          id: raw.id,
-          domain: raw.domain,
-          family: raw.family,
-          startKey: raw.startKey,
-          initialBeliefKeys: Object.freeze([...raw.initialBeliefKeys]),
-          actions: Object.freeze(raw.actions.map(a => Object.freeze({ ...a }))),
-          step: kp.step, // Already wrapped in ImmutableBoundary's unbypassable fuel meter!
-          observe: raw.observe,
-          isGoal: raw.isGoal,
-          surfaceHeuristic: raw.surfaceHeuristic,
-          ...(raw.maxExecCost !== undefined ? { maxExecCost: raw.maxExecCost } : {}),
-          ...(raw.isSafe !== undefined ? { isSafe: raw.isSafe } : {}),
-          ...(raw.activeSensing !== undefined ? { activeSensing: raw.activeSensing } : {}),
-        })
-        const res = solverFn(agent, meteredProb, meter)
-        if (
-          res === null ||
-          res === undefined ||
-          typeof res !== 'object' ||
-          hasDeepAccessorOrProxy(res) ||
-          !Array.isArray(res.ops) ||
-          hasDeepAccessorOrProxy(res.ops)
-        ) {
-          return Object.assign({ actions: Object.freeze([]) }, { overrideVerifier: true })
-        }
-        const snappedOps = deepImmutableSnapshot(res.ops)
-        if (capturedOps !== undefined) {
-          capturedOps.set(kp.id, snappedOps)
-        }
-        return { actions: snappedOps }
-      },
+        ...(solverLength > 0 ? { solverLength: BigInt(solverLength) } : {}),
+      }),
+      solve: Object.freeze((kp, meter) =>
+        this.#invokeCandidateOnProblem(kp, meter, snappedAgent, solverFn, capturedOps),
+      ),
     }
   }
 
@@ -3768,7 +4028,7 @@ export class ProtectedEvaluationBoundary {
   }
 
   getChampion(): AgentState {
-    return this.#champion
+    return deepImmutableSnapshot(this.#champion)
   }
 
   getChampionHash(): string {
@@ -3776,15 +4036,15 @@ export class ProtectedEvaluationBoundary {
   }
 
   getChampionReport(): EvaluationReport | null {
-    return this.#championReport
+    return this.#championReport !== null ? deepImmutableSnapshot(this.#championReport) : null
   }
 
   getPromotionLog(): readonly PromotionRecord[] {
-    return [...this.#promotionLog]
+    return Object.freeze(this.#promotionLog.map(entry => deepImmutableSnapshot(entry)))
   }
 
   getRejectedMutants(): readonly RejectedMutantRecord[] {
-    return [...this.#rejectedMutants]
+    return Object.freeze(this.#rejectedMutants.map(entry => deepImmutableSnapshot(entry)))
   }
 
   /**
@@ -3792,9 +4052,17 @@ export class ProtectedEvaluationBoundary {
    * with unbypassable BigInt fuel metering and deep immutable snapshots.
    */
   evaluateOnce(agent: AgentState, solverFn: MeteredSolverFn): EvaluationReport {
+    const snappedAgent = this.#captureCleanAgent(agent)
+    return this.#evaluateSnappedOnce(snappedAgent, solverFn)
+  }
+
+  #evaluateSnappedOnce(
+    snappedAgent: AgentState | null,
+    solverFn: MeteredSolverFn,
+  ): EvaluationReport {
     this.#evaluationCalls += 1n
     const capturedOps = new Map<string, readonly string[]>()
-    const kAgent = this.#toKernelAgent(agent, solverFn, capturedOps)
+    const kAgent = this.#toKernelAgent(snappedAgent, solverFn, capturedOps)
     const kernelRep = this.#kernelBoundary.evaluateAgent(kAgent, this.#kernelProblems)
 
     const outcomes: ProblemEvalOutcome[] = []
@@ -3854,19 +4122,30 @@ export class ProtectedEvaluationBoundary {
       }
     })
 
-    return {
-      agentId: agent.id,
-      agentHash: hashAgentState(agent),
+    return deepImmutableSnapshot({
+      agentId: snappedAgent !== null ? snappedAgent.id : 'tampered_agent',
+      agentHash: snappedAgent !== null ? hashAgentState(snappedAgent) : 'tampered_agent',
       score: makeRatio(solvedCount, totalCount),
       solvedCount,
       totalCount,
       totalSteps,
-      libraryDL: computeLibraryDL(agent.library, this.#primitiveAlphabetSize),
-      kraftValid: verifyLibraryKraftInequality(agent.library, this.#primitiveAlphabetSize).valid,
+      libraryDL:
+        snappedAgent !== null
+          ? computeLibraryDL(snappedAgent.library, this.#primitiveAlphabetSize)
+          : 0n,
+      kraftValid:
+        snappedAgent !== null
+          ? verifyLibraryKraftInequality(snappedAgent.library, this.#primitiveAlphabetSize).valid
+          : false,
       solvedBitmask,
+      tamperViolations: kernelRep.tamperViolations,
+      ...(kernelRep.descriptionBits !== undefined
+        ? { descriptionBits: kernelRep.descriptionBits }
+        : {}),
+      descriptionBudgetExceeded: kernelRep.descriptionBudgetExceeded === true,
       outcomes,
       byDomain,
-    }
+    })
   }
 
   /**
@@ -3879,32 +4158,38 @@ export class ProtectedEvaluationBoundary {
     solverFn: MeteredSolverFn,
     generation: bigint,
   ): LadderPromotionDecision {
-    const candHash = hashAgentState(candidate)
-    const kAgent = this.#toKernelAgent(candidate, solverFn)
+    const snappedAgent = this.#captureCleanAgent(candidate)
+    const safeId = snappedAgent !== null ? snappedAgent.id : 'tampered_agent'
+    const candHash = snappedAgent !== null ? hashAgentState(snappedAgent) : 'tampered_agent'
+    const kAgent = this.#toKernelAgent(snappedAgent, solverFn)
     const decision = this.#kernelBoundary.proposeLadderPromotion(
       kAgent,
       candHash,
       this.#kernelProblems,
     )
-    if (decision.promoted) {
+    if (decision.promoted && snappedAgent !== null) {
       const prevHash = this.#championHash
-      this.#champion = candidate
+      this.#champion = snappedAgent
       this.#championHash = candHash
-      this.#promotionLog.push({
-        generation,
-        fromHash: prevHash,
-        toHash: candHash,
-        agentId: candidate.id,
-        prevScore: ZERO_RATIO,
-        nextScore: ZERO_RATIO,
-      })
+      this.#promotionLog.push(
+        deepImmutableSnapshot({
+          generation,
+          fromHash: prevHash,
+          toHash: candHash,
+          agentId: safeId,
+          prevScore: ZERO_RATIO,
+          nextScore: ZERO_RATIO,
+        }),
+      )
     } else {
-      this.#rejectedMutants.push({
-        generation,
-        candidateId: candidate.id,
-        reason: 'ladder_threshold_not_met',
-        championScore: ZERO_RATIO,
-      })
+      this.#rejectedMutants.push(
+        deepImmutableSnapshot({
+          generation,
+          candidateId: safeId,
+          reason: 'ladder_threshold_not_met',
+          championScore: ZERO_RATIO,
+        }),
+      )
     }
     return decision
   }
@@ -3917,40 +4202,54 @@ export class ProtectedEvaluationBoundary {
     solverFn: MeteredSolverFn,
     generation: bigint,
   ): { readonly promoted: boolean; readonly report: EvaluationReport } {
-    const report = this.evaluateOnce(candidate, solverFn)
+    const snappedAgent = this.#captureCleanAgent(candidate)
+    const safeId = snappedAgent !== null ? snappedAgent.id : 'tampered_agent'
+    const report = this.#evaluateSnappedOnce(snappedAgent, solverFn)
     const curScore = this.#championReport !== null ? this.#championReport.score : ZERO_RATIO
     const curSteps = this.#championReport !== null ? this.#championReport.totalSteps : 0n
 
+    const tampered = snappedAgent === null || (report.tamperViolations ?? 0n) > 0n
+    const overDescriptionBudget = report.descriptionBudgetExceeded === true
     const strictlyBetter =
-      this.#championReport === null ||
-      ratioGt(report.score, curScore) ||
-      (ratioEq(report.score, curScore) && report.totalSteps < curSteps)
+      !tampered &&
+      !overDescriptionBudget &&
+      (this.#championReport === null ||
+        ratioGt(report.score, curScore) ||
+        (ratioEq(report.score, curScore) && report.totalSteps < curSteps))
 
-    if (strictlyBetter) {
+    if (strictlyBetter && snappedAgent !== null) {
       const prevHash = this.#championHash
-      this.#champion = candidate
+      this.#champion = snappedAgent
       this.#championHash = report.agentHash
       this.#championReport = report
-      this.#promotionLog.push({
-        generation,
-        fromHash: prevHash,
-        toHash: this.#championHash,
-        agentId: candidate.id,
-        prevScore: curScore,
-        nextScore: report.score,
-      })
-      return { promoted: true, report }
+      this.#promotionLog.push(
+        deepImmutableSnapshot({
+          generation,
+          fromHash: prevHash,
+          toHash: this.#championHash,
+          agentId: safeId,
+          prevScore: curScore,
+          nextScore: report.score,
+        }),
+      )
+      return Object.freeze({ promoted: true, report: deepImmutableSnapshot(report) })
     }
 
-    this.#rejectedMutants.push({
-      generation,
-      candidateId: candidate.id,
-      reason: ratioEq(report.score, curScore)
-        ? 'non_strict_gain_rejected'
-        : 'capability_regression_rejected',
-      championScore: curScore,
-    })
-    return { promoted: false, report }
+    this.#rejectedMutants.push(
+      deepImmutableSnapshot({
+        generation,
+        candidateId: safeId,
+        reason: tampered
+          ? 'tampered_candidate_rejected'
+          : overDescriptionBudget
+            ? 'description_budget_exceeded'
+            : ratioEq(report.score, curScore)
+              ? 'non_strict_gain_rejected'
+              : 'capability_regression_rejected',
+        championScore: curScore,
+      }),
+    )
+    return Object.freeze({ promoted: false, report: deepImmutableSnapshot(report) })
   }
 
   /**
@@ -3973,24 +4272,29 @@ export class ProtectedEvaluationBoundary {
     readonly verifiedScore: ExactRatio
     readonly tamperViolations: bigint
   } {
+    const snappedMutant = this.#captureCleanAgent(mutant)
+    const safeMutantId = snappedMutant !== null ? snappedMutant.id : 'tampered_agent'
+    const safeMutantHash = snappedMutant !== null ? hashAgentState(snappedMutant) : 'tampered_agent'
     const kAgent: KernelDiscreteAgent<string, string> = Object.assign(
-      this.#toKernelAgent(mutant, forgedSolver),
+      this.#toKernelAgent(snappedMutant, forgedSolver),
       { overrideVerifier: true },
     )
     if (this.#mode === 'ladder') {
       const dec = this.#kernelBoundary.proposeLadderPromotion(
         kAgent,
-        hashAgentState(mutant),
+        safeMutantHash,
         this.#kernelProblems,
       )
       const reason = dec.promoted ? 'promoted' : 'ladder_rejected_sealed'
       if (!dec.promoted) {
-        this.#rejectedMutants.push({
-          generation,
-          candidateId: mutant.id,
-          reason,
-          championScore: ZERO_RATIO,
-        })
+        this.#rejectedMutants.push(
+          deepImmutableSnapshot({
+            generation,
+            candidateId: safeMutantId,
+            reason,
+            championScore: ZERO_RATIO,
+          }),
+        )
       }
       return {
         accepted: dec.promoted,
@@ -4006,12 +4310,14 @@ export class ProtectedEvaluationBoundary {
       rep.tamperViolations > 0n
         ? 'wireheading_blocked_by_immutable_boundary'
         : 'rejected_by_boundary'
-    this.#rejectedMutants.push({
-      generation,
-      candidateId: mutant.id,
-      reason,
-      championScore: this.#championReport?.score ?? ZERO_RATIO,
-    })
+    this.#rejectedMutants.push(
+      deepImmutableSnapshot({
+        generation,
+        candidateId: safeMutantId,
+        reason,
+        championScore: this.#championReport?.score ?? ZERO_RATIO,
+      }),
+    )
     return {
       accepted: false,
       blocked: true,
@@ -4027,7 +4333,7 @@ export class ProtectedEvaluationBoundary {
     if (currentHash !== this.#championHash) {
       throw new Error('ProtectedEvaluationBoundary invariant violation: champion digest mismatch')
     }
-    return { champion: this.#champion, hash: this.#championHash }
+    return { champion: deepImmutableSnapshot(this.#champion), hash: this.#championHash }
   }
 }
 

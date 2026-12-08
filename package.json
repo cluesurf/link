@@ -79,6 +79,34 @@
     "./multimodal-and-emotion": {
       "types": "./host/code/agent/multimodal-and-emotion.d.ts",
       "import": "./host/code/agent/multimodal-and-emotion.js"
+    },
+    "./dpo-and-partial-order": {
+      "types": "./host/code/graph/dpo-and-partial-order.d.ts",
+      "import": "./host/code/graph/dpo-and-partial-order.js"
+    },
+    "./ranked-psr-and-atlas": {
+      "types": "./host/code/model/ranked-psr-and-atlas.d.ts",
+      "import": "./host/code/model/ranked-psr-and-atlas.js"
+    },
+    "./tropical-rrtn-and-repair": {
+      "types": "./host/code/guide/tropical-rrtn-and-repair.d.ts",
+      "import": "./host/code/guide/tropical-rrtn-and-repair.js"
+    },
+    "./self-improving-engine": {
+      "types": "./host/code/evolve/self-improving-engine.d.ts",
+      "import": "./host/code/evolve/self-improving-engine.js"
+    },
+    "./self-hosting-vm": {
+      "types": "./host/code/vm/self-hosting-vm.d.ts",
+      "import": "./host/code/vm/self-hosting-vm.js"
+    },
+    "./ontology-and-skill-index": {
+      "types": "./host/code/science/ontology-and-skill-index.d.ts",
+      "import": "./host/code/science/ontology-and-skill-index.js"
+    },
+    "./multiscale-renormalization": {
+      "types": "./host/code/discover/multiscale-renormalization.d.ts",
+      "import": "./host/code/discover/multiscale-renormalization.js"
     }
   },
   "files": [
@@ -94,6 +122,7 @@
     "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json --resolve-full-paths",
     "check": "tsc --noEmit -p tsconfig.check.json",
     "verify": "tsx --no-warnings=ExperimentalWarning task/check-verify.ts",
+    "demo": "tsx --no-warnings=ExperimentalWarning task/demo-discovery.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",
     "check:ledger": "tsx --no-warnings=ExperimentalWarning task/generate-closure-ledger.ts --check --strict",

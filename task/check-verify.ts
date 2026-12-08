@@ -24,6 +24,13 @@ type SuiteGroup =
   | 'ecology'
   | 'agent-simulation'
   | 'multimodal-control'
+  | 'graph-partial-order'
+  | 'ranked-psr-atlas'
+  | 'tropical-rrtn'
+  | 'self-improvement'
+  | 'reflective-vm'
+  | 'science-skill-index'
+  | 'discovery-speed'
 
 interface SuiteSpec {
   readonly group: SuiteGroup
@@ -52,6 +59,13 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'ecology', relPath: 'test/verify/capability-ecology.ts' },
   { group: 'agent-simulation', relPath: 'test/verify/link-agent-simulation.ts' },
   { group: 'multimodal-control', relPath: 'test/verify/multimodal-and-emotion.ts' },
+  { group: 'graph-partial-order', relPath: 'test/verify/dpo-and-partial-order.ts' },
+  { group: 'ranked-psr-atlas', relPath: 'test/verify/ranked-psr-and-atlas.ts' },
+  { group: 'tropical-rrtn', relPath: 'test/verify/tropical-rrtn-and-repair.ts' },
+  { group: 'self-improvement', relPath: 'test/verify/self-improving-engine.ts' },
+  { group: 'reflective-vm', relPath: 'test/verify/self-hosting-vm.ts' },
+  { group: 'science-skill-index', relPath: 'test/verify/ontology-and-skill-index.ts' },
+  { group: 'discovery-speed', relPath: 'test/verify/multiscale-renormalization.ts' },
 ]
 
 function findTsxBinary(pkgRoot: string): string {

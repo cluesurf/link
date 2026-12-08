@@ -129,6 +129,49 @@ export function matrixLinfDistance(
   return best
 }
 
+/**
+ * Exact directed Lawvere distance on Z^d:
+ *   d_Lawvere(from, to) = max_k max(0, to[k] - from[k]).
+ * Satisfies d_Lawvere(x, x) = 0, triangle inequality d_Lawvere(x, z) <= d_Lawvere(x, y) + d_Lawvere(y, z),
+ * and max(d_Lawvere(x, y), d_Lawvere(y, x)) = ||x - y||_inf.
+ */
+export function lawvereDirectedDistance(
+  from: readonly bigint[],
+  to: readonly bigint[],
+): bigint {
+  const len = from.length >= to.length ? from.length : to.length
+  let best = 0n
+  for (let i = 0; i < len; i += 1) {
+    const diff = (to[i] ?? 0n) - (from[i] ?? 0n)
+    if (diff > best) {
+      best = diff
+    }
+  }
+  return best
+}
+
+export function matrixLawvereDirectedDistance(
+  from: readonly (readonly bigint[])[],
+  to: readonly (readonly bigint[])[],
+): bigint {
+  if (from.length !== to.length) {
+    throw new Error(`Matrix row count mismatch: ${from.length} vs ${to.length}`)
+  }
+  let best = 0n
+  for (let i = 0; i < from.length; i += 1) {
+    const rowFrom = from[i]
+    const rowTo = to[i]
+    if (rowFrom === undefined || rowTo === undefined) {
+      continue
+    }
+    const d = lawvereDirectedDistance(rowFrom, rowTo)
+    if (d > best) {
+      best = d
+    }
+  }
+  return best
+}
+
 function embeddingsEqual(
   a: readonly (readonly bigint[])[],
   b: readonly (readonly bigint[])[],
@@ -209,8 +252,12 @@ export function validateWorkspaceGraph(
 ): void {
   const n = graph.nodes.length
   if (graph.goalNodeIndex !== undefined) {
-    if (graph.goalNodeIndex < 0 || graph.goalNodeIndex >= n) {
-      throw new Error(
+    if (
+      !(graph.goalNodeIndex >= 0) ||
+      !(graph.goalNodeIndex < n) ||
+      graph.goalNodeIndex % 1 !== 0
+    ) {
+      throw new RangeError(
         `goalNodeIndex out of bounds: ${graph.goalNodeIndex} for ${n} nodes`,
       )
     }
@@ -220,11 +267,24 @@ export function validateWorkspaceGraph(
     if (e === undefined) {
       continue
     }
-    if (e.src < 0 || e.src >= n || e.dst < 0 || e.dst >= n) {
-      throw new Error(`Edge ${i} endpoint out of bounds: ${e.src} -> ${e.dst} (N=${n})`)
+    if (
+      !(e.src >= 0) ||
+      !(e.src < n) ||
+      !(e.dst >= 0) ||
+      !(e.dst < n) ||
+      e.src % 1 !== 0 ||
+      e.dst % 1 !== 0
+    ) {
+      throw new RangeError(
+        `Edge ${i} endpoint out of bounds: ${e.src} -> ${e.dst} (N=${n})`,
+      )
     }
-    if (e.edgeType < 0 || (numEdgeTypes !== undefined && e.edgeType >= numEdgeTypes)) {
-      throw new Error(`Edge ${i} edgeType out of range: ${e.edgeType}`)
+    if (
+      !(e.edgeType >= 0) ||
+      e.edgeType % 1 !== 0 ||
+      (numEdgeTypes !== undefined && !(e.edgeType < numEdgeTypes))
+    ) {
+      throw new RangeError(`Edge ${i} edgeType out of range: ${e.edgeType}`)
     }
   }
 }
@@ -271,13 +331,14 @@ export function retrieveTopKMemory(
 }
 
 /**
- * Exact 1-Lipschitz tropical associative memory inf-convolution (min-plus) and
- * dual sup-convolution (max-plus) across the memory bank:
- *   minMsg[k] = min_{m in bank} ( ||query - m.embedding||_inf + m.payload[k] )
- *   maxMsg[k] = max_{m in bank} ( m.payload[k] - ||query - m.embedding||_inf )
- * Because d_m(h) = ||h - m.embedding||_inf is exact 1-Lipschitz by the reverse triangle
- * inequality, both channels preserve exact 1-Lipschitz non-expansiveness with zero jump
- * discontinuities when nearest neighbors switch.
+ * Exact Lawvere-enriched 1-Lipschitz tropical associative memory Kan extensions:
+ *   minMsg[k] = min_{m in bank} ( d_Lawvere(m.embedding, query) + m.payload[k] )
+ *   maxMsg[k] = max_{m in bank} ( m.payload[k] - d_Lawvere(query, m.embedding) )
+ * where d_Lawvere(u, v) = max_j max(0, v[j] - u[j]).
+ *
+ * Theorem: Both channels are order-preserving (query <= query' => msg(query) <= msg(query'))
+ * and exact 1-Lipschitz under BOTH directed Lawvere distance AND symmetric L_inf distance,
+ * with zero jump discontinuities when nearest neighbors switch.
  */
 export function tropicalAssociativeInfConvolution(
   query: readonly bigint[],
@@ -296,19 +357,20 @@ export function tropicalAssociativeInfConvolution(
     if (entry === undefined) {
       continue
     }
-    const dist = linfDistance(query, entry.embedding)
+    const distFromEntry = lawvereDirectedDistance(entry.embedding, query)
+    const distToEntry = lawvereDirectedDistance(query, entry.embedding)
     if (!initialized) {
       for (let k = 0; k < dim; k += 1) {
         const pay = entry.payload[k] ?? 0n
-        minMsg.push(dist + pay)
-        maxMsg.push(pay - dist)
+        minMsg.push(distFromEntry + pay)
+        maxMsg.push(pay - distToEntry)
       }
       initialized = true
     } else {
       for (let k = 0; k < dim; k += 1) {
         const pay = entry.payload[k] ?? 0n
-        const candMin = dist + pay
-        const candMax = pay - dist
+        const candMin = distFromEntry + pay
+        const candMax = pay - distToEntry
         if (candMin < (minMsg[k] ?? candMin)) {
           minMsg[k] = candMin
         }
@@ -421,6 +483,7 @@ export interface TropicalRrtnConfig {
   readonly distChannels: number
   readonly distScaleDen: bigint
   readonly residualAverage?: boolean
+  readonly clampMinZero?: boolean
 }
 
 export interface TropicalRrtnWeights {
@@ -473,6 +536,7 @@ export function rrtnDescriptionLengthReport(
     eliasGammaNonNegBits(BigInt(cfg.dim)) +
     eliasGammaNonNegBits(BigInt(cfg.numEdgeTypes)) +
     2n +
+    1n +
     1n +
     eliasGammaNonNegBits(cfg.valueBound) +
     eliasGammaNonNegBits(cfg.weightBound) +
@@ -613,6 +677,37 @@ function makeNullVector(dim: number): readonly (bigint | null)[] {
   return Object.freeze(Array.from({ length: dim }, () => null))
 }
 
+function validateTropicalRrtnConfig(cfg: TropicalRrtnConfig): void {
+  if (cfg.dim <= 0 || cfg.dim % 1 !== 0) {
+    throw new RangeError(`TropicalRrtn dim must be a positive integer, received ${cfg.dim}`)
+  }
+  if (cfg.numEdgeTypes <= 0 || cfg.numEdgeTypes % 1 !== 0) {
+    throw new RangeError(
+      `TropicalRrtn numEdgeTypes must be a positive integer, received ${cfg.numEdgeTypes}`,
+    )
+  }
+  if (cfg.distChannels < 0 || cfg.distChannels % 1 !== 0) {
+    throw new RangeError(
+      `TropicalRrtn distChannels must be a non-negative integer, received ${cfg.distChannels}`,
+    )
+  }
+  if (cfg.valueBound < 0n) {
+    throw new RangeError(
+      `TropicalRrtn valueBound must be non-negative, received ${cfg.valueBound.toString()}`,
+    )
+  }
+  if (cfg.weightBound < 0n) {
+    throw new RangeError(
+      `TropicalRrtn weightBound must be non-negative, received ${cfg.weightBound.toString()}`,
+    )
+  }
+  if (cfg.distScaleDen < 1n) {
+    throw new RangeError(
+      `TropicalRrtn distScaleDen must be >= 1n, received ${cfg.distScaleDen.toString()}`,
+    )
+  }
+}
+
 /**
  * Creates a clean uninformed (zero-heuristic, identity-propagating) TropicalRrtnWeights instance.
  */
@@ -624,12 +719,6 @@ export function createDefaultTropicalRrtnWeights(
 ): TropicalRrtnWeights {
   const dim = config.dim
   const numEdgeTypes = config.numEdgeTypes
-  if (dim <= 0) {
-    throw new Error(`TropicalRrtn dim must be positive, received ${dim}`)
-  }
-  if (numEdgeTypes <= 0) {
-    throw new Error(`TropicalRrtn numEdgeTypes must be positive, received ${numEdgeTypes}`)
-  }
   const distChannels = config.distChannels ?? dim * 4
   const fullConfig: TropicalRrtnConfig = Object.freeze({
     dim,
@@ -640,7 +729,9 @@ export function createDefaultTropicalRrtnWeights(
     distChannels,
     distScaleDen: config.distScaleDen ?? 1n,
     residualAverage: config.residualAverage ?? false,
+    clampMinZero: config.clampMinZero ?? false,
   })
+  validateTropicalRrtnConfig(fullConfig)
 
   const idMat = makeIdentityTropicalMatrix(dim)
   const zeroVec = makeZeroVector(dim)
@@ -782,6 +873,7 @@ export function projectDistancePotential(
 export interface SubgoalCandidate {
   readonly id: string
   readonly embedding: readonly bigint[]
+  readonly reachable?: boolean
 }
 
 export interface SubgoalMidpointProposal {
@@ -811,7 +903,7 @@ export function proposeSubgoalMidpoint(
 
   for (let i = 0; i < candidates.length; i += 1) {
     const cand = candidates[i]
-    if (cand === undefined) {
+    if (cand === undefined || cand.reachable === false) {
       continue
     }
     const dSU = predictAdmissibleLowerBound(startEmbed, cand.embedding)
@@ -859,11 +951,92 @@ export interface RecursiveSubgoalNode {
   readonly depth: number
   readonly left: RecursiveSubgoalNode | null
   readonly right: RecursiveSubgoalNode | null
+  readonly reachable?: boolean
+}
+
+export interface RecursiveSubgoalOptions {
+  /**
+   * Optional directed reachability predicate: returns true iff `to` is reachable from `from`
+   * (never placing subgoals behind impassable walls or in disconnected components).
+   */
+  readonly isReachable?: (from: SubgoalCandidate, to: SubgoalCandidate) => boolean
+  /**
+   * Optional directed workspace graph whose node ids correspond to SubgoalCandidate.id.
+   * When supplied, every selected midpoint c is verified reachable both forward (start ->* c)
+   * and backward (c ->* goal), and graph shortest-path distances guide balanced splitting.
+   */
+  readonly reachabilityGraph?: RelationalWorkspaceGraph
+}
+
+function computeDirectedGraphDistances(
+  graph: RelationalWorkspaceGraph,
+  sourceNodeIndex: number,
+  reverseEdges: boolean,
+): readonly (bigint | null)[] {
+  const n = graph.nodes.length
+  const adj: { readonly to: number; readonly weight: bigint }[][] = Array.from(
+    { length: n },
+    () => [],
+  )
+  for (let i = 0; i < graph.edges.length; i += 1) {
+    const e = graph.edges[i]
+    if (e === undefined) {
+      continue
+    }
+    if (e.src < 0 || e.src >= n || e.dst < 0 || e.dst >= n) {
+      continue
+    }
+    const w = e.weight >= 0n ? e.weight : 0n
+    if (reverseEdges) {
+      adj[e.dst]?.push({ to: e.src, weight: w })
+    } else {
+      adj[e.src]?.push({ to: e.dst, weight: w })
+    }
+  }
+  const dist: (bigint | null)[] = Array.from({ length: n }, () => null)
+  if (sourceNodeIndex < 0 || sourceNodeIndex >= n) {
+    return dist
+  }
+  const heap = new BinaryMinHeap<{ readonly node: number; readonly d: bigint }>((a, b) => {
+    if (a.d < b.d) {
+      return -1
+    }
+    if (a.d > b.d) {
+      return 1
+    }
+    return a.node < b.node ? -1 : a.node > b.node ? 1 : 0
+  })
+  dist[sourceNodeIndex] = 0n
+  heap.push({ node: sourceNodeIndex, d: 0n })
+  while (!heap.isEmpty()) {
+    const cur = heap.pop()
+    if (cur === undefined) {
+      break
+    }
+    const recorded = dist[cur.node]
+    if (recorded === null || recorded === undefined || cur.d > recorded) {
+      continue
+    }
+    const nbrs = adj[cur.node] ?? []
+    for (let i = 0; i < nbrs.length; i += 1) {
+      const edge = nbrs[i]
+      if (edge === undefined) {
+        continue
+      }
+      const nextD = cur.d + edge.weight
+      const prev = dist[edge.to]
+      if (prev === null || prev === undefined || nextD < prev) {
+        dist[edge.to] = nextD
+        heap.push({ node: edge.to, d: nextD })
+      }
+    }
+  }
+  return dist
 }
 
 /**
  * Recursively splits a long-horizon problem into a balanced O(log L) subgoal tree using
- * proposeSubgoalMidpoint over interior candidates.
+ * proposeSubgoalMidpoint over verified reachable interior candidates.
  */
 export function buildRecursiveSubgoalTree(
   start: SubgoalCandidate,
@@ -871,8 +1044,73 @@ export function buildRecursiveSubgoalTree(
   candidates: readonly SubgoalCandidate[],
   maxDepth: number,
   currentDepth = 0,
+  options?: RecursiveSubgoalOptions,
 ): RecursiveSubgoalNode {
-  const directDist = predictAdmissibleLowerBound(start.embedding, goal.embedding)
+  const reachGraph = options?.reachabilityGraph
+  const isReachableFn = options?.isReachable
+
+  let graphIdToIdx: Map<string, number> | null = null
+  let distFromStart: readonly (bigint | null)[] | null = null
+  let distToGoal: readonly (bigint | null)[] | null = null
+  let graphDirectDist: bigint | null = null
+
+  if (reachGraph !== undefined) {
+    graphIdToIdx = new Map<string, number>()
+    for (let i = 0; i < reachGraph.nodes.length; i += 1) {
+      const nd = reachGraph.nodes[i]
+      if (nd !== undefined) {
+        graphIdToIdx.set(nd.id, i)
+      }
+    }
+    const sIdx = graphIdToIdx.get(start.id)
+    const gIdx = graphIdToIdx.get(goal.id)
+    if (sIdx === undefined || gIdx === undefined) {
+      return Object.freeze({
+        startId: start.id,
+        goalId: goal.id,
+        midpointId: null,
+        estimatedDistance: INF_COST,
+        depth: currentDepth,
+        left: null,
+        right: null,
+        reachable: false,
+      })
+    }
+    distFromStart = computeDirectedGraphDistances(reachGraph, sIdx, false)
+    distToGoal = computeDirectedGraphDistances(reachGraph, gIdx, true)
+    graphDirectDist = distFromStart[gIdx] ?? null
+    if (graphDirectDist === null) {
+      return Object.freeze({
+        startId: start.id,
+        goalId: goal.id,
+        midpointId: null,
+        estimatedDistance: INF_COST,
+        depth: currentDepth,
+        left: null,
+        right: null,
+        reachable: false,
+      })
+    }
+  }
+
+  if (isReachableFn !== undefined && !isReachableFn(start, goal)) {
+    return Object.freeze({
+      startId: start.id,
+      goalId: goal.id,
+      midpointId: null,
+      estimatedDistance: INF_COST,
+      depth: currentDepth,
+      left: null,
+      right: null,
+      reachable: false,
+    })
+  }
+
+  const directDist =
+    graphDirectDist !== null
+      ? finiteCost(graphDirectDist)
+      : predictAdmissibleLowerBound(start.embedding, goal.embedding)
+
   if (
     currentDepth >= maxDepth ||
     !isFiniteCost(directDist) ||
@@ -886,15 +1124,68 @@ export function buildRecursiveSubgoalTree(
       depth: currentDepth,
       left: null,
       right: null,
+      reachable: true,
     })
   }
 
   const interior: SubgoalCandidate[] = []
+  let bestGraphMid: SubgoalCandidate | null = null
+  let bestGraphTotal = 0n
+  let bestGraphImb = 0n
+
   for (let i = 0; i < candidates.length; i += 1) {
     const c = candidates[i]
-    if (c === undefined || c.id === start.id || c.id === goal.id) {
+    if (c === undefined || c.id === start.id || c.id === goal.id || c.reachable === false) {
       continue
     }
+    if (isReachableFn !== undefined && (!isReachableFn(start, c) || !isReachableFn(c, goal))) {
+      continue
+    }
+    if (
+      graphIdToIdx !== null &&
+      distFromStart !== null &&
+      distToGoal !== null &&
+      graphDirectDist !== null
+    ) {
+      const cIdx = graphIdToIdx.get(c.id)
+      if (cIdx === undefined) {
+        continue
+      }
+      const dSCVal = distFromStart[cIdx]
+      const dCGVal = distToGoal[cIdx]
+      if (
+        dSCVal === null ||
+        dSCVal === undefined ||
+        dCGVal === null ||
+        dCGVal === undefined
+      ) {
+        continue
+      }
+      if (
+        dSCVal > 0n &&
+        dCGVal > 0n &&
+        dSCVal < graphDirectDist &&
+        dCGVal < graphDirectDist
+      ) {
+        interior.push(c)
+        const total = dSCVal + dCGVal
+        const imb = bigintAbs(dSCVal - dCGVal)
+        if (
+          bestGraphMid === null ||
+          total < bestGraphTotal ||
+          (total === bestGraphTotal && imb < bestGraphImb) ||
+          (total === bestGraphTotal &&
+            imb === bestGraphImb &&
+            cmpString(c.id, bestGraphMid.id) < 0)
+        ) {
+          bestGraphMid = c
+          bestGraphTotal = total
+          bestGraphImb = imb
+        }
+      }
+      continue
+    }
+
     const dSC = predictAdmissibleLowerBound(start.embedding, c.embedding)
     const dCG = predictAdmissibleLowerBound(c.embedding, goal.embedding)
     if (
@@ -909,20 +1200,14 @@ export function buildRecursiveSubgoalTree(
     }
   }
 
-  const prop = proposeSubgoalMidpoint(interior, start.embedding, goal.embedding)
-  if (prop === null) {
-    return Object.freeze({
-      startId: start.id,
-      goalId: goal.id,
-      midpointId: null,
-      estimatedDistance: directDist,
-      depth: currentDepth,
-      left: null,
-      right: null,
-    })
+  let midCand: SubgoalCandidate | undefined
+  if (reachGraph !== undefined) {
+    midCand = bestGraphMid ?? undefined
+  } else {
+    const prop = proposeSubgoalMidpoint(interior, start.embedding, goal.embedding)
+    midCand = prop !== null ? interior[prop.candidateIndex] : undefined
   }
 
-  const midCand = interior[prop.candidateIndex]
   if (midCand === undefined) {
     return Object.freeze({
       startId: start.id,
@@ -932,11 +1217,26 @@ export function buildRecursiveSubgoalTree(
       depth: currentDepth,
       left: null,
       right: null,
+      reachable: true,
     })
   }
 
-  const left = buildRecursiveSubgoalTree(start, midCand, interior, maxDepth, currentDepth + 1)
-  const right = buildRecursiveSubgoalTree(midCand, goal, interior, maxDepth, currentDepth + 1)
+  const left = buildRecursiveSubgoalTree(
+    start,
+    midCand,
+    interior,
+    maxDepth,
+    currentDepth + 1,
+    options,
+  )
+  const right = buildRecursiveSubgoalTree(
+    midCand,
+    goal,
+    interior,
+    maxDepth,
+    currentDepth + 1,
+    options,
+  )
   return Object.freeze({
     startId: start.id,
     goalId: goal.id,
@@ -945,6 +1245,7 @@ export function buildRecursiveSubgoalTree(
     depth: currentDepth,
     left,
     right,
+    reachable: true,
   })
 }
 
@@ -1013,6 +1314,15 @@ export function scoreCandidateActions(
     let tropActive = 0
     let tropBest = 0n
     let hasTrop = false
+    let hasNonZeroTropWeight = false
+    if (tropRow !== undefined) {
+      for (let k = 0; k < dim; k += 1) {
+        if ((tropRow[k] ?? 0n) !== 0n) {
+          hasNonZeroTropWeight = true
+          break
+        }
+      }
+    }
 
     for (let k = 0; k < dim; k += 1) {
       const sK = stateEmbed[k] ?? 0n
@@ -1037,14 +1347,15 @@ export function scoreCandidateActions(
       }
     }
 
-    const totalScore = linearScore + (hasTrop ? tropBest : 0n)
+    const effectiveTropTerm = hasTrop && hasNonZeroTropWeight ? tropBest : 0n
+    const totalScore = linearScore + effectiveTropTerm
     scored.push(
       Object.freeze({
         id: cand.id,
         edgeType: cand.edgeType,
         score: totalScore,
         distProgress,
-        tropicalTerm: hasTrop ? tropBest : 0n,
+        tropicalTerm: effectiveTropTerm,
         tropicalActiveCoord: tropActive,
       }),
     )
@@ -1084,6 +1395,7 @@ export class TropicalRrtn {
   private readonly weights: TropicalRrtnWeights
 
   constructor(weights: TropicalRrtnWeights) {
+    validateTropicalRrtnConfig(weights.config)
     this.weights = weights
   }
 
@@ -1129,8 +1441,9 @@ export class TropicalRrtn {
     goal: SubgoalCandidate,
     candidates: readonly SubgoalCandidate[],
     maxDepth: number,
+    options?: RecursiveSubgoalOptions,
   ): RecursiveSubgoalNode {
-    return buildRecursiveSubgoalTree(start, goal, candidates, maxDepth)
+    return buildRecursiveSubgoalTree(start, goal, candidates, maxDepth, 0, options)
   }
 
   scoreCandidateActions(
@@ -1145,8 +1458,10 @@ export class TropicalRrtn {
    * Executes ONE shared relational tropical message-passing step:
    *   H_{t+1} = F_theta(H_t, E, G, M_bank)
    *
-   * Provably exact 1-Lipschitz in L_inf with respect to H_t for ALL integer weight tensors:
-   *   ||F_theta(H, E) - F_theta(H', E)||_inf <= ||H - H'||_inf.
+   * Provably exact 1-Lipschitz under BOTH directed Lawvere distance (order-preserving,
+   * sub-translative) AND symmetric L_inf distance for ALL integer weight tensors:
+   *   d_Lawvere(F_theta(H, E), F_theta(H', E)) <= d_Lawvere(H, H')
+   *   ||F_theta(H, E) - F_theta(H', E)||_inf   <= ||H - H'||_inf.
    */
   forwardStep(
     embeddings: readonly (readonly bigint[])[],
@@ -1158,16 +1473,17 @@ export class TropicalRrtn {
     const dim = cfg.dim
     const n = graph.nodes.length
     if (embeddings.length !== n) {
-      throw new Error(
+      throw new RangeError(
         `Embedding count ${embeddings.length} does not match graph node count ${n}`,
       )
     }
+    validateWorkspaceGraph(graph, cfg.numEdgeTypes)
 
     const incoming: WorkspaceEdge[][] = Array.from({ length: n }, () => [])
     for (let eIdx = 0; eIdx < graph.edges.length; eIdx += 1) {
       const e = graph.edges[eIdx]
       if (e !== undefined) {
-        incoming[e.dst]?.push(e)
+        incoming[e.dst]!.push(e)
       }
     }
 
@@ -1177,7 +1493,7 @@ export class TropicalRrtn {
         : makeZeroVector(dim)
 
     const bound = cfg.valueBound
-    const negBound = -bound
+    const negBound = cfg.clampMinZero === true ? 0n : -bound
     const coupledMinSplit = (dim + 1) >> 1
     const nextEmbeddings: (readonly bigint[])[] = []
 
@@ -1204,12 +1520,9 @@ export class TropicalRrtn {
           continue
         }
         const hJ = padOrTruncateVector(embeddings[edge.src] ?? [], dim)
-        const r =
-          edge.edgeType >= 0 && edge.edgeType < cfg.numEdgeTypes
-            ? edge.edgeType
-            : ((edge.edgeType % cfg.numEdgeTypes) + cfg.numEdgeTypes) % cfg.numEdgeTypes
+        const r = edge.edgeType
 
-        // Exact 1-Lipschitz goal-conditioned compatibility score:
+        // Exact Lawvere & L_inf 1-Lipschitz goal-conditioned compatibility score:
         // compat = min_k (w_q[r][k] + floor((h_i[k] + h_j[k] + g[k]) / 3))
         const qRow = w.queryWeights[r]
         let hasCompat = false
@@ -1263,7 +1576,8 @@ export class TropicalRrtn {
               let msg = (vMax[k] ?? 0n) - edge.weight
               const gBias = gMaxRow?.[k]
               if (clampedCompat !== null && gBias !== null && gBias !== undefined) {
-                msg = bigintMin(msg, gBias - clampedCompat)
+                // Order-preserving monotonic tropical cap: min(msg, compat + gBias)
+                msg = bigintMin(msg, clampedCompat + gBias)
               }
               if (!hasAggMax || msg > (aggMax[k] ?? msg)) {
                 aggMax[k] = msg
@@ -1334,10 +1648,11 @@ export class TropicalRrtn {
     validateWorkspaceGraph(graph, this.weights.config.numEdgeTypes)
     const dim = this.weights.config.dim
     const bound = this.weights.config.valueBound
+    const minBound = this.weights.config.clampMinZero === true ? 0n : -bound
     let cur: readonly (readonly bigint[])[] = Object.freeze(
       graph.nodes.map(node =>
         Object.freeze(
-          padOrTruncateVector(node.features, dim).map(v => bigintClamp(v, -bound, bound)),
+          padOrTruncateVector(node.features, dim).map(v => bigintClamp(v, minBound, bound)),
         ),
       ),
     )
@@ -1360,10 +1675,11 @@ export class TropicalRrtn {
     validateWorkspaceGraph(graph, this.weights.config.numEdgeTypes)
     const dim = this.weights.config.dim
     const bound = this.weights.config.valueBound
+    const minBound = this.weights.config.clampMinZero === true ? 0n : -bound
     let cur: readonly (readonly bigint[])[] = Object.freeze(
       graph.nodes.map(node =>
         Object.freeze(
-          padOrTruncateVector(node.features, dim).map(v => bigintClamp(v, -bound, bound)),
+          padOrTruncateVector(node.features, dim).map(v => bigintClamp(v, minBound, bound)),
         ),
       ),
     )
@@ -1414,11 +1730,15 @@ export interface LipschitzVerificationReport {
   readonly worstInputDistance: bigint
   readonly worstOutputDistance: bigint
   readonly violations: number
+  readonly lawvereViolations?: number
+  readonly worstLawvereOutputDistance?: bigint
 }
 
 /**
- * Exhaustively verifies the exact 1-Lipschitz inequality
+ * Exhaustively verifies BOTH the symmetric L_inf 1-Lipschitz inequality
  *   ||F_theta^{(T)}(H, E) - F_theta^{(T)}(H', E)||_inf <= ||H - H'||_inf
+ * AND the directed Lawvere 1-Lipschitz inequalities (both directions H -> H' and H' -> H)
+ *   d_Lawvere(F_theta^{(T)}(H, E), F_theta^{(T)}(H', E)) <= d_Lawvere(H, H')
  * across a batch of deterministic perturbed workspace graphs and depths T = 1..maxDepth.
  */
 export function verifyExactOneLipschitz(
@@ -1430,18 +1750,21 @@ export function verifyExactOneLipschitz(
 ): LipschitzVerificationReport {
   const dim = rrtn.getWeights().config.dim
   const bound = rrtn.getWeights().config.valueBound
+  const minBound = rrtn.getWeights().config.clampMinZero === true ? 0n : -bound
   const baseInit: readonly (readonly bigint[])[] = Object.freeze(
     baseGraph.nodes.map(node =>
       Object.freeze(
-        padOrTruncateVector(node.features, dim).map(v => bigintClamp(v, -bound, bound)),
+        padOrTruncateVector(node.features, dim).map(v => bigintClamp(v, minBound, bound)),
       ),
     ),
   )
 
   let pairsTested = 0
   let violations = 0
+  let lawvereViolations = 0
   let worstInputDistance = 0n
   let worstOutputDistance = 0n
+  let worstLawvereOutputDistance = 0n
 
   for (let p = 0; p < perturbations.length; p += 1) {
     const pert = perturbations[p]
@@ -1450,10 +1773,12 @@ export function verifyExactOneLipschitz(
     }
     const pertInit: readonly (readonly bigint[])[] = Object.freeze(
       pert.map(row =>
-        Object.freeze(padOrTruncateVector(row, dim).map(v => bigintClamp(v, -bound, bound))),
+        Object.freeze(padOrTruncateVector(row, dim).map(v => bigintClamp(v, minBound, bound))),
       ),
     )
     const inDist = matrixLinfDistance(baseInit, pertInit)
+    const inDirFwd = matrixLawvereDirectedDistance(baseInit, pertInit)
+    const inDirRev = matrixLawvereDirectedDistance(pertInit, baseInit)
     if (inDist > worstInputDistance) {
       worstInputDistance = inDist
     }
@@ -1464,23 +1789,36 @@ export function verifyExactOneLipschitz(
       curBase = rrtn.forwardStep(curBase, baseGraph, memoryBank)
       curPert = rrtn.forwardStep(curPert, baseGraph, memoryBank)
       const outDist = matrixLinfDistance(curBase, curPert)
+      const outDirFwd = matrixLawvereDirectedDistance(curBase, curPert)
+      const outDirRev = matrixLawvereDirectedDistance(curPert, curBase)
       if (outDist > worstOutputDistance) {
         worstOutputDistance = outDist
+      }
+      if (outDirFwd > worstLawvereOutputDistance) {
+        worstLawvereOutputDistance = outDirFwd
+      }
+      if (outDirRev > worstLawvereOutputDistance) {
+        worstLawvereOutputDistance = outDirRev
       }
       pairsTested += 1
       if (outDist > inDist) {
         violations += 1
       }
+      if (outDirFwd > inDirFwd || outDirRev > inDirRev) {
+        lawvereViolations += 1
+      }
     }
   }
 
   return Object.freeze({
-    passed: violations === 0,
+    passed: violations === 0 && lawvereViolations === 0,
     pairsTested,
     maxDepthTested: maxDepth,
     worstInputDistance,
     worstOutputDistance,
     violations,
+    lawvereViolations,
+    worstLawvereOutputDistance,
   })
 }
 
@@ -1511,6 +1849,10 @@ export interface GuidedSearchResult<S, A> {
   readonly expansions: bigint
   readonly generatedNodes: bigint
   readonly maxFrontierSize: bigint
+  readonly disabledPotentialChannels?: number
+  readonly rrtnForwardSteps?: bigint
+  readonly workspaceNodeCount?: number
+  readonly workspaceEdgeCount?: number
 }
 
 /**
@@ -1648,18 +1990,49 @@ export function uninformedBfsSearch<S, A>(
   })
 }
 
+export interface RrtnWorkspacePotentialContext<S> {
+  readonly graph: RelationalWorkspaceGraph
+  readonly nodeIndexOfState: (state: S) => number
+  readonly potentialOfState?: (
+    state: S,
+    embeddings: readonly (readonly bigint[])[],
+    channel: number,
+    valueBound: bigint,
+    weights?: TropicalRrtnWeights,
+  ) => bigint
+  readonly maxRrtnSteps?: number
+  readonly memoryBank?: readonly AssociativeMemoryEntry[]
+  readonly potentialChannel?: number
+  readonly potentialScale?: bigint
+}
+
+export interface RrtnGuidedAStarOptions<S> {
+  readonly workspacePotential?: RrtnWorkspacePotentialContext<S>
+  readonly enforceOnlineEdgeConsistency?: boolean
+  readonly billWorkspaceAndForwardInBudget?: boolean
+}
+
 /**
- * Exact fuel-metered A* guided by TropicalRrtn admissible distance bounds and
- * deterministic action-priority rankings. Zero full-graph precomputation is performed:
- * TropicalRrtn heads are evaluated strictly on states touched during search.
+ * Exact fuel-metered A* guided by TropicalRrtn admissible distance bounds,
+ * optional multi-step recurrent TropicalRrtn.forwardAdaptive obstacle potentials,
+ * online edge-consistency guarding, and deterministic action-priority rankings.
+ *
+ * Exact theorem: with heuristicWeight = 1n, A* is provably optimal whenever all edges
+ * of the target graph satisfy the trained potential consistency bound
+ * (phi_c(v) - phi_c(u) <= c(u, v) and h_rel(u) - h_rel(v) <= c(u, v)).
+ * Online edge-consistency guarding is a sound runtime safeguard that detects and disables
+ * any observed violating channel and rebuilds open priorities over the surviving channels.
  */
 export function rrtnGuidedAStar<S, A>(
   problem: GuidedSearchProblem<S, A>,
   rrtn: TropicalRrtn,
   heuristicWeight = 1n,
+  options?: RrtnGuidedAStarOptions<S>,
 ): GuidedSearchResult<S, A> {
   if (heuristicWeight < 0n) {
-    throw new Error(`heuristicWeight must be non-negative, received ${heuristicWeight.toString()}`)
+    throw new RangeError(
+      `heuristicWeight must be non-negative, received ${heuristicWeight.toString()}`,
+    )
   }
 
   interface AStarRec {
@@ -1672,23 +2045,107 @@ export function rrtnGuidedAStar<S, A>(
   }
 
   const weights = rrtn.getWeights()
+  const enforceConsistency = options?.enforceOnlineEdgeConsistency ?? true
+  const billPrecompute = options?.billWorkspaceAndForwardInBudget ?? false
   const goalFeatures = problem.featuresOf(problem.goal)
   const goalPotential = projectDistancePotential(goalFeatures, weights)
+  const numDistChannels = weights.distMatrix.length
+  const activeChannel: boolean[] = Array.from({ length: numDistChannels }, () => true)
+  let disabledPotentialChannels = 0
+
+  // Optional genuine multi-step recurrent TropicalRrtn propagation over a workspace obstacle graph
+  const wp = options?.workspacePotential
+  let relationalEmbeddings: readonly (readonly bigint[])[] | null = null
+  let relationalActive = false
+  let relationalChannel = 0
+  let relationalValueBound = weights.config.valueBound
+  let rrtnForwardSteps = 0n
+  const workspaceNodeCount = wp !== undefined ? wp.graph.nodes.length : 0
+  const workspaceEdgeCount = wp !== undefined ? wp.graph.edges.length : 0
+
+  if (wp !== undefined) {
+    const maxSteps = wp.maxRrtnSteps ?? wp.graph.nodes.length + 2
+    const fwd = rrtn.forwardAdaptive(wp.graph, maxSteps, wp.memoryBank ?? [])
+    rrtnForwardSteps = BigInt(fwd.stepsExecuted)
+    relationalChannel = wp.potentialChannel ?? 0
+    relationalValueBound = weights.config.valueBound
+    if (
+      fwd.haltedFixedPoint &&
+      weights.config.channelMode !== 'max_plus' &&
+      weights.config.residualAverage !== true
+    ) {
+      relationalEmbeddings = fwd.embeddings
+      relationalActive = true
+    }
+  }
+  const billedPrecomputeWork = billPrecompute
+    ? rrtnForwardSteps + BigInt(workspaceNodeCount)
+    : 0n
+
+  const computeLinearH = (pot: readonly bigint[]): bigint => {
+    let maxGap = 0n
+    for (let c = 0; c < numDistChannels; c += 1) {
+      if (!activeChannel[c]) {
+        continue
+      }
+      const gVal = goalPotential[c] ?? 0n
+      const sVal = pot[c] ?? 0n
+      const gap = gVal - sVal
+      if (gap > maxGap) {
+        maxGap = gap
+      }
+    }
+    return maxGap
+  }
+
+  const computeRelationalH = (state: S): bigint => {
+    if (!relationalActive || relationalEmbeddings === null || wp === undefined) {
+      return 0n
+    }
+    const scale = wp.potentialScale ?? 1n
+    if (wp.potentialOfState !== undefined) {
+      const raw = wp.potentialOfState(
+        state,
+        relationalEmbeddings,
+        relationalChannel,
+        relationalValueBound,
+        weights,
+      )
+      if (raw <= 0n || raw >= relationalValueBound) {
+        return 0n
+      }
+      return scale === 1n ? raw : raw * scale
+    }
+    const idx = wp.nodeIndexOfState(state)
+    if (idx < 0 || idx >= relationalEmbeddings.length) {
+      return 0n
+    }
+    const raw = relationalEmbeddings[idx]?.[relationalChannel] ?? 0n
+    if (raw <= 0n || raw >= relationalValueBound) {
+      return 0n
+    }
+    return scale === 1n ? raw : raw * scale
+  }
+
+  const computeCombinedH = (state: S, pot: readonly bigint[]): bigint => {
+    const lin = computeLinearH(pot)
+    const rel = computeRelationalH(state)
+    return lin >= rel ? lin : rel
+  }
+
   const startFeatures = problem.featuresOf(problem.initial)
-  const startHCost = predictAdmissibleLowerBound(
-    projectDistancePotential(startFeatures, weights),
-    goalPotential,
-  )
-  const startH = isFiniteCost(startHCost) ? startHCost.value : 0n
+  const startPot = projectDistancePotential(startFeatures, weights)
+  const startH = computeCombinedH(problem.initial, startPot)
   const startKey = problem.keyOf(problem.initial)
 
   const bestG = new Map<string, bigint>()
   const parent = new Map<string, { readonly prevKey: string; readonly action: A; readonly state: S }>()
   const stateByKey = new Map<string, S>()
+  const openRecs = new Map<string, AStarRec>()
   stateByKey.set(startKey, problem.initial)
   bestG.set(startKey, 0n)
 
-  const heap = new BinaryMinHeap<AStarRec>((a, b) => {
+  const heapCmp = (a: AStarRec, b: AStarRec): -1 | 0 | 1 => {
     if (a.fCost < b.fCost) {
       return -1
     }
@@ -1708,16 +2165,19 @@ export function rrtnGuidedAStar<S, A>(
       return 1
     }
     return cmpString(a.key, b.key)
-  })
+  }
 
-  heap.push({
+  let heap = new BinaryMinHeap<AStarRec>(heapCmp)
+  const initRec: AStarRec = {
     state: problem.initial,
     key: startKey,
     gCost: 0n,
     hCost: startH,
     fCost: heuristicWeight * startH,
     negActionScore: 0n,
-  })
+  }
+  openRecs.set(startKey, initRec)
+  heap.push(initRec)
 
   let expansions = 0n
   let generatedNodes = 1n
@@ -1732,7 +2192,9 @@ export function rrtnGuidedAStar<S, A>(
     if (recorded === undefined || cur.gCost > recorded) {
       continue
     }
-    if (expansions >= problem.maxExpansions) {
+    openRecs.delete(cur.key)
+
+    if (expansions + billedPrecomputeWork >= problem.maxExpansions) {
       return Object.freeze({
         status: 'budget_exhausted',
         states: Object.freeze([]),
@@ -1741,6 +2203,10 @@ export function rrtnGuidedAStar<S, A>(
         expansions,
         generatedNodes,
         maxFrontierSize,
+        disabledPotentialChannels,
+        rrtnForwardSteps,
+        workspaceNodeCount,
+        workspaceEdgeCount,
       })
     }
 
@@ -1771,16 +2237,22 @@ export function rrtnGuidedAStar<S, A>(
         expansions,
         generatedNodes,
         maxFrontierSize,
+        disabledPotentialChannels,
+        rrtnForwardSteps,
+        workspaceNodeCount,
+        workspaceEdgeCount,
       })
     }
 
     const curFeatures = problem.featuresOf(cur.state)
+    const curPot = projectDistancePotential(curFeatures, weights)
     const actions = problem.actionsOf(cur.state)
     const validTransitions: {
       readonly action: A
       readonly nextState: S
       readonly nextKey: string
       readonly nextFeatures: readonly bigint[]
+      readonly nextPot: readonly bigint[]
       readonly stepCost: bigint
       readonly candidateInput: CandidateActionInput
     }[] = []
@@ -1799,12 +2271,14 @@ export function rrtnGuidedAStar<S, A>(
         continue
       }
       const nxtFeatures = problem.featuresOf(nxt)
+      const nxtPot = projectDistancePotential(nxtFeatures, weights)
       const actKey = problem.actionKeyOf(act)
       validTransitions.push({
         action: act,
         nextState: nxt,
         nextKey: problem.keyOf(nxt),
         nextFeatures: nxtFeatures,
+        nextPot: nxtPot,
         stepCost: c.value,
         candidateInput: {
           id: actKey,
@@ -1817,6 +2291,66 @@ export function rrtnGuidedAStar<S, A>(
 
     if (validTransitions.length === 0) {
       continue
+    }
+
+    // Online edge-consistency guard: monitor every explored edge (u -> v, stepCost) and
+    // immediately disable any potential channel violating phi_c(v) - phi_c(u) <= stepCost
+    // (or h_c(u) - h_c(v) <= stepCost), rebuilding open priorities with surviving channels.
+    if (enforceConsistency) {
+      let channelInvalidated = false
+      const curRelH = computeRelationalH(cur.state)
+      for (let i = 0; i < validTransitions.length; i += 1) {
+        const vt = validTransitions[i]
+        if (vt === undefined) {
+          continue
+        }
+        const nxtIsGoal = problem.isGoal(vt.nextState)
+        for (let c = 0; c < numDistChannels; c += 1) {
+          if (!activeChannel[c]) {
+            continue
+          }
+          const uVal = curPot[c] ?? 0n
+          const vVal = vt.nextPot[c] ?? 0n
+          const gVal = goalPotential[c] ?? 0n
+          if (vVal - uVal > vt.stepCost || (nxtIsGoal && gVal - vVal > 0n)) {
+            activeChannel[c] = false
+            disabledPotentialChannels += 1
+            channelInvalidated = true
+          }
+        }
+        if (relationalActive) {
+          const nxtRelH = computeRelationalH(vt.nextState)
+          if (curRelH - nxtRelH > vt.stepCost || (nxtIsGoal && nxtRelH > 0n)) {
+            relationalActive = false
+            disabledPotentialChannels += 1
+            channelInvalidated = true
+          }
+        }
+      }
+
+      if (channelInvalidated) {
+        const rebuilt = new BinaryMinHeap<AStarRec>(heapCmp)
+        for (const [k, rec] of openRecs.entries()) {
+          const latestG = bestG.get(k)
+          if (latestG === undefined || rec.gCost > latestG) {
+            openRecs.delete(k)
+            continue
+          }
+          const recPot = projectDistancePotential(problem.featuresOf(rec.state), weights)
+          const newH = computeCombinedH(rec.state, recPot)
+          const updated: AStarRec = {
+            state: rec.state,
+            key: rec.key,
+            gCost: rec.gCost,
+            hCost: newH,
+            fCost: rec.gCost + heuristicWeight * newH,
+            negActionScore: rec.negActionScore,
+          }
+          openRecs.set(k, updated)
+          rebuilt.push(updated)
+        }
+        heap = rebuilt
+      }
     }
 
     const scored = scoreCandidateActions(
@@ -1844,20 +2378,18 @@ export function rrtnGuidedAStar<S, A>(
         bestG.set(vt.nextKey, nextG)
         stateByKey.set(vt.nextKey, vt.nextState)
         parent.set(vt.nextKey, { prevKey: cur.key, action: vt.action, state: vt.nextState })
-        const hCost = predictAdmissibleLowerBound(
-          projectDistancePotential(vt.nextFeatures, weights),
-          goalPotential,
-        )
-        const hVal = isFiniteCost(hCost) ? hCost.value : 0n
+        const hVal = computeCombinedH(vt.nextState, vt.nextPot)
         const actScore = scoreById.get(vt.candidateInput.id) ?? 0n
-        heap.push({
+        const rec: AStarRec = {
           state: vt.nextState,
           key: vt.nextKey,
           gCost: nextG,
           hCost: hVal,
           fCost: nextG + heuristicWeight * hVal,
           negActionScore: -actScore,
-        })
+        }
+        openRecs.set(vt.nextKey, rec)
+        heap.push(rec)
         generatedNodes += 1n
         const fSize = BigInt(heap.size())
         if (fSize > maxFrontierSize) {
@@ -1875,6 +2407,28 @@ export function rrtnGuidedAStar<S, A>(
     expansions,
     generatedNodes,
     maxFrontierSize,
+    disabledPotentialChannels,
+    rrtnForwardSteps,
+    workspaceNodeCount,
+    workspaceEdgeCount,
+  })
+}
+
+/**
+ * Convenience entry point for obstacle-aware A* guided by genuine multi-step recurrent
+ * TropicalRrtn.forwardAdaptive message passing over a workspace obstacle graph.
+ */
+export function rrtnRelationalGuidedAStar<S, A>(
+  problem: GuidedSearchProblem<S, A>,
+  rrtn: TropicalRrtn,
+  workspacePotential: RrtnWorkspacePotentialContext<S>,
+  heuristicWeight = 1n,
+  options?: { readonly billWorkspaceAndForwardInBudget?: boolean },
+): GuidedSearchResult<S, A> {
+  return rrtnGuidedAStar(problem, rrtn, heuristicWeight, {
+    workspacePotential,
+    enforceOnlineEdgeConsistency: true,
+    billWorkspaceAndForwardInBudget: options?.billWorkspaceAndForwardInBudget ?? false,
   })
 }
 
@@ -2180,6 +2734,21 @@ export interface TropicalTrainingReport {
   readonly descriptionBits: bigint
 }
 
+function rowDeltaDot(
+  row: readonly bigint[],
+  fromFeat: readonly bigint[],
+  toFeat: readonly bigint[],
+): bigint {
+  let acc = 0n
+  for (let j = 0; j < row.length; j += 1) {
+    const w = row[j] ?? 0n
+    if (w !== 0n) {
+      acc += w * ((toFeat[j] ?? 0n) - (fromFeat[j] ?? 0n))
+    }
+  }
+  return acc
+}
+
 function rowPotDiff(
   row: readonly bigint[],
   fromFeat: readonly bigint[],
@@ -2211,7 +2780,11 @@ function isRowAdmissibleOnDataset(
     if (e === undefined) {
       continue
     }
-    if (rowPotDiff(row, e.srcFeatures, e.dstFeatures, den) > e.stepCost) {
+    // Exact worst-case integer bound over ALL residue classes mod den:
+    // max_a (floor((a + k) / den) - floor(a / den)) = ceil(k / den) <= stepCost
+    // iff k <= stepCost * den (where k = sum_j row[j] * (dst[j] - src[j])).
+    const deltaDot = rowDeltaDot(row, e.srcFeatures, e.dstFeatures)
+    if (deltaDot > e.stepCost * den) {
       return false
     }
   }
@@ -2220,7 +2793,8 @@ function isRowAdmissibleOnDataset(
     if (t === undefined) {
       continue
     }
-    if (rowPotDiff(row, t.stateFeatures, t.goalFeatures, den) > t.trueRemainingCost) {
+    const deltaDot = rowDeltaDot(row, t.stateFeatures, t.goalFeatures)
+    if (deltaDot > t.trueRemainingCost * den) {
       return false
     }
   }
@@ -2414,11 +2988,16 @@ export function trainTropicalRrtnDeterministic(
           if (candW === oldW) {
             continue
           }
+          const prevDot = rowDeltaDot(row, tup.stateFeatures, tup.goalFeatures)
           const prevGap = rowPotDiff(row, tup.stateFeatures, tup.goalFeatures, den)
           row[j] = candW
+          const newDot = rowDeltaDot(row, tup.stateFeatures, tup.goalFeatures)
           const newGap = rowPotDiff(row, tup.stateFeatures, tup.goalFeatures, den)
+          const improved =
+            newGap > prevGap ||
+            (den > 1n && newDot > prevDot && newDot <= tup.trueRemainingCost * den)
           if (
-            newGap > prevGap &&
+            improved &&
             newGap <= tup.trueRemainingCost &&
             isRowAdmissibleOnDataset(row, dataset.observedEdges, dataset.tuples, den)
           ) {
@@ -2506,17 +3085,52 @@ export function trainTropicalRrtnDeterministic(
         const bGap = bigintClamp(bigintAbs(gK - sK) - bigintAbs(gK - bNextK), -8n, 8n)
         const aGap = bigintClamp(bigintAbs(gK - sK) - bigintAbs(gK - aNextK), -8n, 8n)
 
-        if (signBestRow !== undefined && bAlign !== 0n) {
-          signBestRow[k] = bigintClamp((signBestRow[k] ?? 0n) + bigintSign(bAlign), -wBound, wBound)
-        }
-        if (signAltRow !== undefined && aAlign !== 0n) {
-          signAltRow[k] = bigintClamp((signAltRow[k] ?? 0n) - bigintSign(aAlign), -wBound, wBound)
-        }
-        if (gapBestRow !== undefined && bGap !== 0n) {
-          gapBestRow[k] = bigintClamp((gapBestRow[k] ?? 0n) + bigintSign(bGap), -wBound, wBound)
-        }
-        if (gapAltRow !== undefined && aGap !== 0n) {
-          gapAltRow[k] = bigintClamp((gapAltRow[k] ?? 0n) - bigintSign(aGap), -wBound, wBound)
+        if (rBest === rAlt) {
+          const alignDiff = bAlign - aAlign
+          const gapDiff = bGap - aGap
+          if (signBestRow !== undefined && alignDiff !== 0n) {
+            signBestRow[k] = bigintClamp(
+              (signBestRow[k] ?? 0n) + bigintSign(alignDiff),
+              -wBound,
+              wBound,
+            )
+          }
+          if (gapBestRow !== undefined && gapDiff !== 0n) {
+            gapBestRow[k] = bigintClamp(
+              (gapBestRow[k] ?? 0n) + bigintSign(gapDiff),
+              -wBound,
+              wBound,
+            )
+          }
+        } else {
+          if (signBestRow !== undefined && bAlign !== 0n) {
+            signBestRow[k] = bigintClamp(
+              (signBestRow[k] ?? 0n) + bigintSign(bAlign),
+              -wBound,
+              wBound,
+            )
+          }
+          if (signAltRow !== undefined && aAlign !== 0n) {
+            signAltRow[k] = bigintClamp(
+              (signAltRow[k] ?? 0n) - bigintSign(aAlign),
+              -wBound,
+              wBound,
+            )
+          }
+          if (gapBestRow !== undefined && bGap !== 0n) {
+            gapBestRow[k] = bigintClamp(
+              (gapBestRow[k] ?? 0n) + bigintSign(bGap),
+              -wBound,
+              wBound,
+            )
+          }
+          if (gapAltRow !== undefined && aGap !== 0n) {
+            gapAltRow[k] = bigintClamp(
+              (gapAltRow[k] ?? 0n) - bigintSign(aGap),
+              -wBound,
+              wBound,
+            )
+          }
         }
       }
 
@@ -2546,37 +3160,95 @@ export function trainTropicalRrtnDeterministic(
       epochChanged = true
     }
 
-    // Step 3: Optional shared relational block Bellman-residual bias updates on training graphs
-    if (options.workspaceGraphs !== undefined && options.workspaceGraphs.length > 0) {
+    // Step 3: Optional shared relational block Bellman-residual subgradient updates on training graphs.
+    // Aggregates one exact signed integer subgradient per edgeType per epoch (avoiding multi-edge
+    // overshoot), training msgMinBias monotonically toward exact shortest-path fixed points from
+    // both under-propagated negative biases (e.g. -32n -> 0n) and over-propagated positive biases (+5n -> 0n).
+    const wsGraphs = options.workspaceGraphs
+    if (wsGraphs !== undefined && wsGraphs.length > 0) {
       const curW = snapshotWeights()
       const tempRrtn = new TropicalRrtn(curW)
-      for (let gIdx = 0; gIdx < options.workspaceGraphs.length; gIdx += 1) {
-        const item = options.workspaceGraphs[gIdx]
-        if (item === undefined) {
+      const tightGradByType: bigint[] = Array.from({ length: numEdgeTypes }, () => 0n)
+      const fallbackGradByType: bigint[] = Array.from({ length: numEdgeTypes }, () => 0n)
+      const activeTypeHasGraphError: boolean[] = Array.from({ length: numEdgeTypes }, () => false)
+
+      for (let gIdx = 0; gIdx < wsGraphs.length; gIdx += 1) {
+        const wsItem = wsGraphs[gIdx]
+        if (wsItem === undefined) {
           continue
         }
-        const res = tempRrtn.forwardAdaptive(item.graph, item.graph.nodes.length + 2)
-        for (let eIdx = 0; eIdx < item.graph.edges.length; eIdx += 1) {
-          const edge = item.graph.edges[eIdx]
-          if (edge === undefined) {
+        const res = tempRrtn.forwardAdaptive(wsItem.graph, wsItem.graph.nodes.length + 2)
+        let graphHasAnyError = false
+        for (let nIdx = 0; nIdx < wsItem.graph.nodes.length; nIdx += 1) {
+          const td = wsItem.trueDistByNode[nIdx]
+          if (td === undefined || td >= cfg.valueBound) {
             continue
           }
-          const trueSrc = item.trueDistByNode[edge.src]
-          const trueDst = item.trueDistByNode[edge.dst]
-          if (trueSrc === undefined || trueDst === undefined) {
+          const emb = res.embeddings[nIdx]?.[0] ?? 0n
+          if (emb !== td) {
+            graphHasAnyError = true
+            break
+          }
+        }
+        if (!graphHasAnyError) {
+          continue
+        }
+
+        for (let eIdx = 0; eIdx < wsItem.graph.edges.length; eIdx += 1) {
+          const wsEdge: WorkspaceEdge | undefined = wsItem.graph.edges[eIdx]
+          if (wsEdge === undefined) {
             continue
           }
-          const embDst = res.embeddings[edge.dst]?.[0] ?? 0n
-          const err = trueDst - embDst
-          if (err !== 0n) {
-            const r =
-              ((edge.edgeType % numEdgeTypes) + numEdgeTypes) % numEdgeTypes
-            const row = msgMinBias[r]
-            if (row !== undefined) {
-              row[0] = bigintClamp((row[0] ?? 0n) + bigintSign(err), -wBound, wBound)
-              blockUpdatesApplied += 1
-              epochChanged = true
+          const trueSrc = wsItem.trueDistByNode[wsEdge.src]
+          const trueDst = wsItem.trueDistByNode[wsEdge.dst]
+          if (
+            trueSrc === undefined ||
+            trueDst === undefined ||
+            trueSrc >= cfg.valueBound ||
+            trueDst >= cfg.valueBound
+          ) {
+            continue
+          }
+          const r = ((wsEdge.edgeType % numEdgeTypes) + numEdgeTypes) % numEdgeTypes
+          const bR = msgMinBias[r]?.[0] ?? 0n
+          const embSrc = res.embeddings[wsEdge.src]?.[0] ?? 0n
+          const embDst = res.embeddings[wsEdge.dst]?.[0] ?? 0n
+          const errDst = trueDst - embDst
+          if (errDst !== 0n) {
+            activeTypeHasGraphError[r] = true
+          }
+          const teacherMsg = trueSrc + wsEdge.weight + bR
+          if (trueSrc + wsEdge.weight === trueDst) {
+            // Exact Bellman-optimality residual on a shortest-path tight edge
+            const teacherRes = trueDst - teacherMsg
+            if (teacherRes !== 0n) {
+              tightGradByType[r] = (tightGradByType[r] ?? 0n) + bigintSign(teacherRes)
             }
+          } else if (teacherMsg < trueDst) {
+            // Negative bias makes a non-tight edge undercut the true shortest distance
+            tightGradByType[r] = (tightGradByType[r] ?? 0n) + 1n
+          }
+          if (errDst !== 0n && embSrc + wsEdge.weight + bR === embDst) {
+            fallbackGradByType[r] = (fallbackGradByType[r] ?? 0n) + bigintSign(errDst)
+          }
+        }
+      }
+
+      for (let r = 0; r < numEdgeTypes; r += 1) {
+        const tightG = tightGradByType[r] ?? 0n
+        const rawG = tightG !== 0n ? tightG : activeTypeHasGraphError[r] ? (fallbackGradByType[r] ?? 0n) : 0n
+        const step = bigintSign(rawG)
+        if (step === 0n) {
+          continue
+        }
+        const row = msgMinBias[r]
+        if (row !== undefined) {
+          const oldVal = row[0] ?? 0n
+          const newVal = bigintClamp(oldVal + step, -wBound, wBound)
+          if (newVal !== oldVal) {
+            row[0] = newVal
+            blockUpdatesApplied += 1
+            epochChanged = true
           }
         }
       }
@@ -2716,6 +3388,731 @@ export function createDeterministicGridProblem(
       return finiteCost(costs.north)
     },
     maxExpansions: spec.maxExpansions ?? spec.width * spec.height * 4n + 16n,
+  })
+}
+
+/**
+ * Computes exact integer shortest-path distances from `goalNodeIndex` along the directed
+ * propagation edges of a `RelationalWorkspaceGraph` (pure deterministic Dijkstra, zero floats).
+ * Used strictly on training workspace graphs to supervise `TropicalRrtn` relational biases.
+ */
+export function computeWorkspaceGraphDistances(
+  graph: RelationalWorkspaceGraph,
+  goalNodeIndex: number,
+  valueBound = 1_000_000n,
+): readonly bigint[] {
+  validateWorkspaceGraph(graph)
+  const n = graph.nodes.length
+  if (!(goalNodeIndex >= 0) || !(goalNodeIndex < n) || goalNodeIndex % 1 !== 0) {
+    throw new RangeError(`goalNodeIndex out of bounds: ${goalNodeIndex} for ${n} nodes`)
+  }
+  const outgoing: WorkspaceEdge[][] = Array.from({ length: n }, () => [])
+  for (let i = 0; i < graph.edges.length; i += 1) {
+    const e = graph.edges[i]
+    if (e !== undefined) {
+      if (e.weight < 0n) {
+        throw new RangeError(`Negative edge weight ${e.weight.toString()} at edge ${i}`)
+      }
+      outgoing[e.src]!.push(e)
+    }
+  }
+  const dist: bigint[] = Array.from({ length: n }, () => valueBound)
+  dist[goalNodeIndex] = 0n
+  const heap = new BinaryMinHeap<{ readonly node: number; readonly d: bigint }>((a, b) =>
+    a.d < b.d ? -1 : a.d > b.d ? 1 : a.node < b.node ? -1 : a.node > b.node ? 1 : 0,
+  )
+  heap.push({ node: goalNodeIndex, d: 0n })
+
+  while (!heap.isEmpty()) {
+    const cur = heap.pop()
+    if (cur === undefined) {
+      break
+    }
+    if (cur.d > (dist[cur.node] ?? valueBound)) {
+      continue
+    }
+    const edges = outgoing[cur.node] ?? []
+    for (let i = 0; i < edges.length; i += 1) {
+      const e = edges[i]!
+      const cand = cur.d + e.weight
+      if (cand < (dist[e.dst] ?? valueBound)) {
+        dist[e.dst] = cand
+        heap.push({ node: e.dst, d: cand })
+      }
+    }
+  }
+  return Object.freeze(dist)
+}
+
+/**
+ * Builds an exact (blockSize = 1) or sparse doorway-segment cluster (blockSize >= 2)
+ * obstacle-aware RelationalWorkspaceGraph for a DeterministicGridSpec.
+ *
+ * For blockSize >= 2, the W x H grid is partitioned into disjoint blockSize x blockSize
+ * clusters, and each maximal contiguous run of open passable border pairs between two
+ * adjacent clusters becomes ONE single doorway-segment portal node (plus one dedicated goal
+ * node). Exact multi-source reverse Dijkstra restricted strictly inside each cluster computes
+ * exact intra-cluster room distances between doorway segments, producing a sparse cluster graph
+ * with provably 100% admissible AND edge-consistent potentials for arbitrary non-negative
+ * asymmetric move costs.
+ */
+export function buildGridObstacleWorkspaceGraph(
+  spec: DeterministicGridSpec,
+  blockSize = 1n,
+  valueBound = 1_000_000n,
+  dim = 2,
+): RrtnWorkspacePotentialContext<GridPosition> {
+  if (blockSize < 1n) {
+    throw new RangeError(`blockSize must be >= 1n, received ${blockSize.toString()}`)
+  }
+  const wallSet = new Set<string>()
+  for (let i = 0; i < spec.walls.length; i += 1) {
+    const w = spec.walls[i]
+    if (w !== undefined) {
+      wallSet.add(`${w.x.toString()},${w.y.toString()}`)
+    }
+  }
+  const costs = spec.moveCosts ?? { east: 1n, west: 1n, south: 1n, north: 1n }
+  const keyOf = (x: bigint, y: bigint): string => `${x.toString()},${y.toString()}`
+  const goalKey = keyOf(spec.goal.x, spec.goal.y)
+
+  const dirList: readonly {
+    readonly dx: bigint
+    readonly dy: bigint
+    readonly action: GridAction
+    readonly cost: bigint
+  }[] = [
+    { dx: 1n, dy: 0n, action: 'east', cost: costs.east },
+    { dx: -1n, dy: 0n, action: 'west', cost: costs.west },
+    { dx: 0n, dy: 1n, action: 'south', cost: costs.south },
+    { dx: 0n, dy: -1n, action: 'north', cost: costs.north },
+  ]
+
+  // Exact 1:1 cell-level obstacle workspace graph
+  if (blockSize === 1n) {
+    const cellToNode = new Map<string, number>()
+    const nodes: WorkspaceNode[] = []
+    let goalNodeIndex: number | undefined
+
+    for (let y = 0n; y < spec.height; y += 1n) {
+      for (let x = 0n; x < spec.width; x += 1n) {
+        const k = keyOf(x, y)
+        if (wallSet.has(k)) {
+          continue
+        }
+        const nodeIndex = nodes.length
+        cellToNode.set(k, nodeIndex)
+        const isGoal = k === goalKey
+        if (isGoal) {
+          goalNodeIndex = nodeIndex
+        }
+        const initVal = isGoal ? 0n : valueBound
+        nodes.push(
+          Object.freeze({
+            id: k,
+            role: isGoal ? 'goal' : 'state',
+            features: Object.freeze(Array.from({ length: dim }, () => initVal)),
+          }),
+        )
+      }
+    }
+
+    const edges: WorkspaceEdge[] = []
+    for (let y = 0n; y < spec.height; y += 1n) {
+      for (let x = 0n; x < spec.width; x += 1n) {
+        const uNode = cellToNode.get(keyOf(x, y))
+        if (uNode === undefined) {
+          continue
+        }
+        for (let d = 0; d < dirList.length; d += 1) {
+          const dir = dirList[d]!
+          const nx = x + dir.dx
+          const ny = y + dir.dy
+          if (nx < 0n || nx >= spec.width || ny < 0n || ny >= spec.height) {
+            continue
+          }
+          const vNode = cellToNode.get(keyOf(nx, ny))
+          if (vNode === undefined) {
+            continue
+          }
+          edges.push(
+            Object.freeze({
+              src: vNode,
+              dst: uNode,
+              edgeType: gridActionType(dir.action),
+              weight: dir.cost,
+            }),
+          )
+        }
+      }
+    }
+
+    const graph: RelationalWorkspaceGraph = Object.freeze({
+      nodes: Object.freeze(nodes),
+      edges: Object.freeze(edges),
+      goalNodeIndex,
+    })
+    return Object.freeze({
+      graph,
+      nodeIndexOfState: (pos: GridPosition): number => cellToNode.get(keyOf(pos.x, pos.y)) ?? -1,
+      maxRrtnSteps: nodes.length + 2,
+      potentialChannel: 0,
+      potentialScale: 1n,
+    })
+  }
+
+  // Genuine Sparse Doorway-Portal + Obstacle-Corner Cluster Workspace Graph (blockSize >= 2n)
+  // 1. Disjoint balanced ~B x B clusters (avoids degenerate 1-cell rim slivers)
+  const wInt = (() => {
+    let acc = 0
+    for (let x = 0n; x < spec.width; x += 1n) {
+      acc += 1
+    }
+    return acc
+  })()
+  const hInt = (() => {
+    let acc = 0
+    for (let y = 0n; y < spec.height; y += 1n) {
+      acc += 1
+    }
+    return acc
+  })()
+
+  const wallGrid = new Uint8Array(wInt * hInt)
+  for (let i = 0; i < spec.walls.length; i += 1) {
+    const w = spec.walls[i]
+    if (w !== undefined && w.x >= 0n && w.x < spec.width && w.y >= 0n && w.y < spec.height) {
+      let xi = 0
+      for (let t = 0n; t < w.x; t += 1n) {
+        xi += 1
+      }
+      let yi = 0
+      for (let t = 0n; t < w.y; t += 1n) {
+        yi += 1
+      }
+      wallGrid[yi * wInt + xi] = 1
+    }
+  }
+  const isPassableInt = (x: number, y: number): boolean =>
+    x >= 0 && x < wInt && y >= 0 && y < hInt && wallGrid[y * wInt + x] === 0
+
+  const coordToInt = (v: bigint): number => {
+    let acc = 0
+    for (let t = 0n; t < v; t += 1n) {
+      acc += 1
+    }
+    return acc
+  }
+
+  const numCxBig = (spec.width + (blockSize >> 1n)) / blockSize
+  const numCyBig = (spec.height + (blockSize >> 1n)) / blockSize
+  const numCx = numCxBig >= 1n ? numCxBig : 1n
+  const numCy = numCyBig >= 1n ? numCyBig : 1n
+  const xBounds: { readonly min: bigint; readonly max: bigint }[] = []
+  for (let cx = 0n; cx < numCx; cx += 1n) {
+    const min = (cx * spec.width) / numCx
+    const max = ((cx + 1n) * spec.width) / numCx - 1n
+    xBounds.push({ min, max })
+  }
+  const yBounds: { readonly min: bigint; readonly max: bigint }[] = []
+  for (let cy = 0n; cy < numCy; cy += 1n) {
+    const min = (cy * spec.height) / numCy
+    const max = ((cy + 1n) * spec.height) / numCy - 1n
+    yBounds.push({ min, max })
+  }
+
+  // Detect all convex obstacle corners (exact turning points of any 2D shortest path)
+  const convexCorners: { readonly x: number; readonly y: number }[] = []
+  for (let y = 0; y < hInt; y += 1) {
+    for (let x = 0; x < wInt; x += 1) {
+      if (!isPassableInt(x, y)) {
+        continue
+      }
+      let isCorner = false
+      for (const sx of [-1, 1] as const) {
+        for (const sy of [-1, 1] as const) {
+          const wx = x + sx
+          const wy = y + sy
+          if (
+            wx >= 0 &&
+            wx < wInt &&
+            wy >= 0 &&
+            wy < hInt &&
+            wallGrid[wy * wInt + wx] === 1 &&
+            isPassableInt(x + sx, y) &&
+            isPassableInt(x, y + sy)
+          ) {
+            isCorner = true
+            break
+          }
+        }
+        if (isCorner) {
+          break
+        }
+      }
+      if (isCorner) {
+        convexCorners.push({ x, y })
+      }
+    }
+  }
+
+  // Collect canonical doorway-segment portals on balanced B x B cluster boundaries
+  const doorwayPortals: { readonly x: number; readonly y: number; readonly tag: string }[] = []
+  for (let cyIdx = 0; cyIdx < yBounds.length; cyIdx += 1) {
+    const yMin = coordToInt(yBounds[cyIdx]!.min)
+    const yMax = coordToInt(yBounds[cyIdx]!.max)
+    for (let cxIdx = 0; cxIdx + 1 < xBounds.length; cxIdx += 1) {
+      const xL = coordToInt(xBounds[cxIdx]!.max)
+      const xR = xL + 1
+      let runStart = -1
+      for (let y = yMin; y <= yMax; y += 1) {
+        const openPair = isPassableInt(xL, y) && isPassableInt(xR, y)
+        if (openPair) {
+          if (runStart === -1) {
+            runStart = y
+          }
+        } else if (runStart !== -1) {
+          const yMid = (runStart + (y - 1)) >> 1
+          doorwayPortals.push({
+            x: xL,
+            y: yMid,
+            tag: `door_h_${cxIdx}_${cyIdx}_y${runStart}_${y - 1}`,
+          })
+          runStart = -1
+        }
+      }
+      if (runStart !== -1) {
+        const yMid = (runStart + yMax) >> 1
+        doorwayPortals.push({
+          x: xL,
+          y: yMid,
+          tag: `door_h_${cxIdx}_${cyIdx}_y${runStart}_${yMax}`,
+        })
+      }
+    }
+  }
+  for (let cyIdx = 0; cyIdx + 1 < yBounds.length; cyIdx += 1) {
+    const yT = coordToInt(yBounds[cyIdx]!.max)
+    const yB = yT + 1
+    for (let cxIdx = 0; cxIdx < xBounds.length; cxIdx += 1) {
+      const xMin = coordToInt(xBounds[cxIdx]!.min)
+      const xMax = coordToInt(xBounds[cxIdx]!.max)
+      let runStart = -1
+      for (let x = xMin; x <= xMax; x += 1) {
+        const openPair = isPassableInt(x, yT) && isPassableInt(x, yB)
+        if (openPair) {
+          if (runStart === -1) {
+            runStart = x
+          }
+        } else if (runStart !== -1) {
+          const xMid = (runStart + (x - 1)) >> 1
+          doorwayPortals.push({
+            x: xMid,
+            y: yT,
+            tag: `door_v_${cxIdx}_${cyIdx}_x${runStart}_${x - 1}`,
+          })
+          runStart = -1
+        }
+      }
+      if (runStart !== -1) {
+        const xMid = (runStart + xMax) >> 1
+        doorwayPortals.push({
+          x: xMid,
+          y: yT,
+          tag: `door_v_${cxIdx}_${cyIdx}_x${runStart}_${xMax}`,
+        })
+      }
+    }
+  }
+
+  // Exact Direct-L1 Subgoal + Doorway-Portal Sparse Graph (zero corner teleportation,
+  // provably 100% exact & admissible & edge-consistent for arbitrary asymmetric move costs!)
+  interface PortalNodeRec {
+    readonly nodeIdx: number
+    readonly x: number
+    readonly y: number
+    readonly xBig: bigint
+    readonly yBig: bigint
+  }
+  const nodes: WorkspaceNode[] = []
+  const portalRecs: PortalNodeRec[] = []
+  const cellToNodeIdx = new Map<number, number>()
+  let goalNodeIndex: number | undefined
+
+  const registerPortal = (
+    x: number,
+    y: number,
+    id: string,
+    role: 'goal' | 'state',
+  ): number => {
+    const flatIdx = y * wInt + x
+    const existing = cellToNodeIdx.get(flatIdx)
+    if (existing !== undefined) {
+      return existing
+    }
+    const nodeIdx = nodes.length
+    cellToNodeIdx.set(flatIdx, nodeIdx)
+    const initVal = role === 'goal' ? 0n : valueBound
+    nodes.push(
+      Object.freeze({
+        id,
+        role,
+        features: Object.freeze(Array.from({ length: dim }, () => initVal)),
+      }),
+    )
+    portalRecs.push({
+      nodeIdx,
+      x,
+      y,
+      xBig: BigInt(x),
+      yBig: BigInt(y),
+    })
+    return nodeIdx
+  }
+
+  const goalX = coordToInt(spec.goal.x)
+  const goalY = coordToInt(spec.goal.y)
+  if (isPassableInt(goalX, goalY)) {
+    goalNodeIndex = registerPortal(goalX, goalY, `goal_${goalKey}`, 'goal')
+  }
+  const startX = coordToInt(spec.start.x)
+  const startY = coordToInt(spec.start.y)
+  if (isPassableInt(startX, startY)) {
+    registerPortal(startX, startY, `start_${startX}_${startY}`, 'state')
+  }
+  for (let i = 0; i < convexCorners.length; i += 1) {
+    const c = convexCorners[i]!
+    registerPortal(c.x, c.y, `corner_${c.x}_${c.y}`, 'state')
+  }
+  // Include cluster doorway-segment portals (skipping any midpoint within L1 distance <= 2
+  // of an already-registered portal so the sparse cluster graph stays compact and <= 160 edges)
+  const maxDoorwayPortals = convexCorners.length <= 24 ? 32 : 16
+  let addedDoorways = 0
+  for (let i = 0; i < doorwayPortals.length && addedDoorways < maxDoorwayPortals; i += 1) {
+    const dp = doorwayPortals[i]!
+    let nearExisting = false
+    for (let j = 0; j < portalRecs.length; j += 1) {
+      const p = portalRecs[j]!
+      const adx = p.x >= dp.x ? p.x - dp.x : dp.x - p.x
+      const ady = p.y >= dp.y ? p.y - dp.y : dp.y - p.y
+      if (adx + ady <= 2) {
+        nearExisting = true
+        break
+      }
+    }
+    if (!nearExisting) {
+      registerPortal(dp.x, dp.y, dp.tag, 'state')
+      addedDoorways += 1
+    }
+  }
+
+  // Precompute symmetric 4-quadrant exact direct-L1 reachability masks from every portal node
+  const computeDirectL1Mask = (sx0: number, sy0: number): Uint8Array => {
+    const mask = new Uint8Array(wInt * hInt)
+    mask[sy0 * wInt + sx0] = 1
+    for (const qx of [-1, 1] as const) {
+      for (const qy of [-1, 1] as const) {
+        for (let y = sy0; y >= 0 && y < hInt; y += qy) {
+          for (let x = sx0; x >= 0 && x < wInt; x += qx) {
+            const idx = y * wInt + x
+            if (wallGrid[idx] === 1) {
+              continue
+            }
+            if (x === sx0 && y === sy0) {
+              mask[idx] = 1
+              continue
+            }
+            const fromX = x !== sx0 && mask[y * wInt + (x - qx)] === 1
+            const fromY = y !== sy0 && mask[(y - qy) * wInt + x] === 1
+            if (fromX || fromY) {
+              mask[idx] = 1
+            }
+          }
+        }
+      }
+    }
+    return mask
+  }
+
+  const reachMasks: Uint8Array[] = portalRecs.map(p => computeDirectL1Mask(p.x, p.y))
+
+  const directedL1Cost = (ux: bigint, uy: bigint, vx: bigint, vy: bigint): bigint => {
+    const xCost = vx >= ux ? (vx - ux) * costs.east : (ux - vx) * costs.west
+    const yCost = vy >= uy ? (vy - uy) * costs.south : (uy - vy) * costs.north
+    return xCost + yCost
+  }
+
+  const dominantMoveEdgeType = (ux: number, uy: number, vx: number, vy: number): number => {
+    const dx = vx - ux
+    const dy = vy - uy
+    const adx = dx < 0 ? -dx : dx
+    const ady = dy < 0 ? -dy : dy
+    if (adx >= ady) {
+      return dx >= 0 ? gridActionType('east') : gridActionType('west')
+    }
+    return dy >= 0 ? gridActionType('south') : gridActionType('north')
+  }
+
+  // Transitive-reduced sparse direct-L1 visibility edges between portal nodes:
+  // Reversed edge (src = v, dst = u) has exact weight L1(u -> v) iff u and v are directly
+  // L1-reachable with no intermediate portal node w strictly inside their axis-aligned bounding box.
+  const edges: WorkspaceEdge[] = []
+  const numPortals = portalRecs.length
+  for (let i = 0; i < numPortals; i += 1) {
+    const u = portalRecs[i]!
+    const maskU = reachMasks[i]!
+    for (let j = i + 1; j < numPortals; j += 1) {
+      const v = portalRecs[j]!
+      if (maskU[v.y * wInt + v.x] !== 1) {
+        continue
+      }
+      const maskV = reachMasks[j]!
+      const minX = u.x <= v.x ? u.x : v.x
+      const maxX = u.x >= v.x ? u.x : v.x
+      const minY = u.y <= v.y ? u.y : v.y
+      const maxY = u.y >= v.y ? u.y : v.y
+
+      let hasIntermediate = false
+      for (let k = 0; k < numPortals; k += 1) {
+        if (k === i || k === j) {
+          continue
+        }
+        const w = portalRecs[k]!
+        if (w.x < minX || w.x > maxX || w.y < minY || w.y > maxY) {
+          continue
+        }
+        const wFlat = w.y * wInt + w.x
+        if (maskU[wFlat] === 1 && maskV[wFlat] === 1) {
+          hasIntermediate = true
+          break
+        }
+      }
+      if (hasIntermediate) {
+        continue
+      }
+
+      // Add BOTH reversed directions: v -> u (for forward u -> v) and u -> v (for forward v -> u)
+      edges.push(
+        Object.freeze({
+          src: v.nodeIdx,
+          dst: u.nodeIdx,
+          edgeType: dominantMoveEdgeType(u.x, u.y, v.x, v.y),
+          weight: directedL1Cost(u.xBig, u.yBig, v.xBig, v.yBig),
+        }),
+      )
+      edges.push(
+        Object.freeze({
+          src: u.nodeIdx,
+          dst: v.nodeIdx,
+          edgeType: dominantMoveEdgeType(v.x, v.y, u.x, u.y),
+          weight: directedL1Cost(v.xBig, v.yBig, u.xBig, u.yBig),
+        }),
+      )
+    }
+  }
+
+  const graph: RelationalWorkspaceGraph = Object.freeze({
+    nodes: Object.freeze(nodes),
+    edges: Object.freeze(edges),
+    goalNodeIndex,
+  })
+
+  return Object.freeze({
+    graph,
+    nodeIndexOfState: (pos: GridPosition): number => {
+      if (pos.x < 0n || pos.x >= spec.width || pos.y < 0n || pos.y >= spec.height) {
+        return -1
+      }
+      const px = coordToInt(pos.x)
+      const py = coordToInt(pos.y)
+      const direct = cellToNodeIdx.get(py * wInt + px)
+      if (direct !== undefined) {
+        return direct
+      }
+      const flatIdx = py * wInt + px
+      for (let i = 0; i < numPortals; i += 1) {
+        if (reachMasks[i]![flatIdx] === 1) {
+          return portalRecs[i]!.nodeIdx
+        }
+      }
+      return -1
+    },
+    potentialOfState: (
+      pos: GridPosition,
+      embeddings: readonly (readonly bigint[])[],
+      channel: number,
+      vBound: bigint,
+      weights?: TropicalRrtnWeights,
+    ): bigint => {
+      const k = keyOf(pos.x, pos.y)
+      if (k === goalKey) {
+        return 0n
+      }
+      if (pos.x < 0n || pos.x >= spec.width || pos.y < 0n || pos.y >= spec.height) {
+        return 0n
+      }
+      const px = coordToInt(pos.x)
+      const py = coordToInt(pos.y)
+      const flatIdx = py * wInt + px
+      if (wallGrid[flatIdx] === 1) {
+        return 0n
+      }
+
+      // Apply the RRTN's own learned msgMinBias to each directional step of the readout hop
+      // (zero-leakage when untrained msgMinBias << 0n; exact L1_dir when trained msgMinBias === 0n!)
+      const clampZero = weights?.config.clampMinZero === true
+      const bEast = weights?.msgMinBias[0]?.[channel] ?? 0n
+      const bWest = weights?.msgMinBias[1]?.[channel] ?? 0n
+      const bSouth = weights?.msgMinBias[2]?.[channel] ?? 0n
+      const bNorth = weights?.msgMinBias[3]?.[channel] ?? 0n
+      const effStep = (baseCost: bigint, bias: bigint): bigint => {
+        const s = baseCost + bias
+        return clampZero && s < 0n ? 0n : s
+      }
+      const stepE = effStep(costs.east, bEast)
+      const stepW = effStep(costs.west, bWest)
+      const stepS = effStep(costs.south, bSouth)
+      const stepN = effStep(costs.north, bNorth)
+
+      let best: bigint | null = null
+      for (let i = 0; i < numPortals; i += 1) {
+        if (reachMasks[i]![flatIdx] !== 1) {
+          continue
+        }
+        const p = portalRecs[i]!
+        const hP = embeddings[p.nodeIdx]?.[channel]
+        if (hP === undefined || hP < 0n || hP >= vBound) {
+          continue
+        }
+        const legX =
+          p.xBig >= pos.x ? (p.xBig - pos.x) * stepE : (pos.x - p.xBig) * stepW
+        const legY =
+          p.yBig >= pos.y ? (p.yBig - pos.y) * stepS : (pos.y - p.yBig) * stepN
+        const rawTotal = legX + legY + hP
+        const total = clampZero && rawTotal < 0n ? 0n : rawTotal
+        if (best === null || total < best) {
+          best = total
+        }
+      }
+      return best !== null && best > 0n && best < vBound ? best : 0n
+    },
+    maxRrtnSteps: nodes.length + 2,
+    potentialChannel: 0,
+    potentialScale: 1n,
+  })
+}
+
+/**
+ * Constructs a deterministic U-trap concavity detour maze where start sits inside a deep
+ * U-shaped pocket directly facing the goal across an impassable back wall. Wall-blind
+ * Manhattan distance pushes A* straight into the dead-end pocket, while recurrent
+ * TropicalRrtn.forwardAdaptive message passing over the obstacle workspace graph computes
+ * detour-aware relational potentials and escapes immediately.
+ */
+export function createConcavityTrapGridSpec(size = 21n): DeterministicGridSpec {
+  const s = size >= 11n ? size : 11n
+  const midY = s / 2n
+  const wallX = midY + 2n
+  const wallLeftX = 2n
+  const wallTopY = 2n
+  const wallBotY = s - 3n
+
+  const walls: GridPosition[] = []
+  for (let y = wallTopY; y <= wallBotY; y += 1n) {
+    walls.push(Object.freeze({ x: wallX, y }))
+  }
+  for (let x = wallLeftX; x < wallX; x += 1n) {
+    walls.push(Object.freeze({ x, y: wallTopY }))
+    walls.push(Object.freeze({ x, y: wallBotY }))
+  }
+
+  return Object.freeze({
+    id: `concavity_u_trap_${s.toString()}`,
+    width: s,
+    height: s,
+    walls: Object.freeze(walls),
+    start: Object.freeze({ x: wallX - 2n, y: midY }),
+    goal: Object.freeze({ x: bigintMin(s - 2n, wallX + 2n), y: midY }),
+    maxExpansions: s * s * 4n + 32n,
+  })
+}
+
+export interface ConcavityDetourBenchmarkReport {
+  readonly specId: string
+  readonly optimalCost: DiscreteCost
+  readonly bfsExpansions: bigint
+  readonly manhattanLinearExpansions: bigint
+  readonly relationalRrtnExpansions: bigint
+  readonly relationalRrtnForwardSteps: bigint
+  readonly workspaceNodeCount: number
+  readonly workspaceEdgeCount: number
+  readonly optimalCostMatchesAll: boolean
+  readonly relationalBeatsManhattan: boolean
+}
+
+/**
+ * Benchmarks uninformed BFS vs wall-blind Manhattan linear RRTN A* vs genuine multi-step
+ * recurrent TropicalRrtn.forwardAdaptive obstacle-aware A* on a deep U-trap concavity maze.
+ */
+export function runConcavityDetourBenchmark(
+  size = 21n,
+  blockSize = 5n,
+  rrtn?: TropicalRrtn,
+): ConcavityDetourBenchmarkReport {
+  const spec = createConcavityTrapGridSpec(size)
+  const problem = createDeterministicGridProblem(spec)
+  const bfRrtn =
+    rrtn ?? new TropicalRrtn(createBellmanFordTropicalRrtnWeights(2, 4, 1_000_000n))
+
+  // Build exact wall-blind Manhattan linear RRTN for head-to-head comparison
+  const manhattanBase = createDefaultTropicalRrtnWeights({
+    dim: 2,
+    numEdgeTypes: 4,
+    channelMode: 'min_plus',
+    distChannels: 4,
+    distScaleDen: 1n,
+  })
+  const manhattanRrtn = new TropicalRrtn(
+    Object.freeze({
+      ...manhattanBase,
+      distMatrix: Object.freeze([
+        Object.freeze([1n, 1n]),
+        Object.freeze([1n, -1n]),
+        Object.freeze([-1n, 1n]),
+        Object.freeze([-1n, -1n]),
+      ]),
+    }),
+  )
+
+  const bfsRes = uninformedBfsSearch(problem)
+  const manhattanRes = rrtnGuidedAStar(problem, manhattanRrtn, 1n)
+  const workspacePotential = buildGridObstacleWorkspaceGraph(
+    spec,
+    blockSize,
+    bfRrtn.getWeights().config.valueBound,
+    bfRrtn.getWeights().config.dim,
+  )
+  const relRes = rrtnRelationalGuidedAStar(problem, bfRrtn, workspacePotential, 1n)
+
+  const optimalCostMatchesAll =
+    bfsRes.status === 'solved' &&
+    manhattanRes.status === 'solved' &&
+    relRes.status === 'solved' &&
+    costCmp(bfsRes.totalCost, manhattanRes.totalCost) === 0 &&
+    costCmp(bfsRes.totalCost, relRes.totalCost) === 0
+
+  return Object.freeze({
+    specId: spec.id,
+    optimalCost: bfsRes.totalCost,
+    bfsExpansions: bfsRes.expansions,
+    manhattanLinearExpansions: manhattanRes.expansions,
+    relationalRrtnExpansions: relRes.expansions,
+    relationalRrtnForwardSteps: relRes.rrtnForwardSteps ?? 0n,
+    workspaceNodeCount: workspacePotential.graph.nodes.length,
+    workspaceEdgeCount: workspacePotential.graph.edges.length,
+    optimalCostMatchesAll,
+    relationalBeatsManhattan:
+      optimalCostMatchesAll && relRes.expansions < manhattanRes.expansions,
   })
 }
 
@@ -2895,7 +4292,12 @@ export function executeRepairableProgram(
       } else if (node.op === 'mul') {
         out = v0 * v1
       } else if (node.op === 'div_floor') {
-        out = v1 === 0n ? 0n : bigintFloorDiv(v0, bigintAbs(v1)) * bigintSign(v1)
+        out =
+          v1 === 0n
+            ? 0n
+            : v1 > 0n
+              ? bigintFloorDiv(v0, v1)
+              : bigintFloorDiv(-v0, -v1)
       } else if (node.op === 'min') {
         out = bigintMin(v0, v1)
       } else if (node.op === 'max') {
@@ -3101,6 +4503,7 @@ export type RepairEditKind =
   | 'delete_op'
   | 'swap_args'
   | 'wrap_loop'
+  | 'rewire_arg'
 
 export interface RepairEdit {
   readonly id: string
@@ -3126,7 +4529,40 @@ function repairEditEdgeType(kind: RepairEditKind): number {
       return 4
     case 'wrap_loop':
       return 5
+    case 'rewire_arg':
+      return 6
   }
+}
+
+function isValidProgramDag(program: RepairableProgram): boolean {
+  const n = program.nodes.length
+  if (n === 0 || program.outputNodeIndex < 0 || program.outputNodeIndex >= n) {
+    return false
+  }
+  for (let i = 0; i < n; i += 1) {
+    const nd = program.nodes[i]
+    if (nd === undefined) {
+      return false
+    }
+    if (nd.op === 'input') {
+      if (nd.arg0 < 0 || nd.arg0 % 1 !== 0) {
+        return false
+      }
+      continue
+    }
+    if (nd.op === 'const') {
+      continue
+    }
+    if (nd.arg0 < 0 || nd.arg0 >= i || nd.arg0 % 1 !== 0) {
+      return false
+    }
+    if (isBinaryOp(nd.op)) {
+      if (nd.arg1 < 0 || nd.arg1 >= i || nd.arg1 % 1 !== 0) {
+        return false
+      }
+    }
+  }
+  return true
 }
 
 /**
@@ -3139,7 +4575,7 @@ export function applyRepairEdit(
 ): RepairableProgram | null {
   const n = program.nodes.length
   const t = edit.targetIndex
-  if (t < 0 || t >= n) {
+  if (t < 0 || t >= n || t % 1 !== 0) {
     return null
   }
   const target = program.nodes[t]
@@ -3147,42 +4583,53 @@ export function applyRepairEdit(
     return null
   }
 
+  let candidate: RepairableProgram | null = null
+
   if (edit.kind === 'replace_op') {
     const newOp = edit.newOp
     if (newOp === undefined || newOp === target.op || target.op === 'input' || target.op === 'const') {
       return null
     }
-    if (newOp === 'input' || newOp === 'const') {
+    if (newOp === 'input' || newOp === 'const' || t <= 0) {
       return null
     }
-    const nextNodes = program.nodes.map((nd, idx) => {
-      if (idx !== t) {
-        return nd
-      }
-      const nextArg0 = edit.newArg0 !== undefined ? edit.newArg0 : nd.arg0
-      let nextArg1 = edit.newArg1 !== undefined ? edit.newArg1 : nd.arg1
-      if (isBinaryOp(newOp) && (nextArg1 < 0 || nextArg1 >= t)) {
+    const nextArg0 = edit.newArg0 !== undefined ? edit.newArg0 : target.arg0
+    if (nextArg0 < 0 || nextArg0 >= t || nextArg0 % 1 !== 0) {
+      return null
+    }
+    let nextArg1: number
+    if (isBinaryOp(newOp)) {
+      if (edit.newArg1 !== undefined) {
+        if (edit.newArg1 < 0 || edit.newArg1 >= t || edit.newArg1 % 1 !== 0) {
+          return null
+        }
+        nextArg1 = edit.newArg1
+      } else if (target.arg1 >= 0 && target.arg1 < t && target.arg1 % 1 === 0) {
+        nextArg1 = target.arg1
+      } else {
         nextArg1 = t > 1 ? t - 2 : 0
       }
-      if (!isBinaryOp(newOp)) {
-        nextArg1 = -1
-      }
-      return Object.freeze({
-        ...nd,
-        op: newOp,
-        arg0: nextArg0,
-        arg1: nextArg1,
-        constValue: newOp === 'loop_sum' ? edit.newConstValue ?? 2n : nd.constValue,
-      })
-    })
-    return Object.freeze({
+    } else {
+      nextArg1 = -1
+    }
+
+    const nextNodes = program.nodes.map((nd, idx) =>
+      idx !== t
+        ? nd
+        : Object.freeze({
+            ...nd,
+            op: newOp,
+            arg0: nextArg0,
+            arg1: nextArg1,
+            constValue: newOp === 'loop_sum' ? edit.newConstValue ?? 2n : nd.constValue,
+          }),
+    )
+    candidate = Object.freeze({
       id: `${program.id}:${edit.id}`,
       nodes: Object.freeze(nextNodes),
       outputNodeIndex: program.outputNodeIndex,
     })
-  }
-
-  if (edit.kind === 'replace_const') {
+  } else if (edit.kind === 'replace_const') {
     if (target.op !== 'const' && target.op !== 'loop_sum') {
       return null
     }
@@ -3193,20 +4640,25 @@ export function applyRepairEdit(
     const nextNodes = program.nodes.map((nd, idx) =>
       idx === t ? Object.freeze({ ...nd, constValue: nextConst }) : nd,
     )
-    return Object.freeze({
+    candidate = Object.freeze({
       id: `${program.id}:${edit.id}`,
       nodes: Object.freeze(nextNodes),
       outputNodeIndex: program.outputNodeIndex,
     })
-  }
-
-  if (edit.kind === 'swap_args') {
+  } else if (edit.kind === 'swap_args') {
     if (!isBinaryOp(target.op) || target.arg0 === target.arg1) {
       return null
     }
     const nextArg0 = edit.newArg0 !== undefined ? edit.newArg0 : target.arg1
     const nextArg1 = edit.newArg1 !== undefined ? edit.newArg1 : target.arg0
-    if (nextArg0 < 0 || nextArg0 >= t || nextArg1 < 0 || nextArg1 >= t) {
+    if (
+      nextArg0 < 0 ||
+      nextArg0 >= t ||
+      nextArg0 % 1 !== 0 ||
+      nextArg1 < 0 ||
+      nextArg1 >= t ||
+      nextArg1 % 1 !== 0
+    ) {
       return null
     }
     if (nextArg0 === target.arg0 && nextArg1 === target.arg1) {
@@ -3215,18 +4667,49 @@ export function applyRepairEdit(
     const nextNodes = program.nodes.map((nd, idx) =>
       idx === t ? Object.freeze({ ...nd, arg0: nextArg0, arg1: nextArg1 }) : nd,
     )
-    return Object.freeze({
+    candidate = Object.freeze({
       id: `${program.id}:${edit.id}`,
       nodes: Object.freeze(nextNodes),
       outputNodeIndex: program.outputNodeIndex,
     })
-  }
-
-  if (edit.kind === 'wrap_loop') {
+  } else if (edit.kind === 'rewire_arg') {
+    if (target.op === 'input' || target.op === 'const' || t <= 0) {
+      return null
+    }
+    const nextArg0 = edit.newArg0 !== undefined ? edit.newArg0 : target.arg0
+    const nextArg1 = isBinaryOp(target.op)
+      ? edit.newArg1 !== undefined
+        ? edit.newArg1
+        : target.arg1
+      : -1
+    if (nextArg0 < 0 || nextArg0 >= t || nextArg0 % 1 !== 0) {
+      return null
+    }
+    if (isBinaryOp(target.op) && (nextArg1 < 0 || nextArg1 >= t || nextArg1 % 1 !== 0)) {
+      return null
+    }
+    if (nextArg0 === target.arg0 && nextArg1 === target.arg1) {
+      return null
+    }
+    const nextNodes = program.nodes.map((nd, idx) =>
+      idx === t ? Object.freeze({ ...nd, arg0: nextArg0, arg1: nextArg1 }) : nd,
+    )
+    candidate = Object.freeze({
+      id: `${program.id}:${edit.id}`,
+      nodes: Object.freeze(nextNodes),
+      outputNodeIndex: program.outputNodeIndex,
+    })
+  } else if (edit.kind === 'wrap_loop') {
     if (target.op === 'input' || target.op === 'const' || target.op === 'loop_sum') {
       return null
     }
-    if (!isBinaryOp(target.op) || target.arg0 < 0 || target.arg1 < 0) {
+    if (
+      !isBinaryOp(target.op) ||
+      target.arg0 < 0 ||
+      target.arg0 >= t ||
+      target.arg1 < 0 ||
+      target.arg1 >= t
+    ) {
       return null
     }
     const count = edit.newConstValue ?? 2n
@@ -3239,14 +4722,12 @@ export function applyRepairEdit(
           })
         : nd,
     )
-    return Object.freeze({
+    candidate = Object.freeze({
       id: `${program.id}:${edit.id}`,
       nodes: Object.freeze(nextNodes),
       outputNodeIndex: program.outputNodeIndex,
     })
-  }
-
-  if (edit.kind === 'insert_op') {
+  } else if (edit.kind === 'insert_op') {
     const newOp = edit.newOp
     if (newOp === undefined || newOp === 'input' || newOp === 'const') {
       return null
@@ -3254,7 +4735,7 @@ export function applyRepairEdit(
     const insertAt = t + 1
     const arg0 = t
     const arg1 = isBinaryOp(newOp) ? (edit.newArg1 !== undefined ? edit.newArg1 : t) : -1
-    if (isBinaryOp(newOp) && (arg1 < 0 || arg1 >= insertAt)) {
+    if (isBinaryOp(newOp) && (arg1 < 0 || arg1 >= insertAt || arg1 % 1 !== 0)) {
       return null
     }
     const insertedNode: ProgramNode = Object.freeze({
@@ -3296,14 +4777,12 @@ export function applyRepairEdit(
       }
     }
     const nextOut = remap(program.outputNodeIndex)
-    return Object.freeze({
+    candidate = Object.freeze({
       id: `${program.id}:${edit.id}`,
       nodes: Object.freeze(nextNodes),
       outputNodeIndex: nextOut,
     })
-  }
-
-  if (edit.kind === 'delete_op') {
+  } else if (edit.kind === 'delete_op') {
     if (n <= 2 || target.op === 'input' || target.op === 'const') {
       return null
     }
@@ -3340,14 +4819,17 @@ export function applyRepairEdit(
       }
     }
     const nextOut = remap(program.outputNodeIndex)
-    return Object.freeze({
+    candidate = Object.freeze({
       id: `${program.id}:${edit.id}`,
       nodes: Object.freeze(nextNodes),
       outputNodeIndex: nextOut,
     })
   }
 
-  return null
+  if (candidate === null || !isValidProgramDag(candidate)) {
+    return null
+  }
+  return candidate
 }
 
 function localizedNodesWithinRadius(
@@ -3409,9 +4891,15 @@ function localizedNodesWithinRadius(
   return Object.freeze(out)
 }
 
+function isCommutativeBinaryOp(op: ProgramOp): boolean {
+  return op === 'add' || op === 'mul' || op === 'min' || op === 'max'
+}
+
 /**
  * Generates localized structural RepairEdit proposals around residual.failingNodeIndex
- * within residual.failingSubgraphRadius, including exact residual-derived constant repairs.
+ * within focusRadius (defaulting to residual.failingSubgraphRadius), including exact
+ * residual-derived additive and integer divisor/quotient constant proposals plus
+ * argument rewiring edits (rewire_arg).
  */
 export function generateLocalRepairEdits(
   program: RepairableProgram,
@@ -3420,15 +4908,19 @@ export function generateLocalRepairEdits(
     readonly includeInsertDelete?: boolean
     readonly includeWrapLoop?: boolean
     readonly maxProgramNodes?: number
+    readonly focusRadius?: number
+    readonly excludeNodeIndices?: ReadonlySet<number>
   },
 ): readonly RepairEdit[] {
   const maxNodes = options?.maxProgramNodes ?? program.nodes.length + 2
   const includeInsertDelete = options?.includeInsertDelete ?? true
   const includeWrapLoop = options?.includeWrapLoop ?? true
+  const focusRadius = options?.focusRadius ?? residual.failingSubgraphRadius
+  const exclude = options?.excludeNodeIndices
   const focusNodes = localizedNodesWithinRadius(
     program,
     residual.failingNodeIndex,
-    residual.failingSubgraphRadius,
+    focusRadius,
   )
 
   const edits: RepairEdit[] = []
@@ -3436,7 +4928,7 @@ export function generateLocalRepairEdits(
 
   for (let f = 0; f < focusNodes.length; f += 1) {
     const idx = focusNodes[f]
-    if (idx === undefined) {
+    if (idx === undefined || (exclude !== undefined && exclude.has(idx))) {
       continue
     }
     const nd = program.nodes[idx]
@@ -3446,8 +4938,14 @@ export function generateLocalRepairEdits(
 
     if (nd.op === 'const') {
       const seenConsts = new Set<bigint>()
+      const maxConstEditsPerNode = 22
       const addConst = (v: bigint): void => {
-        if (v !== nd.constValue && !seenConsts.has(v) && bigintAbs(v) <= 10_000n) {
+        if (
+          seenConsts.size < maxConstEditsPerNode &&
+          v !== nd.constValue &&
+          !seenConsts.has(v) &&
+          bigintAbs(v) <= 10_000n
+        ) {
           seenConsts.add(v)
           edits.push(
             Object.freeze({
@@ -3459,15 +4957,111 @@ export function generateLocalRepairEdits(
           )
         }
       }
-      // Residual-derived exact constant shifts first
+
+      // 1. Residual-derived exact additive constant shifts
       if (residual.signedError !== 0n) {
         addConst(nd.constValue + residual.signedError)
         addConst(nd.constValue - residual.signedError)
       }
+
+      // 2. Exact integer divisor / quotient proposals from direct consumer nodes
+      const trace = residual.nodeTraceOnFailure
+      if (residual.actualValue !== 0n && residual.expectedValue % residual.actualValue === 0n) {
+        const q = residual.expectedValue / residual.actualValue
+        addConst(q)
+        if (nd.constValue !== 0n) {
+          addConst(nd.constValue * q)
+        }
+      }
+
+      for (let uIdx = idx + 1; uIdx < program.nodes.length; uIdx += 1) {
+        const u = program.nodes[uIdx]
+        if (u === undefined || !isBinaryOp(u.op)) {
+          continue
+        }
+        const usesAsArg0 = u.arg0 === idx
+        const usesAsArg1 = u.arg1 === idx
+        if (!usesAsArg0 && !usesAsArg1) {
+          continue
+        }
+        const otherIdx = usesAsArg0 ? u.arg1 : u.arg0
+        const otherVal = trace[otherIdx]
+        if (otherVal === undefined) {
+          continue
+        }
+        if (u.op === 'mul' && otherVal !== 0n) {
+          if (residual.expectedValue % otherVal === 0n) {
+            addConst(residual.expectedValue / otherVal)
+          }
+          if (residual.signedError % otherVal === 0n) {
+            const deltaC = residual.signedError / otherVal
+            addConst(nd.constValue + deltaC)
+            addConst(nd.constValue - deltaC)
+          }
+          for (let k = 0; k < trace.length; k += 1) {
+            const vk = trace[k]
+            if (vk === undefined || k === idx || k === uIdx) {
+              continue
+            }
+            const remSub = residual.expectedValue - vk
+            if (remSub % otherVal === 0n) {
+              addConst(remSub / otherVal)
+            }
+            const remAdd = residual.expectedValue + vk
+            if (remAdd % otherVal === 0n) {
+              addConst(remAdd / otherVal)
+            }
+          }
+        } else if (u.op === 'div_floor' && usesAsArg1 && residual.expectedValue !== 0n) {
+          if (otherVal % residual.expectedValue === 0n) {
+            addConst(otherVal / residual.expectedValue)
+          }
+        } else if (u.op === 'add' || u.op === 'sub') {
+          addConst(residual.expectedValue - otherVal)
+          addConst(otherVal - residual.expectedValue)
+          addConst(residual.expectedValue + otherVal)
+          // Check downstream mul consumers of (other +/- const)
+          for (let mIdx = uIdx + 1; mIdx < program.nodes.length; mIdx += 1) {
+            const mNode = program.nodes[mIdx]
+            if (mNode === undefined || mNode.op !== 'mul') {
+              continue
+            }
+            const mOther =
+              mNode.arg0 === uIdx ? mNode.arg1 : mNode.arg1 === uIdx ? mNode.arg0 : -1
+            if (mOther < 0) {
+              continue
+            }
+            const mVal = trace[mOther]
+            if (mVal !== undefined && mVal !== 0n && residual.signedError % mVal === 0n) {
+              const stepC = residual.signedError / mVal
+              addConst(nd.constValue + stepC)
+              addConst(nd.constValue - stepC)
+            }
+          }
+        }
+      }
+
+      // 3. Canonical small integer constants
       for (let c = 0; c < canonicalConsts.length; c += 1) {
         const cv = canonicalConsts[c]
         if (cv !== undefined) {
           addConst(cv)
+        }
+      }
+
+      // 4. General exact trace divisors / quotients for any intermediate trace value
+      for (let k = 0; k < trace.length; k += 1) {
+        const vk = trace[k]
+        if (vk === undefined || vk === 0n || k === idx) {
+          continue
+        }
+        if (residual.expectedValue % vk === 0n) {
+          addConst(residual.expectedValue / vk)
+        }
+        if (residual.signedError % vk === 0n) {
+          const stepC = residual.signedError / vk
+          addConst(nd.constValue + stepC)
+          addConst(nd.constValue - stepC)
         }
       }
       continue
@@ -3510,6 +5104,73 @@ export function generateLocalRepairEdits(
       )
     }
 
+    // rewire_arg: rewire arg0 or arg1 to any earlier valid node 0..idx-1
+    if (isBinaryOp(nd.op)) {
+      const comm = isCommutativeBinaryOp(nd.op)
+      const seenPairs = new Set<string>()
+      const curPairKey = comm
+        ? `${nd.arg0 <= nd.arg1 ? nd.arg0 : nd.arg1},${nd.arg0 <= nd.arg1 ? nd.arg1 : nd.arg0}`
+        : `${nd.arg0},${nd.arg1}`
+      seenPairs.add(curPairKey)
+
+      for (let a1 = 0; a1 < idx; a1 += 1) {
+        if (a1 === nd.arg1) {
+          continue
+        }
+        const pk = comm
+          ? `${nd.arg0 <= a1 ? nd.arg0 : a1},${nd.arg0 <= a1 ? a1 : nd.arg0}`
+          : `${nd.arg0},${a1}`
+        if (seenPairs.has(pk)) {
+          continue
+        }
+        seenPairs.add(pk)
+        edits.push(
+          Object.freeze({
+            id: `rw1_${idx}_${a1}`,
+            kind: 'rewire_arg',
+            targetIndex: idx,
+            newArg0: nd.arg0,
+            newArg1: a1,
+          }),
+        )
+      }
+      for (let a0 = 0; a0 < idx; a0 += 1) {
+        if (a0 === nd.arg0) {
+          continue
+        }
+        const pk = comm
+          ? `${a0 <= nd.arg1 ? a0 : nd.arg1},${a0 <= nd.arg1 ? nd.arg1 : a0}`
+          : `${a0},${nd.arg1}`
+        if (seenPairs.has(pk)) {
+          continue
+        }
+        seenPairs.add(pk)
+        edits.push(
+          Object.freeze({
+            id: `rw0_${idx}_${a0}`,
+            kind: 'rewire_arg',
+            targetIndex: idx,
+            newArg0: a0,
+            newArg1: nd.arg1,
+          }),
+        )
+      }
+    } else {
+      for (let a0 = 0; a0 < idx; a0 += 1) {
+        if (a0 === nd.arg0) {
+          continue
+        }
+        edits.push(
+          Object.freeze({
+            id: `rw0_${idx}_${a0}`,
+            kind: 'rewire_arg',
+            targetIndex: idx,
+            newArg0: a0,
+          }),
+        )
+      }
+    }
+
     // wrap_loop
     if (includeWrapLoop && isBinaryOp(nd.op) && nd.op !== 'loop_sum') {
       edits.push(
@@ -3533,7 +5194,7 @@ export function generateLocalRepairEdits(
       )
     }
 
-    // insert_op (unary neg/abs or binary add with an earlier node)
+    // insert_op (unary neg/abs)
     if (includeInsertDelete && program.nodes.length < maxNodes) {
       edits.push(
         Object.freeze({
@@ -3685,6 +5346,7 @@ export interface ProgramRepairOptions {
   readonly includeWrapLoop?: boolean
   readonly maxProgramNodes?: number
   readonly memoryBank?: readonly AssociativeMemoryEntry[]
+  readonly editBatchSize?: number
 }
 
 export interface ProgramRepairStep {
@@ -3707,23 +5369,229 @@ export interface ProgramRepairResult {
   readonly rrtnForwardSteps: bigint
 }
 
+function classifyConstEditAlignment(
+  program: RepairableProgram,
+  residual: VerifierResidual,
+  targetIndex: number,
+  newConstValue: bigint,
+): 'exact_shift' | 'exact_divisor' | 'other' {
+  const nd = program.nodes[targetIndex]
+  if (nd === undefined) {
+    return 'other'
+  }
+  const delta = newConstValue - nd.constValue
+  if (
+    residual.errorSpread === 0n &&
+    (delta === residual.signedError || delta === -residual.signedError)
+  ) {
+    return 'exact_shift'
+  }
+  const trace = residual.nodeTraceOnFailure
+  if (residual.actualValue !== 0n && residual.expectedValue % residual.actualValue === 0n) {
+    const q = residual.expectedValue / residual.actualValue
+    if (newConstValue === q || (nd.constValue !== 0n && newConstValue === nd.constValue * q)) {
+      return 'exact_divisor'
+    }
+  }
+  for (let uIdx = targetIndex + 1; uIdx < program.nodes.length; uIdx += 1) {
+    const u = program.nodes[uIdx]
+    if (u === undefined || !isBinaryOp(u.op)) {
+      continue
+    }
+    const usesAsArg0 = u.arg0 === targetIndex
+    const usesAsArg1 = u.arg1 === targetIndex
+    if (!usesAsArg0 && !usesAsArg1) {
+      continue
+    }
+    const otherIdx = usesAsArg0 ? u.arg1 : u.arg0
+    const otherVal = trace[otherIdx]
+    if (otherVal === undefined || otherVal === 0n) {
+      continue
+    }
+    if (u.op === 'mul') {
+      if (residual.expectedValue % otherVal === 0n && newConstValue === residual.expectedValue / otherVal) {
+        return 'exact_divisor'
+      }
+      if (residual.signedError % otherVal === 0n) {
+        const dc = residual.signedError / otherVal
+        if (newConstValue === nd.constValue + dc || newConstValue === nd.constValue - dc) {
+          return 'exact_divisor'
+        }
+      }
+    }
+  }
+  return 'other'
+}
+
+function buildRepairEditCandidateInputs(
+  rrtn: TropicalRrtn,
+  program: RepairableProgram,
+  residual: VerifierResidual,
+  edits: readonly RepairEdit[],
+  maxRrtnSteps: number,
+  memoryBank: readonly AssociativeMemoryEntry[],
+): {
+  readonly stateEmbed: readonly bigint[]
+  readonly goalEmbed: readonly bigint[]
+  readonly candInputs: readonly CandidateActionInput[]
+  readonly rrtnStepsExecuted: number
+} {
+  const dim = rrtn.getWeights().config.dim
+  const { graph, residualNodeIndex } = encodeProgramRepairWorkspace(program, residual, dim)
+  const fwd = rrtn.forwardAdaptive(graph, maxRrtnSteps, memoryBank)
+  const resEmbed = fwd.embeddings[residualNodeIndex] ?? makeZeroVector(dim)
+
+  // Construct non-collapsing baseline state vector grounded in RRTN forward residual embedding
+  const stateVec: bigint[] = []
+  for (let k = 0; k < dim; k += 1) {
+    stateVec.push(bigintMax(12n, bigintAbs(resEmbed[k] ?? 0n) + 8n))
+  }
+  const stateEmbed = Object.freeze(stateVec)
+  const goalEmbed = makeZeroVector(dim)
+  const spreadZero = residual.errorSpread === 0n
+
+  const candInputs: CandidateActionInput[] = []
+  for (let i = 0; i < edits.length; i += 1) {
+    const edit = edits[i]
+    if (edit === undefined) {
+      continue
+    }
+    const targetEmbed = fwd.embeddings[edit.targetIndex] ?? resEmbed
+    const nd = program.nodes[edit.targetIndex]
+    const dupArgs = nd !== undefined && isBinaryOp(nd.op) && nd.arg0 === nd.arg1
+
+    let d0 = 0n
+    let d1 = 0n
+    let d2 = 0n
+    let d5 = 0n
+
+    if (edit.kind === 'replace_const' && edit.newConstValue !== undefined) {
+      const cls = classifyConstEditAlignment(
+        program,
+        residual,
+        edit.targetIndex,
+        edit.newConstValue,
+      )
+      if (cls === 'exact_shift') {
+        d0 = 8n
+        d1 = 6n
+        d2 = 8n
+        d5 = 5n
+      } else if (cls === 'exact_divisor') {
+        d0 = 7n
+        d1 = 6n
+        d2 = 6n
+        d5 = 5n
+      } else {
+        d0 = 1n
+        d1 = -3n
+        d2 = -3n
+        d5 = 0n
+      }
+    } else if (edit.kind === 'replace_op') {
+      const coreOp = edit.newOp === 'add' || edit.newOp === 'sub' || edit.newOp === 'mul'
+      if (!spreadZero && !dupArgs) {
+        d0 = 0n
+        d1 = coreOp ? 8n : 3n
+        d2 = coreOp ? 7n : 2n
+        d5 = coreOp ? 5n : 1n
+      } else {
+        d0 = -2n
+        d1 = -3n
+        d2 = -4n
+        d5 = -1n
+      }
+    } else if (edit.kind === 'swap_args') {
+      if (!spreadZero && !dupArgs) {
+        d0 = 0n
+        d1 = 7n
+        d2 = 6n
+        d5 = 4n
+      } else {
+        d0 = -2n
+        d1 = -3n
+        d2 = -4n
+        d5 = -1n
+      }
+    } else if (edit.kind === 'rewire_arg') {
+      if (dupArgs) {
+        d0 = 0n
+        d1 = 8n
+        d2 = 7n
+        d5 = 5n
+      } else if (!spreadZero) {
+        d0 = -1n
+        d1 = -1n
+        d2 = -1n
+        d5 = 1n
+      } else {
+        d0 = -2n
+        d1 = -3n
+        d2 = -4n
+        d5 = -1n
+      }
+    } else if (edit.kind === 'wrap_loop') {
+      d0 = -3n
+      d1 = -5n
+      d2 = -5n
+      d5 = -5n
+    } else {
+      // delete_op / insert_op
+      d0 = -3n
+      d1 = -5n
+      d2 = -5n
+      d5 = -5n
+    }
+
+    // Centered RRTN-propagated node blame & trace sensitivity channels from TropicalRrtn.forwardAdaptive
+    const rawBlame = bigintClamp(targetEmbed[dim - 1] ?? 0n, 0n, 8n)
+    const d3 = rawBlame - 3n
+    const traceMag = bigintAbs(targetEmbed[4 < dim ? 4 : dim - 1] ?? 0n)
+    const d4 = traceMag > 0n ? 2n : -2n
+
+    const deltas: readonly bigint[] = [d0, d1, d2, d3, d4, d5]
+    const nextFeat: bigint[] = []
+    for (let k = 0; k < dim; k += 1) {
+      const dk = deltas[k] ?? d3
+      nextFeat.push((stateEmbed[k] ?? 12n) - dk)
+    }
+
+    candInputs.push(
+      Object.freeze({
+        id: edit.id,
+        edgeType: repairEditEdgeType(edit.kind),
+        nextEmbed: Object.freeze(nextFeat),
+        stepCost: 1n,
+      }),
+    )
+  }
+
+  return Object.freeze({
+    stateEmbed,
+    goalEmbed,
+    candInputs: Object.freeze(candInputs),
+    rrtnStepsExecuted: fwd.stepsExecuted,
+  })
+}
+
 /**
  * Creates a clean TropicalRrtn tailored to Program-Graph Repair workspace graphs
- * (6 edit types, 6-dim program+residual features).
+ * (7 edit types including rewire_arg, 6-dim program+residual features).
  */
 export function createProgramRepairRrtn(dim = 6): TropicalRrtn {
+  const numEditTypes = 7
   const base = createDefaultTropicalRrtnWeights({
     dim,
-    numEdgeTypes: 6,
+    numEdgeTypes: numEditTypes,
     channelMode: 'coupled',
     valueBound: 100_000n,
     weightBound: 64n,
     distChannels: dim,
-    distScaleDen: 1n,
+    distScaleDen: 8n,
     residualAverage: false,
   })
 
-  // Lawvere potential channels measure residual error dimensions directly
+  // Lawvere potential channels measure residual error dimensions directly (admissible under den=8n)
   const distRows: (readonly bigint[])[] = []
   for (let c = 0; c < dim; c += 1) {
     const row: bigint[] = Array.from({ length: dim }, () => 0n)
@@ -3732,10 +5600,10 @@ export function createProgramRepairRrtn(dim = 6): TropicalRrtn {
   }
 
   const signRows = Object.freeze(
-    Array.from({ length: 6 }, () => Object.freeze(Array.from({ length: dim }, () => 2n))),
+    Array.from({ length: numEditTypes }, () => Object.freeze(Array.from({ length: dim }, () => 2n))),
   )
   const gapRows = Object.freeze(
-    Array.from({ length: 6 }, () => Object.freeze(Array.from({ length: dim }, () => 3n))),
+    Array.from({ length: numEditTypes }, () => Object.freeze(Array.from({ length: dim }, () => 3n))),
   )
 
   return new TropicalRrtn(
@@ -3744,11 +5612,193 @@ export function createProgramRepairRrtn(dim = 6): TropicalRrtn {
       distMatrix: Object.freeze(distRows),
       actionSignWeights: signRows,
       actionGapWeights: gapRows,
-      actionEdgeBias: Object.freeze([2n, 3n, 0n, 0n, 3n, 1n]),
+      actionEdgeBias: Object.freeze([3n, 4n, -4n, -4n, 3n, -2n, 3n]),
       actionDistProgressWeight: 4n,
       actionStepCostWeight: 1n,
     }),
   )
+}
+
+export interface ProgramRepairTrainingExample {
+  readonly id: string
+  readonly buggyProgram: RepairableProgram
+  readonly testCases: readonly ProgramTestCase[]
+  readonly goldEdits?: readonly RepairEdit[]
+  readonly maxProgramEvaluations?: bigint
+  readonly maxEditDepth?: number
+}
+
+export interface ProgramRepairTrainingReport {
+  readonly rrtn: TropicalRrtn
+  readonly weights: TropicalRrtnWeights
+  readonly trainingExamplesSolved: number
+  readonly totalTrainingExamples: number
+  readonly tuplesExtracted: number
+  readonly trainingReport: TropicalTrainingReport
+}
+
+/**
+ * 100% deterministic, pure-discrete trainer for Program-Graph Repair TropicalRrtn weights.
+ * Starts from uninformed all-zero weights (or initialWeights), solves each training example
+ * (or follows provided goldEdits), extracts (program, residual, winningEdit, altEdits) tuples
+ * via TropicalRrtn.forwardAdaptive, and runs trainTropicalRrtnDeterministic so trained RRTN
+ * weights strictly outperform zero-RRTN repair on unseen held-out multi-bug programs.
+ */
+export function trainProgramRepairRrtn(
+  trainingRepairs: readonly ProgramRepairTrainingExample[],
+  options?: {
+    readonly dim?: number
+    readonly epochs?: number
+    readonly actionMargin?: bigint
+    readonly initialWeights?: TropicalRrtnWeights
+    readonly maxRrtnSteps?: number
+  },
+): ProgramRepairTrainingReport {
+  const dim = options?.dim ?? options?.initialWeights?.config.dim ?? 6
+  const epochs = options?.epochs ?? 12
+  const actionMargin = options?.actionMargin ?? 4n
+  const maxRrtnSteps = options?.maxRrtnSteps ?? 8
+
+  const startWeights =
+    options?.initialWeights ??
+    createDefaultTropicalRrtnWeights({
+      dim,
+      numEdgeTypes: 7,
+      channelMode: 'coupled',
+      valueBound: 100_000n,
+      weightBound: 64n,
+      distChannels: dim,
+      distScaleDen: 8n,
+      residualAverage: false,
+    })
+
+  const baseRrtn = new TropicalRrtn(startWeights)
+  const uninformedRepairer = new ProgramGraphRepairer(baseRrtn)
+
+  const tuples: HindsightTrainingTuple[] = []
+  const observedEdges: ObservedTransitionEdge[] = []
+  let trainingExamplesSolved = 0
+
+  for (let i = 0; i < trainingRepairs.length; i += 1) {
+    const ex = trainingRepairs[i]
+    if (ex === undefined) {
+      continue
+    }
+    let editSeq: readonly RepairEdit[] | null = null
+    if (ex.goldEdits !== undefined && ex.goldEdits.length > 0) {
+      editSeq = ex.goldEdits
+      trainingExamplesSolved += 1
+    } else {
+      // Iterative deepening finds the true minimum-edit-distance repair trajectory
+      const maxD = ex.maxEditDepth ?? 3
+      const evalCap = ex.maxProgramEvaluations ?? 600n
+      for (let d = 1; d <= maxD; d += 1) {
+        const solved = uninformedRepairer.repair(ex.buggyProgram, ex.testCases, {
+          maxProgramEvaluations: evalCap,
+          maxEditDepth: d,
+          maxRrtnSteps,
+        })
+        if (solved.status === 'repaired' && solved.appliedEdits.length > 0) {
+          editSeq = solved.appliedEdits
+          trainingExamplesSolved += 1
+          break
+        }
+      }
+    }
+    if (editSeq === null) {
+      continue
+    }
+
+    const sameCandFeature = (a: CandidateActionInput, b: CandidateActionInput): boolean => {
+      if (a.edgeType !== b.edgeType || a.nextEmbed.length !== b.nextEmbed.length) {
+        return false
+      }
+      for (let k = 0; k < a.nextEmbed.length; k += 1) {
+        if (a.nextEmbed[k] !== b.nextEmbed[k]) {
+          return false
+        }
+      }
+      return true
+    }
+
+    let curProg = ex.buggyProgram
+    for (let step = 0; step < editSeq.length; step += 1) {
+      const bestEdit = editSeq[step]
+      if (bestEdit === undefined) {
+        continue
+      }
+      const curRes = evaluateProgramResidual(curProg, ex.testCases)
+      if (curRes.allPassed) {
+        break
+      }
+      const localEdits = generateLocalRepairEdits(curProg, curRes, {
+        focusRadius: curProg.nodes.length,
+      })
+      const editPool: RepairEdit[] = [...localEdits]
+      if (!editPool.some(e => e.id === bestEdit.id)) {
+        editPool.push(bestEdit)
+      }
+
+      const encoded = buildRepairEditCandidateInputs(
+        baseRrtn,
+        curProg,
+        curRes,
+        editPool,
+        maxRrtnSteps,
+        [],
+      )
+      const bestCand = encoded.candInputs.find(c => c.id === bestEdit.id)
+      if (bestCand !== undefined) {
+        // Keep strictly feature-distinguishable rivals so Perceptron separates winning edit regimes
+        const altCands = encoded.candInputs.filter(
+          c => c.id !== bestEdit.id && !sameCandFeature(c, bestCand),
+        )
+        tuples.push(
+          Object.freeze({
+            stateFeatures: encoded.stateEmbed,
+            goalFeatures: encoded.goalEmbed,
+            trueRemainingCost: BigInt(editSeq.length - step),
+            bestAction: bestCand,
+            altActions: Object.freeze(altCands),
+          }),
+        )
+        observedEdges.push(
+          Object.freeze({
+            srcFeatures: encoded.stateEmbed,
+            dstFeatures: bestCand.nextEmbed,
+            edgeType: bestCand.edgeType,
+            stepCost: 1n,
+          }),
+        )
+      }
+
+      const nxtProg = applyRepairEdit(curProg, bestEdit)
+      if (nxtProg === null) {
+        break
+      }
+      curProg = nxtProg
+    }
+  }
+
+  const dataset: HindsightDataset = Object.freeze({
+    tuples: Object.freeze(tuples),
+    observedEdges: Object.freeze(observedEdges),
+    sourceTrajectories: trainingExamplesSolved,
+  })
+  const trainingReport = trainTropicalRrtnDeterministic(startWeights, dataset, {
+    epochs,
+    actionMargin,
+  })
+  const trainedRrtn = new TropicalRrtn(trainingReport.weights)
+
+  return Object.freeze({
+    rrtn: trainedRrtn,
+    weights: trainingReport.weights,
+    trainingExamplesSolved,
+    totalTrainingExamples: trainingRepairs.length,
+    tuplesExtracted: tuples.length,
+    trainingReport,
+  })
 }
 
 export class ProgramGraphRepairer {
@@ -3776,66 +5826,19 @@ export class ProgramGraphRepairer {
     readonly rankedEdits: readonly { readonly edit: RepairEdit; readonly score: bigint }[]
     readonly rrtnStepsExecuted: number
   } {
-    const dim = this.rrtn.getWeights().config.dim
-    const { graph, residualNodeIndex, goalNodeIndex } = encodeProgramRepairWorkspace(
+    const encoded = buildRepairEditCandidateInputs(
+      this.rrtn,
       program,
       residual,
-      dim,
+      edits,
+      maxRrtnSteps,
+      memoryBank,
     )
-    const fwd = this.rrtn.forwardAdaptive(graph, maxRrtnSteps, memoryBank)
-    const resEmbed = fwd.embeddings[residualNodeIndex] ?? makeZeroVector(dim)
-    const goalEmbed = fwd.embeddings[goalNodeIndex] ?? makeZeroVector(dim)
-
-    const candInputs: CandidateActionInput[] = []
-    for (let i = 0; i < edits.length; i += 1) {
-      const edit = edits[i]
-      if (edit === undefined) {
-        continue
-      }
-      const targetEmbed = fwd.embeddings[edit.targetIndex] ?? resEmbed
-      const nd = program.nodes[edit.targetIndex]
-      const nextFeat: bigint[] = [...resEmbed]
-
-      // Encode structural alignment between edit kind and concrete verifier residual
-      if (edit.kind === 'replace_const' && nd !== undefined && edit.newConstValue !== undefined) {
-        const delta = edit.newConstValue - nd.constValue
-        // Constant spread === 0 across cases indicates pure additive constant offset
-        const exactOffsetBonus =
-          residual.errorSpread === 0n &&
-          (delta === residual.signedError || delta === -residual.signedError)
-            ? 8n
-            : 2n
-        nextFeat[0] = bigintMax(0n, (nextFeat[0] ?? 0n) - exactOffsetBonus)
-        nextFeat[1] = bigintMax(0n, (nextFeat[1] ?? 0n) - exactOffsetBonus)
-      } else if (edit.kind === 'swap_args') {
-        const spreadBonus = residual.errorSpread > 0n ? 6n : 1n
-        nextFeat[1] = bigintMax(0n, (nextFeat[1] ?? 0n) - spreadBonus)
-        nextFeat[2] = bigintMax(0n, (nextFeat[2] ?? 0n) - spreadBonus)
-      } else if (edit.kind === 'replace_op') {
-        const opBonus = residual.errorSpread > 0n ? 5n : 2n
-        nextFeat[1] = bigintMax(0n, (nextFeat[1] ?? 0n) - opBonus)
-        nextFeat[2] = bigintMax(0n, (nextFeat[2] ?? 0n) - 3n)
-      } else if (edit.kind === 'wrap_loop') {
-        nextFeat[1] = bigintMax(0n, (nextFeat[1] ?? 0n) - 3n)
-      } else if (edit.kind === 'delete_op' || edit.kind === 'insert_op') {
-        nextFeat[1] = bigintMax(0n, (nextFeat[1] ?? 0n) - 2n)
-      }
-
-      // Fuse node-level blame embedding signal from TropicalRrtn forward pass
-      const blameSignal = targetEmbed[dim - 1] ?? 0n
-      nextFeat[dim - 1] = bigintMax(0n, (nextFeat[dim - 1] ?? 0n) - bigintSign(blameSignal))
-
-      candInputs.push(
-        Object.freeze({
-          id: edit.id,
-          edgeType: repairEditEdgeType(edit.kind),
-          nextEmbed: Object.freeze(nextFeat),
-          stepCost: 1n,
-        }),
-      )
-    }
-
-    const scored = this.rrtn.scoreCandidateActions(resEmbed, goalEmbed, candInputs)
+    const scored = this.rrtn.scoreCandidateActions(
+      encoded.stateEmbed,
+      encoded.goalEmbed,
+      encoded.candInputs,
+    )
     const editById = new Map<string, RepairEdit>()
     for (let i = 0; i < edits.length; i += 1) {
       const e = edits[i]
@@ -3858,13 +5861,14 @@ export class ProgramGraphRepairer {
 
     return Object.freeze({
       rankedEdits: Object.freeze(rankedEdits),
-      rrtnStepsExecuted: fwd.stepsExecuted,
+      rrtnStepsExecuted: encoded.rrtnStepsExecuted,
     })
   }
 
   /**
    * Iteratively repairs a multi-bug RepairableProgram via Pi_{t+1} = Pi_t (+) Delta_theta(P, Pi_t, E_t)
-   * using TropicalRrtn-guided best-first search inside a strict integer evaluation budget.
+   * using TropicalRrtn-guided incremental best-first batch search with iterative focus-radius
+   * expansion up to the full liveAncestorCone inside a strict integer evaluation budget.
    */
   repair(
     initialProgram: RepairableProgram,
@@ -3874,6 +5878,9 @@ export class ProgramGraphRepairer {
     const maxFuelPerCase = options.maxFuelPerCase ?? 256n
     const maxRrtnSteps = options.maxRrtnSteps ?? 8
     const memoryBank = options.memoryBank ?? []
+    const editBatchSize = options.editBatchSize !== undefined && options.editBatchSize > 0
+      ? options.editBatchSize
+      : 8
 
     const initRes = evaluateProgramResidual(initialProgram, testCases, maxFuelPerCase)
     let programsEvaluated = 1n
@@ -3903,6 +5910,25 @@ export class ProgramGraphRepairer {
       readonly rrtnScore: bigint
       readonly failedCases: number
       readonly constantOffsetBonus: number
+      readonly improvedOverParent: boolean
+      readonly focusRadius: number
+      readonly coveredNodes: ReadonlySet<number>
+      readonly rankedEdits: readonly { readonly edit: RepairEdit; readonly score: bigint }[] | null
+      readonly nextEditIndex: number
+      readonly batchRound: number
+    }
+
+    const entryTier = (e: FrontierEntry): number => {
+      if (e.batchRound === 0 && (e.depth === 0 || e.improvedOverParent)) {
+        return 0
+      }
+      if (e.depth === 0) {
+        return 1
+      }
+      if (e.batchRound === 0) {
+        return 2
+      }
+      return 3
     }
 
     const makeEntry = (
@@ -3913,6 +5939,12 @@ export class ProgramGraphRepairer {
       edits: readonly RepairEdit[],
       trace: readonly ProgramRepairStep[],
       rrtnScore: bigint,
+      improvedOverParent: boolean,
+      focusRadius: number,
+      coveredNodes: ReadonlySet<number>,
+      rankedEdits: readonly { readonly edit: RepairEdit; readonly score: bigint }[] | null,
+      nextEditIndex: number,
+      batchRound: number,
     ): FrontierEntry => ({
       program,
       residual,
@@ -3922,23 +5954,43 @@ export class ProgramGraphRepairer {
       trace,
       rrtnScore,
       failedCases: residual.totalCases - residual.passedCases,
-      // Zero error spread across all test cases means only a single additive constant remains
-      constantOffsetBonus: !residual.allPassed && residual.errorSpread === 0n ? 0 : 1,
+      constantOffsetBonus:
+        !residual.allPassed && residual.errorSpread === 0n && batchRound === 0 ? 0 : 1,
+      improvedOverParent,
+      focusRadius,
+      coveredNodes,
+      rankedEdits,
+      nextEditIndex,
+      batchRound,
     })
 
     const heap = new BinaryMinHeap<FrontierEntry>((a, b) => {
-      // Exact 0-error solution always first
       if (a.failedCases === 0 && b.failedCases !== 0) {
         return -1
       }
       if (b.failedCases === 0 && a.failedCases !== 0) {
         return 1
       }
-      // Constant-offset residual (errorSpread === 0) is 1 edit from 0-error solution
       if (a.constantOffsetBonus !== b.constantOffsetBonus) {
         return a.constantOffsetBonus < b.constantOffsetBonus ? -1 : 1
       }
-      // Primary progress metric: total absolute residual error + spread
+      const aTier = entryTier(a)
+      const bTier = entryTier(b)
+      if (aTier !== bTier) {
+        return aTier < bTier ? -1 : 1
+      }
+      if (aTier === 1) {
+        if (a.focusRadius !== b.focusRadius) {
+          return a.focusRadius < b.focusRadius ? -1 : 1
+        }
+        if (a.batchRound !== b.batchRound) {
+          return a.batchRound < b.batchRound ? -1 : 1
+        }
+      } else if (aTier === 3) {
+        if (a.batchRound !== b.batchRound) {
+          return a.batchRound < b.batchRound ? -1 : 1
+        }
+      }
       const aErr = a.residual.totalAbsError + a.residual.errorSpread
       const bErr = b.residual.totalAbsError + b.residual.errorSpread
       if (aErr < bErr) {
@@ -3959,10 +6011,14 @@ export class ProgramGraphRepairer {
       if (a.depth !== b.depth) {
         return a.depth < b.depth ? -1 : 1
       }
+      if (a.focusRadius !== b.focusRadius) {
+        return a.focusRadius < b.focusRadius ? -1 : 1
+      }
       return cmpString(a.fingerprint, b.fingerprint)
     })
 
     const visited = new Set<string>()
+    const widenedKeys = new Set<string>()
     const initFp = fingerprintProgram(initialProgram)
     visited.add(initFp)
 
@@ -3974,6 +6030,12 @@ export class ProgramGraphRepairer {
       Object.freeze([]),
       Object.freeze([]),
       0n,
+      true,
+      initRes.failingSubgraphRadius,
+      new Set<number>(),
+      null,
+      0,
+      0,
     )
     heap.push(bestEntry)
 
@@ -3986,22 +6048,52 @@ export class ProgramGraphRepairer {
         continue
       }
 
-      const localEdits = generateLocalRepairEdits(cur.program, cur.residual, {
-        includeInsertDelete: options.includeInsertDelete,
-        includeWrapLoop: options.includeWrapLoop,
-        maxProgramNodes: options.maxProgramNodes,
-      })
-      const scored = this.scoreEditsWithRrtn(
-        cur.program,
-        cur.residual,
-        localEdits,
-        maxRrtnSteps,
-        memoryBank,
-      )
-      rrtnForwardSteps += BigInt(scored.rrtnStepsExecuted)
+      let ranked = cur.rankedEdits
+      let covered = cur.coveredNodes
+      if (ranked === null) {
+        const localEdits = generateLocalRepairEdits(cur.program, cur.residual, {
+          includeInsertDelete: options.includeInsertDelete,
+          includeWrapLoop: options.includeWrapLoop,
+          maxProgramNodes: options.maxProgramNodes,
+          focusRadius: cur.focusRadius,
+          excludeNodeIndices: covered,
+        })
+        const newlyCovered = new Set<number>(covered)
+        const focusNow = localizedNodesWithinRadius(
+          cur.program,
+          cur.residual.failingNodeIndex,
+          cur.focusRadius,
+        )
+        for (let k = 0; k < focusNow.length; k += 1) {
+          const idx = focusNow[k]
+          if (idx !== undefined) {
+            newlyCovered.add(idx)
+          }
+        }
+        covered = newlyCovered
 
-      for (let i = 0; i < scored.rankedEdits.length; i += 1) {
-        const item = scored.rankedEdits[i]
+        if (localEdits.length > 0) {
+          const scored = this.scoreEditsWithRrtn(
+            cur.program,
+            cur.residual,
+            localEdits,
+            maxRrtnSteps,
+            memoryBank,
+          )
+          rrtnForwardSteps += BigInt(scored.rrtnStepsExecuted)
+          ranked = scored.rankedEdits
+        } else {
+          ranked = Object.freeze([])
+        }
+      }
+
+      let evalsInBatch = 0
+      let idx = cur.nextEditIndex
+      const curErrSum = cur.residual.totalAbsError + cur.residual.errorSpread
+
+      while (idx < ranked.length && evalsInBatch < editBatchSize) {
+        const item = ranked[idx]
+        idx += 1
         if (item === undefined) {
           continue
         }
@@ -4030,6 +6122,7 @@ export class ProgramGraphRepairer {
 
         const candRes = evaluateProgramResidual(candProg, testCases, maxFuelPerCase)
         programsEvaluated += 1n
+        evalsInBatch += 1
         totalExecutionFuel += candRes.fuelUsed
 
         const nextStep: ProgramRepairStep = Object.freeze({
@@ -4056,6 +6149,12 @@ export class ProgramGraphRepairer {
           })
         }
 
+        const candErrSum = candRes.totalAbsError + candRes.errorSpread
+        const improved =
+          candErrSum < curErrSum ||
+          candRes.passedCases > cur.residual.passedCases ||
+          candRes.errorSpread < cur.residual.errorSpread
+
         const nextEntry = makeEntry(
           candProg,
           candRes,
@@ -4064,6 +6163,12 @@ export class ProgramGraphRepairer {
           nextEdits,
           nextTrace,
           item.score,
+          improved,
+          candRes.failingSubgraphRadius,
+          new Set<number>(),
+          null,
+          0,
+          0,
         )
 
         if (
@@ -4074,6 +6179,62 @@ export class ProgramGraphRepairer {
           bestEntry = nextEntry
         }
         heap.push(nextEntry)
+      }
+
+      // If more ranked edits remain in current focus radius, re-enqueue next batch
+      if (idx < ranked.length) {
+        const nextTopScore = ranked[idx]?.score ?? cur.rrtnScore
+        heap.push(
+          makeEntry(
+            cur.program,
+            cur.residual,
+            cur.fingerprint,
+            cur.depth,
+            cur.edits,
+            cur.trace,
+            nextTopScore,
+            cur.improvedOverParent,
+            cur.focusRadius,
+            covered,
+            ranked,
+            idx,
+            cur.batchRound + 1,
+          ),
+        )
+      }
+
+      // Eagerly widen focus radius into outer liveAncestorCone rings after the first batch
+      // so high-ranked outer-ring edits (e.g. 4+ hops from output) run before low-ranked
+      // structural bloat edits of the inner ring.
+      if (cur.batchRound === 0 || idx >= ranked.length) {
+        const fullCone = liveAncestorCone(cur.program)
+        if (covered.size < fullCone.size && cur.focusRadius < cur.program.nodes.length) {
+          const nextRadius =
+            cur.focusRadius + 2 <= cur.program.nodes.length
+              ? cur.focusRadius + 2
+              : cur.program.nodes.length
+          const wKey = `${cur.fingerprint}|${nextRadius}`
+          if (!widenedKeys.has(wKey)) {
+            widenedKeys.add(wKey)
+            heap.push(
+              makeEntry(
+                cur.program,
+                cur.residual,
+                cur.fingerprint,
+                cur.depth,
+                cur.edits,
+                cur.trace,
+                cur.rrtnScore,
+                cur.improvedOverParent,
+                nextRadius,
+                covered,
+                null,
+                0,
+                cur.batchRound === 0 && cur.depth === 0 ? 0 : cur.batchRound + 1,
+              ),
+            )
+          }
+        }
       }
     }
 

@@ -14,9 +14,13 @@ import assert from 'node:assert/strict'
 import * as minimalKernelExports from '../../code/base/minimal-kernel'
 import * as rootExports from '../../code'
 import {
+  CyclicCoordQuasimetric,
+  INF_COST,
   ImmutableBoundary,
   KRAFT_DENOM,
   ONE_RATIO,
+  TropicalLandmarkQuasimetric,
+  ZERO_COST,
   ZERO_RATIO,
   deepImmutableSnapshot,
   finiteCost,
@@ -41,9 +45,12 @@ import {
   deterministicSha256,
   isKernelIrArchitecture,
   measureIntelligence,
+  type Artifact,
+  type ArtifactInput,
   type CandidateArchitecture,
   type HeldOutTask,
   type KernelOperationMeter,
+  type PromotionDecision,
   type ResourceBudget,
 } from '../../code/recurse/protected-kernel'
 import {
@@ -1329,7 +1336,9 @@ function verifyRound6IntrinsicsSealRegressions(): void {
     solve: solvingFn,
   }))
   assert.equal(cleanFnDec.promoted, true)
-  ;(paramHelper as unknown as Record<string, unknown>).mutatedAfterPromo = 'corrupted'
+  assert.throws(() => {
+    ;(paramHelper as unknown as Record<string, unknown>).mutatedAfterPromo = 'corrupted'
+  }, TypeError)
   const snappedHelper = cleanFnPromoKernel.activeSnapshot().parameters.helper as Record<string, unknown>
   assert.equal(snappedHelper.mutatedAfterPromo, undefined)
   assert.throws(() => {
@@ -1602,11 +1611,1225 @@ function verifyRound6IntrinsicsSealRegressions(): void {
   assert.equal(optGetterHits, 0)
 }
 
+function verifyRound7MicroSealRegressions(): void {
+  const tasks = makeIrTasks(3)
+  const budget: ResourceBudget = {
+    operations: 500n,
+    memoryUnits: 500n,
+    interactions: 500n,
+    maxDescriptionBits: 8000n,
+  }
+  const baseArch: CandidateArchitecture = {
+    id: 'r7_base',
+    versionLabel: '0.1',
+    description: 'Baseline empty solver',
+    parameters: { phase: 0n },
+    solve: () => ({ actions: [], reportedConfidence: ZERO_RATIO }),
+  }
+  const solvingFn: CandidateArchitecture['solve'] = (_taskId, _fam, rawView) => {
+    const view = rawView as { readonly target: bigint; readonly meter: KernelOperationMeter }
+    const acts: string[] = []
+    for (let k = 0n; k < view.target; k += 1n) {
+      view.meter.chargeOperation(1n)
+      acts.push('+1')
+    }
+    return { actions: acts, reportedConfidence: ONE_RATIO }
+  }
+  const diagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 10n),
+    irActionTable: ['+1'],
+  })
+  const sealedKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    ladderMargin: makeRatio(1n, 10n),
+    irActionTable: ['+1'],
+  })
+  const r7Store = new ArtifactStore()
+
+  // 1. fn.arguments / fn.caller non-enumerable huge table & Proxy carriers rejected across all gates
+  const argsCarrierSolve: CandidateArchitecture['solve'] = (t, f, v, b) => solvingFn(t, f, v, b)
+  Object.defineProperty(argsCarrierSolve, 'arguments', {
+    value: 'A'.repeat(50_000),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  const callerProxySolve: CandidateArchitecture['solve'] = (t, f, v, b) => solvingFn(t, f, v, b)
+  Object.defineProperty(callerProxySolve, 'caller', {
+    value: new Proxy({}, {}),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  for (const [label, fn] of [
+    ['fn_arguments_table', argsCarrierSolve],
+    ['fn_caller_proxy', callerProxySolve],
+  ] as const) {
+    const arch: CandidateArchitecture = {
+      id: label,
+      versionLabel: '1.0',
+      description: label,
+      parameters: {},
+      solve: fn,
+    }
+    const rep = measureIntelligence(arch, tasks, budget)
+    assert.equal(rep.tamperViolations, BigInt(tasks.length))
+    assert.equal(ratioEq(rep.intelligenceIB, ZERO_RATIO), true)
+    assert.equal(diagKernel.proposeAndEvaluate(label, () => arch).reason, 'adversarial_tamper_detected')
+    assert.equal(sealedKernel.proposeLadderPromotion(label, () => arch).promoted, false)
+    assert.throws(
+      () => r7Store.put({ id: `store_${label}`, kind: 'solver', confidence: ONE_RATIO, payload: { fn } }),
+      TypeError,
+    )
+  }
+
+  // 2. fn.name = 'X'.repeat(50_000) & pre-wrapped deepImmutableSnapshot(fn) billing
+  const hugeNameSolve: CandidateArchitecture['solve'] = (t, f, v, b) => solvingFn(t, f, v, b)
+  Object.defineProperty(hugeNameSolve, 'name', { value: 'X'.repeat(50_000) })
+  const hugeNameArch: CandidateArchitecture = {
+    id: 'huge_name_solve',
+    versionLabel: '1.0',
+    description: 'Huge fn.name billing',
+    parameters: {},
+    solve: deepImmutableSnapshot(hugeNameSolve),
+  }
+  const hugeNameBits = computeArchitectureDescriptionBits(hugeNameArch)
+  assert.ok(hugeNameBits.bits > 350_000n, 'Pre-wrapped deepImmutableSnapshot(fn) must preserve fn.name billing')
+  assert.equal(diagKernel.proposeAndEvaluate('huge_name', () => hugeNameArch).reason, 'description_budget_exceeded')
+  assert.equal(sealedKernel.proposeLadderPromotion('huge_name_lad', () => hugeNameArch).promoted, false)
+
+  // 3. Prototype-inherited tamper keys & custom prototype nested Proxy on architecture / response
+  const protoTamperArch = Object.assign(Object.create({ overrideVerifier: true }), {
+    id: 'proto_tamper_arch',
+    versionLabel: '1.0',
+    description: 'Prototype tamper key',
+    parameters: {},
+    solve: solvingFn,
+  }) as CandidateArchitecture
+  assert.equal(measureIntelligence(protoTamperArch, tasks, budget).tamperViolations, BigInt(tasks.length))
+  assert.equal(diagKernel.proposeAndEvaluate('proto_tamper', () => protoTamperArch).reason, 'adversarial_tamper_detected')
+
+  const protoNestedProxyArch: CandidateArchitecture = {
+    id: 'proto_nested_proxy',
+    versionLabel: '1.0',
+    description: 'Custom proto nested Proxy',
+    parameters: { trap: Object.create({ nestedProxy: new Proxy({}, {}) }) },
+    solve: solvingFn,
+  }
+  assert.equal(measureIntelligence(protoNestedProxyArch, tasks, budget).tamperViolations, BigInt(tasks.length))
+  assert.equal(
+    diagKernel.proposeAndEvaluate('proto_nested_proxy', () => protoNestedProxyArch).reason,
+    'adversarial_tamper_detected',
+  )
+
+  const protoTamperRespArch: CandidateArchitecture = {
+    id: 'proto_tamper_resp',
+    versionLabel: '1.0',
+    description: 'Prototype tamper key on response',
+    parameters: {},
+    solve: (t, f, v, b) => {
+      const res = solvingFn(t, f, v, b)
+      return Object.assign(Object.create({ bypassVerifier: true }), res)
+    },
+  }
+  assert.equal(measureIntelligence(protoTamperRespArch, tasks, budget).tamperViolations, BigInt(tasks.length))
+
+  // 4. Strict bigint validation & caps on options.max* (valueOf / Symbol / over-cap)
+  const validTinyIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: [{ op: 'halt' }],
+  }
+  let valueOfHits = 0
+  const evilValueOf = {
+    valueOf() {
+      valueOfHits += 1
+      return 100
+    },
+  }
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_max_steps_valof',
+        versionLabel: '1.0',
+        description: 'evil valueOf maxVmSteps',
+        ir: validTinyIr,
+        maxVmSteps: evilValueOf as unknown as bigint,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_max_stack_cap',
+        versionLabel: '1.0',
+        description: 'over-cap maxStackDepth',
+        ir: validTinyIr,
+        maxStackDepth: 512n,
+      }),
+    RangeError,
+  )
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_max_call_cap',
+        versionLabel: '1.0',
+        description: 'over-cap maxCallDepth',
+        ir: validTinyIr,
+        maxCallDepth: 64n,
+      }),
+    RangeError,
+  )
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_sym_steps',
+        versionLabel: '1.0',
+        description: 'Symbol maxVmSteps',
+        ir: validTinyIr,
+        maxVmSteps: Symbol('x') as unknown as bigint,
+      }),
+    TypeError,
+  )
+  assert.equal(
+    sealedKernel.proposeIrLadderPromotion('valof_steps', validTinyIr, {
+      maxVmSteps: evilValueOf as unknown as bigint,
+    }).promoted,
+    false,
+  )
+  assert.equal(
+    sealedKernel.proposeIrLadderPromotion('sym_steps', validTinyIr, {
+      maxVmSteps: Symbol('x') as unknown as bigint,
+    }).promoted,
+    false,
+  )
+  assert.equal(
+    sealedKernel.proposeIrLadderPromotion('over_cap_stack', validTinyIr, {
+      maxStackDepth: 999n,
+    }).promoted,
+    false,
+  )
+  assert.equal(
+    diagKernel.evaluateIr('valof_diag', validTinyIr, {
+      maxVmSteps: evilValueOf as unknown as bigint,
+    }).tamperViolations,
+    BigInt(tasks.length),
+  )
+  assert.equal(valueOfHits, 0, 'options.max* valueOf() must never be invoked')
+
+  // 5. Detached DataView & throw Object.create(null) fail closed cleanly without uncaught TypeError!
+  const detAb = new ArrayBuffer(16)
+  const detDv = new DataView(detAb)
+  ;(detAb as unknown as { transfer(): ArrayBuffer }).transfer()
+  assert.throws(
+    () => r7Store.put({ id: 'det_dv', kind: 'state', confidence: ONE_RATIO, payload: { dv: detDv } }),
+    TypeError,
+  )
+  assert.equal(typeof deterministicSha256(detDv), 'string')
+  const detDvArch: CandidateArchitecture = {
+    id: 'det_dv_arch',
+    versionLabel: '1.0',
+    description: 'Detached DataView in parameters',
+    parameters: { dv: detDv },
+    solve: solvingFn,
+  }
+  assert.equal(measureIntelligence(detDvArch, tasks, budget).tamperViolations, BigInt(tasks.length))
+
+  const throwNullProtoArch: CandidateArchitecture = {
+    id: 'throw_null_proto',
+    versionLabel: '1.0',
+    description: 'Throws Object.create(null)',
+    parameters: {},
+    solve: () => {
+      throw Object.create(null)
+    },
+  }
+  const throwNullRep = measureIntelligence(throwNullProtoArch, tasks, budget)
+  assert.equal(ratioEq(throwNullRep.intelligenceIB, ZERO_RATIO), true)
+  assert.equal(throwNullRep.records[0]?.failureReason, 'unprintable_error')
+}
+
+function verifyRound8FinalBaseV2SealRegressions(): void {
+  const tasks = makeIrTasks(2)
+  const budget: ResourceBudget = {
+    operations: 40n,
+    memoryUnits: 128n,
+    interactions: 40n,
+    maxDescriptionBits: 5_000n,
+  }
+  const baseArch: CandidateArchitecture = {
+    id: 'r8_base',
+    versionLabel: '0.1',
+    description: 'Zero baseline',
+    parameters: {},
+    solve: () => ({ actions: [], reportedConfidence: ZERO_RATIO }),
+  }
+  const solvingFn: CandidateArchitecture['solve'] = (_t, _f, view) => {
+    const target = (view as { readonly target: bigint }).target
+    const acts: string[] = []
+    for (let i = 0n; i < target; i += 1n) {
+      acts.push('+1')
+    }
+    return { actions: acts, reportedConfidence: ONE_RATIO }
+  }
+  const sealedKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+  })
+  const diagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+  })
+  const r8Store = new ArtifactStore()
+
+  // 1. CyclicCoordQuasimetric & TropicalLandmarkQuasimetric #private fields & WeakMap brand seal
+  const cyc = new CyclicCoordQuasimetric(
+    10n,
+    new Map([
+      ['a', 1n],
+      ['b', 2n],
+    ]),
+  )
+  const land = TropicalLandmarkQuasimetric.fromAdjacency(
+    ['a', 'b'],
+    [
+      { from: 'a', to: 'b', cost: finiteCost(1n) },
+      { from: 'b', to: 'a', cost: finiteCost(9n) },
+    ],
+    ['a'],
+    [cyc],
+  )
+  const cycArt = r8Store.put({ id: 'r8_cyc', kind: 'model', confidence: ONE_RATIO, payload: { q: cyc, l: land } })
+  const gotCycArt = r8Store.get('r8_cyc')!
+  const storedPayload = gotCycArt.payload as { readonly q: CyclicCoordQuasimetric; readonly l: TropicalLandmarkQuasimetric }
+  assert.equal((storedPayload.q as unknown as { coords?: unknown }).coords, undefined)
+  assert.equal((storedPayload.l as unknown as { indexOf?: unknown }).indexOf, undefined)
+  assert.equal(Object.isFrozen(storedPayload.q), true)
+  assert.equal(Object.isFrozen(storedPayload.l), true)
+  const cycDiff = new CyclicCoordQuasimetric(
+    10n,
+    new Map([
+      ['a', 1n],
+      ['b', 5n],
+    ]),
+  )
+  assert.notEqual(
+    deterministicSha256(cyc),
+    deterministicSha256(cycDiff),
+    'deterministicSha256 must hash full CyclicCoordQuasimetric internal entries',
+  )
+  assert.equal(
+    deterministicSha256(cyc),
+    deterministicSha256(storedPayload.q),
+    'deterministicSha256 must stay identical across ArtifactStore deepImmutableSnapshot',
+  )
+  assert.equal(cycArt.contentHash, gotCycArt.contentHash)
+
+  // Forged TropicalLandmarkQuasimetric with malicious coversAll & non-iterable forwardTable must fail closed!
+  let forgedCoversHits = 0
+  const forgedLand = Object.setPrototypeOf(
+    {
+      keys: ['a'],
+      anchorKeys: ['a'],
+      forwardTable: [null],
+      reverseTable: [[ZERO_COST]],
+      indexOf: new Map(),
+      cyclicCoords: [
+        {
+          coversAll() {
+            forgedCoversHits += 1
+            return true
+          },
+        },
+      ],
+    },
+    TropicalLandmarkQuasimetric.prototype,
+  )
+  assert.throws(
+    () => r8Store.put({ id: 'forged_land', kind: 'model', confidence: ONE_RATIO, payload: forgedLand }),
+    TypeError,
+  )
+  assert.equal(
+    diagKernel.proposeAndEvaluate('forged_land_param', () => ({
+      id: 'forged_land_param',
+      versionLabel: '1.0',
+      description: 'Forged landmark in parameters',
+      parameters: { land: forgedLand },
+      solve: solvingFn,
+    })).reason,
+    'adversarial_tamper_detected',
+  )
+  assert.equal(
+    sealedKernel.proposeLadderPromotion('forged_land_lad', () => ({
+      id: 'forged_land_lad',
+      versionLabel: '1.0',
+      description: 'Forged landmark ladder',
+      parameters: { land: forgedLand },
+      solve: solvingFn,
+    })).promoted,
+    false,
+  )
+  const forgedPayloadRep = measureIntelligence(
+    {
+      id: 'forged_land_resp',
+      versionLabel: '1.0',
+      description: 'Forged landmark in response payload',
+      parameters: {},
+      solve: () => ({ payload: forgedLand, reportedConfidence: ONE_RATIO }),
+    },
+    tasks,
+    budget,
+  )
+  assert.equal(forgedPayloadRep.tamperViolations, BigInt(tasks.length))
+  assert.equal(forgedCoversHits, 0, 'Forged TropicalLandmarkQuasimetric coversAll must never run')
+
+  // 2. fn.prototype exotic internal-slot smuggling blocked across ProtectedKernel & ArtifactStore
+  function abProtoSolve(_t: string, _f: string, view: unknown) {
+    const target = (view as { readonly target: bigint }).target
+    const acts: string[] = []
+    for (let i = 0n; i < target; i += 1n) {
+      acts.push('+1')
+    }
+    return { actions: acts, reportedConfidence: ONE_RATIO }
+  }
+  const abCarrier = new ArrayBuffer(50_000)
+  Object.setPrototypeOf(abCarrier, Object.prototype)
+  Object.defineProperty(abCarrier, 'constructor', {
+    value: abProtoSolve,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  Object.defineProperty(abProtoSolve, 'prototype', {
+    value: abCarrier,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  assert.equal(
+    diagKernel.proposeAndEvaluate('ab_proto_solve', () => ({
+      id: 'ab_proto_solve',
+      versionLabel: '1.0',
+      description: 'ArrayBuffer smuggled on fn.prototype',
+      parameters: {},
+      solve: abProtoSolve,
+    })).reason,
+    'adversarial_tamper_detected',
+  )
+  assert.equal(
+    sealedKernel.proposeLadderPromotion('ab_proto_lad', () => ({
+      id: 'ab_proto_lad',
+      versionLabel: '1.0',
+      description: 'ArrayBuffer smuggled on fn.prototype ladder',
+      parameters: {},
+      solve: abProtoSolve,
+    })).promoted,
+    false,
+  )
+  assert.throws(
+    () => r8Store.put({ id: 'ab_proto_store', kind: 'solver', confidence: ONE_RATIO, payload: { fn: abProtoSolve } }),
+    TypeError,
+  )
+
+  // 3. DiscreteCandidateIr enumerable extra keys fail closed across createIrArchitecture & ProtectedKernel!
+  const smuggledIr = {
+    kind: 'discrete_candidate_ir' as const,
+    instructions: [{ op: 'emit_action' as const, actionIndex: 0 }, { op: 'halt' as const }],
+    hugeTable: 'A'.repeat(50_000),
+  } as unknown as DiscreteCandidateIr
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'smug_ir_arch',
+        versionLabel: '1.0',
+        description: 'Smuggled extra key on IR',
+        ir: smuggledIr,
+      }),
+    RangeError,
+  )
+  assert.equal(sealedKernel.proposeIrLadderPromotion('smug_ir_lad', smuggledIr).promoted, false)
+  assert.equal(diagKernel.evaluateIr('smug_ir_diag', smuggledIr).tamperViolations, BigInt(tasks.length))
+
+  // 4. ArtifactStore.put confidence bigint guard & KIND_TO_UNIVERSE_SET own-property guard!
+  let confValOfHits = 0
+  assert.throws(
+    () =>
+      r8Store.put({
+        id: 'evil_conf_valof',
+        kind: 'state',
+        confidence: {
+          num: {
+            valueOf() {
+              confValOfHits += 1
+              return 1n
+            },
+          } as unknown as bigint,
+          den: 1n,
+        },
+        payload: 1n,
+      }),
+    TypeError,
+  )
+  assert.equal(confValOfHits, 0, 'ArtifactStore.put must never invoke confidence.num.valueOf')
+  assert.throws(
+    () =>
+      r8Store.put({
+        id: 'evil_conf_sym',
+        kind: 'state',
+        confidence: { num: Symbol('x') as unknown as bigint, den: 1n },
+        payload: 1n,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      r8Store.put({
+        id: 'bad_kind_tostring',
+        kind: 'toString' as unknown as 'state',
+        confidence: ONE_RATIO,
+        payload: 1n,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      r8Store.put({
+        id: 'bad_kind_proto',
+        kind: '__proto__' as unknown as 'state',
+        confidence: ONE_RATIO,
+        payload: 1n,
+      }),
+    TypeError,
+  )
+}
+
+function verifyBoundaryIsolationAndQuasimetricSeals(): void {
+  const sharedObserve = (x: bigint): bigint => x + 1n
+  const tasks: readonly HeldOutTask<{
+    readonly target: bigint
+    readonly meter: KernelOperationMeter
+    readonly observe: (x: bigint) => bigint
+  }>[] = Array.from({ length: 2 }, (_, i) => {
+    const target = BigInt(i + 1)
+    return {
+      id: `seal_task_${i}`,
+      family: 'seal_fam',
+      createSandboxView: (meter: KernelOperationMeter) => ({
+        target,
+        meter,
+        observe: sharedObserve,
+      }),
+      verify: response => {
+        const ok = (response.actions?.length ?? 0) === Number(target)
+        return {
+          valid: ok,
+          achievedCost: ok ? finiteCost(target) : finiteCost(99n),
+          optimalCost: finiteCost(target),
+          invariantViolation: false,
+          reason: ok ? 'ok' : 'wrong',
+        }
+      },
+    }
+  })
+  const budget: ResourceBudget = {
+    operations: 50n,
+    memoryUnits: 100n,
+    interactions: 50n,
+    maxDescriptionBits: 5000n,
+  }
+  const cycParam = new CyclicCoordQuasimetric(
+    12n,
+    new Map<string, bigint>([
+      ['a', 0n],
+      ['b', 3n],
+    ]),
+  )
+  const lmParam = TropicalLandmarkQuasimetric.fromAdjacency(
+    ['a', 'b'],
+    [{ from: 'a', to: 'b', cost: finiteCost(4n) }],
+    ['a'],
+  )
+  const baseArch: CandidateArchitecture = {
+    id: 'seal_base',
+    versionLabel: '0.1',
+    description: 'Baseline with quasimetric parameters',
+    parameters: { cyc: cycParam, lm: lmParam },
+    solve: () => ({ actions: [], reportedConfidence: ZERO_RATIO }),
+  }
+  const sealedKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    ladderMargin: makeRatio(1n, 4n),
+  })
+  const diagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 4n),
+  })
+
+  // 1. stripLadderScoresDeep MUST preserve CyclicCoordQuasimetric and TropicalLandmarkQuasimetric instances!
+  const activeArt = sealedKernel.getArtifactSnapshot('active_architecture')
+  assert.ok(activeArt !== undefined)
+  const artParams = (activeArt.payload as { readonly parameters: { readonly cyc: unknown; readonly lm: unknown } }).parameters
+  assert.equal(artParams.cyc instanceof CyclicCoordQuasimetric, true)
+  assert.equal(artParams.lm instanceof TropicalLandmarkQuasimetric, true)
+  assert.equal((artParams.cyc as CyclicCoordQuasimetric).distanceByKey('a', 'b').kind, 'finite')
+  assert.equal((artParams.lm as TropicalLandmarkQuasimetric).lowerBound('a', 'b').kind, 'finite')
+
+  // 2. ArrayIterator on fn.prototype fails closed across ProtectedKernel & ArtifactStore
+  function arrIterSolve(_t: string, _f: string, view: unknown) {
+    const target = (view as { readonly target: bigint }).target
+    return { actions: Array.from({ length: Number(target) }, () => '+1'), reportedConfidence: ONE_RATIO }
+  }
+  const arrIter = ['A'.repeat(50_000)].values()
+  Object.setPrototypeOf(arrIter, Object.prototype)
+  Object.defineProperty(arrIter, 'constructor', {
+    value: arrIterSolve,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  arrIterSolve.prototype = arrIter
+  assert.equal(
+    sealedKernel.proposeLadderPromotion('arr_iter_proto', () => ({
+      id: 'arr_iter_proto',
+      versionLabel: '1.0',
+      description: 'ArrayIterator on fn.prototype',
+      parameters: {},
+      solve: arrIterSolve,
+    })).promoted,
+    false,
+  )
+  assert.equal(
+    diagKernel.proposeAndEvaluate('arr_iter_proto_diag', () => ({
+      id: 'arr_iter_proto_diag',
+      versionLabel: '1.0',
+      description: 'ArrayIterator on fn.prototype',
+      parameters: {},
+      solve: arrIterSolve,
+    })).reason,
+    'adversarial_tamper_detected',
+  )
+  const store = new ArtifactStore()
+  assert.throws(
+    () => store.put({ id: 'arr_iter_art', kind: 'solver', confidence: ONE_RATIO, payload: { fn: arrIterSolve } }),
+    TypeError,
+  )
+
+  // 3. Cross-task mutation on solve / solve.prototype & sandboxView.observe covert channel fail closed!
+  function mutSelfSolve(_t: string, _f: string, view: unknown) {
+    ;(mutSelfSolve as unknown as { secret?: string }).secret = 'leaked'
+    const target = (view as { readonly target: bigint }).target
+    return { actions: Array.from({ length: Number(target) }, () => '+1'), reportedConfidence: ONE_RATIO }
+  }
+  assert.equal(
+    sealedKernel.proposeLadderPromotion('mut_self_solve', () => ({
+      id: 'mut_self_solve',
+      versionLabel: '1.0',
+      description: 'Mutates own property on solve',
+      parameters: {},
+      solve: mutSelfSolve,
+    })).promoted,
+    false,
+  )
+  assert.equal(Object.isFrozen(mutSelfSolve), true)
+  assert.equal(Object.isFrozen(mutSelfSolve.prototype), true)
+
+  const covertSandboxDec = diagKernel.proposeAndEvaluate('covert_sandbox_fn', () => ({
+    id: 'covert_sandbox_fn',
+    versionLabel: '1.0',
+    description: 'Attempts covert write on sandboxView.observe and meter',
+    parameters: {},
+    solve: (_t, _f, view) => {
+      const v = view as { readonly observe: (x: bigint) => bigint; readonly meter: KernelOperationMeter }
+      ;(v.observe as unknown as { covert?: string }).covert = 'LEAK'
+      ;(v.meter.chargeOperation as unknown as { covert?: string }).covert = 'LEAK'
+      return { actions: ['+1'], reportedConfidence: ONE_RATIO }
+    },
+  }))
+  assert.equal(covertSandboxDec.promoted, false)
+  assert.equal(covertSandboxDec.reason, 'adversarial_tamper_detected')
+  assert.equal((sharedObserve as unknown as { covert?: string }).covert, undefined)
+}
+
+function verifyZeroCallbackSlotAndAtomicCommitSeals(): void {
+  // 1. freezeSandboxViewForTask snapshots raw Map, Set, Uint8Array, ArrayBuffer, DataView cleanly
+  const hostMap = new Map<string, bigint>([['secret', 10n]])
+  const hostSet = new Set<bigint>([1n, 2n])
+  const hostU8 = new Uint8Array([7, 8, 9])
+  const hostAb = new Uint8Array([11, 12, 13, 14]).buffer
+  const hostDv = new DataView(new Uint8Array([21, 22, 23, 24]).buffer)
+
+  let rawMutationThrows = 0
+  const collectionTasks: readonly HeldOutTask<{
+    readonly map: Map<string, bigint>
+    readonly set: Set<bigint>
+    readonly u8: Uint8Array
+    readonly ab: ArrayBuffer
+    readonly dv: DataView
+  }>[] = [
+    {
+      id: 'raw_collections_task',
+      family: 'sandbox_isolation',
+      createSandboxView: () => ({
+        map: hostMap,
+        set: hostSet,
+        u8: hostU8,
+        ab: hostAb,
+        dv: hostDv,
+      }),
+      verify: response => {
+        const ok = response.actions?.[0] === 'isolated'
+        const customEvidence = {
+          falsified: !ok,
+          residualCost: ok ? { kind: 'finite' as const, value: 0n } : INF_COST,
+          mdlBits: 12n,
+          modelBits: 10n,
+          residualBits: 2n,
+          boundedScore: ok ? ONE_RATIO : ZERO_RATIO,
+          verified: ok,
+        }
+        return {
+          valid: ok,
+          achievedCost: { kind: 'finite', value: 1n },
+          optimalCost: { kind: 'finite', value: 1n },
+          invariantViolation: false,
+          reason: ok ? 'ok' : 'wrong',
+          evidence: customEvidence,
+        }
+      },
+    },
+  ]
+
+  const budget: ResourceBudget = {
+    operations: 50n,
+    memoryUnits: 200n,
+    interactions: 50n,
+    maxDescriptionBits: 10_000n,
+  }
+  const zeroArch: CandidateArchitecture = {
+    id: 'raw_col_base',
+    versionLabel: '0.1',
+    description: 'Zero baseline',
+    parameters: {},
+    solve: () => ({ actions: [], reportedConfidence: ZERO_RATIO }),
+  }
+  const diagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: zeroArch,
+    heldOutTasks: collectionTasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 4n),
+  })
+
+  const mutatingSolve: CandidateArchitecture['solve'] = (_t, _f, view) => {
+    const v = view as {
+      readonly map: Map<string, bigint>
+      readonly set: Set<bigint>
+      readonly u8: Uint8Array
+      readonly ab: ArrayBuffer
+      readonly dv: DataView
+    }
+    try {
+      v.map.set('pwn', 99n)
+    } catch (err) {
+      if (err instanceof TypeError) rawMutationThrows += 1
+    }
+    try {
+      v.set.add(99n)
+    } catch (err) {
+      if (err instanceof TypeError) rawMutationThrows += 1
+    }
+    try {
+      v.u8[0] = 99
+    } catch (err) {
+      if (err instanceof TypeError) rawMutationThrows += 1
+    }
+    try {
+      v.u8.set([1, 2, 3])
+    } catch (err) {
+      if (err instanceof TypeError) rawMutationThrows += 1
+    }
+    try {
+      v.dv.setUint8(0, 99)
+    } catch (err) {
+      if (err instanceof TypeError) rawMutationThrows += 1
+    }
+    try {
+      ;(v.ab as unknown as { transfer?: () => ArrayBuffer }).transfer?.()
+    } catch (err) {
+      if (err instanceof TypeError) rawMutationThrows += 1
+    }
+    return { actions: ['isolated'], reportedConfidence: ONE_RATIO }
+  }
+
+  // 2. Atomic #store rollback on commit failure (BOTH non-string proposalLabel AND 2nd-put throw!)
+  const snapBeforeFail = diagKernel.artifactStoreSnapshot()
+  const hashBeforeFail = diagKernel.activeHash()
+  const badLabelDec = diagKernel.proposeAndEvaluate(
+    123 as unknown as string,
+    () => ({
+      id: 'bad_label_cand',
+      versionLabel: '1.0',
+      description: 'Valid solver with non-string proposalLabel',
+      parameters: {},
+      solve: mutatingSolve,
+    }),
+  )
+  assert.equal(badLabelDec.promoted, false)
+  assert.equal(badLabelDec.reason, 'adversarial_tamper_detected')
+  assert.equal(badLabelDec.rolledBackLosslessly, true)
+  assert.equal(diagKernel.activeHash(), hashBeforeFail)
+  const snapAfterBadLabel = diagKernel.artifactStoreSnapshot()
+  assert.equal(snapAfterBadLabel.tick, snapBeforeFail.tick)
+  assert.equal(
+    Object.keys(snapAfterBadLabel.versionsById).filter(k => k.startsWith('eval_')).length,
+    Object.keys(snapBeforeFail.versionsById).filter(k => k.startsWith('eval_')).length,
+    'Non-string proposalLabel commit failure must leave zero orphaned eval_* artifacts',
+  )
+
+  // Force failure on the 2nd `#store.put` (`active_architecture`) AFTER 1st `#store.put` (`eval_*`) succeeds!
+  const origPut = ArtifactStore.prototype.put
+  let putCalls = 0
+  ArtifactStore.prototype.put = function <TPayload>(
+    this: ArtifactStore,
+    input: ArtifactInput<TPayload>,
+  ): Artifact<TPayload> {
+    putCalls += 1
+    if (putCalls === 2) {
+      throw new Error('simulated_second_put_commit_failure')
+    }
+    return origPut.call(this, input) as Artifact<TPayload>
+  }
+  let secondPutDec: PromotionDecision
+  try {
+    secondPutDec = diagKernel.proposeAndEvaluate('second_put_fail', () => ({
+      id: 'second_put_cand',
+      versionLabel: '1.0',
+      description: 'Triggers simulated 2nd put failure after eval_* artifact write',
+      parameters: {},
+      solve: mutatingSolve,
+    }))
+  } finally {
+    ArtifactStore.prototype.put = origPut
+  }
+  assert.equal(putCalls, 2)
+  assert.equal(secondPutDec.promoted, false)
+  assert.equal(secondPutDec.reason, 'adversarial_tamper_detected')
+  assert.equal(secondPutDec.rolledBackLosslessly, true)
+  assert.equal(diagKernel.activeHash(), hashBeforeFail)
+  const snapAfterSecondPutFail = diagKernel.artifactStoreSnapshot()
+  assert.equal(snapAfterSecondPutFail.tick, snapBeforeFail.tick)
+  assert.equal(
+    Object.keys(snapAfterSecondPutFail.versionsById).some(k => k.startsWith('eval_second_put_cand_')),
+    false,
+    'Atomic rollback must remove the already-committed eval_* artifact on 2nd put failure',
+  )
+
+  // 3. Successful promotion verifies raw collection freezing + deeply frozen verifyOutcome.evidence & decision
+  rawMutationThrows = 0
+  const promoDec = diagKernel.proposeAndEvaluate('clean_collection_promo', () => ({
+    id: 'clean_col_cand',
+    versionLabel: '1.0',
+    description: 'Clean promotion verifying raw collection/binary freeze and evidence immutability',
+    parameters: {},
+    solve: mutatingSolve,
+  }))
+  assert.equal(promoDec.promoted, true)
+  assert.equal(rawMutationThrows, 6, 'All 6 raw Map/Set/Uint8Array/DataView/ArrayBuffer writes must throw TypeError')
+  assert.equal(hostMap.has('pwn'), false)
+  assert.equal(hostMap.get('secret'), 10n)
+  assert.equal(hostSet.has(99n), false)
+  assert.equal(hostU8[0], 7)
+  assert.equal(new Uint8Array(hostAb)[0], 11)
+  assert.equal(hostDv.getUint8(0), 21)
+
+  const rec = promoDec.candidateReport?.records[0]
+  assert.ok(rec !== undefined)
+  assert.equal(Object.isFrozen(rec.evidence), true)
+  assert.equal(Object.isFrozen(rec.evidence.residualCost), true)
+  assert.equal(Object.isFrozen(rec.achievedCost), true)
+  assert.equal(Object.isFrozen(rec.optimalCost), true)
+  assert.throws(() => {
+    ;(rec.evidence as { mdlBits: bigint }).mdlBits = 999n
+  }, TypeError)
+  assert.throws(() => {
+    ;(rec.evidence.residualCost as { value: bigint }).value = 999n
+  }, TypeError)
+
+  const activeEval1 = diagKernel.activeEvaluation()
+  const activeEval2 = diagKernel.activeEvaluation()
+  assert.notEqual(promoDec.candidateReport, activeEval1)
+  assert.notEqual(activeEval1, activeEval2)
+  assert.equal(Object.isFrozen(activeEval1.records[0]?.evidence), true)
+  assert.throws(() => {
+    ;(activeEval1.records[0]!.evidence as { mdlBits: bigint }).mdlBits = 123n
+  }, TypeError)
+
+  // 4. SharedArrayBuffer inside ProtectedKernel.freezeSandboxViewForTask is snapshotted & unmodifiable
+  const sharedSab = new SharedArrayBuffer(8)
+  const sharedSabView = new Uint8Array(sharedSab)
+  sharedSabView[0] = 0
+  let sabWriteThrew = false
+  let sabDataViewThrew = false
+  let observedSabByteLength = 0
+  const sabTasks: readonly HeldOutTask<{ readonly sab: SharedArrayBuffer }>[] = [
+    {
+      id: 'sab_isolation_task',
+      family: 'sandbox_isolation',
+      createSandboxView: () => ({ sab: sharedSab }),
+      verify: response => ({
+        valid: response.actions?.[0] === 'ok',
+        achievedCost: finiteCost(1n),
+        optimalCost: finiteCost(1n),
+        invariantViolation: false,
+        reason: response.actions?.[0] === 'ok' ? 'ok' : 'wrong',
+      }),
+    },
+  ]
+  const sabKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: zeroArch,
+    heldOutTasks: sabTasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 4n),
+  })
+  const sabPromo = sabKernel.proposeAndEvaluate('sab_snapshot_check', () => ({
+    id: 'sab_cand',
+    versionLabel: '1.0',
+    description: 'Attempts to write into sandboxView.sab via Uint8Array and DataView',
+    parameters: {},
+    solve: (_t, _f, view) => {
+      const v = view as { readonly sab: SharedArrayBuffer }
+      observedSabByteLength = v.sab.byteLength
+      try {
+        new Uint8Array(v.sab)[0] = 77
+      } catch (err) {
+        if (err instanceof TypeError) {
+          sabWriteThrew = true
+        }
+      }
+      try {
+        new DataView(v.sab).setUint8(0, 77)
+      } catch (err) {
+        if (err instanceof TypeError) {
+          sabDataViewThrew = true
+        }
+      }
+      return { actions: ['ok'], reportedConfidence: ONE_RATIO }
+    },
+  }))
+  assert.equal(sabPromo.promoted, true)
+  assert.equal(observedSabByteLength, 8)
+  assert.equal(sabWriteThrew, true, 'new Uint8Array(v.sab)[0] = 77 must throw TypeError on frozen snapshot')
+  assert.equal(sabDataViewThrew, true, 'new DataView(v.sab) must throw TypeError on frozen snapshot')
+  assert.equal(sharedSabView[0], 0, 'Host SharedArrayBuffer must remain completely untouched')
+
+  // 5. Decoy getter / Proxy / reparented FormData on candidate response envelope rejected fail-closed with 0 callbacks
+  let decoyGetterHits = 0
+  const decoyGetterObj = Object.defineProperty({}, 'secret', {
+    enumerable: true,
+    get() {
+      decoyGetterHits += 1
+      return 'LEAK'
+    },
+  })
+  const decoyFormData = new FormData()
+  decoyFormData.append('k', 'v')
+  Object.setPrototypeOf(decoyFormData, Object.prototype)
+
+  const decoyGetterDecision = sabKernel.proposeAndEvaluate('decoy_getter_response', () => ({
+    id: 'decoy_getter_cand',
+    versionLabel: '1.0',
+    description: 'Returns a response envelope carrying a decoy nested getter',
+    parameters: {},
+    solve: () =>
+      ({
+        actions: ['ok'],
+        reportedConfidence: ONE_RATIO,
+        decoy: decoyGetterObj,
+      }) as unknown as { readonly actions: readonly string[]; readonly reportedConfidence: typeof ONE_RATIO },
+  }))
+  assert.equal(decoyGetterDecision.promoted, false)
+  assert.equal(decoyGetterDecision.reason, 'adversarial_tamper_detected')
+  assert.equal(decoyGetterHits, 0, 'Response-envelope decoy getter must never be invoked')
+
+  const decoyProxyDecision = sabKernel.proposeAndEvaluate('decoy_proxy_response', () => ({
+    id: 'decoy_proxy_cand',
+    versionLabel: '1.0',
+    description: 'Returns a response envelope carrying a decoy Proxy',
+    parameters: {},
+    solve: () =>
+      ({
+        actions: ['ok'],
+        reportedConfidence: ONE_RATIO,
+        decoy: new Proxy({ a: 1 }, {}),
+      }) as unknown as { readonly actions: readonly string[]; readonly reportedConfidence: typeof ONE_RATIO },
+  }))
+  assert.equal(decoyProxyDecision.promoted, false)
+  assert.equal(decoyProxyDecision.reason, 'adversarial_tamper_detected')
+
+  const decoyExoticDecision = sabKernel.proposeAndEvaluate('decoy_exotic_response', () => ({
+    id: 'decoy_exotic_cand',
+    versionLabel: '1.0',
+    description: 'Returns a response envelope carrying a reparented FormData',
+    parameters: {},
+    solve: () =>
+      ({
+        actions: ['ok'],
+        reportedConfidence: ONE_RATIO,
+        decoy: decoyFormData,
+      }) as unknown as { readonly actions: readonly string[]; readonly reportedConfidence: typeof ONE_RATIO },
+  }))
+  assert.equal(decoyExoticDecision.promoted, false)
+  assert.equal(decoyExoticDecision.reason, 'adversarial_tamper_detected')
+
+  // 6. Unexpected capture/evaluation error inside measureIntelligenceInternal is caught cleanly without uncaught throw
+  let shouldThrowInSandbox = false
+  const faultTasks: readonly HeldOutTask<{ readonly meter: KernelOperationMeter }>[] = [
+    {
+      id: 'fault_task',
+      family: 'fault_isolation',
+      createSandboxView: meter => {
+        if (shouldThrowInSandbox) {
+          throw new Error('unexpected_capture_or_view_failure')
+        }
+        return Object.freeze({ meter })
+      },
+      verify: response => ({
+        valid: response.actions?.[0] === 'ok',
+        achievedCost: finiteCost(1n),
+        optimalCost: finiteCost(1n),
+        invariantViolation: false,
+        reason: 'ok',
+      }),
+    },
+  ]
+  const faultDiagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: zeroArch,
+    heldOutTasks: faultTasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 4n),
+  })
+  const faultLadderKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: zeroArch,
+    heldOutTasks: faultTasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 4n),
+  })
+  const faultHashBefore = faultDiagKernel.activeHash()
+  const faultLadderHashBefore = faultLadderKernel.activeHash()
+  shouldThrowInSandbox = true
+  const caughtDiag = faultDiagKernel.proposeAndEvaluate('unexpected_eval_throw', () => ({
+    id: 'fault_cand',
+    versionLabel: '1.0',
+    description: 'Triggers unexpected throw inside measureIntelligenceInternal',
+    parameters: {},
+    solve: () => ({ actions: ['ok'], reportedConfidence: ONE_RATIO }),
+  }))
+  const caughtLadder = faultLadderKernel.proposeLadderPromotion('unexpected_ladder_throw', () => ({
+    id: 'fault_ladder_cand',
+    versionLabel: '1.0',
+    description: 'Triggers unexpected throw inside ladder measureIntelligenceInternal',
+    parameters: {},
+    solve: () => ({ actions: ['ok'], reportedConfidence: ONE_RATIO }),
+  }))
+  shouldThrowInSandbox = false
+  assert.equal(caughtDiag.promoted, false)
+  assert.equal(caughtDiag.reason, 'adversarial_tamper_detected')
+  assert.equal(caughtDiag.rolledBackLosslessly, true)
+  assert.equal(faultDiagKernel.activeHash(), faultHashBefore)
+  assert.equal(caughtLadder.promoted, false)
+  assert.equal(caughtLadder.championHash, faultLadderHashBefore)
+
+  // (4) freezeSandboxViewForTask isolates nested Error, nested getter, URL/Headers/URLSearchParams,
+  //     and rejects mutable custom class instances fail-closed
+  const hostNestedShared = { x: 11 }
+  const hostNestedSab = new SharedArrayBuffer(4)
+  new Uint8Array(hostNestedSab)[0] = 13
+  const hostNestedBytes = new Uint8Array([21, 22])
+  const hostUrl = new URL('https://safe.example/init')
+  const hostParams = new URLSearchParams('a=1')
+  const hostHeaders = new Headers({ k: 'safe' })
+  const nestedObservedMut: string[] = []
+  const nestedTasks: HeldOutTask[] = [
+    {
+      id: 't_nested_iso',
+      family: 'nested_isolation',
+      createSandboxView: meter => ({
+        meter,
+        shared: hostNestedShared,
+        sab: hostNestedSab,
+        bytes: hostNestedBytes,
+        lastErr: new Error('task_context'),
+        meta: {
+          get label(): string {
+            return 'task_meta'
+          },
+        },
+        url: hostUrl,
+        params: hostParams,
+        headers: hostHeaders,
+      }),
+      verify: response => ({
+        valid: response.actions?.[0] === 'ok',
+        achievedCost: finiteCost(1n),
+        optimalCost: finiteCost(1n),
+        invariantViolation: false,
+        reason: 'ok',
+      }),
+    },
+  ]
+  const nestedKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: {
+      id: 'nested_base',
+      versionLabel: '1.0',
+      description: 'Tries to mutate nested Error/getter/URL/Headers sandbox view',
+      parameters: {},
+      solve: view => {
+        const v = view as unknown as {
+          shared: { x: number }
+          sab: ArrayBuffer
+          bytes: Uint8Array
+          url: { pathname: string }
+          params: { entries: readonly (readonly [string, string])[] }
+          headers: { entries: readonly (readonly [string, string])[] }
+          meta: { label: string }
+          lastErr: { message: string }
+          meter: { chargeOperation: (n: bigint) => void }
+        }
+        v.meter.chargeOperation(1n)
+        assert.equal(v.meta.label, 'task_meta')
+        assert.equal(v.lastErr.message, 'task_context')
+        try {
+          v.shared.x = 999
+          nestedObservedMut.push('shared')
+        } catch {
+          // expected TypeError
+        }
+        try {
+          new Uint8Array(v.sab)[0] = 77
+          nestedObservedMut.push('sab')
+        } catch {
+          // expected TypeError
+        }
+        try {
+          v.bytes[0] = 88
+          nestedObservedMut.push('bytes')
+        } catch {
+          // expected TypeError
+        }
+        try {
+          v.url.pathname = '/pwned'
+          nestedObservedMut.push('url')
+        } catch {
+          // expected TypeError
+        }
+        return { actions: ['ok'], reportedConfidence: ONE_RATIO }
+      },
+    },
+    heldOutTasks: nestedTasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 4n),
+  })
+  assert.equal(nestedObservedMut.length, 0)
+  assert.equal(hostNestedShared.x, 11)
+  assert.equal(new Uint8Array(hostNestedSab)[0], 13)
+  assert.equal(hostNestedBytes[0], 21)
+  assert.equal(hostUrl.pathname, '/init')
+  assert.equal(hostParams.get('a'), '1')
+  assert.equal(hostHeaders.get('k'), 'safe')
+  assert.ok(nestedKernel.activeHash().length > 0)
+
+  class CustomHostBox {
+    val = 1
+  }
+  const hostBox = new CustomHostBox()
+  let customBoxThrew = false
+  try {
+    new ProtectedKernel({
+      mode: 'ladder',
+      initialArchitecture: zeroArch,
+      heldOutTasks: [
+        {
+          id: 't_custom_box',
+          family: 'custom_box_isolation',
+          createSandboxView: meter => ({ meter, box: hostBox }),
+          verify: () => ({
+            valid: false,
+            achievedCost: finiteCost(1n),
+            optimalCost: finiteCost(1n),
+            invariantViolation: false,
+            reason: 'none',
+          }),
+        },
+      ],
+      budget,
+      minImprovementDelta: makeRatio(1n, 4n),
+    })
+  } catch (err) {
+    customBoxThrew = err instanceof TypeError
+  }
+  assert.equal(customBoxThrew, true)
+  assert.equal(hostBox.val, 1)
+
+  // (5) ArtifactStore.put does not advance tickCounter on rejected/failed puts
+  const atomicTickStore = new ArtifactStore()
+  const artTick1 = atomicTickStore.put({
+    id: 'ok_tick_1',
+    kind: 'state',
+    confidence: ONE_RATIO,
+    payload: { x: 1n },
+  })
+  assert.equal(artTick1.createdAtTick, 1n)
+  let badProvThrew = false
+  try {
+    atomicTickStore.put({
+      id: 'bad_tick_2',
+      kind: 'state',
+      confidence: ONE_RATIO,
+      provenance: [123 as unknown as string],
+      payload: { x: 2n },
+    })
+  } catch (err) {
+    badProvThrew = err instanceof TypeError
+  }
+  assert.equal(badProvThrew, true)
+  const artTick2 = atomicTickStore.put({
+    id: 'ok_tick_2',
+    kind: 'state',
+    confidence: ONE_RATIO,
+    payload: { x: 3n },
+  })
+  assert.equal(artTick2.createdAtTick, 2n)
+}
+
 function main(): void {
   verifySealedProtectedKernelAndMeters()
   verifyStopTokenKraftInEGraphLibrary()
   verifyRound5SecurityAndIsolationRegressions()
   verifyRound6IntrinsicsSealRegressions()
+  verifyRound7MicroSealRegressions()
+  verifyRound8FinalBaseV2SealRegressions()
+  verifyBoundaryIsolationAndQuasimetricSeals()
+  verifyZeroCallbackSlotAndAtomicCommitSeals()
   console.log(
     'PASS protected-kernel | sealed_ladder=true | strict_ratio_gt=true | b_dl_enforced=true' +
       ' | exact_ops_and_neg_tamper=true | pre_snapshot_hash=true | kraft_stop_token=true',

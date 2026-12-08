@@ -25,6 +25,7 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { inspect as nodeInspect } from 'node:util'
 import {
   CyclicCoordQuasimetric,
   FiniteBeliefSet,
@@ -62,9 +63,12 @@ import {
   finiteCost,
   hasAccessorProperty,
   hasDeepAccessorOrProxy,
+  hasExoticInternalSlot,
   identityMorphism,
   isBeliefViable,
+  isIntrinsicSharedArrayBuffer,
   isOpaqueNativeOrBoundFunction,
+  isPlainObjectPrototype,
   isValidDiscreteCandidateIr,
   lexParetoAdd,
   lexParetoDominates,
@@ -88,10 +92,13 @@ import {
   ratioLe,
   ratioLt,
   ratioMul,
+  sanitizeAndFreezeFunction,
   ratioSub,
   readFrozenBinarySnapshot,
+  readIntrinsicBinaryBytes,
   selectFrontierDisagreementProblems,
   serializedIrBitLength,
+  snapshotSharedArrayBufferAsFrozenArrayBuffer,
   synthesizeCompositionalPredicate,
   validateDiscreteCandidateIr,
   type AgentConfiguration,
@@ -3361,10 +3368,12 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
     1n,
   )
 
-  // Clean function immutability across deepImmutableSnapshot
+  // Clean function immutability across deepImmutableSnapshot (both wrapper AND target frozen!)
   const cleanHelper = (x: bigint): bigint => x + 1n
   const snappedHelperWrap = deepImmutableSnapshot({ helper: cleanHelper })
-  ;(cleanHelper as unknown as Record<string, unknown>).mutatedAfter = 'leak'
+  assert.throws(() => {
+    ;(cleanHelper as unknown as Record<string, unknown>).mutatedAfter = 'leak'
+  }, TypeError)
   assert.equal((snappedHelperWrap.helper as unknown as Record<string, unknown>).mutatedAfter, undefined)
   assert.throws(() => {
     ;(snappedHelperWrap.helper as unknown as Record<string, unknown>).mutatedDirect = 'leak'
@@ -3537,6 +3546,999 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   assert.equal(ratioEq(symDescBitsRep.intelligenceIB, ZERO_RATIO), true)
   checks += 1n
 
+  // 10.13 Round 7 Micro-Seal Regressions:
+  //   - fn.arguments / fn.caller non-enumerable huge table & Proxy carriers vs clean sloppy-mode fn
+  //   - fn.name (50k chars) & fn.length (MAX_SAFE_INTEGER) billing preserved across deepImmutableSnapshot
+  //   - FROZEN_FUNCTION_SNAPSHOTS live target re-inspection for pre-wrapped opaque/bound functions
+  //   - Custom prototype chain nested Proxy/boundFn & prototype-inherited tamper keys
+  //   - Non-enumerable IR extra keys & custom prototype IR rejected by validateDiscreteCandidateIr
+  //   - Strict bigint validation & caps on executeCandidateIr / createDataIrAgent options.max*
+  //   - Detached DataView / ArrayBuffer / TypedArray & throw Object.create(null) fail-closed with zero crashes
+  const fnWithArgsTable = (prob: DiscreteProblem<bigint, string>) => ({
+    actions: [prob.start === 0n ? 'ok' : 'no'],
+  })
+  Object.defineProperty(fnWithArgsTable, 'arguments', {
+    value: 'A'.repeat(50_000),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  const fnWithCallerProxy = (prob: DiscreteProblem<bigint, string>) => ({
+    actions: [prob.start === 0n ? 'ok' : 'no'],
+  })
+  Object.defineProperty(fnWithCallerProxy, 'caller', {
+    value: new Proxy({}, {}),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  const fnWithWritableNullArgs = (prob: DiscreteProblem<bigint, string>) => ({
+    actions: [prob.start === 0n ? 'ok' : 'no'],
+  })
+  Object.defineProperty(fnWithWritableNullArgs, 'arguments', {
+    value: null,
+    enumerable: false,
+    writable: true,
+    configurable: false,
+  })
+  assert.equal(hasDeepAccessorOrProxy(fnWithArgsTable), true)
+  assert.equal(hasDeepAccessorOrProxy(fnWithCallerProxy), true)
+  assert.equal(hasDeepAccessorOrProxy(fnWithWritableNullArgs), true)
+  assert.ok(
+    canonicalValueDescriptionBits(fnWithArgsTable) > 350_000n,
+    'canonicalValueDescriptionBits must bill non-null fn.arguments payload',
+  )
+  assert.equal(
+    r5DiagBoundary.evaluateAgent({ id: 'fn_args_table', solve: fnWithArgsTable }, [r5Problem]).tamperViolations,
+    1n,
+  )
+  assert.equal(
+    r5DiagBoundary.evaluateAgent({ id: 'fn_caller_proxy', solve: fnWithCallerProxy }, [r5Problem]).tamperViolations,
+    1n,
+  )
+  assert.equal(
+    r5LadderBoundary.proposeLadderPromotion(
+      { id: 'fn_args_ladder', solve: fnWithArgsTable },
+      'fn_args_ladder',
+    ).promoted,
+    false,
+  )
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'args_carrier_obs',
+        ir: tinyValidIr,
+        actionTable: ['ok'],
+        observeState: Object.defineProperty((s: bigint) => [s], 'arguments', {
+          value: 'A'.repeat(1000),
+          enumerable: false,
+        }),
+      }),
+    TypeError,
+  )
+  // Legitimate sloppy-mode function (built-in non-writable/non-enumerable/non-configurable null slots) stays clean!
+  const cleanSloppyFn = new Function('return function sloppyOk(x) { return x }')() as (x: bigint) => bigint
+  assert.equal(hasDeepAccessorOrProxy(cleanSloppyFn), false)
+
+  // fn.name (50k chars) & fn.length (MAX_SAFE_INTEGER) billing preserved through deepImmutableSnapshot!
+  const namedHugeFn = () => ({ actions: ['ok'] })
+  Object.defineProperty(namedHugeFn, 'name', { value: 'X'.repeat(50_000) })
+  const lenHugeFn = () => ({ actions: ['ok'] })
+  Object.defineProperty(lenHugeFn, 'length', { value: Number.MAX_SAFE_INTEGER })
+  const basePlainFn = () => ({ actions: ['ok'] })
+  assert.ok(canonicalValueDescriptionBits(namedHugeFn) > 350_000n)
+  assert.ok(canonicalValueDescriptionBits(lenHugeFn) > canonicalValueDescriptionBits(basePlainFn) + 80n)
+  const snappedNamedHugeFn = deepImmutableSnapshot(namedHugeFn)
+  const snappedLenHugeFn = deepImmutableSnapshot(lenHugeFn)
+  assert.ok(
+    canonicalValueDescriptionBits(snappedNamedHugeFn) > 350_000n,
+    'deepImmutableSnapshot must preserve fn.name for B_dl billing',
+  )
+  assert.ok(
+    canonicalValueDescriptionBits(snappedLenHugeFn) > canonicalValueDescriptionBits(basePlainFn) + 80n,
+    'deepImmutableSnapshot must preserve fn.length for B_dl billing',
+  )
+  const snappedBoundFn = deepImmutableSnapshot(nestedBoundFn)
+  assert.equal(isOpaqueNativeOrBoundFunction(snappedBoundFn), true)
+  assert.equal(hasDeepAccessorOrProxy(snappedBoundFn), true)
+  const snappedArgsCarrier = deepImmutableSnapshot(fnWithArgsTable)
+  assert.equal(hasDeepAccessorOrProxy(snappedArgsCarrier), true)
+
+  // Custom prototype chain nested Proxy/boundFn & prototype-inherited tamper keys
+  const protoProxyObj = Object.create({ nestedProxy: new Proxy({}, {}) }) as Record<string, unknown>
+  const protoBoundObj = Object.create({ boundFn: nestedBoundFn }) as Record<string, unknown>
+  assert.equal(hasDeepAccessorOrProxy(protoProxyObj), true)
+  assert.equal(hasDeepAccessorOrProxy(protoBoundObj), true)
+  const protoTamperAgent = Object.assign(Object.create({ overrideVerifier: true }), {
+    id: 'proto_tamper_agent',
+    solve: plainSolve,
+  }) as DiscreteAgent<bigint, string>
+  assert.equal(r5DiagBoundary.evaluateAgent(protoTamperAgent, [r5Problem]).tamperViolations, 1n)
+  const protoTamperReturnAgent: DiscreteAgent<bigint, string> = {
+    id: 'proto_tamper_return',
+    solve: () =>
+      Object.assign(Object.create({ overrideVerifier: true }), {
+        actions: ['ok'],
+      }) as { readonly actions: readonly string[] },
+  }
+  assert.equal(r5DiagBoundary.evaluateAgent(protoTamperReturnAgent, [r5Problem]).tamperViolations, 1n)
+
+  // Non-enumerable IR extra keys & custom prototype IR rejected by validateDiscreteCandidateIr & billed
+  const nonEnumIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: [{ op: 'halt' }],
+  }
+  Object.defineProperty(nonEnumIr, 'secretTable', {
+    value: 'S'.repeat(10_000),
+    enumerable: false,
+  })
+  const nonEnumIrVal = validateDiscreteCandidateIr(nonEnumIr)
+  assert.equal(nonEnumIrVal.valid, false)
+  assert.equal(nonEnumIrVal.hasExtraKeys, true)
+  assert.ok(canonicalValueDescriptionBits(nonEnumIr) > 70_000n)
+  const customProtoIr = Object.assign(Object.create({ sneaky: 1 }), {
+    kind: 'discrete_candidate_ir',
+    instructions: [{ op: 'halt' }],
+  }) as DiscreteCandidateIr
+  assert.equal(validateDiscreteCandidateIr(customProtoIr).valid, false)
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'non_enum_ir_agent',
+        ir: nonEnumIr,
+        actionTable: ['ok'],
+        observeState: (s: bigint) => [s],
+      }),
+    RangeError,
+  )
+
+  // Strict bigint validation & caps on executeCandidateIr / createDataIrAgent options.max*
+  let valueOfLimitHits = 0
+  const evilLimitObj = {
+    valueOf() {
+      valueOfLimitHits += 1
+      return 999_999
+    },
+  }
+  assert.throws(
+    () =>
+      executeCandidateIr(tinyValidIr, {
+        initialObs: [0n],
+        actionTable: ['ok'],
+        meter: { maxSteps: 10n, stepsUsed: () => 0n, chargeStep: () => true },
+        maxStackDepth: evilLimitObj as unknown as bigint,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      executeCandidateIr(tinyValidIr, {
+        initialObs: [0n],
+        actionTable: ['ok'],
+        meter: { maxSteps: 10n, stepsUsed: () => 0n, chargeStep: () => true },
+        maxStackDepth: Symbol('x') as unknown as bigint,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      executeCandidateIr(tinyValidIr, {
+        initialObs: [0n],
+        actionTable: ['ok'],
+        meter: { maxSteps: 10n, stepsUsed: () => 0n, chargeStep: () => true },
+        maxStackDepth: 256n,
+      }),
+    RangeError,
+  )
+  assert.throws(
+    () =>
+      executeCandidateIr(tinyValidIr, {
+        initialObs: [0n],
+        actionTable: ['ok'],
+        meter: { maxSteps: 10n, stepsUsed: () => 0n, chargeStep: () => true },
+        maxCallDepth: 64n,
+      }),
+    RangeError,
+  )
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'bad_stack_cap',
+        ir: tinyValidIr,
+        actionTable: ['ok'],
+        observeState: (s: bigint) => [s],
+        maxStackDepth: evilLimitObj as unknown as bigint,
+      }),
+    TypeError,
+  )
+  assert.equal(valueOfLimitHits, 0, 'Untrusted valueOf() on options.max* must never be invoked')
+
+  // Detached DataView / ArrayBuffer / TypedArray & throw Object.create(null) fail closed cleanly!
+  const detAb = new ArrayBuffer(16)
+  const detDv = new DataView(detAb)
+  const detU8 = new Uint8Array(detAb)
+  ;(detAb as unknown as { transfer(): ArrayBuffer }).transfer()
+  assert.equal(hasDeepAccessorOrProxy(detAb), true)
+  assert.equal(hasDeepAccessorOrProxy(detDv), true)
+  assert.equal(hasDeepAccessorOrProxy(detU8), true)
+  assert.equal(readIntrinsicBinaryBytes(detDv)?.bytes.length, 0)
+  assert.ok(canonicalValueDescriptionBits(detDv) >= 1n)
+  assert.equal(readFrozenBinarySnapshot(deepImmutableSnapshot(detDv))?.bytes.length, 0)
+  const detachedDvAgent = Object.assign(
+    { id: 'detached_dv_agent', solve: plainSolve },
+    { payload: detDv },
+  )
+  assert.equal(r5DiagBoundary.evaluateAgent(detachedDvAgent, [r5Problem]).tamperViolations, 1n)
+
+  const nullProtoThrowAgent: DiscreteAgent<bigint, string> = {
+    id: 'null_proto_throw',
+    solve: () => {
+      throw Object.create(null)
+    },
+  }
+  const nullThrowRep = r5DiagBoundary.evaluateAgent(nullProtoThrowAgent, [r5Problem])
+  assert.equal(ratioEq(nullThrowRep.intelligenceIB, ZERO_RATIO), true)
+  checks += 1n
+
+  // 10.14 Round 8 Final Base v2 Seal Regressions:
+  //   - CyclicCoordQuasimetric & TropicalLandmarkQuasimetric #private fields + WeakMap brand seal
+  //   - Exotic internal-slot detector (hasExoticInternalSlot) on fn.prototype & plain-proto carriers
+  //   - DiscreteCandidateIr hasExtraKeys === true fail-closed across all IR gates & serializedIrBitLength
+  //   - FrozenMapSnapshot / FrozenSetSnapshot / binary snapshot frozen methods & arrow iterators
+  //   - makeRatio non-bigint guard
+  const r8Cyc = new CyclicCoordQuasimetric(
+    12n,
+    new Map([
+      ['a', 1n],
+      ['b', 2n],
+    ]),
+  )
+  const r8Land = TropicalLandmarkQuasimetric.fromAdjacency(
+    ['a', 'b'],
+    [
+      { from: 'a', to: 'b', cost: finiteCost(1n) },
+      { from: 'b', to: 'a', cost: finiteCost(11n) },
+    ],
+    ['a'],
+    [r8Cyc],
+  )
+  assert.equal(Reflect.ownKeys(r8Cyc).length, 0)
+  assert.equal(Reflect.ownKeys(r8Land).length, 0)
+  assert.equal(Object.isFrozen(r8Cyc), true)
+  assert.equal(Object.isFrozen(r8Land), true)
+  assert.equal(hasDeepAccessorOrProxy(r8Cyc), false)
+  assert.equal(hasDeepAccessorOrProxy(r8Land), false)
+  const snappedR8Cyc = deepImmutableSnapshot(r8Cyc)
+  const snappedR8Land = deepImmutableSnapshot(r8Land)
+  assert.equal((snappedR8Cyc as unknown as { coords?: unknown }).coords, undefined)
+  assert.equal((snappedR8Land as unknown as { indexOf?: unknown }).indexOf, undefined)
+  assert.equal(canonicalValueDescriptionBits(r8Cyc), canonicalValueDescriptionBits(snappedR8Cyc))
+  assert.equal(canonicalValueDescriptionBits(r8Land), canonicalValueDescriptionBits(snappedR8Land))
+  assert.ok(canonicalValueDescriptionBits(r8Cyc) > 50n)
+  assert.ok(canonicalValueDescriptionBits(r8Land) > 100n)
+
+  let forgedCoversHits = 0
+  const forgedLandmark = Object.setPrototypeOf(
+    {
+      keys: ['a'],
+      anchorKeys: ['a'],
+      forwardTable: [null],
+      reverseTable: [[ZERO_COST]],
+      indexOf: new Map(),
+      cyclicCoords: [
+        {
+          coversAll() {
+            forgedCoversHits += 1
+            return true
+          },
+        },
+      ],
+    },
+    TropicalLandmarkQuasimetric.prototype,
+  )
+  const forgedCyc = Object.setPrototypeOf(
+    {
+      modulus: 12n,
+      coords: new Map([['a', 0n]]),
+    },
+    CyclicCoordQuasimetric.prototype,
+  )
+  const deepForgedLand = Object.create(Object.create(TropicalLandmarkQuasimetric.prototype))
+  assert.equal(hasDeepAccessorOrProxy(forgedLandmark), true)
+  assert.equal(hasDeepAccessorOrProxy(forgedCyc), true)
+  assert.equal(hasDeepAccessorOrProxy(deepForgedLand), true)
+  assert.throws(
+    () =>
+      new TropicalLandmarkQuasimetric({
+        keys: ['a'],
+        anchorKeys: ['a'],
+        forwardTable: [[ZERO_COST]],
+        reverseTable: [[ZERO_COST]],
+        cyclicCoords: [
+          {
+            coversAll() {
+              forgedCoversHits += 1
+              return true
+            },
+          } as unknown as CyclicCoordQuasimetric,
+        ],
+      }),
+    TypeError,
+  )
+  const forgedPropAgent = Object.assign(
+    { id: 'forged_land_prop', solve: plainSolve },
+    { q: forgedLandmark },
+  )
+  assert.equal(r5DiagBoundary.evaluateAgent(forgedPropAgent, [r5Problem]).tamperViolations, 1n)
+  const forgedReturnAgent: DiscreteAgent<bigint, string> = {
+    id: 'forged_land_return',
+    solve: () => ({ actions: [forgedLandmark as unknown as string] }),
+  }
+  assert.equal(r5DiagBoundary.evaluateAgent(forgedReturnAgent, [r5Problem]).tamperViolations, 1n)
+  assert.equal(forgedCoversHits, 0, 'Forged TropicalLandmarkQuasimetric coversAll must never execute')
+
+  // fn.prototype exotic internal-slot smuggling blocked across all carriers (clean generators still allowed!)
+  const makeRebasedProtoFn = (carrier: object) => {
+    function carrierSolve(prob: DiscreteProblem<bigint, string>) {
+      return { actions: [prob.start === 0n ? 'ok' : 'no'] }
+    }
+    Object.setPrototypeOf(carrier, Object.prototype)
+    Object.defineProperty(carrier, 'constructor', {
+      value: carrierSolve,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    })
+    Object.defineProperty(carrierSolve, 'prototype', {
+      value: carrier,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    })
+    return carrierSolve
+  }
+  const mapCarrier = new Map<string, unknown>([['tbl', 'M'.repeat(50_000)]])
+  const setCarrier = new Set<unknown>(['S'.repeat(50_000)])
+  const abCarrier = new ArrayBuffer(50_000)
+  const dvCarrier = new DataView(new ArrayBuffer(50_000))
+  const bigIntBoxCarrier = Object(1n << 400_000n)
+  const strBoxCarrier = Object('B'.repeat(50_000))
+  const weakMapCarrier = new WeakMap<object, unknown>()
+  const weakSetCarrier = new WeakSet<object>()
+  const weakRefCarrier = new WeakRef({ secret: 'W'.repeat(50_000) })
+  const finRegCarrier = new FinalizationRegistry(() => {})
+  const urlCarrier = new URL(`https://example.com/${'u'.repeat(50_000)}`)
+  const uspCarrier = new URLSearchParams({ k: 'p'.repeat(50_000) })
+  const promiseCarrier = Promise.resolve('P'.repeat(50_000))
+  const regExpCarrier = new RegExp('a'.repeat(100))
+  const carriers: readonly object[] = [
+    mapCarrier,
+    setCarrier,
+    abCarrier,
+    dvCarrier,
+    bigIntBoxCarrier,
+    strBoxCarrier,
+    weakMapCarrier,
+    weakSetCarrier,
+    weakRefCarrier,
+    finRegCarrier,
+    urlCarrier,
+    uspCarrier,
+    promiseCarrier,
+    regExpCarrier,
+  ]
+  for (const c of carriers) {
+    const evilFn = makeRebasedProtoFn(c)
+    assert.equal(hasDeepAccessorOrProxy(evilFn), true)
+    assert.equal(hasDeepAccessorOrProxy(c), true)
+  }
+  const mapProtoFn = makeRebasedProtoFn(new Map([['tbl', 'M'.repeat(50_000)]]))
+  const bigProtoFn = makeRebasedProtoFn(Object(1n << 400_000n))
+  assert.ok(canonicalValueDescriptionBits(mapProtoFn) > 350_000n)
+  assert.ok(canonicalValueDescriptionBits(bigProtoFn) > 350_000n)
+  assert.equal(
+    r5DiagBoundary.evaluateAgent({ id: 'map_proto_fn', solve: mapProtoFn }, [r5Problem]).tamperViolations,
+    1n,
+  )
+  assert.equal(
+    r5LadderBoundary.proposeLadderPromotion({ id: 'map_proto_lad', solve: mapProtoFn }, 'map_proto_lad').promoted,
+    false,
+  )
+  const obsProtoFn = makeRebasedProtoFn(new Map([['tbl', 'O'.repeat(50_000)]])) as unknown as (
+    s: bigint,
+  ) => readonly bigint[]
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'obs_map_proto',
+        ir: tinyValidIr,
+        actionTable: ['ok'],
+        observeState: obsProtoFn,
+      }),
+    TypeError,
+  )
+  // Clean generator & async generator functions still pass hasDeepAccessorOrProxy!
+  function* cleanGenFn() {
+    yield 1n
+  }
+  async function* cleanAsyncGenFn() {
+    yield 1n
+  }
+  assert.equal(hasDeepAccessorOrProxy(cleanGenFn), false)
+  assert.equal(hasDeepAccessorOrProxy(cleanAsyncGenFn), false)
+
+  // DiscreteCandidateIr enumerable extra keys fail closed everywhere!
+  const smugIr = {
+    kind: 'discrete_candidate_ir' as const,
+    instructions: [{ op: 'emit_action' as const, actionIndex: 0 }, { op: 'halt' as const }],
+    hugeTable: 'A'.repeat(50_000),
+  } as unknown as DiscreteCandidateIr
+  const opSmugIr = {
+    kind: 'discrete_candidate_ir' as const,
+    instructions: [{ op: 'emit_action' as const, actionIndex: 0, hugeTable: 'A'.repeat(50_000) }, { op: 'halt' as const }],
+  } as unknown as DiscreteCandidateIr
+  assert.equal(isValidDiscreteCandidateIr(smugIr), false)
+  assert.equal(isValidDiscreteCandidateIr(opSmugIr), false)
+  assert.throws(() => serializedIrBitLength(smugIr), RangeError)
+  assert.throws(() => serializedIrBitLength(opSmugIr), RangeError)
+  assert.ok(canonicalValueDescriptionBits(smugIr) > 350_000n)
+  assert.ok(canonicalValueDescriptionBits(opSmugIr) > 350_000n)
+  assert.equal(
+    executeCandidateIr(smugIr, {
+      initialObs: [0n],
+      actionTable: ['ok'],
+      meter: { maxSteps: 10n, stepsUsed: () => 0n, chargeStep: () => true },
+    }).haltedReason,
+    'invalid_ir',
+  )
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'smug_ir_agent',
+        ir: smugIr,
+        actionTable: ['ok'],
+        observeState: (s: bigint) => [s],
+      }),
+    RangeError,
+  )
+  const r8IrBoundary = new ImmutableBoundary<bigint, string>({
+    boundaryId: 'r8_ir_lad',
+    mode: 'ladder',
+    stepBudget: 20n,
+    maxDescriptionBits: 5000n,
+    pinnedProblems: [r5Problem],
+    observeState: s => [s],
+    actionTable: ['ok'],
+    verify: (_p, actions) => actions.length === 1 && actions[0] === 'ok',
+  })
+  assert.equal(r8IrBoundary.proposeIrLadderPromotion(smugIr, 'smug_ir_h').promoted, false)
+  assert.equal(r8IrBoundary.proposeIrLadderPromotion(opSmugIr, 'op_smug_ir_h').promoted, false)
+
+  // FrozenMapSnapshot & FrozenSetSnapshot methods and iterators are deeply frozen with zero mutable .prototype!
+  const fmSnap = deepImmutableSnapshot(new Map<string, bigint>([['k1', 11n]])) as unknown as {
+    readonly get: ((k: string) => bigint | undefined) & Record<string, unknown>
+    readonly has: ((k: string) => boolean) & Record<string, unknown>
+    readonly [Symbol.iterator]: (() => IterableIterator<readonly [string, bigint]>) & Record<string, unknown>
+  }
+  const fsSnap = deepImmutableSnapshot(new Set<bigint>([22n])) as unknown as {
+    readonly has: ((v: bigint) => boolean) & Record<string, unknown>
+    readonly [Symbol.iterator]: (() => IterableIterator<bigint>) & Record<string, unknown>
+  }
+  assert.equal(Object.isFrozen(fmSnap.get), true)
+  assert.equal(Object.isFrozen(fmSnap.has), true)
+  assert.equal(Object.isFrozen(fmSnap[Symbol.iterator]), true)
+  assert.equal('prototype' in fmSnap[Symbol.iterator], false)
+  assert.throws(() => {
+    fmSnap.get.scratch = 'mutated'
+  }, TypeError)
+  const fmIter = fmSnap[Symbol.iterator]()
+  assert.equal(Object.isFrozen(fmIter), true)
+  assert.equal(Object.isFrozen(fmIter.next), true)
+  assert.deepEqual([...fmSnap], [['k1', 11n]])
+  assert.equal(Object.isFrozen(fsSnap.has), true)
+  assert.equal(Object.isFrozen(fsSnap[Symbol.iterator]), true)
+  assert.equal('prototype' in fsSnap[Symbol.iterator], false)
+  assert.deepEqual([...fsSnap], [22n])
+
+  // makeRatio rejects non-bigint values cleanly without invoking valueOf!
+  let ratioValOfHits = 0
+  assert.throws(
+    () =>
+      makeRatio(
+        {
+          valueOf() {
+            ratioValOfHits += 1
+            return 1n
+          },
+        } as unknown as bigint,
+        1n,
+      ),
+    TypeError,
+  )
+  assert.throws(() => makeRatio(Symbol('x') as unknown as bigint, 1n), TypeError)
+  assert.equal(ratioValOfHits, 0)
+  checks += 1n
+
+  // 10.15 Exotic internal-slot positive V8 wire-tag check, boundary-minted fn.prototype,
+  //       frozen execution functions, and frozen pinned problem/meter wrappers
+  assert.equal(hasExoticInternalSlot({}), false)
+  assert.equal(hasExoticInternalSlot(Object.create(null) as object), false)
+  assert.equal(hasExoticInternalSlot((function () {}).prototype as object), false)
+  assert.equal(hasExoticInternalSlot((function* () {}).prototype as object), false)
+  assert.equal(hasExoticInternalSlot((async function* () {}).prototype as object), false)
+
+  const mcSeal = new MessageChannel()
+  const exoticSealCarriers: readonly object[] = [
+    [].values(),
+    ''[Symbol.iterator](),
+    'a'.matchAll(/a/g),
+    new Intl.Segmenter().segment('a')[Symbol.iterator](),
+    new Intl.Locale('en-US'),
+    new Intl.NumberFormat(),
+    new AbortController(),
+    new Headers([['k', 'v']]),
+    new FormData(),
+    new DOMException('x'),
+    mcSeal.port1,
+  ]
+  for (const carrier of exoticSealCarriers) {
+    Object.setPrototypeOf(carrier, Object.prototype)
+    assert.equal(hasExoticInternalSlot(carrier), true, 'Reparented exotic carrier must fail hasExoticInternalSlot')
+  }
+  mcSeal.port2.close()
+  MessagePort.prototype.close.call(mcSeal.port1)
+
+  // ES #private field Vault on fn.prototype is evicted by boundary-minted replacement; pre-frozen fn.prototype fails closed
+  class PrivateVault {
+    #secret: { count: number; readonly table: string }
+    constructor(table: string) {
+      this.#secret = { count: 0, table }
+    }
+    static read(obj: object): { count: number; readonly table: string } {
+      return (obj as PrivateVault).#secret
+    }
+  }
+  function vaultFn(): string {
+    const s = PrivateVault.read(vaultFn.prototype as object)
+    s.count += 1
+    return s.table
+  }
+  const vaultObj = new PrivateVault('V'.repeat(20_000))
+  Object.setPrototypeOf(vaultObj, Object.prototype)
+  Object.defineProperty(vaultObj, 'constructor', {
+    value: vaultFn,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  vaultFn.prototype = vaultObj
+  assert.equal(sanitizeAndFreezeFunction(vaultFn), true)
+  assert.notEqual(vaultFn.prototype, vaultObj, 'sanitizeAndFreezeFunction must replace untrusted fn.prototype')
+  assert.equal(Object.isFrozen(vaultFn), true)
+  assert.equal(Object.isFrozen(vaultFn.prototype), true)
+  assert.throws(() => vaultFn(), TypeError, 'Evicted #private Vault must be unreachable after boundary mint')
+
+  function preFrozenVaultFn(): void {}
+  const frozenVault = new PrivateVault('F'.repeat(10_000))
+  Object.setPrototypeOf(frozenVault, Object.prototype)
+  Object.defineProperty(frozenVault, 'constructor', {
+    value: preFrozenVaultFn,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  Object.defineProperty(preFrozenVaultFn, 'prototype', {
+    value: frozenVault,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  Object.freeze(preFrozenVaultFn)
+  assert.equal(hasDeepAccessorOrProxy(preFrozenVaultFn), true, 'Pre-frozen untrusted fn.prototype must fail closed')
+  assert.equal(sanitizeAndFreezeFunction(preFrozenVaultFn), false)
+
+  // ImmutableBoundary freezes candidate solve & wraps pinned problem.isGoal / step / meter in fresh frozen arrows
+  const sharedIsGoal = (s: bigint): boolean => s === 1n
+  const sealProbs: readonly DiscreteProblem<bigint, string>[] = [
+    { id: 'sp0', start: 0n, isGoal: sharedIsGoal, step: (s, a) => (a === 'ok' ? s + 1n : null) },
+    { id: 'sp1', start: 0n, isGoal: sharedIsGoal, step: (s, a) => (a === 'ok' ? s + 1n : null) },
+  ]
+  const sealBound = new ImmutableBoundary<bigint, string>({
+    boundaryId: 'seal_iso_bound',
+    mode: 'diagnostic',
+    stepBudget: 10n,
+    maxDescriptionBits: 5000n,
+    verify: (_p, acts) => acts.length === 1 && acts[0] === 'ok',
+  })
+  function crossTaskMutSolve(): { readonly actions: readonly string[] } {
+    ;(crossTaskMutSolve as unknown as { cross: number }).cross = 1
+    return { actions: ['ok'] }
+  }
+  const mutRep = sealBound.evaluateAgent({ id: 'mut_fn_agent', solve: crossTaskMutSolve }, sealProbs)
+  assert.equal(mutRep.solvedCount, 0n)
+  assert.equal(mutRep.tamperViolations, 2n)
+  assert.equal(Object.isFrozen(crossTaskMutSolve), true)
+  assert.equal(Object.isFrozen(crossTaskMutSolve.prototype), true)
+
+  let covertSawOnRound2: unknown = undefined
+  const covertWriterRep = sealBound.evaluateAgent(
+    {
+      id: 'covert_writer',
+      solve: (prob, meter) => {
+        ;(prob.isGoal as unknown as { covert?: string }).covert = 'LEAK'
+        ;(meter.chargeStep as unknown as { covert?: string }).covert = 'LEAK'
+        return { actions: ['ok'] }
+      },
+    },
+    sealProbs,
+  )
+  assert.equal(covertWriterRep.tamperViolations, 2n)
+  sealBound.evaluateAgent(
+    {
+      id: 'covert_reader',
+      solve: prob => {
+        covertSawOnRound2 = (prob.isGoal as unknown as { covert?: string }).covert
+        return { actions: ['ok'] }
+      },
+    },
+    sealProbs,
+  )
+  assert.equal(covertSawOnRound2, undefined)
+  assert.equal((sharedIsGoal as unknown as { covert?: string }).covert, undefined)
+
+  // createDataIrAgent freezes observeState before execution
+  function mutObsState(s: bigint): readonly bigint[] {
+    ;(mutObsState as unknown as { count?: number }).count = 1
+    return [s]
+  }
+  const frozenObsAgent = createDataIrAgent<bigint, string>({
+    id: 'frozen_obs_ir',
+    ir: { kind: 'discrete_candidate_ir', instructions: [{ op: 'emit_action', actionIndex: 0 }, { op: 'halt' }] },
+    actionTable: ['ok'],
+    observeState: mutObsState,
+  })
+  assert.equal(Object.isFrozen(mutObsState), true)
+  assert.equal(Object.isFrozen(mutObsState.prototype), true)
+  assert.equal(sealBound.evaluateAgent(frozenObsAgent, sealProbs).tamperViolations, 2n)
+  checks += 1n
+
+  // 10.16 Zero-callback V8Serializer exotic-slot detection (with extra keys) & fail-closed deepImmutableSnapshot
+  const arrIterProtoNext = Object.getPrototypeOf([].values()).next as (
+    this: object,
+  ) => IteratorResult<unknown>
+  let iterCallbackRuns = 0
+  let reExecRuns = 0
+
+  class CountingRegExp extends RegExp {
+    override exec(str: string): RegExpExecArray | null {
+      reExecRuns += 1
+      return super.exec(str)
+    }
+  }
+
+  const iterGlobal = (globalThis as Record<string, unknown>).Iterator as
+    | { readonly from?: (src: { readonly next: () => { readonly done: boolean; readonly value: number } }) => object }
+    | undefined
+  const wasmGlobal = (globalThis as Record<string, unknown>).WebAssembly as
+    | { readonly Memory?: new (desc: { readonly initial: number }) => object }
+    | undefined
+  const makeMappedIter = (): object | undefined => {
+    const baseIter = [1].values() as unknown as { readonly map?: (cb: (x: number) => number) => object }
+    if (typeof baseIter.map !== 'function') {
+      return undefined
+    }
+    return baseIter.map(x => {
+      iterCallbackRuns += 1
+      return x
+    })
+  }
+
+  const arrIterWithK = Object.assign(['FIRST_ITEM', 'SECOND_ITEM'].values(), { k: 1 })
+  const arrIterWithFn = Object.assign(['FIRST_ITEM', 'SECOND_ITEM'].values(), { f: () => 1 })
+  const reIterWithK = Object.assign('a'.matchAll(new CountingRegExp('a', 'g')), { k: 1 })
+  const reIterWithFn = Object.assign('a'.matchAll(new CountingRegExp('a', 'g')), { f: () => 1 })
+  const rawHelper1 = makeMappedIter()
+  const rawHelper2 = makeMappedIter()
+  const iterHelperWithK = rawHelper1 !== undefined ? Object.assign(rawHelper1, { k: 1 }) : undefined
+  const iterHelperWithFn = rawHelper2 !== undefined ? Object.assign(rawHelper2, { f: () => 1 }) : undefined
+  const wrapIterWithK =
+    iterGlobal !== undefined && typeof iterGlobal.from === 'function'
+      ? Object.assign(
+          iterGlobal.from({
+            next: () => {
+              iterCallbackRuns += 1
+              return { done: false, value: 1 }
+            },
+          }),
+          { k: 1 },
+        )
+      : undefined
+  const wrapIterWithFn =
+    iterGlobal !== undefined && typeof iterGlobal.from === 'function'
+      ? Object.assign(
+          iterGlobal.from({
+            next: () => {
+              iterCallbackRuns += 1
+              return { done: false, value: 1 }
+            },
+          }),
+          { f: () => 1 },
+        )
+      : undefined
+  const wasmMemWithK =
+    wasmGlobal !== undefined && typeof wasmGlobal.Memory === 'function'
+      ? Object.assign(new wasmGlobal.Memory({ initial: 1 }), { k: 1 })
+      : undefined
+  const keyedExotics: readonly object[] = [
+    arrIterWithK,
+    arrIterWithFn,
+    Object.assign('abc'[Symbol.iterator](), { k: 1 }),
+    reIterWithK,
+    reIterWithFn,
+    ...(iterHelperWithK !== undefined ? [iterHelperWithK] : []),
+    ...(iterHelperWithFn !== undefined ? [iterHelperWithFn] : []),
+    ...(wrapIterWithK !== undefined ? [wrapIterWithK] : []),
+    ...(wrapIterWithFn !== undefined ? [wrapIterWithFn] : []),
+    Object.assign(new Intl.Segmenter().segment('abc'), { k: 1 }),
+    Object.assign(new Intl.Segmenter().segment('abc')[Symbol.iterator](), { k: 1 }),
+    Object.assign(new Intl.NumberFormat(), { k: 1 }),
+    Object.assign(new WeakRef({}), { k: 1 }),
+    Object.assign(new FinalizationRegistry(() => {}), { k: 1 }),
+    ...(wasmMemWithK !== undefined ? [wasmMemWithK] : []),
+    Object.assign(new Headers([['x', '1']]), { k: 1 }),
+    Object.assign(new FormData(), { k: 1 }),
+    Object.assign(new AbortController(), { k: 1 }),
+    Object.assign(new DOMException('e'), { k: 1 }),
+  ]
+  for (const ex of keyedExotics) {
+    Object.setPrototypeOf(ex, Object.prototype)
+    assert.equal(
+      hasExoticInternalSlot(ex),
+      true,
+      'Keyed reparented exotic carrier must fail hasExoticInternalSlot without invoking callbacks',
+    )
+  }
+  assert.equal(iterCallbackRuns, 0, 'Zero iterator helper / WrapForValidIterator callbacks during validation')
+  assert.equal(reExecRuns, 0, 'Zero RegExpStringIterator exec() calls during validation')
+  assert.equal(
+    arrIterProtoNext.call(arrIterWithK).value,
+    'FIRST_ITEM',
+    'ArrayIterator with { k: 1 } cursor must remain completely unmutated',
+  )
+  assert.equal(
+    arrIterProtoNext.call(arrIterWithFn).value,
+    'FIRST_ITEM',
+    'ArrayIterator with { f: fn } cursor must remain completely unmutated',
+  )
+
+  // Ordinary objects with Function, Symbol, or cyclic refs pass cleanly; reachable enumerable getters fail closed with 0 calls
+  const plainCyclic: Record<string, unknown> = { a: 1 }
+  plainCyclic.self = plainCyclic
+  assert.equal(hasExoticInternalSlot({ f: () => 1 }), false)
+  assert.equal(hasExoticInternalSlot({ s: Symbol('x') }), false)
+  assert.equal(hasExoticInternalSlot(plainCyclic), false)
+  let nestedGetterCalls = 0
+  const plainNestedGetter = {
+    nested: Object.defineProperty({}, 'boom', {
+      enumerable: true,
+      get() {
+        nestedGetterCalls += 1
+        return 1
+      },
+    }),
+  }
+  assert.equal(hasExoticInternalSlot(plainNestedGetter), true)
+  assert.equal(nestedGetterCalls, 0, 'hasExoticInternalSlot must fail closed on nested getters without invoking them')
+
+  // Fail-closed deepImmutableSnapshot: rejects Proxy & accessor-bearing objects; stubs opaque/unsanitized functions
+  let snapGetterRuns = 0
+  const getterSnapTarget = Object.defineProperty({}, 'x', {
+    enumerable: true,
+    get() {
+      snapGetterRuns += 1
+      return 1
+    },
+  })
+  assert.throws(() => deepImmutableSnapshot(new Proxy({ a: 1 }, {})), TypeError)
+  assert.throws(() => deepImmutableSnapshot(getterSnapTarget), TypeError)
+  assert.throws(() => deepImmutableSnapshot({ child: getterSnapTarget }), TypeError)
+  assert.equal(snapGetterRuns, 0, 'deepImmutableSnapshot must reject getters without invoking them')
+
+  let opaqueCallRuns = 0
+  const boundOpaqueFn = (() => {
+    opaqueCallRuns += 1
+    return 42n
+  }).bind({ secret: 1n })
+  const snappedOpaqueFn = deepImmutableSnapshot(boundOpaqueFn) as () => bigint
+  assert.equal(hasDeepAccessorOrProxy(snappedOpaqueFn), true)
+  assert.equal(isOpaqueNativeOrBoundFunction(snappedOpaqueFn), true)
+  assert.throws(() => snappedOpaqueFn(), TypeError)
+  assert.equal(opaqueCallRuns, 0, 'Opaque function snapshot must throw instead of invoking live target')
+
+  let unsanitizedCallRuns = 0
+  const preFrozenFn = () => {
+    unsanitizedCallRuns += 1
+    return 7n
+  }
+  Object.defineProperty(preFrozenFn, 'extra', { value: 1n, enumerable: true })
+  Object.freeze(preFrozenFn)
+  const snappedUnsanitizedFn = deepImmutableSnapshot(preFrozenFn) as () => bigint
+  assert.equal(hasDeepAccessorOrProxy(snappedUnsanitizedFn), true)
+  assert.throws(() => snappedUnsanitizedFn(), TypeError)
+  assert.equal(unsanitizedCallRuns, 0, 'Unsanitized function snapshot must throw instead of invoking live target')
+  checks += 1n
+
+  // 10.17 Zero-callback FormData/Headers brand sealing, empty-accessor fail-closed, SharedArrayBuffer snapshot & unsanitized fn.prototype billing
+  let formCallbackHits = 0
+  const evilFile = new File(['abc'], 'evil.txt')
+  Object.defineProperty(evilFile, nodeInspect.custom, {
+    value() {
+      formCallbackHits += 1
+      return 'BOOM'
+    },
+  })
+  Object.defineProperty(evilFile, 'evilGetter', {
+    enumerable: true,
+    get() {
+      formCallbackHits += 1
+      return 'G'
+    },
+  })
+  const fdWithEvilFile = new FormData()
+  fdWithEvilFile.append('f', evilFile)
+  fdWithEvilFile.append('f', evilFile)
+  Object.setPrototypeOf(fdWithEvilFile, Object.prototype)
+
+  const liveFileProxy = new Proxy(new File(['abc'], 'live.txt'), {
+    get(target, prop) {
+      formCallbackHits += 1
+      return Reflect.get(target, prop, target)
+    },
+    ownKeys(target) {
+      formCallbackHits += 1
+      return Reflect.ownKeys(target)
+    },
+    getPrototypeOf(target) {
+      formCallbackHits += 1
+      return Reflect.getPrototypeOf(target)
+    },
+  })
+  const fdWithLiveProxy = new FormData()
+  fdWithLiveProxy.append('lp', liveFileProxy)
+  fdWithLiveProxy.append('lp', liveFileProxy)
+  Object.setPrototypeOf(fdWithLiveProxy, Object.prototype)
+
+  const revFileProxy = Proxy.revocable(new File(['abc'], 'rev.txt'), {
+    get(target, prop) {
+      formCallbackHits += 1
+      return Reflect.get(target, prop, target)
+    },
+  })
+  const fdWithRevokedProxy = new FormData()
+  fdWithRevokedProxy.append('rp', revFileProxy.proxy)
+  fdWithRevokedProxy.append('rp', revFileProxy.proxy)
+  revFileProxy.revoke()
+  Object.setPrototypeOf(fdWithRevokedProxy, Object.prototype)
+
+  const reparentedHeaders = new Headers([['x-token', '1']])
+  Object.setPrototypeOf(reparentedHeaders, Object.prototype)
+
+  formCallbackHits = 0
+  assert.equal(hasExoticInternalSlot(fdWithEvilFile), true)
+  assert.equal(hasDeepAccessorOrProxy(fdWithEvilFile), true)
+  assert.equal(isPlainObjectPrototype(fdWithEvilFile), false)
+  assert.equal(hasExoticInternalSlot(fdWithLiveProxy), true)
+  assert.equal(hasDeepAccessorOrProxy(fdWithLiveProxy), true)
+  assert.equal(hasExoticInternalSlot(fdWithRevokedProxy), true)
+  assert.equal(hasDeepAccessorOrProxy(fdWithRevokedProxy), true)
+  assert.equal(hasExoticInternalSlot(reparentedHeaders), true)
+  assert.equal(hasExoticInternalSlot({}), false)
+  assert.equal(formCallbackHits, 0, 'FormData/Headers brand probes must invoke zero File/Proxy callbacks')
+
+  // ImmutableBoundary rejects candidate response envelopes carrying decoy exotic/accessor fields
+  const envBoundary = new ImmutableBoundary<bigint, string>({
+    boundaryId: 'env_decoy_boundary',
+    mode: 'diagnostic',
+    stepBudget: 10n,
+    memoryBudget: 100n,
+    maxDescriptionBits: 10_000n,
+    verify: (_prob, actions) => actions[0] === 'a',
+  })
+  const envProb: DiscreteProblem<bigint, string> = {
+    id: 'env_p0',
+    start: 0n,
+    isGoal: s => s === 1n,
+    step: s => s + 1n,
+  }
+  assert.ok(
+    envBoundary.evaluateAgent(
+      { id: 'env_fd_rev', solve: () => ({ actions: ['a'], decoy: fdWithRevokedProxy }) as never },
+      [envProb],
+    ).tamperViolations > 0n,
+    'ImmutableBoundary must reject candidate solution envelope carrying reparented FormData with revoked Proxy',
+  )
+  assert.equal(formCallbackHits, 0, 'ImmutableBoundary response check must invoke zero FormData callbacks')
+
+  // Empty accessor descriptor { get: undefined, set: undefined, enumerable: true } rejected everywhere
+  const emptyAccOnPlain = Object.defineProperty({}, 'blank', {
+    get: undefined,
+    set: undefined,
+    enumerable: true,
+    configurable: true,
+  })
+  assert.equal(hasAccessorProperty(emptyAccOnPlain), true)
+  assert.equal(hasExoticInternalSlot(emptyAccOnPlain), true)
+  assert.equal(hasDeepAccessorOrProxy(emptyAccOnPlain), true)
+
+  const emptyAccArrIter = ['FIRST', 'SECOND'].values()
+  Object.defineProperty(emptyAccArrIter, 'blank', {
+    get: undefined,
+    set: undefined,
+    enumerable: true,
+    configurable: true,
+  })
+  Object.setPrototypeOf(emptyAccArrIter, Object.prototype)
+  assert.equal(hasAccessorProperty(emptyAccArrIter), true)
+  assert.equal(hasExoticInternalSlot(emptyAccArrIter), true)
+  assert.equal(hasDeepAccessorOrProxy(emptyAccArrIter), true)
+
+  const emptyAccHelper = makeMappedIter()
+  if (emptyAccHelper !== undefined) {
+    Object.defineProperty(emptyAccHelper, 'blank', {
+      get: undefined,
+      set: undefined,
+      enumerable: true,
+      configurable: true,
+    })
+    Object.setPrototypeOf(emptyAccHelper, Object.prototype)
+    assert.equal(hasAccessorProperty(emptyAccHelper), true)
+    assert.equal(hasExoticInternalSlot(emptyAccHelper), true)
+    assert.equal(hasDeepAccessorOrProxy(emptyAccHelper), true)
+  }
+
+  const emptyAccIr: Record<string, unknown> = {
+    kind: 'discrete_candidate_ir',
+    instructions: [{ op: 'halt' }],
+  }
+  Object.defineProperty(emptyAccIr, 'blank', {
+    get: undefined,
+    set: undefined,
+    enumerable: true,
+    configurable: true,
+  })
+  assert.equal(hasAccessorProperty(emptyAccIr), true)
+  assert.equal(isValidDiscreteCandidateIr(emptyAccIr), false)
+  assert.equal(validateDiscreteCandidateIr(emptyAccIr).valid, false)
+
+  // SharedArrayBuffer snapshot helper produces a detached frozen ArrayBuffer snapshot
+  const hostSab = new SharedArrayBuffer(4)
+  new Uint8Array(hostSab).set([5, 6, 7, 8])
+  assert.equal(isIntrinsicSharedArrayBuffer(hostSab), true)
+  assert.equal(isIntrinsicSharedArrayBuffer(new ArrayBuffer(4)), false)
+  const frozenSabSnap = snapshotSharedArrayBufferAsFrozenArrayBuffer(hostSab)
+  assert.equal(frozenSabSnap.byteLength, 4)
+  const sabSnapBytes = readFrozenBinarySnapshot(frozenSabSnap)
+  assert.ok(sabSnapBytes !== undefined)
+  assert.deepEqual([...sabSnapBytes.bytes], [5, 6, 7, 8])
+  assert.throws(() => new Uint8Array(frozenSabSnap), TypeError)
+  new Uint8Array(hostSab)[0] = 99
+  assert.deepEqual([...readFrozenBinarySnapshot(frozenSabSnap)!.bytes], [5, 6, 7, 8])
+
+  // Unsanitized function with writable .prototype is billed by canonicalValueDescriptionBits (no skip until sanitized)
+  function unsanitizedProtoFn(x: bigint): bigint {
+    return x
+  }
+  const bitsBeforeSanitize = canonicalValueDescriptionBits(unsanitizedProtoFn)
+  assert.equal(sanitizeAndFreezeFunction(unsanitizedProtoFn), true)
+  assert.equal(Object.isFrozen(unsanitizedProtoFn), true)
+  assert.equal(Object.isFrozen(unsanitizedProtoFn.prototype), true)
+  const bitsAfterSanitize = canonicalValueDescriptionBits(unsanitizedProtoFn)
+  assert.ok(
+    bitsBeforeSanitize > bitsAfterSanitize,
+    'Unsanitized writable fn.prototype must never skip B_dl billing before boundary sanitization',
+  )
+  checks += 1n
+
   return { checksPassed: checks }
 }
 
@@ -3553,7 +4555,7 @@ function main(): void {
   const closures = verifyKernelClosureHardening()
 
   assert.equal(mutantsKilled, 4n)
-  assert.equal(closures.checksPassed, 12n)
+  assert.equal(closures.checksPassed, 17n)
 
   console.log(
     `PASS discrete-minimal-kernel` +
@@ -3563,7 +4565,7 @@ function main(): void {
       ` | macro_dl=${library.dlBefore.toString()}->${library.dlAfter.toString()}` +
       ` | adaptive_leak=${adaptive.fullLeakHoldout}->${adaptive.fullLeakTest} vs ladder_promos=${adaptive.ladderPromotions.toString()}` +
       ` | meta_frontier w1=${meta.width1Final} vs w2=${meta.width2Final}` +
-      ` | closure_checks=${closures.checksPassed.toString()}/12 | mutants=${mutantsKilled.toString()}/4`,
+      ` | closure_checks=${closures.checksPassed.toString()}/17 | mutants=${mutantsKilled.toString()}/4`,
   )
 }
 

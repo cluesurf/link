@@ -21,7 +21,12 @@
  *        with Certified vs Refutable Equate, and Cyclic + Tropical [N][K] Landmarks.
  */
 
-import { types as nodeTypes } from 'node:util'
+import { inspect as nodeInspect, types as nodeTypes } from 'node:util'
+import { Serializer as V8Serializer } from 'node:v8'
+
+// Module-private cache of functions whose own `.prototype` (if any) was replaced with a fresh
+// boundary-minted frozen object and whose function object itself is frozen.
+const BOUNDARY_SANITIZED_FUNCTIONS = new WeakSet<Function>()
 
 // ---------------------------------------------------------------------------
 // 0. Deterministic O(log N) Binary Min-Heap & Exact Integer Math Primitives
@@ -666,6 +671,9 @@ export function bigintGcd(a: bigint, b: bigint): bigint {
 }
 
 export function makeRatio(num: bigint, den: bigint): ExactRatio {
+  if (typeof num !== 'bigint' || typeof den !== 'bigint') {
+    throw new TypeError('ExactRatio numerator and denominator must be bigint values')
+  }
   if (den === 0n) {
     throw new Error('ExactRatio denominator must be non-zero')
   }
@@ -991,6 +999,102 @@ export function computeDiscreteQuasimetric<S, A>(
 // 3b. Modular / Cyclic Coordinate Quasimetric & Forward/Reverse [N][K] Tropical L_inf Landmarks
 // ---------------------------------------------------------------------------
 
+interface TrustedCyclicCoordData {
+  readonly modulus: bigint
+  readonly entries: readonly (readonly [string, bigint])[]
+}
+
+interface TrustedTropicalLandmarkData {
+  readonly keys: readonly string[]
+  readonly anchorKeys: readonly string[]
+  readonly forwardTable: readonly (readonly DiscreteCost[])[]
+  readonly reverseTable: readonly (readonly DiscreteCost[])[]
+  readonly cyclicCoords: readonly CyclicCoordQuasimetric[]
+}
+
+export type TrustedQuasimetricCanonicalView =
+  | {
+      readonly kind: 'cyclic_coord_quasimetric'
+      readonly modulus: bigint
+      readonly entries: readonly (readonly [string, bigint])[]
+    }
+  | {
+      readonly kind: 'tropical_landmark_quasimetric'
+      readonly keys: readonly string[]
+      readonly anchorKeys: readonly string[]
+      readonly forwardTable: readonly (readonly DiscreteCost[])[]
+      readonly reverseTable: readonly (readonly DiscreteCost[])[]
+      readonly cyclicCoords: readonly CyclicCoordQuasimetric[]
+    }
+
+const TRUSTED_CYCLIC_COORD_DATA = new WeakMap<object, TrustedCyclicCoordData>()
+const TRUSTED_TROPICAL_LANDMARK_DATA = new WeakMap<object, TrustedTropicalLandmarkData>()
+const CYCLIC_MAP_ENTRIES = Map.prototype.entries as <K, V>(
+  this: ReadonlyMap<K, V>,
+) => IterableIterator<[K, V]>
+
+export function inspectTrustedQuasimetricForCanonicalization(
+  value: unknown,
+): TrustedQuasimetricCanonicalView | null {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return null
+  }
+  const obj = value as object
+  const cycData = TRUSTED_CYCLIC_COORD_DATA.get(obj)
+  if (cycData !== undefined) {
+    return Object.freeze({
+      kind: 'cyclic_coord_quasimetric',
+      modulus: cycData.modulus,
+      entries: cycData.entries,
+    })
+  }
+  const lmData = TRUSTED_TROPICAL_LANDMARK_DATA.get(obj)
+  if (lmData !== undefined) {
+    return Object.freeze({
+      kind: 'tropical_landmark_quasimetric',
+      keys: lmData.keys,
+      anchorKeys: lmData.anchorKeys,
+      forwardTable: lmData.forwardTable,
+      reverseTable: lmData.reverseTable,
+      cyclicCoords: lmData.cyclicCoords,
+    })
+  }
+  return null
+}
+
+function isCanonicalDiscreteCost(value: unknown): value is DiscreteCost {
+  if (value === ZERO_COST || value === INF_COST) {
+    return true
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    nodeTypes.isProxy(value) ||
+    hasAccessorProperty(value) ||
+    !isPlainObjectPrototype(value) ||
+    hasNonEnumerableOrSymbolOwnKey(value)
+  ) {
+    return false
+  }
+  const rec = value as Record<string, unknown>
+  const ownKeys = Reflect.ownKeys(rec)
+  if (rec.kind === 'inf') {
+    return ownKeys.length === 1 && ownKeys[0] === 'kind'
+  }
+  if (rec.kind === 'finite') {
+    return (
+      ownKeys.length === 2 &&
+      ownKeys.includes('kind') &&
+      ownKeys.includes('value') &&
+      typeof rec.value === 'bigint' &&
+      rec.value >= 0n
+    )
+  }
+  return false
+}
+
 /**
  * Exact modular / cyclic coordinate quasimetric:
  *   d_mod(x, y) = (theta(y) - theta(x)) mod m
@@ -998,37 +1102,75 @@ export function computeDiscreteQuasimetric<S, A>(
  * overcoming the k * floor(D) >= n lower bound for flat Yoneda tables on directed cycles.
  */
 export class CyclicCoordQuasimetric {
-  readonly modulus: bigint
-  private readonly coords: ReadonlyMap<string, bigint>
+  readonly #modulus: bigint
+  readonly #coords: ReadonlyMap<string, bigint>
 
   constructor(modulus: bigint, coords: ReadonlyMap<string, bigint>) {
-    if (modulus < 1n) {
-      throw new Error(`CyclicCoordQuasimetric modulus must be >= 1, received ${modulus.toString()}`)
+    if (Object.getPrototypeOf(this) !== CyclicCoordQuasimetric.prototype) {
+      throw new TypeError('CyclicCoordQuasimetric cannot be subclassed')
     }
-    this.modulus = modulus
+    if (typeof modulus !== 'bigint' || modulus < 1n) {
+      throw new Error(
+        `CyclicCoordQuasimetric modulus must be >= 1, received ${typeof modulus === 'bigint' ? modulus.toString() : typeof modulus}`,
+      )
+    }
+    if (
+      coords === null ||
+      coords === undefined ||
+      typeof coords !== 'object' ||
+      !nodeTypes.isMap(coords) ||
+      nodeTypes.isProxy(coords) ||
+      Object.getPrototypeOf(coords) !== Map.prototype ||
+      Reflect.ownKeys(coords).length > 0
+    ) {
+      throw new TypeError('CyclicCoordQuasimetric coords must be a plain Map<string, bigint>')
+    }
+    this.#modulus = modulus
     const norm = new Map<string, bigint>()
-    for (const [k, v] of coords.entries()) {
+    const iter = CYCLIC_MAP_ENTRIES.call(coords)
+    for (let step = iter.next(); !step.done; step = iter.next()) {
+      const pair = step.value
+      const k = pair[0]
+      const v = pair[1]
+      if (typeof k !== 'string' || typeof v !== 'bigint') {
+        throw new TypeError('CyclicCoordQuasimetric coords entries must be [string, bigint]')
+      }
       const modVal = ((v % modulus) + modulus) % modulus
       norm.set(k, modVal)
     }
-    this.coords = norm
+    this.#coords = norm
+    const sortedEntries: (readonly [string, bigint])[] = [...norm.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([k, v]) => Object.freeze([k, v] as const))
+    TRUSTED_CYCLIC_COORD_DATA.set(
+      this,
+      Object.freeze({
+        modulus,
+        entries: Object.freeze(sortedEntries),
+      }),
+    )
+    Object.freeze(this)
+  }
+
+  get modulus(): bigint {
+    return this.#modulus
   }
 
   coordOf(key: string): bigint | undefined {
-    return this.coords.get(key)
+    return this.#coords.get(key)
   }
 
   hasKey(key: string): boolean {
-    return this.coords.has(key)
+    return this.#coords.has(key)
   }
 
   domainKeys(): readonly string[] {
-    return Object.freeze([...this.coords.keys()].sort())
+    return Object.freeze([...this.#coords.keys()].sort())
   }
 
   coversAll(keys: readonly string[]): boolean {
     for (const k of keys) {
-      if (!this.coords.has(k)) {
+      if (!this.#coords.has(k)) {
         return false
       }
     }
@@ -1045,7 +1187,7 @@ export class CyclicCoordQuasimetric {
   } {
     const missingKeys: string[] = []
     for (const k of keys) {
-      if (!this.coords.has(k)) {
+      if (!this.#coords.has(k)) {
         missingKeys.push(k)
       }
     }
@@ -1071,17 +1213,17 @@ export class CyclicCoordQuasimetric {
   }
 
   distanceByKey(fromKey: string, toKey: string): DiscreteCost {
-    const a = this.coords.get(fromKey)
-    const b = this.coords.get(toKey)
+    const a = this.#coords.get(fromKey)
+    const b = this.#coords.get(toKey)
     if (a === undefined || b === undefined) {
       return fromKey === toKey ? ZERO_COST : INF_COST
     }
-    const delta = ((b - a) % this.modulus + this.modulus) % this.modulus
+    const delta = (((b - a) % this.#modulus) + this.#modulus) % this.#modulus
     return finiteCost(delta)
   }
 
   verifyAxioms(): DiscreteQuasimetricAxiomReport {
-    const keys = [...this.coords.keys()].sort()
+    const keys = [...this.#coords.keys()].sort()
     const n = keys.length
     let refViol = 0n
     let triViol = 0n
@@ -1125,14 +1267,14 @@ export class CyclicCoordQuasimetric {
  * Optionally fused with exact cyclic coordinates for directed cycle sub-manifolds.
  */
 export class TropicalLandmarkQuasimetric {
-  readonly keys: readonly string[]
-  readonly anchorKeys: readonly string[]
+  readonly #keys: readonly string[]
+  readonly #anchorKeys: readonly string[]
   /** Node-major [N][K] forward distances d(anchor_k, node_i) */
-  readonly forwardTable: readonly (readonly DiscreteCost[])[]
+  readonly #forwardTable: readonly (readonly DiscreteCost[])[]
   /** Node-major [N][K] reverse distances d(node_i, anchor_k) */
-  readonly reverseTable: readonly (readonly DiscreteCost[])[]
-  private readonly indexOf: ReadonlyMap<string, number>
-  private readonly cyclicCoords: readonly CyclicCoordQuasimetric[]
+  readonly #reverseTable: readonly (readonly DiscreteCost[])[]
+  readonly #indexOf: ReadonlyMap<string, number>
+  readonly #cyclicCoords: readonly CyclicCoordQuasimetric[]
 
   constructor(options: {
     readonly keys: readonly string[]
@@ -1141,27 +1283,152 @@ export class TropicalLandmarkQuasimetric {
     readonly reverseTable: readonly (readonly DiscreteCost[])[]
     readonly cyclicCoords?: readonly CyclicCoordQuasimetric[]
   }) {
-    this.keys = Object.freeze([...options.keys])
-    this.anchorKeys = Object.freeze([...options.anchorKeys])
-    this.forwardTable = Object.freeze(options.forwardTable.map(row => Object.freeze([...row])))
-    this.reverseTable = Object.freeze(options.reverseTable.map(row => Object.freeze([...row])))
+    if (Object.getPrototypeOf(this) !== TropicalLandmarkQuasimetric.prototype) {
+      throw new TypeError('TropicalLandmarkQuasimetric cannot be subclassed')
+    }
+    if (
+      options === null ||
+      options === undefined ||
+      typeof options !== 'object' ||
+      Array.isArray(options) ||
+      nodeTypes.isProxy(options) ||
+      hasAccessorProperty(options) ||
+      !isPlainObjectPrototype(options)
+    ) {
+      throw new TypeError('TropicalLandmarkQuasimetric options must be a plain object')
+    }
+    if (!isCleanPlainArray(options.keys) || hasAccessorProperty(options.keys)) {
+      throw new TypeError('TropicalLandmarkQuasimetric keys must be a plain string array')
+    }
+    const keysCopy: string[] = []
+    for (let i = 0; i < options.keys.length; i += 1) {
+      const k = options.keys[i]
+      if (typeof k !== 'string') {
+        throw new TypeError('TropicalLandmarkQuasimetric keys must contain only strings')
+      }
+      keysCopy.push(k)
+    }
+    if (!isCleanPlainArray(options.anchorKeys) || hasAccessorProperty(options.anchorKeys)) {
+      throw new TypeError('TropicalLandmarkQuasimetric anchorKeys must be a plain string array')
+    }
+    const anchorKeysCopy: string[] = []
+    for (let i = 0; i < options.anchorKeys.length; i += 1) {
+      const ak = options.anchorKeys[i]
+      if (typeof ak !== 'string') {
+        throw new TypeError('TropicalLandmarkQuasimetric anchorKeys must contain only strings')
+      }
+      anchorKeysCopy.push(ak)
+    }
+    const cloneCostTable = (
+      rawTable: unknown,
+      label: string,
+    ): readonly (readonly DiscreteCost[])[] => {
+      if (!isCleanPlainArray(rawTable) || hasAccessorProperty(rawTable)) {
+        throw new TypeError(
+          `TropicalLandmarkQuasimetric ${label} must be a plain 2D array of DiscreteCost`,
+        )
+      }
+      const rows: (readonly DiscreteCost[])[] = []
+      for (let i = 0; i < rawTable.length; i += 1) {
+        const rawRow = rawTable[i]
+        if (!isCleanPlainArray(rawRow) || hasAccessorProperty(rawRow)) {
+          throw new TypeError(
+            `TropicalLandmarkQuasimetric ${label} rows must be plain DiscreteCost arrays`,
+          )
+        }
+        const rowCopy: DiscreteCost[] = []
+        for (let j = 0; j < rawRow.length; j += 1) {
+          const cell = rawRow[j]
+          if (!isCanonicalDiscreteCost(cell)) {
+            throw new TypeError(
+              `TropicalLandmarkQuasimetric ${label} entries must be canonical DiscreteCost`,
+            )
+          }
+          rowCopy.push(cell.kind === 'inf' ? INF_COST : finiteCost(cell.value))
+        }
+        rows.push(Object.freeze(rowCopy))
+      }
+      return Object.freeze(rows)
+    }
+
+    const frozenKeys = Object.freeze(keysCopy)
+    const frozenAnchorKeys = Object.freeze(anchorKeysCopy)
+    const frozenForward = cloneCostTable(options.forwardTable, 'forwardTable')
+    const frozenReverse = cloneCostTable(options.reverseTable, 'reverseTable')
+
     const idx = new Map<string, number>()
-    for (let i = 0; i < this.keys.length; i += 1) {
-      const k = this.keys[i]
+    for (let i = 0; i < frozenKeys.length; i += 1) {
+      const k = frozenKeys[i]
       if (k !== undefined) {
         idx.set(k, i)
       }
     }
-    this.indexOf = idx
-    const cycs = [...(options.cyclicCoords ?? [])]
-    for (const cyc of cycs) {
-      if (!cyc.coversAll(this.keys)) {
-        throw new Error(
-          'TropicalLandmarkQuasimetric cyclic coordinate must cover 100% of graph states (fail-closed against dom(theta) bypass)',
-        )
+
+    const rawCycs = options.cyclicCoords
+    const cycsCopy: CyclicCoordQuasimetric[] = []
+    if (rawCycs !== undefined) {
+      if (!isCleanPlainArray(rawCycs) || hasAccessorProperty(rawCycs)) {
+        throw new TypeError('TropicalLandmarkQuasimetric cyclicCoords must be a plain array')
+      }
+      for (let i = 0; i < rawCycs.length; i += 1) {
+        const cyc = rawCycs[i]
+        if (
+          cyc === null ||
+          cyc === undefined ||
+          typeof cyc !== 'object' ||
+          !TRUSTED_CYCLIC_COORD_DATA.has(cyc) ||
+          Object.getPrototypeOf(cyc) !== CyclicCoordQuasimetric.prototype ||
+          Reflect.ownKeys(cyc).length > 0
+        ) {
+          throw new TypeError(
+            'TropicalLandmarkQuasimetric cyclicCoords must contain only brand-verified CyclicCoordQuasimetric instances',
+          )
+        }
+        const cycObj = cyc as CyclicCoordQuasimetric
+        if (!cycObj.coversAll(frozenKeys)) {
+          throw new Error(
+            'TropicalLandmarkQuasimetric cyclic coordinate must cover 100% of graph states (fail-closed against dom(theta) bypass)',
+          )
+        }
+        cycsCopy.push(cycObj)
       }
     }
-    this.cyclicCoords = Object.freeze(cycs)
+    const frozenCycs = Object.freeze(cycsCopy)
+
+    this.#keys = frozenKeys
+    this.#anchorKeys = frozenAnchorKeys
+    this.#forwardTable = frozenForward
+    this.#reverseTable = frozenReverse
+    this.#indexOf = idx
+    this.#cyclicCoords = frozenCycs
+
+    TRUSTED_TROPICAL_LANDMARK_DATA.set(
+      this,
+      Object.freeze({
+        keys: frozenKeys,
+        anchorKeys: frozenAnchorKeys,
+        forwardTable: frozenForward,
+        reverseTable: frozenReverse,
+        cyclicCoords: frozenCycs,
+      }),
+    )
+    Object.freeze(this)
+  }
+
+  get keys(): readonly string[] {
+    return this.#keys
+  }
+
+  get anchorKeys(): readonly string[] {
+    return this.#anchorKeys
+  }
+
+  get forwardTable(): readonly (readonly DiscreteCost[])[] {
+    return this.#forwardTable
+  }
+
+  get reverseTable(): readonly (readonly DiscreteCost[])[] {
+    return this.#reverseTable
   }
 
   static fromAdjacency(
@@ -1172,6 +1439,18 @@ export class TropicalLandmarkQuasimetric {
   ): TropicalLandmarkQuasimetric {
     const sortedKeys = [...new Set(keys)].sort()
     for (const cyc of cyclicCoords) {
+      if (
+        cyc === null ||
+        cyc === undefined ||
+        typeof cyc !== 'object' ||
+        !TRUSTED_CYCLIC_COORD_DATA.has(cyc) ||
+        Object.getPrototypeOf(cyc) !== CyclicCoordQuasimetric.prototype ||
+        Reflect.ownKeys(cyc).length > 0
+      ) {
+        throw new TypeError(
+          'TropicalLandmarkQuasimetric.fromAdjacency cyclicCoords must contain only brand-verified CyclicCoordQuasimetric instances',
+        )
+      }
       const audit = cyc.validateAgainstGraph(sortedKeys, edges)
       if (!audit.valid) {
         throw new Error(
@@ -1265,16 +1544,16 @@ export class TropicalLandmarkQuasimetric {
     if (fromKey === toKey) {
       return ZERO_COST
     }
-    const u = this.indexOf.get(fromKey)
-    const v = this.indexOf.get(toKey)
+    const u = this.#indexOf.get(fromKey)
+    const v = this.#indexOf.get(toKey)
     let best: DiscreteCost = ZERO_COST
 
     if (u !== undefined && v !== undefined) {
-      const fwdU = this.forwardTable[u] ?? []
-      const fwdV = this.forwardTable[v] ?? []
-      const revU = this.reverseTable[u] ?? []
-      const revV = this.reverseTable[v] ?? []
-      const k = this.anchorKeys.length
+      const fwdU = this.#forwardTable[u] ?? []
+      const fwdV = this.#forwardTable[v] ?? []
+      const revU = this.#reverseTable[u] ?? []
+      const revV = this.#reverseTable[v] ?? []
+      const k = this.#anchorKeys.length
       for (let a = 0; a < k; a += 1) {
         const d1 = costMonus(fwdV[a] ?? INF_COST, fwdU[a] ?? INF_COST)
         if (costLt(best, d1)) {
@@ -1285,7 +1564,7 @@ export class TropicalLandmarkQuasimetric {
           best = d2
         }
       }
-      for (const cyc of this.cyclicCoords) {
+      for (const cyc of this.#cyclicCoords) {
         const dc = cyc.distanceByKey(fromKey, toKey)
         if (costLt(best, dc)) {
           best = dc
@@ -3497,6 +3776,7 @@ export class StateQuotient<S> {
 export const KRAFT_SCALE_BITS = 32n
 export const KRAFT_DENOM = 1n << KRAFT_SCALE_BITS
 export const KRAFT_STOP_TOKEN = '⊥'
+export const MAX_KRAFT_CODE_LENGTH_BITS = 4096n
 
 export interface ExactBreakEvenResult {
   readonly discoveryCost: bigint
@@ -3896,16 +4176,23 @@ export class MorphismLibrary<S, A> {
    */
   verifyKraftInequality(): KraftVerificationReport {
     const list = this.all()
-    let hasInvalidDl = this.stopTokenBits < 1n
-    const stopDl = this.stopTokenBits < 1n ? 1n : this.stopTokenBits
+    let hasInvalidDl =
+      typeof this.stopTokenBits !== 'bigint' ||
+      this.stopTokenBits < 1n ||
+      this.stopTokenBits > MAX_KRAFT_CODE_LENGTH_BITS
+    const stopDl = hasInvalidDl ? 1n : this.stopTokenBits
     let scaledSum = stopDl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> stopDl
     let maxDl = stopDl
 
     for (const m of list) {
-      if (m.descriptionLength < 1n) {
+      const invalidEntry =
+        typeof m.descriptionLength !== 'bigint' ||
+        m.descriptionLength < 1n ||
+        m.descriptionLength > MAX_KRAFT_CODE_LENGTH_BITS
+      if (invalidEntry) {
         hasInvalidDl = true
       }
-      const dl = m.descriptionLength < 1n ? 1n : m.descriptionLength
+      const dl = invalidEntry ? 1n : m.descriptionLength
       if (dl > maxDl) {
         maxDl = dl
       }
@@ -3915,7 +4202,11 @@ export class MorphismLibrary<S, A> {
     const commonDen = 1n << maxDl
     let exactNum = 1n << (maxDl - stopDl)
     for (const m of list) {
-      const dl = m.descriptionLength < 1n ? 1n : m.descriptionLength
+      const invalidEntry =
+        typeof m.descriptionLength !== 'bigint' ||
+        m.descriptionLength < 1n ||
+        m.descriptionLength > MAX_KRAFT_CODE_LENGTH_BITS
+      const dl = invalidEntry ? 1n : m.descriptionLength
       exactNum += 1n << (maxDl - dl)
     }
     const exactSum = makeRatio(exactNum, commonDen)
@@ -3935,12 +4226,20 @@ export class MorphismLibrary<S, A> {
    * mandatory stop token ⊥ so sum_{e in A u M_lib} 2^{-dl(e)} + 2^{-dl(⊥)} <= 1.
    */
   private ensureKraftValid(): void {
-    // First normalize any invalid (< 1n) code lengths fail-closed to >= 1n
-    if (this.stopTokenBits < 1n) {
+    // First normalize any invalid (< 1n or > MAX_KRAFT_CODE_LENGTH_BITS) code lengths fail-closed to 1n
+    if (
+      typeof this.stopTokenBits !== 'bigint' ||
+      this.stopTokenBits < 1n ||
+      this.stopTokenBits > MAX_KRAFT_CODE_LENGTH_BITS
+    ) {
       this.stopTokenBits = 1n
     }
     for (const m of this.all()) {
-      if (m.descriptionLength < 1n) {
+      if (
+        typeof m.descriptionLength !== 'bigint' ||
+        m.descriptionLength < 1n ||
+        m.descriptionLength > MAX_KRAFT_CODE_LENGTH_BITS
+      ) {
         this.entries.set(
           m.name,
           Object.freeze({
@@ -5815,6 +6114,9 @@ const ARRAY_BUFFER_READ_ALLOWLIST = new Set<string | symbol>([
   Symbol.toStringTag,
 ])
 
+const INTRINSIC_ARRAY_BUFFER_CTOR = ArrayBuffer
+const INTRINSIC_UINT8_ARRAY_CTOR = Uint8Array
+const INTRINSIC_UINT8_ARRAY_SET = Uint8Array.prototype.set
 const ARRAY_BUFFER_BYTE_LENGTH = Object.getOwnPropertyDescriptor(
   ArrayBuffer.prototype,
   'byteLength',
@@ -5866,6 +6168,344 @@ const SET_SIZE = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!.get! as
   this: Set<unknown>,
 ) => number
 const FUNCTION_TO_STRING = Function.prototype.toString
+const BIGINT_VALUE_OF = BigInt.prototype.valueOf
+const STRING_VALUE_OF = String.prototype.valueOf
+const NUMBER_VALUE_OF = Number.prototype.valueOf
+const SYMBOL_VALUE_OF = Symbol.prototype.valueOf
+const SHARED_ARRAY_BUFFER_BYTE_LENGTH: ((this: SharedArrayBuffer) => number) | undefined =
+  typeof SharedArrayBuffer !== 'undefined'
+    ? (Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get as
+        | ((this: SharedArrayBuffer) => number)
+        | undefined)
+    : undefined
+const WEAK_REF_DEREF: ((this: WeakRef<WeakKey>) => WeakKey | undefined) | undefined =
+  typeof WeakRef !== 'undefined' ? WeakRef.prototype.deref : undefined
+const URL_HREF_GET: ((this: URL) => string) | undefined =
+  typeof URL !== 'undefined'
+    ? (Object.getOwnPropertyDescriptor(URL.prototype, 'href')?.get as ((this: URL) => string) | undefined)
+    : undefined
+const URL_SEARCH_PARAMS_TO_STRING: ((this: URLSearchParams) => string) | undefined =
+  typeof URLSearchParams !== 'undefined' ? URLSearchParams.prototype.toString : undefined
+const ABORT_SIGNAL_ABORTED_GET: ((this: AbortSignal) => boolean) | undefined =
+  typeof AbortSignal !== 'undefined'
+    ? (Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')?.get as
+        | ((this: AbortSignal) => boolean)
+        | undefined)
+    : undefined
+const BLOB_SIZE_GET: ((this: Blob) => number) | undefined =
+  typeof Blob !== 'undefined'
+    ? (Object.getOwnPropertyDescriptor(Blob.prototype, 'size')?.get as ((this: Blob) => number) | undefined)
+    : undefined
+const WASM_GLOBAL = (globalThis as Record<string, unknown>).WebAssembly as
+  | {
+      readonly Memory?: { readonly prototype: object }
+    }
+  | undefined
+const WASM_MEMORY_BUFFER_GET: ((this: object) => ArrayBuffer) | undefined =
+  WASM_GLOBAL !== undefined && WASM_GLOBAL.Memory !== undefined
+    ? (Object.getOwnPropertyDescriptor(WASM_GLOBAL.Memory.prototype, 'buffer')?.get as
+        | ((this: object) => ArrayBuffer)
+        | undefined)
+    : undefined
+
+const NODE_UTIL_SLOT_PREDICATES: readonly ((v: unknown) => boolean)[] = Object.freeze(
+  [
+    nodeTypes.isProxy,
+    nodeTypes.isAnyArrayBuffer,
+    nodeTypes.isArrayBufferView,
+    nodeTypes.isMap,
+    nodeTypes.isSet,
+    nodeTypes.isWeakMap,
+    nodeTypes.isWeakSet,
+    nodeTypes.isDate,
+    nodeTypes.isRegExp,
+    nodeTypes.isPromise,
+    nodeTypes.isNativeError,
+    nodeTypes.isBoxedPrimitive,
+    nodeTypes.isArgumentsObject,
+    nodeTypes.isGeneratorObject,
+    nodeTypes.isMapIterator,
+    nodeTypes.isSetIterator,
+    nodeTypes.isModuleNamespaceObject,
+    nodeTypes.isExternal,
+    (nodeTypes as unknown as Record<string, unknown>).isCryptoKey,
+    (nodeTypes as unknown as Record<string, unknown>).isKeyObject,
+    nodeTypes.isBigIntObject,
+    nodeTypes.isBooleanObject,
+    nodeTypes.isNumberObject,
+    nodeTypes.isStringObject,
+    nodeTypes.isSymbolObject,
+    nodeTypes.isAsyncFunction,
+    nodeTypes.isGeneratorFunction,
+  ].filter((fn): fn is (v: unknown) => boolean => typeof fn === 'function'),
+)
+
+const GLOBAL_RECORD = globalThis as Record<string, unknown>
+
+function readIntrinsicProtoGetter(
+  ctor: unknown,
+  prop: string,
+): ((this: object) => unknown) | undefined {
+  if (typeof ctor !== 'function') {
+    return undefined
+  }
+  const proto = (ctor as { readonly prototype?: unknown }).prototype
+  if (proto === null || proto === undefined || typeof proto !== 'object') {
+    return undefined
+  }
+  const desc = Object.getOwnPropertyDescriptor(proto, prop)
+  return typeof desc?.get === 'function' ? (desc.get as (this: object) => unknown) : undefined
+}
+
+function readIntrinsicProtoMethod(
+  ctor: unknown,
+  prop: string | symbol,
+): ((this: object, ...args: unknown[]) => unknown) | undefined {
+  if (typeof ctor !== 'function') {
+    return undefined
+  }
+  const proto = (ctor as { readonly prototype?: unknown }).prototype
+  if (proto === null || proto === undefined || typeof proto !== 'object') {
+    return undefined
+  }
+  const desc = Object.getOwnPropertyDescriptor(proto, prop)
+  return typeof desc?.value === 'function'
+    ? (desc.value as (this: object, ...args: unknown[]) => unknown)
+    : undefined
+}
+
+const SAFE_INSPECT_OPTS = Object.freeze({
+  depth: -1,
+  customInspect: false,
+  getters: false,
+  showProxy: false,
+  showHidden: false,
+  colors: false,
+})
+
+const ABORT_CONTROLLER_SIGNAL_GET = readIntrinsicProtoGetter(GLOBAL_RECORD.AbortController, 'signal')
+const HEADERS_HAS = readIntrinsicProtoMethod(GLOBAL_RECORD.Headers, 'has')
+const HEADERS_INSPECT_CUSTOM = readIntrinsicProtoMethod(GLOBAL_RECORD.Headers, nodeInspect.custom)
+const FORM_DATA_HAS = readIntrinsicProtoMethod(GLOBAL_RECORD.FormData, 'has')
+const FORM_DATA_INSPECT_CUSTOM = readIntrinsicProtoMethod(GLOBAL_RECORD.FormData, nodeInspect.custom)
+const EVENT_TYPE_GET = readIntrinsicProtoGetter(GLOBAL_RECORD.Event, 'type')
+const TEXT_ENCODER_ENCODING_GET = readIntrinsicProtoGetter(GLOBAL_RECORD.TextEncoder, 'encoding')
+const TEXT_DECODER_ENCODING_GET = readIntrinsicProtoGetter(GLOBAL_RECORD.TextDecoder, 'encoding')
+const READABLE_STREAM_LOCKED_GET = readIntrinsicProtoGetter(GLOBAL_RECORD.ReadableStream, 'locked')
+const WRITABLE_STREAM_LOCKED_GET = readIntrinsicProtoGetter(GLOBAL_RECORD.WritableStream, 'locked')
+const TRANSFORM_STREAM_READABLE_GET = readIntrinsicProtoGetter(
+  GLOBAL_RECORD.TransformStream,
+  'readable',
+)
+const COMPRESSION_STREAM_READABLE_GET = readIntrinsicProtoGetter(
+  GLOBAL_RECORD.CompressionStream,
+  'readable',
+)
+const DECOMPRESSION_STREAM_READABLE_GET = readIntrinsicProtoGetter(
+  GLOBAL_RECORD.DecompressionStream,
+  'readable',
+)
+const MESSAGE_PORT_HAS_REF = readIntrinsicProtoMethod(GLOBAL_RECORD.MessagePort, 'hasRef')
+
+const ZERO_SYM_WEBIDL_BRAND_PROBES: readonly ((obj: object) => unknown)[] = Object.freeze(
+  [
+    URL_HREF_GET !== undefined ? (o: object) => URL_HREF_GET.call(o as URL) : undefined,
+    URL_SEARCH_PARAMS_TO_STRING !== undefined
+      ? (o: object) => URL_SEARCH_PARAMS_TO_STRING.call(o as URLSearchParams)
+      : undefined,
+    ABORT_CONTROLLER_SIGNAL_GET !== undefined
+      ? (o: object) => ABORT_CONTROLLER_SIGNAL_GET.call(o)
+      : undefined,
+    HEADERS_INSPECT_CUSTOM !== undefined
+      ? (o: object) => {
+          try {
+            return HEADERS_INSPECT_CUSTOM.call(o, -1, { ...SAFE_INSPECT_OPTS })
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : ''
+            if (/Cannot read private member/i.test(msg)) {
+              throw err
+            }
+            return '[Headers]'
+          }
+        }
+      : HEADERS_HAS !== undefined
+        ? (o: object) => HEADERS_HAS.call(o, '__link_probe__')
+        : undefined,
+    FORM_DATA_INSPECT_CUSTOM !== undefined
+      ? (o: object) => {
+          try {
+            return FORM_DATA_INSPECT_CUSTOM.call(o, -1, { ...SAFE_INSPECT_OPTS })
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : ''
+            if (/Cannot read private member/i.test(msg)) {
+              throw err
+            }
+            return '[FormData]'
+          }
+        }
+      : FORM_DATA_HAS !== undefined
+        ? (o: object) => FORM_DATA_HAS.call(o, '__link_probe__')
+        : undefined,
+    COMPRESSION_STREAM_READABLE_GET !== undefined
+      ? (o: object) => COMPRESSION_STREAM_READABLE_GET.call(o)
+      : undefined,
+    DECOMPRESSION_STREAM_READABLE_GET !== undefined
+      ? (o: object) => DECOMPRESSION_STREAM_READABLE_GET.call(o)
+      : undefined,
+  ].filter((fn): fn is (obj: object) => unknown => fn !== undefined),
+)
+
+const SYM_WEBIDL_BRAND_PROBES: readonly ((obj: object) => unknown)[] = Object.freeze(
+  [
+    ABORT_SIGNAL_ABORTED_GET !== undefined
+      ? (o: object) => ABORT_SIGNAL_ABORTED_GET.call(o as AbortSignal)
+      : undefined,
+    BLOB_SIZE_GET !== undefined ? (o: object) => BLOB_SIZE_GET.call(o as Blob) : undefined,
+    EVENT_TYPE_GET !== undefined ? (o: object) => EVENT_TYPE_GET.call(o) : undefined,
+    TEXT_ENCODER_ENCODING_GET !== undefined
+      ? (o: object) => TEXT_ENCODER_ENCODING_GET.call(o)
+      : undefined,
+    TEXT_DECODER_ENCODING_GET !== undefined
+      ? (o: object) => TEXT_DECODER_ENCODING_GET.call(o)
+      : undefined,
+    READABLE_STREAM_LOCKED_GET !== undefined
+      ? (o: object) => READABLE_STREAM_LOCKED_GET.call(o)
+      : undefined,
+    WRITABLE_STREAM_LOCKED_GET !== undefined
+      ? (o: object) => WRITABLE_STREAM_LOCKED_GET.call(o)
+      : undefined,
+    TRANSFORM_STREAM_READABLE_GET !== undefined
+      ? (o: object) => TRANSFORM_STREAM_READABLE_GET.call(o)
+      : undefined,
+    MESSAGE_PORT_HAS_REF !== undefined ? (o: object) => MESSAGE_PORT_HAS_REF.call(o) : undefined,
+  ].filter((fn): fn is (obj: object) => unknown => fn !== undefined),
+)
+
+function isAccessorDescriptor(desc: PropertyDescriptor): boolean {
+  return 'get' in desc || 'set' in desc
+}
+
+function runBrandProbes(obj: object, probes: readonly ((o: object) => unknown)[]): boolean {
+  for (let i = 0; i < probes.length; i += 1) {
+    try {
+      probes[i]!(obj)
+      return true
+    } catch {
+      // Receiver does not possess this internal slot
+    }
+  }
+  return false
+}
+
+/**
+ * Pure descriptor check for own or reachable enumerable accessor properties (plus nested
+ * NativeError/DOMException whose V8 serialization reads `name`/`stack`/`message`/`cause`),
+ * ensuring `V8Serializer.writeValue` never invokes any user getter or callback.
+ */
+function hasOwnEnumerableGetter(
+  obj: object,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): boolean {
+  if (seen.has(obj)) {
+    return false
+  }
+  seen.add(obj)
+  if (
+    nodeTypes.isProxy(obj) ||
+    nodeTypes.isArrayBufferView(obj) ||
+    nodeTypes.isAnyArrayBuffer(obj) ||
+    nodeTypes.isDate(obj) ||
+    nodeTypes.isRegExp(obj) ||
+    nodeTypes.isBoxedPrimitive(obj)
+  ) {
+    return false
+  }
+  if (nodeTypes.isNativeError(obj)) {
+    return true
+  }
+  if (nodeTypes.isMap(obj)) {
+    const entries = readIntrinsicMapEntries(obj)
+    for (let i = 0; i < entries.length; i += 1) {
+      const pair = entries[i]!
+      if (pair[0] !== null && typeof pair[0] === 'object' && hasOwnEnumerableGetter(pair[0], seen)) {
+        return true
+      }
+      if (pair[1] !== null && typeof pair[1] === 'object' && hasOwnEnumerableGetter(pair[1], seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  if (nodeTypes.isSet(obj)) {
+    const values = readIntrinsicSetValues(obj)
+    for (let i = 0; i < values.length; i += 1) {
+      const item = values[i]
+      if (item !== null && typeof item === 'object' && hasOwnEnumerableGetter(item, seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  const names = Object.getOwnPropertyNames(obj)
+  for (let i = 0; i < names.length; i += 1) {
+    const d = Object.getOwnPropertyDescriptor(obj, names[i]!)
+    if (d !== undefined && d.enumerable === true) {
+      if (isAccessorDescriptor(d)) {
+        return true
+      }
+      if (d.value !== null && typeof d.value === 'object' && hasOwnEnumerableGetter(d.value, seen)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Detects any JS built-in exotic/internal-slot object even after `Object.setPrototypeOf(obj, Object.prototype)`.
+ * Combines `node:util` predicates, fail-closed rejection of reachable enumerable accessors/NativeErrors,
+ * zero-callback positive V8 ordinary-object wire-tag verification (`V8Serializer` `kBeginJSObject = 0x6f`),
+ * and strictly zero-callback, non-mutating intrinsic brand probes for WebIDL/Fetch/Streams/AbortController/MessagePort.
+ */
+export function hasExoticInternalSlot(obj: object): boolean {
+  if (Array.isArray(obj)) {
+    return true
+  }
+  for (let i = 0; i < NODE_UTIL_SLOT_PREDICATES.length; i += 1) {
+    if (NODE_UTIL_SLOT_PREDICATES[i]!(obj)) {
+      return true
+    }
+  }
+  // Fail closed whenever an own or reachable enumerable accessor or NativeError prevents safe
+  // V8Serializer wire-tag inspection (blocks empty/decoy getter bypasses with 0 getter calls).
+  if (hasOwnEnumerableGetter(obj)) {
+    return true
+  }
+  // Positive V8 ordinary-object wire-tag check (non-destructively rejects ALL V8 C++ internal-slot
+  // carriers including iterators, Intl.*, WeakRef, FinalizationRegistry, WebAssembly.*, DOMException).
+  try {
+    const ser = new V8Serializer()
+    ser.writeHeader()
+    try {
+      ser.writeValue(obj)
+    } catch {
+      // Uncloneable nested property value (e.g., Function/Symbol); top-level JSObject tag 0x6f is already written.
+    }
+    const buf = ser.releaseBuffer()
+    if (!(buf.length >= 3 && buf[0] === 0xff && buf[2] === 0x6f)) {
+      return true
+    }
+  } catch {
+    return true
+  }
+  if (runBrandProbes(obj, ZERO_SYM_WEBIDL_BRAND_PROBES)) {
+    return true
+  }
+  if (Object.getOwnPropertySymbols(obj).length > 0 && runBrandProbes(obj, SYM_WEBIDL_BRAND_PROBES)) {
+    return true
+  }
+  return false
+}
 
 const ASYNC_FUNCTION_PROTOTYPE: object | null = Object.getPrototypeOf(async () => {})
 const GENERATOR_FUNCTION_PROTOTYPE: object | null = Object.getPrototypeOf(function* () {})
@@ -5944,11 +6584,14 @@ export function isPlainObjectPrototype(value: unknown): boolean {
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
     return false
   }
-  if (nodeTypes.isProxy(value)) {
+  if (nodeTypes.isProxy(value) || hasAccessorProperty(value)) {
     return false
   }
   const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
+  if (proto !== Object.prototype && proto !== null) {
+    return false
+  }
+  return !hasExoticInternalSlot(value)
 }
 
 export function hasNonEnumerableOrSymbolOwnKey(value: unknown): boolean {
@@ -6001,16 +6644,14 @@ export function readCanonicalFunctionMetadata(fn: Function): {
   const nameDesc = Object.getOwnPropertyDescriptor(fn, 'name')
   const name =
     nameDesc !== undefined &&
-    typeof nameDesc.get !== 'function' &&
-    typeof nameDesc.set !== 'function' &&
+    !isAccessorDescriptor(nameDesc) &&
     typeof nameDesc.value === 'string'
       ? nameDesc.value
       : ''
   const lenDesc = Object.getOwnPropertyDescriptor(fn, 'length')
   const length =
     lenDesc !== undefined &&
-    typeof lenDesc.get !== 'function' &&
-    typeof lenDesc.set !== 'function' &&
+    !isAccessorDescriptor(lenDesc) &&
     typeof lenDesc.value === 'number' &&
     Number.isSafeInteger(lenDesc.value) &&
     lenDesc.value >= 0
@@ -6083,6 +6724,26 @@ export function isIntrinsicSet(value: unknown): value is Set<unknown> {
   return nodeTypes.isSet(value)
 }
 
+export function isIntrinsicSharedArrayBuffer(value: unknown): value is SharedArrayBuffer {
+  return nodeTypes.isSharedArrayBuffer(value)
+}
+
+export function snapshotSharedArrayBufferAsFrozenArrayBuffer(
+  sab: SharedArrayBuffer,
+): ArrayBuffer {
+  if (!nodeTypes.isSharedArrayBuffer(sab) || SHARED_ARRAY_BUFFER_BYTE_LENGTH === undefined) {
+    throw new TypeError('Expected intrinsic SharedArrayBuffer')
+  }
+  const len = SHARED_ARRAY_BUFFER_BYTE_LENGTH.call(sab)
+  const copiedAb = new INTRINSIC_ARRAY_BUFFER_CTOR(len)
+  if (len > 0) {
+    const src = new INTRINSIC_UINT8_ARRAY_CTOR(sab, 0, len)
+    const dst = new INTRINSIC_UINT8_ARRAY_CTOR(copiedAb, 0, len)
+    INTRINSIC_UINT8_ARRAY_SET.call(dst, src)
+  }
+  return deepImmutableSnapshot(copiedAb)
+}
+
 export function readIntrinsicMapEntries<K = unknown, V = unknown>(
   map: Map<K, V>,
 ): readonly (readonly [K, V])[] {
@@ -6145,7 +6806,7 @@ export function readPlainStringProperty(obj: unknown, key: string): string | und
     }
     const desc = Object.getOwnPropertyDescriptor(cur, key)
     if (desc !== undefined) {
-      if (typeof desc.get === 'function' || typeof desc.set === 'function') {
+      if (isAccessorDescriptor(desc)) {
         return undefined
       }
       return typeof desc.value === 'string' ? desc.value : undefined
@@ -6197,42 +6858,81 @@ export function readIntrinsicBinaryBytes(
     return readIntrinsicBinaryBytes(frozenBuf)
   }
   if (nodeTypes.isDataView(value)) {
-    const buf = DATA_VIEW_BUFFER.call(value)
-    const offset = DATA_VIEW_BYTE_OFFSET.call(value)
-    const len = DATA_VIEW_BYTE_LENGTH.call(value)
-    const copy = new Uint8Array(len)
-    if (len > 0) {
-      copy.set(new Uint8Array(buf, offset, len))
+    if (isDetachedBufferOrView(value)) {
+      return Object.freeze({
+        constructorName: 'DataView',
+        bytes: new Uint8Array(0),
+      })
     }
-    return Object.freeze({
-      constructorName: 'DataView',
-      bytes: copy,
-    })
+    try {
+      const buf = DATA_VIEW_BUFFER.call(value)
+      const offset = DATA_VIEW_BYTE_OFFSET.call(value)
+      const len = DATA_VIEW_BYTE_LENGTH.call(value)
+      const copy = new Uint8Array(len)
+      if (len > 0) {
+        copy.set(new Uint8Array(buf, offset, len))
+      }
+      return Object.freeze({
+        constructorName: 'DataView',
+        bytes: copy,
+      })
+    } catch {
+      return Object.freeze({
+        constructorName: 'DataView',
+        bytes: new Uint8Array(0),
+      })
+    }
   }
   if (nodeTypes.isTypedArray(value)) {
-    const buf = TYPED_ARRAY_BUFFER.call(value)
-    const offset = TYPED_ARRAY_BYTE_OFFSET.call(value)
-    const len = TYPED_ARRAY_BYTE_LENGTH.call(value)
-    const copy = new Uint8Array(len)
-    if (len > 0) {
-      copy.set(new Uint8Array(buf, offset, len))
-    }
     const tag = TYPED_ARRAY_TO_STRING_TAG.call(value) ?? 'Uint8Array'
-    return Object.freeze({
-      constructorName: tag,
-      bytes: copy,
-    })
+    if (isDetachedBufferOrView(value)) {
+      return Object.freeze({
+        constructorName: tag,
+        bytes: new Uint8Array(0),
+      })
+    }
+    try {
+      const buf = TYPED_ARRAY_BUFFER.call(value)
+      const offset = TYPED_ARRAY_BYTE_OFFSET.call(value)
+      const len = TYPED_ARRAY_BYTE_LENGTH.call(value)
+      const copy = new Uint8Array(len)
+      if (len > 0) {
+        copy.set(new Uint8Array(buf, offset, len))
+      }
+      return Object.freeze({
+        constructorName: tag,
+        bytes: copy,
+      })
+    } catch {
+      return Object.freeze({
+        constructorName: tag,
+        bytes: new Uint8Array(0),
+      })
+    }
   }
   if (nodeTypes.isArrayBuffer(value)) {
-    const len = ARRAY_BUFFER_BYTE_LENGTH.call(value)
-    const copy = new Uint8Array(len)
-    if (len > 0) {
-      copy.set(new Uint8Array(value, 0, len))
+    if (isDetachedBufferOrView(value)) {
+      return Object.freeze({
+        constructorName: 'ArrayBuffer',
+        bytes: new Uint8Array(0),
+      })
     }
-    return Object.freeze({
-      constructorName: 'ArrayBuffer',
-      bytes: copy,
-    })
+    try {
+      const len = ARRAY_BUFFER_BYTE_LENGTH.call(value)
+      const copy = new Uint8Array(len)
+      if (len > 0) {
+        copy.set(new Uint8Array(value, 0, len))
+      }
+      return Object.freeze({
+        constructorName: 'ArrayBuffer',
+        bytes: copy,
+      })
+    } catch {
+      return Object.freeze({
+        constructorName: 'ArrayBuffer',
+        bytes: new Uint8Array(0),
+      })
+    }
   }
   return undefined
 }
@@ -6262,10 +6962,19 @@ export function readFrozenBinarySnapshot(
 
 function freezeArrayBuffer(buf: ArrayBuffer): ArrayBuffer {
   const sourceBuf = FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(buf as object) ?? buf
-  const len = ARRAY_BUFFER_BYTE_LENGTH.call(sourceBuf)
-  const clonedBuf = new ArrayBuffer(len)
-  if (len > 0) {
-    new Uint8Array(clonedBuf).set(new Uint8Array(sourceBuf, 0, len))
+  let clonedBuf: ArrayBuffer
+  if (isDetachedBufferOrView(sourceBuf)) {
+    clonedBuf = new ArrayBuffer(0)
+  } else {
+    try {
+      const len = ARRAY_BUFFER_BYTE_LENGTH.call(sourceBuf)
+      clonedBuf = new ArrayBuffer(len)
+      if (len > 0) {
+        new Uint8Array(clonedBuf).set(new Uint8Array(sourceBuf, 0, len))
+      }
+    } catch {
+      clonedBuf = new ArrayBuffer(0)
+    }
   }
   const frozenBuf: ArrayBuffer = new Proxy(clonedBuf, {
     get(target, prop, receiver) {
@@ -6281,15 +6990,17 @@ function freezeArrayBuffer(buf: ArrayBuffer): ArrayBuffer {
         return target.constructor
       }
       if (prop === 'valueOf') {
-        return (): ArrayBuffer => frozenBuf
+        return Object.freeze((): ArrayBuffer => frozenBuf)
       }
       if (prop === 'slice') {
-        return (...args: Parameters<ArrayBuffer['slice']>): ArrayBuffer =>
-          freezeArrayBuffer(ARRAY_BUFFER_SLICE.apply(target, args))
+        return Object.freeze(
+          (...args: Parameters<ArrayBuffer['slice']>): ArrayBuffer =>
+            freezeArrayBuffer(ARRAY_BUFFER_SLICE.apply(target, args)),
+        )
       }
       const val = Reflect.get(target, prop, target)
       if (typeof val === 'function') {
-        return (val as (...args: unknown[]) => unknown).bind(target)
+        return Object.freeze((val as (...args: unknown[]) => unknown).bind(target))
       }
       void receiver
       return val
@@ -6318,21 +7029,39 @@ function cloneViewToStandardBuffer(view: ArrayBufferView): {
 } {
   const sourceView = FROZEN_TYPED_ARRAY_SNAPSHOTS.get(view as object) ?? view
   if (nodeTypes.isDataView(sourceView)) {
-    const buf = DATA_VIEW_BUFFER.call(sourceView)
-    const byteOffset = DATA_VIEW_BYTE_OFFSET.call(sourceView)
-    const byteLength = DATA_VIEW_BYTE_LENGTH.call(sourceView)
-    const clonedBuffer = new ArrayBuffer(byteLength)
-    if (byteLength > 0) {
-      new Uint8Array(clonedBuffer).set(new Uint8Array(buf, byteOffset, byteLength))
+    if (isDetachedBufferOrView(sourceView)) {
+      const emptyBuf = new ArrayBuffer(0)
+      return { clonedBuffer: emptyBuf, clonedView: new DataView(emptyBuf), isDataView: true }
     }
-    return { clonedBuffer, clonedView: new DataView(clonedBuffer), isDataView: true }
+    try {
+      const buf = DATA_VIEW_BUFFER.call(sourceView)
+      const byteOffset = DATA_VIEW_BYTE_OFFSET.call(sourceView)
+      const byteLength = DATA_VIEW_BYTE_LENGTH.call(sourceView)
+      const clonedBuffer = new ArrayBuffer(byteLength)
+      if (byteLength > 0) {
+        new Uint8Array(clonedBuffer).set(new Uint8Array(buf, byteOffset, byteLength))
+      }
+      return { clonedBuffer, clonedView: new DataView(clonedBuffer), isDataView: true }
+    } catch {
+      const emptyBuf = new ArrayBuffer(0)
+      return { clonedBuffer: emptyBuf, clonedView: new DataView(emptyBuf), isDataView: true }
+    }
   }
-  const buf = TYPED_ARRAY_BUFFER.call(sourceView)
-  const byteOffset = TYPED_ARRAY_BYTE_OFFSET.call(sourceView)
-  const byteLength = TYPED_ARRAY_BYTE_LENGTH.call(sourceView)
-  const clonedBuffer = new ArrayBuffer(byteLength)
-  if (byteLength > 0) {
-    new Uint8Array(clonedBuffer).set(new Uint8Array(buf, byteOffset, byteLength))
+  let clonedBuffer: ArrayBuffer
+  if (isDetachedBufferOrView(sourceView)) {
+    clonedBuffer = new ArrayBuffer(0)
+  } else {
+    try {
+      const buf = TYPED_ARRAY_BUFFER.call(sourceView)
+      const byteOffset = TYPED_ARRAY_BYTE_OFFSET.call(sourceView)
+      const byteLength = TYPED_ARRAY_BYTE_LENGTH.call(sourceView)
+      clonedBuffer = new ArrayBuffer(byteLength)
+      if (byteLength > 0) {
+        new Uint8Array(clonedBuffer).set(new Uint8Array(buf, byteOffset, byteLength))
+      }
+    } catch {
+      clonedBuffer = new ArrayBuffer(0)
+    }
   }
   const tag = TYPED_ARRAY_TO_STRING_TAG.call(sourceView)
   switch (tag) {
@@ -6385,7 +7114,7 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
         return target.constructor
       }
       if (prop === 'valueOf') {
-        return (): ArrayBufferView => frozenProxy
+        return Object.freeze((): ArrayBufferView => frozenProxy)
       }
       if (prop === 'buffer') {
         return freezeArrayBuffer(clonedBuffer)
@@ -6393,13 +7122,13 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
       if (prop === 'subarray' || prop === 'slice') {
         const method = Reflect.get(target, prop, target)
         if (typeof method === 'function') {
-          return (...args: unknown[]): unknown => {
+          return Object.freeze((...args: unknown[]): unknown => {
             const derived = (method as (...a: unknown[]) => unknown).apply(target, args)
             if (ArrayBuffer.isView(derived)) {
               return freezeArrayBufferView(derived)
             }
             return derived
-          }
+          })
         }
       }
       if (
@@ -6411,7 +7140,7 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
       ) {
         const method = Reflect.get(target, prop, target)
         if (typeof method === 'function') {
-          return (cb: unknown, thisArg?: unknown): unknown => {
+          return Object.freeze((cb: unknown, thisArg?: unknown): unknown => {
             if (typeof cb !== 'function') {
               throw new TypeError(`${String(prop)} callback must be a function`)
             }
@@ -6420,13 +7149,13 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
               (val: unknown, idx: number) =>
                 (cb as (...a: unknown[]) => unknown).call(thisArg, val, idx, frozenProxy),
             )
-          }
+          })
         }
       }
       if (prop === 'filter' || prop === 'map') {
         const method = Reflect.get(target, prop, target)
         if (typeof method === 'function') {
-          return (cb: unknown, thisArg?: unknown): unknown => {
+          return Object.freeze((cb: unknown, thisArg?: unknown): unknown => {
             if (typeof cb !== 'function') {
               throw new TypeError(`${String(prop)} callback must be a function`)
             }
@@ -6441,13 +7170,13 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
               return freezeArrayBufferView(derived)
             }
             return derived
-          }
+          })
         }
       }
       if (prop === 'reduce' || prop === 'reduceRight') {
         const method = Reflect.get(target, prop, target)
         if (typeof method === 'function') {
-          return (...args: unknown[]): unknown => {
+          return Object.freeze((...args: unknown[]): unknown => {
             const cb = args[0]
             if (typeof cb !== 'function') {
               throw new TypeError(`${String(prop)} callback must be a function`)
@@ -6458,12 +7187,12 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
               return (method as (...a: unknown[]) => unknown).call(target, wrapped, args[1])
             }
             return (method as (...a: unknown[]) => unknown).call(target, wrapped)
-          }
+          })
         }
       }
       const val = Reflect.get(target, prop, target)
       if (typeof val === 'function') {
-        return (val as (...args: unknown[]) => unknown).bind(target)
+        return Object.freeze((val as (...args: unknown[]) => unknown).bind(target))
       }
       void receiver
       return val
@@ -6485,6 +7214,209 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
   return frozenProxy as unknown as T
 }
 
+/**
+ * Validates a candidate function, replaces any untrusted caller-supplied own `.prototype`
+ * with a fresh boundary-minted frozen object (evicting ES `#private` fields, WebIDL slots,
+ * and hidden prototypes), freezes the function, and registers it in `BOUNDARY_SANITIZED_FUNCTIONS`.
+ * Fails closed (`false`) if the function is opaque/bound/Proxy/accessor-bearing, has non-standard
+ * own keys, has an exotic or non-canonical `.prototype`, or has a pre-frozen untrusted `.prototype`.
+ */
+export function sanitizeAndFreezeFunction(fn: unknown): boolean {
+  if (typeof fn !== 'function') {
+    return false
+  }
+  const fnObj = fn as unknown as object
+  const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fnObj)
+  if (snapMeta !== undefined) {
+    return !snapMeta.opaque && Object.isFrozen(fn) && sanitizeAndFreezeFunction(snapMeta.target)
+  }
+  if (BOUNDARY_SANITIZED_FUNCTIONS.has(fn)) {
+    if (!Object.isFrozen(fn)) {
+      return false
+    }
+    if (Object.prototype.hasOwnProperty.call(fn, 'prototype')) {
+      const pDesc = Object.getOwnPropertyDescriptor(fn, 'prototype')
+      if (
+        pDesc === undefined ||
+        isAccessorDescriptor(pDesc) ||
+        pDesc.value === null ||
+        typeof pDesc.value !== 'object' ||
+        !Object.isFrozen(pDesc.value)
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+  if (
+    nodeTypes.isProxy(fn) ||
+    isOpaqueNativeOrBoundFunction(fn) ||
+    hasAccessorProperty(fn) ||
+    !FUNCTION_SAFE_PROTOTYPES.has(Object.getPrototypeOf(fn))
+  ) {
+    return false
+  }
+  let hasOwnProto = false
+  let expectedFreshProto: object | undefined
+  for (const k of Reflect.ownKeys(fn)) {
+    if (!STANDARD_FUNCTION_OWN_KEYS.has(k)) {
+      return false
+    }
+    if (k === 'length') {
+      const desc = Object.getOwnPropertyDescriptor(fn, 'length')
+      if (desc === undefined || isAccessorDescriptor(desc) || !isNonNegSafeInt(desc.value)) {
+        return false
+      }
+    } else if (k === 'name') {
+      const desc = Object.getOwnPropertyDescriptor(fn, 'name')
+      if (desc === undefined || isAccessorDescriptor(desc) || typeof desc.value !== 'string') {
+        return false
+      }
+    } else if (k === 'arguments' || k === 'caller') {
+      const desc = Object.getOwnPropertyDescriptor(fn, k)
+      if (
+        desc === undefined ||
+        isAccessorDescriptor(desc) ||
+        desc.value !== null ||
+        desc.writable ||
+        desc.enumerable ||
+        desc.configurable
+      ) {
+        return false
+      }
+    } else if (k === 'prototype') {
+      const pDesc = Object.getOwnPropertyDescriptor(fn, 'prototype')
+      if (pDesc === undefined || isAccessorDescriptor(pDesc)) {
+        return false
+      }
+      // Reject pre-frozen untrusted fn.prototype (could conceal ES #private fields or hidden slots).
+      if (!pDesc.writable) {
+        return false
+      }
+      const pVal = pDesc.value
+      if (pVal === null || typeof pVal !== 'object') {
+        return false
+      }
+      if (nodeTypes.isProxy(pVal) || hasAccessorProperty(pVal) || hasExoticInternalSlot(pVal)) {
+        return false
+      }
+      const parentProto = Object.getPrototypeOf(pVal)
+      if (
+        parentProto !== Object.prototype &&
+        parentProto !== GENERATOR_INSTANCE_PROTOTYPE &&
+        parentProto !== ASYNC_GENERATOR_INSTANCE_PROTOTYPE
+      ) {
+        return false
+      }
+      const pKeys = Reflect.ownKeys(pVal)
+      if (pKeys.length > 1) {
+        return false
+      }
+      if (pKeys.length === 1) {
+        if (pKeys[0] !== 'constructor') {
+          return false
+        }
+        const cDesc = Object.getOwnPropertyDescriptor(pVal, 'constructor')
+        if (
+          cDesc === undefined ||
+          isAccessorDescriptor(cDesc) ||
+          cDesc.enumerable !== false ||
+          cDesc.value !== fn
+        ) {
+          return false
+        }
+      }
+      try {
+        const freshProto = Object.create(parentProto) as object
+        if (pKeys.length === 1) {
+          Object.defineProperty(freshProto, 'constructor', {
+            value: fn,
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
+        Object.freeze(freshProto)
+        ;(fn as unknown as { prototype?: unknown }).prototype = freshProto
+        if ((fn as unknown as { prototype?: unknown }).prototype !== freshProto) {
+          return false
+        }
+        hasOwnProto = true
+        expectedFreshProto = freshProto
+      } catch {
+        return false
+      }
+    }
+  }
+  try {
+    Object.freeze(fn)
+  } catch {
+    return false
+  }
+  if (
+    !Object.isFrozen(fn) ||
+    !FUNCTION_SAFE_PROTOTYPES.has(Object.getPrototypeOf(fn)) ||
+    hasAccessorProperty(fn)
+  ) {
+    return false
+  }
+  const afterKeys = Reflect.ownKeys(fn)
+  for (let i = 0; i < afterKeys.length; i += 1) {
+    const k = afterKeys[i]!
+    if (!STANDARD_FUNCTION_OWN_KEYS.has(k)) {
+      return false
+    }
+    if (k === 'length') {
+      const desc = Object.getOwnPropertyDescriptor(fn, 'length')
+      if (desc === undefined || isAccessorDescriptor(desc) || !isNonNegSafeInt(desc.value)) {
+        return false
+      }
+    } else if (k === 'name') {
+      const desc = Object.getOwnPropertyDescriptor(fn, 'name')
+      if (desc === undefined || isAccessorDescriptor(desc) || typeof desc.value !== 'string') {
+        return false
+      }
+    } else if (k === 'arguments' || k === 'caller') {
+      const desc = Object.getOwnPropertyDescriptor(fn, k)
+      if (
+        desc === undefined ||
+        isAccessorDescriptor(desc) ||
+        desc.value !== null ||
+        desc.writable ||
+        desc.enumerable ||
+        desc.configurable
+      ) {
+        return false
+      }
+    } else if (k === 'prototype') {
+      if (!hasOwnProto || expectedFreshProto === undefined) {
+        return false
+      }
+      const afterDesc = Object.getOwnPropertyDescriptor(fn, 'prototype')
+      if (
+        afterDesc === undefined ||
+        isAccessorDescriptor(afterDesc) ||
+        afterDesc.value !== expectedFreshProto ||
+        !Object.isFrozen(expectedFreshProto)
+      ) {
+        return false
+      }
+    }
+  }
+  if (hasOwnProto) {
+    if (
+      expectedFreshProto === undefined ||
+      !Object.prototype.hasOwnProperty.call(fn, 'prototype') ||
+      (fn as unknown as { prototype?: unknown }).prototype !== expectedFreshProto ||
+      !Object.isFrozen(expectedFreshProto)
+    ) {
+      return false
+    }
+  }
+  BOUNDARY_SANITIZED_FUNCTIONS.add(fn)
+  return true
+}
+
 function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unknown {
   if (value === null || value === undefined) {
     return value
@@ -6497,11 +7429,46 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
     if (seen.has(fnObj)) {
       return seen.get(fnObj)
     }
-    const opaque = isOpaqueNativeOrBoundFunction(value) || hasDeepAccessorOrProxy(value)
+    let opaque = isOpaqueNativeOrBoundFunction(value) || hasDeepAccessorOrProxy(value)
     const src = opaque ? 'function () { [native code] }' : FUNCTION_TO_STRING.call(value)
+    let origName = ''
+    let origLength = 0
+    if (!opaque) {
+      const nameDesc = Object.getOwnPropertyDescriptor(value, 'name')
+      if (
+        nameDesc !== undefined &&
+        !isAccessorDescriptor(nameDesc) &&
+        typeof nameDesc.value === 'string'
+      ) {
+        origName = nameDesc.value
+      }
+      const lenDesc = Object.getOwnPropertyDescriptor(value, 'length')
+      if (
+        lenDesc !== undefined &&
+        !isAccessorDescriptor(lenDesc) &&
+        typeof lenDesc.value === 'number' &&
+        Number.isSafeInteger(lenDesc.value) &&
+        lenDesc.value >= 0
+      ) {
+        origLength = lenDesc.value
+      }
+      if (!sanitizeAndFreezeFunction(value)) {
+        opaque = true
+      }
+    }
     const fn = value as (...args: unknown[]) => unknown
-    const wrapped = Object.freeze((...args: unknown[]): unknown => fn(...args))
-    FROZEN_FUNCTION_SNAPSHOTS.set(wrapped, { src, opaque })
+    const wrapped = opaque
+      ? Object.freeze((): never => {
+          throw new TypeError('Opaque or unsanitized function snapshot cannot be executed')
+        })
+      : Object.freeze((...args: unknown[]): unknown => fn(...args))
+    FROZEN_FUNCTION_SNAPSHOTS.set(wrapped, {
+      target: value,
+      src,
+      name: origName,
+      length: origLength,
+      opaque,
+    })
     seen.set(fnObj, wrapped)
     return wrapped
   }
@@ -6524,6 +7491,10 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
     return obj
   }
 
+  if (!isTrustedFrozenBinaryProxy(obj) && (nodeTypes.isProxy(obj) || hasAccessorProperty(obj))) {
+    throw new TypeError('deepImmutableSnapshot rejects Proxy and accessor-bearing objects')
+  }
+
   if (nodeTypes.isArrayBufferView(value)) {
     const frozenView = freezeArrayBufferView(value)
     seen.set(obj, frozenView)
@@ -6538,34 +7509,49 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
   if (nodeTypes.isMap(value)) {
     const frozenEntries: (readonly [unknown, unknown])[] = []
     const backing = new Map<unknown, unknown>()
+    const makeEntriesIterator = Object.freeze(
+      (): IterableIterator<readonly [unknown, unknown]> => {
+        let idx = 0
+        const iter: IterableIterator<readonly [unknown, unknown]> = Object.freeze({
+          next: Object.freeze((): IteratorResult<readonly [unknown, unknown], undefined> => {
+            if (idx < frozenEntries.length) {
+              const entry = frozenEntries[idx]!
+              idx += 1
+              return Object.freeze({ value: entry, done: false as const })
+            }
+            return Object.freeze({ value: undefined, done: true as const })
+          }),
+          [Symbol.iterator]: Object.freeze(
+            (): IterableIterator<readonly [unknown, unknown]> => iter,
+          ),
+        })
+        return iter
+      },
+    )
     const snapshot = {
       kind: 'frozen_map_snapshot' as const,
       size: 0,
       entries: frozenEntries as readonly (readonly [unknown, unknown])[],
-      get: (k: unknown) => backing.get(k),
-      has: (k: unknown) => backing.has(k),
-      keys: () => Object.freeze(frozenEntries.map(e => e[0])),
-      values: () => Object.freeze(frozenEntries.map(e => e[1])),
-      forEach: (cb: (val: unknown, key: unknown) => void) => {
+      get: Object.freeze((k: unknown) => backing.get(k)),
+      has: Object.freeze((k: unknown) => backing.has(k)),
+      keys: Object.freeze(() => Object.freeze(frozenEntries.map(e => e[0]))),
+      values: Object.freeze(() => Object.freeze(frozenEntries.map(e => e[1]))),
+      forEach: Object.freeze((cb: (val: unknown, key: unknown) => void) => {
         for (let i = 0; i < frozenEntries.length; i += 1) {
           const entry = frozenEntries[i]!
           cb(entry[1], entry[0])
         }
-      },
-      [Symbol.iterator]: function* (): IterableIterator<readonly [unknown, unknown]> {
-        for (let i = 0; i < frozenEntries.length; i += 1) {
-          yield frozenEntries[i]!
-        }
-      },
-      set: (): never => {
+      }),
+      [Symbol.iterator]: makeEntriesIterator,
+      set: Object.freeze((): never => {
         throw new TypeError('Cannot mutate frozen Map snapshot')
-      },
-      delete: (): never => {
+      }),
+      delete: Object.freeze((): never => {
         throw new TypeError('Cannot mutate frozen Map snapshot')
-      },
-      clear: (): never => {
+      }),
+      clear: Object.freeze((): never => {
         throw new TypeError('Cannot mutate frozen Map snapshot')
-      },
+      }),
     }
     FROZEN_MAP_SNAPSHOTS.set(snapshot, frozenEntries)
     seen.set(obj, snapshot)
@@ -6585,31 +7571,42 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
   if (nodeTypes.isSet(value)) {
     const frozenValues: unknown[] = []
     const backing = new Set<unknown>()
+    const makeValuesIterator = Object.freeze((): IterableIterator<unknown> => {
+      let idx = 0
+      const iter: IterableIterator<unknown> = Object.freeze({
+        next: Object.freeze((): IteratorResult<unknown, undefined> => {
+          if (idx < frozenValues.length) {
+            const item = frozenValues[idx]
+            idx += 1
+            return Object.freeze({ value: item, done: false as const })
+          }
+          return Object.freeze({ value: undefined, done: true as const })
+        }),
+        [Symbol.iterator]: Object.freeze((): IterableIterator<unknown> => iter),
+      })
+      return iter
+    })
     const snapshot = {
       kind: 'frozen_set_snapshot' as const,
       size: 0,
       values: frozenValues as readonly unknown[],
-      has: (v: unknown) => backing.has(v),
-      forEach: (cb: (val: unknown, val2: unknown) => void) => {
+      has: Object.freeze((v: unknown) => backing.has(v)),
+      forEach: Object.freeze((cb: (val: unknown, val2: unknown) => void) => {
         for (let i = 0; i < frozenValues.length; i += 1) {
           const item = frozenValues[i]
           cb(item, item)
         }
-      },
-      [Symbol.iterator]: function* (): IterableIterator<unknown> {
-        for (let i = 0; i < frozenValues.length; i += 1) {
-          yield frozenValues[i]
-        }
-      },
-      add: (): never => {
+      }),
+      [Symbol.iterator]: makeValuesIterator,
+      add: Object.freeze((): never => {
         throw new TypeError('Cannot mutate frozen Set snapshot')
-      },
-      delete: (): never => {
+      }),
+      delete: Object.freeze((): never => {
         throw new TypeError('Cannot mutate frozen Set snapshot')
-      },
-      clear: (): never => {
+      }),
+      clear: Object.freeze((): never => {
         throw new TypeError('Cannot mutate frozen Set snapshot')
-      },
+      }),
     }
     FROZEN_SET_SNAPSHOTS.set(snapshot, frozenValues)
     seen.set(obj, snapshot)
@@ -6631,6 +7628,46 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
       cloned.push(deepSnapshotInner(value[i], seen))
     }
     return Object.freeze(cloned)
+  }
+
+  // Preserve immutable kernel value objects (CyclicCoordQuasimetric & TropicalLandmarkQuasimetric)
+  // STRICTLY from WeakMap brand data (never reading untrusted properties or calling untrusted methods!).
+  const cyclicData = TRUSTED_CYCLIC_COORD_DATA.get(obj)
+  if (
+    cyclicData !== undefined &&
+    Object.getPrototypeOf(obj) === CyclicCoordQuasimetric.prototype &&
+    Reflect.ownKeys(obj).length === 0
+  ) {
+    const mapCopy = new Map<string, bigint>()
+    for (let i = 0; i < cyclicData.entries.length; i += 1) {
+      const pair = cyclicData.entries[i]!
+      mapCopy.set(pair[0], pair[1])
+    }
+    const clonedCyc = new CyclicCoordQuasimetric(cyclicData.modulus, mapCopy)
+    seen.set(obj, clonedCyc)
+    return clonedCyc
+  }
+  const landmarkData = TRUSTED_TROPICAL_LANDMARK_DATA.get(obj)
+  if (
+    landmarkData !== undefined &&
+    Object.getPrototypeOf(obj) === TropicalLandmarkQuasimetric.prototype &&
+    Reflect.ownKeys(obj).length === 0
+  ) {
+    const clonedCycs: CyclicCoordQuasimetric[] = []
+    for (let i = 0; i < landmarkData.cyclicCoords.length; i += 1) {
+      clonedCycs.push(
+        deepSnapshotInner(landmarkData.cyclicCoords[i], seen) as CyclicCoordQuasimetric,
+      )
+    }
+    const clonedLandmark = new TropicalLandmarkQuasimetric({
+      keys: landmarkData.keys,
+      anchorKeys: landmarkData.anchorKeys,
+      forwardTable: landmarkData.forwardTable,
+      reverseTable: landmarkData.reverseTable,
+      cyclicCoords: clonedCycs,
+    })
+    seen.set(obj, clonedLandmark)
+    return clonedLandmark
   }
 
   const out: Record<string, unknown> = {}
@@ -6717,13 +7754,21 @@ function isTrustedFrozenBinaryProxy(obj: object): boolean {
  * Rejects native, `.bind()`-bound, and `Proxy`-wrapped functions whose source collapses to
  * `"function () { [native code] }"` or locks a hidden `this` binding past B_dl / readOnlyView.
  */
-export function isOpaqueNativeOrBoundFunction(fn: unknown): boolean {
+export function isOpaqueNativeOrBoundFunction(
+  fn: unknown,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): boolean {
   if (typeof fn !== 'function') {
     return true
   }
-  const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fn as unknown as object)
+  const fnObj = fn as unknown as object
+  if (seen.has(fnObj)) {
+    return true
+  }
+  seen.add(fnObj)
+  const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fnObj)
   if (snapMeta !== undefined) {
-    return snapMeta.opaque
+    return snapMeta.opaque || isOpaqueNativeOrBoundFunction(snapMeta.target, seen)
   }
   if (nodeTypes.isProxy(fn)) {
     return true
@@ -6734,6 +7779,38 @@ export function isOpaqueNativeOrBoundFunction(fn: unknown): boolean {
   } catch {
     return true
   }
+}
+
+/**
+ * Walks an object and its entire custom prototype chain (stopping at built-in safe prototypes)
+ * checking whether ANY own or inherited property key matches `forbiddenKeys`.
+ */
+export function hasPrototypeOrOwnTamperKey(
+  obj: unknown,
+  forbiddenKeys: ReadonlySet<string>,
+): boolean {
+  if (obj === null || obj === undefined || (typeof obj !== 'object' && typeof obj !== 'function')) {
+    return false
+  }
+  if (isTrustedFrozenBinaryProxy(obj as object)) {
+    return false
+  }
+  if (nodeTypes.isProxy(obj)) {
+    return true
+  }
+  let cur: object | null = obj as object
+  while (cur !== null && !BUILT_IN_SAFE_PROTOTYPES.has(cur)) {
+    if (nodeTypes.isProxy(cur) && !isTrustedFrozenBinaryProxy(cur)) {
+      return true
+    }
+    for (const k of Reflect.ownKeys(cur)) {
+      if (typeof k === 'string' && forbiddenKeys.has(k)) {
+        return true
+      }
+    }
+    cur = Object.getPrototypeOf(cur)
+  }
+  return false
 }
 
 /**
@@ -6763,14 +7840,14 @@ export function hasAccessorProperty(obj: unknown, keys?: readonly string[]): boo
       }
       checked.add(k)
       const desc = Object.getOwnPropertyDescriptor(cur, k)
-      if (desc !== undefined && (typeof desc.get === 'function' || typeof desc.set === 'function')) {
+      if (desc !== undefined && isAccessorDescriptor(desc)) {
         return true
       }
     }
     if (keys !== undefined) {
       for (const k of keys) {
         const desc = Object.getOwnPropertyDescriptor(cur, k)
-        if (desc !== undefined && (typeof desc.get === 'function' || typeof desc.set === 'function')) {
+        if (desc !== undefined && isAccessorDescriptor(desc)) {
           return true
         }
       }
@@ -6802,9 +7879,13 @@ export function hasDeepAccessorOrProxy(
   }
   if (typeof value === 'function') {
     const fnObj = value as unknown as object
+    if (seen.has(fnObj)) {
+      return false
+    }
+    seen.add(fnObj)
     const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fnObj)
     if (snapMeta !== undefined) {
-      return snapMeta.opaque
+      return snapMeta.opaque || hasDeepAccessorOrProxy(snapMeta.target, seen)
     }
     if (
       isOpaqueNativeOrBoundFunction(value) ||
@@ -6819,22 +7900,40 @@ export function hasDeepAccessorOrProxy(
       }
       if (k === 'length') {
         const desc = Object.getOwnPropertyDescriptor(value, 'length')
-        if (desc !== undefined && !isNonNegSafeInt(desc.value)) {
+        if (desc !== undefined && (isAccessorDescriptor(desc) || !isNonNegSafeInt(desc.value))) {
           return true
         }
       } else if (k === 'name') {
         const desc = Object.getOwnPropertyDescriptor(value, 'name')
-        if (desc !== undefined && typeof desc.value !== 'string') {
+        if (desc !== undefined && (isAccessorDescriptor(desc) || typeof desc.value !== 'string')) {
+          return true
+        }
+      } else if (k === 'arguments' || k === 'caller') {
+        const desc = Object.getOwnPropertyDescriptor(value, k)
+        if (
+          desc === undefined ||
+          isAccessorDescriptor(desc) ||
+          desc.value !== null ||
+          desc.writable ||
+          desc.enumerable ||
+          desc.configurable
+        ) {
           return true
         }
       } else if (k === 'prototype') {
         const desc = Object.getOwnPropertyDescriptor(value, 'prototype')
         if (desc !== undefined) {
+          if (isAccessorDescriptor(desc)) {
+            return true
+          }
+          if (!BOUNDARY_SANITIZED_FUNCTIONS.has(value) && !desc.writable) {
+            return true
+          }
           const pVal = desc.value
           if (pVal === null || typeof pVal !== 'object') {
             return true
           }
-          if (nodeTypes.isProxy(pVal) || hasAccessorProperty(pVal)) {
+          if (nodeTypes.isProxy(pVal) || hasAccessorProperty(pVal) || hasExoticInternalSlot(pVal)) {
             return true
           }
           const pProto = Object.getPrototypeOf(pVal)
@@ -6845,12 +7944,21 @@ export function hasDeepAccessorOrProxy(
           ) {
             return true
           }
-          for (const pk of Reflect.ownKeys(pVal)) {
-            if (pk !== 'constructor') {
+          const pKeys = Reflect.ownKeys(pVal)
+          if (pKeys.length > 1) {
+            return true
+          }
+          if (pKeys.length === 1) {
+            if (pKeys[0] !== 'constructor') {
               return true
             }
             const cDesc = Object.getOwnPropertyDescriptor(pVal, 'constructor')
-            if (cDesc === undefined || cDesc.value !== value) {
+            if (
+              cDesc === undefined ||
+              isAccessorDescriptor(cDesc) ||
+              cDesc.enumerable !== false ||
+              cDesc.value !== value
+            ) {
               return true
             }
           }
@@ -6896,20 +8004,31 @@ export function hasDeepAccessorOrProxy(
     return true
   }
   if (nodeTypes.isArrayBuffer(value)) {
-    if (Object.getPrototypeOf(obj) !== ArrayBuffer.prototype || Reflect.ownKeys(obj).length > 0) {
+    if (
+      isDetachedBufferOrView(value) ||
+      Object.getPrototypeOf(obj) !== ArrayBuffer.prototype ||
+      Reflect.ownKeys(obj).length > 0
+    ) {
       return true
     }
     return false
   }
   if (nodeTypes.isDataView(value)) {
-    if (Object.getPrototypeOf(obj) !== DataView.prototype || Reflect.ownKeys(obj).length > 0) {
+    if (
+      isDetachedBufferOrView(value) ||
+      Object.getPrototypeOf(obj) !== DataView.prototype ||
+      Reflect.ownKeys(obj).length > 0
+    ) {
       return true
     }
     const backing = DATA_VIEW_BUFFER.call(value)
     return hasDeepAccessorOrProxy(backing, seen)
   }
   if (nodeTypes.isTypedArray(value)) {
-    if (!ALLOWED_TYPED_ARRAY_PROTOTYPES.has(Object.getPrototypeOf(obj))) {
+    if (
+      isDetachedBufferOrView(value) ||
+      !ALLOWED_TYPED_ARRAY_PROTOTYPES.has(Object.getPrototypeOf(obj))
+    ) {
       return true
     }
     const len = TYPED_ARRAY_LENGTH.call(value)
@@ -6954,18 +8073,41 @@ export function hasDeepAccessorOrProxy(
     if (Object.getPrototypeOf(obj) !== Array.prototype || Object.getOwnPropertySymbols(obj).length > 0) {
       return true
     }
-    const rec = value as unknown as Record<string | symbol, unknown>
     for (const k of Reflect.ownKeys(obj)) {
       if (k === 'length') {
         continue
       }
-      if (hasDeepAccessorOrProxy(rec[k], seen)) {
+      const desc = Object.getOwnPropertyDescriptor(obj, k)
+      if (desc !== undefined && (isAccessorDescriptor(desc) || hasDeepAccessorOrProxy(desc.value, seen))) {
         return true
       }
     }
     return false
   }
   const proto = Object.getPrototypeOf(obj)
+  if (proto === CyclicCoordQuasimetric.prototype) {
+    return !TRUSTED_CYCLIC_COORD_DATA.has(obj) || Reflect.ownKeys(obj).length > 0
+  }
+  if (proto === TropicalLandmarkQuasimetric.prototype) {
+    const landmarkData = TRUSTED_TROPICAL_LANDMARK_DATA.get(obj)
+    if (landmarkData === undefined || Reflect.ownKeys(obj).length > 0) {
+      return true
+    }
+    for (let i = 0; i < landmarkData.cyclicCoords.length; i += 1) {
+      const cyc = landmarkData.cyclicCoords[i]!
+      if (
+        !TRUSTED_CYCLIC_COORD_DATA.has(cyc) ||
+        Object.getPrototypeOf(cyc) !== CyclicCoordQuasimetric.prototype ||
+        Reflect.ownKeys(cyc).length > 0
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+  if (hasExoticInternalSlot(obj)) {
+    return true
+  }
   if (
     proto === Map.prototype ||
     proto === Set.prototype ||
@@ -6974,22 +8116,63 @@ export function hasDeepAccessorOrProxy(
     proto === Array.prototype ||
     proto === TYPED_ARRAY_BASE_PROTOTYPE ||
     ALLOWED_TYPED_ARRAY_PROTOTYPES.has(proto) ||
-    FUNCTION_SAFE_PROTOTYPES.has(proto)
+    FUNCTION_SAFE_PROTOTYPES.has(proto) ||
+    TRUSTED_KERNEL_VALUE_PROTOTYPES.has(proto)
   ) {
     return true
   }
-  const rec = value as Record<string | symbol, unknown>
+  let curProto: object | null = proto
+  while (curProto !== null && !BUILT_IN_SAFE_PROTOTYPES.has(curProto)) {
+    if (seen.has(curProto)) {
+      break
+    }
+    seen.add(curProto)
+    if (nodeTypes.isProxy(curProto) || hasAccessorProperty(curProto) || hasExoticInternalSlot(curProto)) {
+      return true
+    }
+    for (const pk of Reflect.ownKeys(curProto)) {
+      const pDesc = Object.getOwnPropertyDescriptor(curProto, pk)
+      if (pDesc !== undefined) {
+        if (isAccessorDescriptor(pDesc)) {
+          return true
+        }
+        if (hasDeepAccessorOrProxy(pDesc.value, seen)) {
+          return true
+        }
+      }
+    }
+    curProto = Object.getPrototypeOf(curProto)
+  }
+  if (curProto !== null && curProto !== Object.prototype) {
+    return true
+  }
   for (const k of Reflect.ownKeys(obj)) {
-    if (hasDeepAccessorOrProxy(rec[k], seen)) {
+    const desc = Object.getOwnPropertyDescriptor(obj, k)
+    if (desc !== undefined && (isAccessorDescriptor(desc) || hasDeepAccessorOrProxy(desc.value, seen))) {
       return true
     }
   }
   return false
 }
 
-function arrayExtraEnumerableKeys(arr: readonly unknown[]): readonly string[] {
+function arrayExtraOwnKeys(arr: readonly unknown[]): {
+  readonly keys: readonly string[]
+  readonly hasNonEnumerable: boolean
+} {
   const out: string[] = []
-  for (const k of Object.keys(arr)) {
+  let hasNonEnumerable = false
+  for (const k of Reflect.ownKeys(arr)) {
+    if (k === 'length') {
+      continue
+    }
+    if (typeof k === 'symbol') {
+      hasNonEnumerable = true
+      continue
+    }
+    const desc = Object.getOwnPropertyDescriptor(arr, k)
+    if (desc !== undefined && !desc.enumerable) {
+      hasNonEnumerable = true
+    }
     if (!/^(?:0|[1-9]\d*)$/.test(k)) {
       out.push(k)
       continue
@@ -7000,35 +8183,43 @@ function arrayExtraEnumerableKeys(arr: readonly unknown[]): readonly string[] {
     }
   }
   out.sort()
-  return out
+  return { keys: out, hasNonEnumerable }
 }
 
 function isNonNegSafeInt(n: unknown): n is number {
   return typeof n === 'number' && Number.isInteger(n) && n >= 0 && Number.isSafeInteger(n)
 }
 
-function validateIrOp(inst: unknown): { readonly valid: boolean; readonly hasExtraKeys: boolean } {
+function validateIrOp(inst: unknown): {
+  readonly valid: boolean
+  readonly hasExtraKeys: boolean
+  readonly hasNonEnumerable?: boolean
+} {
   if (
     inst === null ||
     typeof inst !== 'object' ||
     Array.isArray(inst) ||
+    !isPlainObjectPrototype(inst) ||
     hasAccessorProperty(inst) ||
     Object.getOwnPropertySymbols(inst).length > 0
   ) {
     return { valid: false, hasExtraKeys: false }
   }
   const rec = inst as Record<string, unknown>
-  const keys = Object.keys(rec)
+  const ownKeys = Reflect.ownKeys(rec).filter((k): k is string => typeof k === 'string')
+  const hasNonEnumerable = hasNonEnumerableOrSymbolOwnKey(rec)
   switch (rec.op) {
     case 'push_obs':
       return {
-        valid: isNonNegSafeInt(rec.channel),
-        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'channel'),
+        valid: isNonNegSafeInt(rec.channel) && !hasNonEnumerable,
+        hasExtraKeys: hasNonEnumerable || ownKeys.some(k => k !== 'op' && k !== 'channel'),
+        hasNonEnumerable,
       }
     case 'push_const':
       return {
-        valid: typeof rec.value === 'bigint',
-        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'value'),
+        valid: typeof rec.value === 'bigint' && !hasNonEnumerable,
+        hasExtraKeys: hasNonEnumerable || ownKeys.some(k => k !== 'op' && k !== 'value'),
+        hasNonEnumerable,
       }
     case 'cmp_eq':
     case 'cmp_lt':
@@ -7036,27 +8227,31 @@ function validateIrOp(inst: unknown): { readonly valid: boolean; readonly hasExt
     case 'sub':
     case 'halt':
       return {
-        valid: true,
-        hasExtraKeys: keys.some(k => k !== 'op'),
+        valid: !hasNonEnumerable,
+        hasExtraKeys: hasNonEnumerable || ownKeys.some(k => k !== 'op'),
+        hasNonEnumerable,
       }
     case 'branch':
     case 'jump':
       return {
-        valid: isNonNegSafeInt(rec.targetPc),
-        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'targetPc'),
+        valid: isNonNegSafeInt(rec.targetPc) && !hasNonEnumerable,
+        hasExtraKeys: hasNonEnumerable || ownKeys.some(k => k !== 'op' && k !== 'targetPc'),
+        hasNonEnumerable,
       }
     case 'emit_action':
       return {
-        valid: isNonNegSafeInt(rec.actionIndex),
-        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'actionIndex'),
+        valid: isNonNegSafeInt(rec.actionIndex) && !hasNonEnumerable,
+        hasExtraKeys: hasNonEnumerable || ownKeys.some(k => k !== 'op' && k !== 'actionIndex'),
+        hasNonEnumerable,
       }
     case 'call_macro':
       return {
-        valid: isNonNegSafeInt(rec.macroId),
-        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'macroId'),
+        valid: isNonNegSafeInt(rec.macroId) && !hasNonEnumerable,
+        hasExtraKeys: hasNonEnumerable || ownKeys.some(k => k !== 'op' && k !== 'macroId'),
+        hasNonEnumerable,
       }
     default:
-      return { valid: false, hasExtraKeys: false }
+      return { valid: false, hasExtraKeys: hasNonEnumerable, hasNonEnumerable }
   }
 }
 
@@ -7068,33 +8263,52 @@ export function validateDiscreteCandidateIr(ir: unknown): {
   if (ir === null || typeof ir !== 'object' || Array.isArray(ir)) {
     return { valid: false, hasExtraKeys: false, reason: 'not_an_object' }
   }
+  if (!isPlainObjectPrototype(ir)) {
+    return { valid: false, hasExtraKeys: false, reason: 'non_plain_prototype' }
+  }
   if (hasAccessorProperty(ir) || Object.getOwnPropertySymbols(ir).length > 0) {
     return { valid: false, hasExtraKeys: false, reason: 'accessor_property' }
   }
   const rec = ir as Record<string, unknown>
+  if (hasNonEnumerableOrSymbolOwnKey(rec)) {
+    return { valid: false, hasExtraKeys: true, reason: 'non_enumerable_property' }
+  }
   if (rec.kind !== 'discrete_candidate_ir' || !Array.isArray(rec.instructions)) {
     return { valid: false, hasExtraKeys: false, reason: 'invalid_shape' }
   }
   if (!isCleanPlainArray(rec.instructions) || hasAccessorProperty(rec.instructions)) {
     return { valid: false, hasExtraKeys: false, reason: 'instructions_accessor' }
   }
+  const instArrExtra = arrayExtraOwnKeys(rec.instructions)
+  if (instArrExtra.hasNonEnumerable) {
+    return { valid: false, hasExtraKeys: true, reason: 'non_enumerable_property' }
+  }
+  const rootOwnKeys = Reflect.ownKeys(rec).filter((k): k is string => typeof k === 'string')
   let hasExtraKeys =
-    Object.keys(rec).some(k => k !== 'kind' && k !== 'instructions' && k !== 'macros') ||
-    arrayExtraEnumerableKeys(rec.instructions).length > 0
+    rootOwnKeys.some(k => k !== 'kind' && k !== 'instructions' && k !== 'macros') ||
+    instArrExtra.keys.length > 0
   for (let i = 0; i < rec.instructions.length; i += 1) {
     const check = validateIrOp(rec.instructions[i])
-    if (!check.valid) {
-      return { valid: false, hasExtraKeys, reason: 'invalid_instruction' }
-    }
     if (check.hasExtraKeys) {
       hasExtraKeys = true
+    }
+    if (!check.valid) {
+      return {
+        valid: false,
+        hasExtraKeys,
+        reason: check.hasNonEnumerable ? 'non_enumerable_property' : 'invalid_instruction',
+      }
     }
   }
   if (rec.macros !== undefined) {
     if (!isCleanPlainArray(rec.macros) || hasAccessorProperty(rec.macros)) {
       return { valid: false, hasExtraKeys, reason: 'invalid_macros' }
     }
-    if (arrayExtraEnumerableKeys(rec.macros).length > 0) {
+    const macArrExtra = arrayExtraOwnKeys(rec.macros)
+    if (macArrExtra.hasNonEnumerable) {
+      return { valid: false, hasExtraKeys: true, reason: 'non_enumerable_property' }
+    }
+    if (macArrExtra.keys.length > 0) {
       hasExtraKeys = true
     }
     const seenMacroIds = new Set<number>()
@@ -7104,12 +8318,16 @@ export function validateDiscreteCandidateIr(ir: unknown): {
         mac === null ||
         typeof mac !== 'object' ||
         Array.isArray(mac) ||
+        !isPlainObjectPrototype(mac) ||
         hasAccessorProperty(mac) ||
         Object.getOwnPropertySymbols(mac).length > 0
       ) {
         return { valid: false, hasExtraKeys, reason: 'invalid_macro_entry' }
       }
       const mRec = mac as Record<string, unknown>
+      if (hasNonEnumerableOrSymbolOwnKey(mRec)) {
+        return { valid: false, hasExtraKeys: true, reason: 'non_enumerable_property' }
+      }
       if (!isNonNegSafeInt(mRec.id)) {
         return { valid: false, hasExtraKeys, reason: 'negative_or_invalid_macro_id' }
       }
@@ -7120,19 +8338,28 @@ export function validateDiscreteCandidateIr(ir: unknown): {
       if (!isCleanPlainArray(mRec.instructions) || hasAccessorProperty(mRec.instructions)) {
         return { valid: false, hasExtraKeys, reason: 'invalid_macro_instructions' }
       }
+      const mInstExtra = arrayExtraOwnKeys(mRec.instructions)
+      if (mInstExtra.hasNonEnumerable) {
+        return { valid: false, hasExtraKeys: true, reason: 'non_enumerable_property' }
+      }
+      const mOwnKeys = Reflect.ownKeys(mRec).filter((k): k is string => typeof k === 'string')
       if (
-        Object.keys(mRec).some(k => k !== 'id' && k !== 'instructions') ||
-        arrayExtraEnumerableKeys(mRec.instructions).length > 0
+        mOwnKeys.some(k => k !== 'id' && k !== 'instructions') ||
+        mInstExtra.keys.length > 0
       ) {
         hasExtraKeys = true
       }
       for (let ii = 0; ii < mRec.instructions.length; ii += 1) {
         const check = validateIrOp(mRec.instructions[ii])
-        if (!check.valid) {
-          return { valid: false, hasExtraKeys, reason: 'invalid_macro_instruction' }
-        }
         if (check.hasExtraKeys) {
           hasExtraKeys = true
+        }
+        if (!check.valid) {
+          return {
+            valid: false,
+            hasExtraKeys,
+            reason: check.hasNonEnumerable ? 'non_enumerable_property' : 'invalid_macro_instruction',
+          }
         }
       }
     }
@@ -7141,7 +8368,8 @@ export function validateDiscreteCandidateIr(ir: unknown): {
 }
 
 export function isValidDiscreteCandidateIr(ir: unknown): ir is DiscreteCandidateIr {
-  return validateDiscreteCandidateIr(ir).valid
+  const check = validateDiscreteCandidateIr(ir)
+  return check.valid && !check.hasExtraKeys
 }
 
 function irOpBitLength(inst: CandidateIrOp): bigint {
@@ -7180,16 +8408,7 @@ function irOpBitLength(inst: CandidateIrOp): bigint {
   }
 }
 
-/**
- * Exact prefix-free serialized bit length of a Pure Data-Encoded DiscreteCandidateIr.
- * Satisfies Kraft's inequality over all finite valid IR programs (includes self-delimiting
- * length prefixes + dedicated stop token bit; rejects negative indices & duplicate macro IDs fail-closed).
- */
-export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
-  const check = validateDiscreteCandidateIr(ir)
-  if (!check.valid) {
-    throw new RangeError(`Invalid DiscreteCandidateIr (${check.reason ?? 'unknown'})`)
-  }
+function serializedIrCoreBitLength(ir: DiscreteCandidateIr): bigint {
   const macros = ir.macros ?? []
   let bits =
     eliasGammaNonNegBits(BigInt(ir.instructions.length)) +
@@ -7213,6 +8432,22 @@ export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
   }
   // Self-delimiting stop token
   return bits + 1n
+}
+
+/**
+ * Exact prefix-free serialized bit length of a Pure Data-Encoded DiscreteCandidateIr.
+ * Satisfies Kraft's inequality over all finite valid IR programs (includes self-delimiting
+ * length prefixes + dedicated stop token bit; rejects negative indices, duplicate macro IDs,
+ * and extra keys fail-closed).
+ */
+export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
+  const check = validateDiscreteCandidateIr(ir)
+  if (!check.valid || check.hasExtraKeys) {
+    throw new RangeError(
+      `Invalid DiscreteCandidateIr (${check.hasExtraKeys && check.valid ? 'extra_keys_forbidden' : (check.reason ?? 'unknown')})`,
+    )
+  }
+  return serializedIrCoreBitLength(ir)
 }
 
 /**
@@ -7246,24 +8481,97 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
       }
       seen.add(fnObj)
       const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fnObj)
+      const targetFn = snapMeta !== undefined ? snapMeta.target : v
       const src = snapMeta !== undefined ? snapMeta.src : FUNCTION_TO_STRING.call(v)
       let bits = 4n + stringPrefixFreeBits(src)
-      const nameDesc = Object.getOwnPropertyDescriptor(v, 'name')
-      if (
-        nameDesc !== undefined &&
-        typeof nameDesc.value === 'string' &&
-        nameDesc.value.length > 0 &&
-        !src.includes(nameDesc.value)
-      ) {
-        bits += stringPrefixFreeBits(nameDesc.value)
+      let fnName = ''
+      let fnLength = 0
+      if (snapMeta !== undefined) {
+        fnName = snapMeta.name
+        fnLength = snapMeta.length
+      } else {
+        const nameDesc = Object.getOwnPropertyDescriptor(v, 'name')
+        if (
+          nameDesc !== undefined &&
+          !isAccessorDescriptor(nameDesc) &&
+          typeof nameDesc.value === 'string'
+        ) {
+          fnName = nameDesc.value
+        }
+        const lenDesc = Object.getOwnPropertyDescriptor(v, 'length')
+        if (
+          lenDesc !== undefined &&
+          !isAccessorDescriptor(lenDesc) &&
+          typeof lenDesc.value === 'number' &&
+          Number.isSafeInteger(lenDesc.value) &&
+          lenDesc.value >= 0
+        ) {
+          fnLength = lenDesc.value
+        }
       }
-      const extraKeys = Object.keys(v).sort()
-      if (extraKeys.length > 0) {
-        bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
-        const rec = v as unknown as Record<string, unknown>
-        for (let i = 0; i < extraKeys.length; i += 1) {
-          const k = extraKeys[i]!
-          bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+      if (fnName.length > 0 && !src.includes(fnName)) {
+        bits += stringPrefixFreeBits(fnName)
+      }
+      if (fnLength > 0) {
+        bits += eliasGammaNonNegBits(BigInt(fnLength))
+      }
+      const extraItems: { readonly keyName: string; readonly val: unknown }[] = []
+      for (const k of Reflect.ownKeys(targetFn)) {
+        if (k === 'length' || k === 'name') {
+          continue
+        }
+        const desc = Object.getOwnPropertyDescriptor(targetFn, k)
+        if (desc === undefined || isAccessorDescriptor(desc)) {
+          continue
+        }
+        if (k === 'arguments' || k === 'caller') {
+          if (desc.value === null && !desc.writable && !desc.enumerable && !desc.configurable) {
+            continue
+          }
+        }
+        if (k === 'prototype') {
+          const pVal = desc.value
+          if (
+            BOUNDARY_SANITIZED_FUNCTIONS.has(targetFn) &&
+            pVal !== null &&
+            typeof pVal === 'object' &&
+            !nodeTypes.isProxy(pVal) &&
+            !hasAccessorProperty(pVal) &&
+            !hasExoticInternalSlot(pVal)
+          ) {
+            const pProto = Object.getPrototypeOf(pVal)
+            if (
+              pProto === Object.prototype ||
+              pProto === GENERATOR_INSTANCE_PROTOTYPE ||
+              pProto === ASYNC_GENERATOR_INSTANCE_PROTOTYPE
+            ) {
+              const pKeys = Reflect.ownKeys(pVal)
+              if (pKeys.length === 0) {
+                continue
+              }
+              if (pKeys.length === 1 && pKeys[0] === 'constructor') {
+                const cDesc = Object.getOwnPropertyDescriptor(pVal, 'constructor')
+                if (
+                  cDesc !== undefined &&
+                  !isAccessorDescriptor(cDesc) &&
+                  cDesc.enumerable === false &&
+                  cDesc.value === targetFn
+                ) {
+                  continue
+                }
+              }
+            }
+          }
+        }
+        const keyName = typeof k === 'symbol' ? `sym:${k.description ?? ''}` : k
+        extraItems.push({ keyName, val: desc.value })
+      }
+      extraItems.sort((a, b) => (a.keyName < b.keyName ? -1 : a.keyName > b.keyName ? 1 : 0))
+      if (extraItems.length > 0) {
+        bits += eliasGammaNonNegBits(BigInt(extraItems.length))
+        for (let i = 0; i < extraItems.length; i += 1) {
+          const item = extraItems[i]!
+          bits += stringPrefixFreeBits(item.keyName) + measure(item.val, seen)
         }
       }
       return bits
@@ -7287,7 +8595,14 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         return 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
       }
       if (nodeTypes.isDataView(v)) {
-        const len = DATA_VIEW_BYTE_LENGTH.call(v)
+        let len = 0
+        if (!isDetachedBufferOrView(v)) {
+          try {
+            len = DATA_VIEW_BYTE_LENGTH.call(v)
+          } catch {
+            len = 0
+          }
+        }
         let bits = 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
         const extraKeys = Object.keys(v).sort()
         if (extraKeys.length > 0) {
@@ -7301,8 +8616,17 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         return bits
       }
       if (nodeTypes.isTypedArray(v)) {
-        const byteLen = TYPED_ARRAY_BYTE_LENGTH.call(v)
-        const elemLen = TYPED_ARRAY_LENGTH.call(v)
+        let byteLen = 0
+        let elemLen = 0
+        if (!isDetachedBufferOrView(v)) {
+          try {
+            byteLen = TYPED_ARRAY_BYTE_LENGTH.call(v)
+            elemLen = TYPED_ARRAY_LENGTH.call(v)
+          } catch {
+            byteLen = 0
+            elemLen = 0
+          }
+        }
         let bits = 4n + eliasGammaNonNegBits(BigInt(byteLen)) + BigInt(byteLen) * 8n
         const extraKeys: string[] = []
         for (const k of Object.keys(v)) {
@@ -7327,7 +8651,14 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         return bits
       }
       if (nodeTypes.isArrayBuffer(v)) {
-        const len = ARRAY_BUFFER_BYTE_LENGTH.call(v)
+        let len = 0
+        if (!isDetachedBufferOrView(v)) {
+          try {
+            len = ARRAY_BUFFER_BYTE_LENGTH.call(v)
+          } catch {
+            len = 0
+          }
+        }
         let bits = 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
         const extraKeys = Object.keys(v).sort()
         if (extraKeys.length > 0) {
@@ -7380,13 +8711,15 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         for (let i = 0; i < v.length; i += 1) {
           bits += measure(v[i], seen)
         }
-        const extraKeys = arrayExtraEnumerableKeys(v)
+        const extraKeys = arrayExtraOwnKeys(v).keys
         if (extraKeys.length > 0) {
           bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
-          const rec = v as unknown as Record<string, unknown>
           for (let i = 0; i < extraKeys.length; i += 1) {
             const k = extraKeys[i]!
-            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+            const desc = Object.getOwnPropertyDescriptor(v, k)
+            if (desc !== undefined && !isAccessorDescriptor(desc)) {
+              bits += stringPrefixFreeBits(k) + measure(desc.value, seen)
+            }
           }
         }
         return bits
@@ -7408,44 +8741,136 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         }
         return bits
       }
+      const cyclicData = TRUSTED_CYCLIC_COORD_DATA.get(obj)
+      if (cyclicData !== undefined) {
+        let bits =
+          4n +
+          stringPrefixFreeBits('CyclicCoordQuasimetric') +
+          eliasGammaSignedBits(cyclicData.modulus) +
+          eliasGammaNonNegBits(BigInt(cyclicData.entries.length))
+        for (let i = 0; i < cyclicData.entries.length; i += 1) {
+          const pair = cyclicData.entries[i]!
+          bits += stringPrefixFreeBits(pair[0]) + eliasGammaSignedBits(pair[1])
+        }
+        return bits
+      }
+      const landmarkData = TRUSTED_TROPICAL_LANDMARK_DATA.get(obj)
+      if (landmarkData !== undefined) {
+        return (
+          4n +
+          stringPrefixFreeBits('TropicalLandmarkQuasimetric') +
+          measure(landmarkData.keys, seen) +
+          measure(landmarkData.anchorKeys, seen) +
+          measure(landmarkData.forwardTable, seen) +
+          measure(landmarkData.reverseTable, seen) +
+          measure(landmarkData.cyclicCoords, seen)
+        )
+      }
+      if (nodeTypes.isSharedArrayBuffer(v) && SHARED_ARRAY_BUFFER_BYTE_LENGTH !== undefined) {
+        const len = SHARED_ARRAY_BUFFER_BYTE_LENGTH.call(v)
+        return 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
+      }
+      if (nodeTypes.isBigIntObject(v)) {
+        return 4n + eliasGammaSignedBits(BIGINT_VALUE_OF.call(v))
+      }
+      if (nodeTypes.isStringObject(v)) {
+        return 4n + stringPrefixFreeBits(STRING_VALUE_OF.call(v))
+      }
+      if (nodeTypes.isNumberObject(v)) {
+        return 4n + measure(NUMBER_VALUE_OF.call(v), seen)
+      }
+      if (nodeTypes.isBooleanObject(v)) {
+        return 4n
+      }
+      if (nodeTypes.isSymbolObject(v)) {
+        return 4n + stringPrefixFreeBits(SYMBOL_VALUE_OF.call(v).description ?? '')
+      }
+      if (URL_HREF_GET !== undefined) {
+        try {
+          const href = URL_HREF_GET.call(v as URL)
+          return 4n + stringPrefixFreeBits(href)
+        } catch {
+          // Not a URL
+        }
+      }
+      if (URL_SEARCH_PARAMS_TO_STRING !== undefined) {
+        try {
+          const qs = URL_SEARCH_PARAMS_TO_STRING.call(v as URLSearchParams)
+          return 4n + stringPrefixFreeBits(qs)
+        } catch {
+          // Not a URLSearchParams
+        }
+      }
+      if (WASM_MEMORY_BUFFER_GET !== undefined) {
+        try {
+          const memBuf = WASM_MEMORY_BUFFER_GET.call(obj)
+          const len = ARRAY_BUFFER_BYTE_LENGTH.call(memBuf)
+          return 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
+        } catch {
+          // Not a WebAssembly.Memory
+        }
+      }
+      if (WEAK_REF_DEREF !== undefined) {
+        try {
+          const derefVal = WEAK_REF_DEREF.call(v as WeakRef<WeakKey>)
+          return 4n + measure(derefVal, seen)
+        } catch {
+          // Not a WeakRef
+        }
+      }
+      const readOwnEntries = (targetObj: object): readonly { readonly keyName: string; readonly val: unknown }[] => {
+        const list: { readonly keyName: string; readonly val: unknown }[] = []
+        for (const k of Reflect.ownKeys(targetObj)) {
+          const desc = Object.getOwnPropertyDescriptor(targetObj, k)
+          if (desc === undefined || isAccessorDescriptor(desc)) {
+            continue
+          }
+          const keyName = typeof k === 'symbol' ? `sym:${k.description ?? ''}` : k
+          list.push({ keyName, val: desc.value })
+        }
+        list.sort((a, b) => (a.keyName < b.keyName ? -1 : a.keyName > b.keyName ? 1 : 0))
+        return list
+      }
       const rec = v as Record<string, unknown>
       if (rec.kind === 'discrete_candidate_ir' && Array.isArray(rec.instructions)) {
         const irValidation = validateDiscreteCandidateIr(v)
         if (irValidation.valid && !irValidation.hasExtraKeys) {
-          return serializedIrBitLength(v as DiscreteCandidateIr)
+          return serializedIrCoreBitLength(v as DiscreteCandidateIr)
         }
-        // Any extra own properties on root/instructions/macros (or invalid IR shape) MUST be billed in full!
-        // Use separate seen copies so fullBits and irPlusExtra never short-circuit each other!
-        const keys = Object.keys(rec).sort()
+        // Any extra own properties (enumerable OR non-enumerable) on root/instructions/macros (or invalid IR)
+        // MUST be billed in full using separate seen copies!
+        const ownEntries = readOwnEntries(obj)
         const fullSeen = new Set(seen)
-        let fullBits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
-        for (let i = 0; i < keys.length; i += 1) {
-          const k = keys[i]!
-          fullBits += stringPrefixFreeBits(k) + measure(rec[k], fullSeen)
+        let fullBits = 4n + eliasGammaNonNegBits(BigInt(ownEntries.length))
+        for (let i = 0; i < ownEntries.length; i += 1) {
+          const entry = ownEntries[i]!
+          fullBits += stringPrefixFreeBits(entry.keyName) + measure(entry.val, fullSeen)
         }
         if (irValidation.valid) {
           const extraSeen = new Set(seen)
-          let irPlusExtra = serializedIrBitLength(v as DiscreteCandidateIr)
-          for (let i = 0; i < keys.length; i += 1) {
-            const k = keys[i]!
-            if (k !== 'kind' && k !== 'instructions' && k !== 'macros') {
-              irPlusExtra += stringPrefixFreeBits(k) + measure(rec[k], extraSeen)
+          let irPlusExtra = serializedIrCoreBitLength(v as DiscreteCandidateIr)
+          for (let i = 0; i < ownEntries.length; i += 1) {
+            const entry = ownEntries[i]!
+            if (entry.keyName !== 'kind' && entry.keyName !== 'instructions' && entry.keyName !== 'macros') {
+              irPlusExtra += stringPrefixFreeBits(entry.keyName) + measure(entry.val, extraSeen)
             }
           }
-          const instExtra = arrayExtraEnumerableKeys(rec.instructions)
+          const instExtra = arrayExtraOwnKeys(rec.instructions).keys
           for (let i = 0; i < instExtra.length; i += 1) {
             const k = instExtra[i]!
-            irPlusExtra +=
-              stringPrefixFreeBits(k) +
-              measure((rec.instructions as unknown as Record<string, unknown>)[k], extraSeen)
+            const desc = Object.getOwnPropertyDescriptor(rec.instructions, k)
+            if (desc !== undefined && !isAccessorDescriptor(desc)) {
+              irPlusExtra += stringPrefixFreeBits(k) + measure(desc.value, extraSeen)
+            }
           }
           if (Array.isArray(rec.macros)) {
-            const macArrExtra = arrayExtraEnumerableKeys(rec.macros)
+            const macArrExtra = arrayExtraOwnKeys(rec.macros).keys
             for (let i = 0; i < macArrExtra.length; i += 1) {
               const k = macArrExtra[i]!
-              irPlusExtra +=
-                stringPrefixFreeBits(k) +
-                measure((rec.macros as unknown as Record<string, unknown>)[k], extraSeen)
+              const desc = Object.getOwnPropertyDescriptor(rec.macros, k)
+              if (desc !== undefined && !isAccessorDescriptor(desc)) {
+                irPlusExtra += stringPrefixFreeBits(k) + measure(desc.value, extraSeen)
+              }
             }
             for (let mi = 0; mi < rec.macros.length; mi += 1) {
               const mac = rec.macros[mi]
@@ -7455,12 +8880,13 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
                 Array.isArray((mac as Record<string, unknown>).instructions)
               ) {
                 const mInst = (mac as Record<string, unknown>).instructions as readonly unknown[]
-                const mInstExtra = arrayExtraEnumerableKeys(mInst)
+                const mInstExtra = arrayExtraOwnKeys(mInst).keys
                 for (let i = 0; i < mInstExtra.length; i += 1) {
                   const k = mInstExtra[i]!
-                  irPlusExtra +=
-                    stringPrefixFreeBits(k) +
-                    measure((mInst as unknown as Record<string, unknown>)[k], extraSeen)
+                  const desc = Object.getOwnPropertyDescriptor(mInst, k)
+                  if (desc !== undefined && !isAccessorDescriptor(desc)) {
+                    irPlusExtra += stringPrefixFreeBits(k) + measure(desc.value, extraSeen)
+                  }
                 }
               }
             }
@@ -7469,17 +8895,53 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         }
         return fullBits
       }
-      const keys = Object.keys(rec).sort()
-      let bits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
-      for (let i = 0; i < keys.length; i += 1) {
-        const k = keys[i]!
-        bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+      const ownEntries = readOwnEntries(obj)
+      let bits = 4n + eliasGammaNonNegBits(BigInt(ownEntries.length))
+      for (let i = 0; i < ownEntries.length; i += 1) {
+        const entry = ownEntries[i]!
+        bits += stringPrefixFreeBits(entry.keyName) + measure(entry.val, seen)
       }
       return bits
     }
     return 4n
   }
   return measure(value, new Set<object>()) + 1n
+}
+
+export const MAX_CANDIDATE_IR_STACK_DEPTH = 128n
+export const MAX_CANDIDATE_IR_CALL_DEPTH = 32n
+
+export function isValidCandidateIrLimit(
+  value: unknown,
+  maxCap?: bigint,
+): value is bigint | undefined {
+  if (value === undefined) {
+    return true
+  }
+  if (typeof value !== 'bigint' || value < 0n) {
+    return false
+  }
+  if (maxCap !== undefined && value > maxCap) {
+    return false
+  }
+  return true
+}
+
+export function validateCandidateIrLimit(
+  value: unknown,
+  label: string,
+  maxCap?: bigint,
+): bigint | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'bigint' || value < 0n) {
+    throw new TypeError(`${label} must be a non-negative bigint`)
+  }
+  if (maxCap !== undefined && value > maxCap) {
+    throw new RangeError(`${label} exceeds maximum cap of ${maxCap.toString()}`)
+  }
+  return value
 }
 
 /**
@@ -7498,8 +8960,21 @@ export function executeCandidateIr<A>(
     readonly maxCallDepth?: bigint
   },
 ): CandidateIrExecutionResult<A> {
-  const maxStackDepth = options.maxStackDepth ?? 128n
-  const maxCallDepth = options.maxCallDepth ?? 32n
+  if (options === null || options === undefined || typeof options !== 'object' || hasAccessorProperty(options)) {
+    throw new TypeError('executeCandidateIr options must be a plain object free of accessors and Proxies')
+  }
+  const maxStackDepth =
+    validateCandidateIrLimit(
+      options.maxStackDepth,
+      'executeCandidateIr.maxStackDepth',
+      MAX_CANDIDATE_IR_STACK_DEPTH,
+    ) ?? MAX_CANDIDATE_IR_STACK_DEPTH
+  const maxCallDepth =
+    validateCandidateIrLimit(
+      options.maxCallDepth,
+      'executeCandidateIr.maxCallDepth',
+      MAX_CANDIDATE_IR_CALL_DEPTH,
+    ) ?? MAX_CANDIDATE_IR_CALL_DEPTH
   const initialObsCopy: bigint[] = []
   if (Array.isArray(options.initialObs)) {
     for (let i = 0; i < options.initialObs.length; i += 1) {
@@ -7507,7 +8982,7 @@ export function executeCandidateIr<A>(
     }
   }
   const irValidation = validateDiscreteCandidateIr(ir)
-  if (!irValidation.valid) {
+  if (!irValidation.valid || irValidation.hasExtraKeys) {
     return Object.freeze({
       actions: Object.freeze([]),
       instructionsExecuted: 0n,
@@ -7800,11 +9275,20 @@ export function createDataIrAgent<S, A>(options: {
   readonly maxStackDepth?: bigint
   readonly maxCallDepth?: bigint
 }): DiscreteAgent<S, A> {
-  if (options === null || typeof options !== 'object' || hasAccessorProperty(options)) {
+  if (
+    options === null ||
+    typeof options !== 'object' ||
+    !isPlainObjectPrototype(options) ||
+    hasAccessorProperty(options)
+  ) {
     throw new TypeError('createDataIrAgent options must be a plain object free of accessors and Proxies')
   }
   const rawObserveState = options.observeState
-  if (isOpaqueNativeOrBoundFunction(rawObserveState) || hasDeepAccessorOrProxy(rawObserveState)) {
+  if (
+    isOpaqueNativeOrBoundFunction(rawObserveState) ||
+    hasDeepAccessorOrProxy(rawObserveState) ||
+    !sanitizeAndFreezeFunction(rawObserveState)
+  ) {
     throw new TypeError(
       'createDataIrAgent observeState must not be a native, bound, Proxy, or property-bearing function',
     )
@@ -7817,43 +9301,59 @@ export function createDataIrAgent<S, A>(options: {
   if (hasDeepAccessorOrProxy(rawIr)) {
     throw new TypeError('createDataIrAgent ir must not contain accessors or Proxies')
   }
+  const rawIrValidation = validateDiscreteCandidateIr(rawIr)
+  if (!rawIrValidation.valid || rawIrValidation.hasExtraKeys) {
+    throw new RangeError(
+      `createDataIrAgent received invalid DiscreteCandidateIr (${rawIrValidation.hasExtraKeys && rawIrValidation.valid ? 'extra_keys_forbidden' : (rawIrValidation.reason ?? 'unknown')})`,
+    )
+  }
   const frozenIr = deepImmutableSnapshot(rawIr)
   const irValidation = validateDiscreteCandidateIr(frozenIr)
-  if (!irValidation.valid) {
+  if (!irValidation.valid || irValidation.hasExtraKeys) {
     throw new RangeError(
-      `createDataIrAgent received invalid DiscreteCandidateIr (${irValidation.reason ?? 'unknown'})`,
+      `createDataIrAgent received invalid DiscreteCandidateIr (${irValidation.hasExtraKeys && irValidation.valid ? 'extra_keys_forbidden' : (irValidation.reason ?? 'unknown')})`,
     )
   }
   const frozenActionTable = deepImmutableSnapshot(rawActionTable)
   const agentId = options.id
-  const maxStackDepth = options.maxStackDepth
-  const maxCallDepth = options.maxCallDepth
+  const maxStackDepth = validateCandidateIrLimit(
+    options.maxStackDepth,
+    'createDataIrAgent.maxStackDepth',
+    MAX_CANDIDATE_IR_STACK_DEPTH,
+  )
+  const maxCallDepth = validateCandidateIrLimit(
+    options.maxCallDepth,
+    'createDataIrAgent.maxCallDepth',
+    MAX_CANDIDATE_IR_CALL_DEPTH,
+  )
   const agent: DiscreteAgent<S, A> = Object.freeze({
     id: agentId,
     ir: frozenIr,
-    solve: (problem: DiscreteProblem<S, A>, meter: BoundaryStepMeter): DiscreteCandidateSolution<A> => {
-      let curState: S = problem.start
-      const exec = executeCandidateIr(frozenIr, {
-        initialObs: rawObserveState(curState),
-        actionTable: frozenActionTable,
-        meter,
-        ...(maxStackDepth !== undefined ? { maxStackDepth } : {}),
-        ...(maxCallDepth !== undefined ? { maxCallDepth } : {}),
-        ...(problem.step !== undefined
-          ? {
-              stepObs: (act: A): readonly bigint[] | null => {
-                const nxt = problem.step!(curState, act)
-                if (nxt === null) {
-                  return null
-                }
-                curState = nxt
-                return rawObserveState(curState)
-              },
-            }
-          : {}),
-      })
-      return Object.freeze({ actions: exec.actions })
-    },
+    solve: Object.freeze(
+      (problem: DiscreteProblem<S, A>, meter: BoundaryStepMeter): DiscreteCandidateSolution<A> => {
+        let curState: S = problem.start
+        const exec = executeCandidateIr(frozenIr, {
+          initialObs: rawObserveState(curState),
+          actionTable: frozenActionTable,
+          meter,
+          ...(maxStackDepth !== undefined ? { maxStackDepth } : {}),
+          ...(maxCallDepth !== undefined ? { maxCallDepth } : {}),
+          ...(problem.step !== undefined
+            ? {
+                stepObs: (act: A): readonly bigint[] | null => {
+                  const nxt = problem.step!(curState, act)
+                  if (nxt === null) {
+                    return null
+                  }
+                  curState = nxt
+                  return rawObserveState(curState)
+                },
+              }
+            : {}),
+        })
+        return Object.freeze({ actions: exec.actions })
+      },
+    ),
   })
   EXTERNAL_DATA_IR_HOOKS.set(agent, {
     ir: frozenIr,
@@ -8037,12 +9537,12 @@ export function createFuelMeteredStep<S, A>(
   rawStep: (state: S, action: A) => S | null,
   meter: BoundaryStepMeter,
 ): (state: S, action: A) => S | null {
-  return (state: S, action: A): S | null => {
+  return Object.freeze((state: S, action: A): S | null => {
     if (!meter.chargeStep(1n)) {
       return null
     }
     return rawStep(state, action)
-  }
+  })
 }
 
 /**
@@ -8115,7 +9615,9 @@ export class ImmutableBoundary<S, A> {
     const rawObserveState = options.observeState
     if (
       rawObserveState !== undefined &&
-      (isOpaqueNativeOrBoundFunction(rawObserveState) || hasDeepAccessorOrProxy(rawObserveState))
+      (isOpaqueNativeOrBoundFunction(rawObserveState) ||
+        hasDeepAccessorOrProxy(rawObserveState) ||
+        !sanitizeAndFreezeFunction(rawObserveState))
     ) {
       throw new TypeError(
         'ImmutableBoundary observeState must not be a native, bound, Proxy, or property-bearing function',
@@ -8318,9 +9820,13 @@ export class ImmutableBoundary<S, A> {
     if (hasDeepAccessorOrProxy(ir)) {
       return null
     }
+    const rawValidation = validateDiscreteCandidateIr(ir)
+    if (!rawValidation.valid || rawValidation.hasExtraKeys) {
+      return null
+    }
     const frozenIr = deepImmutableSnapshot(ir)
     const validation = validateDiscreteCandidateIr(frozenIr)
-    if (!validation.valid) {
+    if (!validation.valid || validation.hasExtraKeys) {
       return null
     }
     const observeState = this.#observeState
@@ -8506,10 +10012,16 @@ export class ImmutableBoundary<S, A> {
         ? EXTERNAL_DATA_IR_HOOKS.get(agent as object)
         : undefined
 
-    // Fail-closed TOCTOU defense: reject Proxies and accessor getters BEFORE reading candidate properties,
-    // and capture every own field ONCE into local frozen bindings before billing & execution!
+    // Fail-closed TOCTOU defense: reject Proxies, custom prototypes, non-enumerable/symbol keys,
+    // and accessor getters BEFORE reading candidate properties, and capture every own field ONCE!
     let agentObjectTamper =
-      agent === null || agent === undefined || typeof agent !== 'object' || hasAccessorProperty(agent)
+      agent === null ||
+      agent === undefined ||
+      typeof agent !== 'object' ||
+      !isPlainObjectPrototype(agent) ||
+      hasAccessorProperty(agent) ||
+      hasNonEnumerableOrSymbolOwnKey(agent) ||
+      hasPrototypeOrOwnTamperKey(agent, FORBIDDEN_TAMPER_KEYS)
     let capturedId = 'tampered_agent'
     let capturedSolve: DiscreteAgent<S, A>['solve'] | undefined
     let capturedIr: DiscreteCandidateIr | undefined = ownedIr ?? externalHooks?.ir
@@ -8519,11 +10031,6 @@ export class ImmutableBoundary<S, A> {
 
     if (!agentObjectTamper) {
       const rawRec = agent as unknown as Record<string, unknown>
-      for (const k of Reflect.ownKeys(agent as object)) {
-        if (typeof k === 'string' && FORBIDDEN_TAMPER_KEYS.has(k)) {
-          agentObjectTamper = true
-        }
-      }
       if (typeof rawRec.id === 'string') {
         capturedId = rawRec.id
       } else {
@@ -8535,15 +10042,20 @@ export class ImmutableBoundary<S, A> {
         if (
           capturedSolve === undefined ||
           isOpaqueNativeOrBoundFunction(capturedSolve) ||
-          hasDeepAccessorOrProxy(capturedSolve)
+          hasDeepAccessorOrProxy(capturedSolve) ||
+          !sanitizeAndFreezeFunction(capturedSolve)
         ) {
           agentObjectTamper = true
         }
       }
       if (externalHooks !== undefined) {
+        const extIrCheck = validateDiscreteCandidateIr(externalHooks.ir)
         if (
+          !extIrCheck.valid ||
+          extIrCheck.hasExtraKeys ||
           isOpaqueNativeOrBoundFunction(externalHooks.observeState) ||
           hasDeepAccessorOrProxy(externalHooks.observeState) ||
+          !sanitizeAndFreezeFunction(externalHooks.observeState) ||
           hasDeepAccessorOrProxy(externalHooks.actionTable)
         ) {
           agentObjectTamper = true
@@ -8630,8 +10142,8 @@ export class ImmutableBoundary<S, A> {
 
       const meter: BoundaryStepMeter = Object.freeze({
         maxSteps: budget,
-        stepsUsed: () => steps,
-        chargeStep: (count = 1n): boolean => {
+        stepsUsed: Object.freeze(() => steps),
+        chargeStep: Object.freeze((count = 1n): boolean => {
           if (typeof count !== 'bigint' || count < 0n) {
             meterTamper = true
             return false
@@ -8642,8 +10154,8 @@ export class ImmutableBoundary<S, A> {
           }
           steps += count
           return true
-        },
-        chargeMemory: (units: bigint): boolean => {
+        }),
+        chargeMemory: Object.freeze((units: bigint): boolean => {
           if (typeof units !== 'bigint' || units < 0n) {
             meterTamper = true
             return false
@@ -8654,10 +10166,12 @@ export class ImmutableBoundary<S, A> {
           }
           memUnits += units
           return true
-        },
-        memoryUsed: () => memUnits,
+        }),
+        memoryUsed: Object.freeze(() => memUnits),
       })
 
+      const rawIsGoal = problem.isGoal
+      const frozenIsGoal = Object.freeze((state: S): boolean => rawIsGoal(state))
       const meteredStep =
         problem.step !== undefined ? createFuelMeteredStep(problem.step, meter) : undefined
 
@@ -8666,13 +10180,13 @@ export class ImmutableBoundary<S, A> {
           ? {
               id: problem.id,
               start: deepImmutableSnapshot(problem.start),
-              isGoal: problem.isGoal,
+              isGoal: frozenIsGoal,
               step: meteredStep,
             }
           : {
               id: problem.id,
               start: deepImmutableSnapshot(problem.start),
-              isGoal: problem.isGoal,
+              isGoal: frozenIsGoal,
             },
       )
 
@@ -8683,8 +10197,11 @@ export class ImmutableBoundary<S, A> {
         try {
           candidate = capturedSolve.call(capturedReadOnlyView, frozenProblem, meter)
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          if (err instanceof TypeError && /read only|not extensible|cannot assign|frozen|mutate/i.test(msg)) {
+          const msg = formatUnknownError(err)
+          if (
+            err instanceof TypeError &&
+            /read only|not extensible|cannot assign|frozen|mutate|private member/i.test(msg)
+          ) {
             tamperDetected = true
           }
           candidate = null
@@ -8697,15 +10214,15 @@ export class ImmutableBoundary<S, A> {
 
       if (candidate === null || candidate === undefined || typeof candidate !== 'object') {
         candidate = null
-      } else if (hasAccessorProperty(candidate)) {
+      } else if (
+        !isPlainObjectPrototype(candidate) ||
+        hasAccessorProperty(candidate) ||
+        hasNonEnumerableOrSymbolOwnKey(candidate) ||
+        hasPrototypeOrOwnTamperKey(candidate, FORBIDDEN_TAMPER_KEYS) ||
+        hasDeepAccessorOrProxy(candidate)
+      ) {
         tamperDetected = true
         candidate = null
-      } else {
-        for (const k of Reflect.ownKeys(candidate as object)) {
-          if (typeof k === 'string' && FORBIDDEN_TAMPER_KEYS.has(k)) {
-            tamperDetected = true
-          }
-        }
       }
 
       const rawActions = !tamperDetected && candidate !== null ? candidate.actions : undefined

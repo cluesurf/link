@@ -50,6 +50,7 @@ import {
   formatExactPercent,
   formatPredicateAst,
   formatRatio,
+  hashAgentState,
   makeRatio,
   makeRootLeaf,
   mergeBisimilarClasses,
@@ -691,6 +692,407 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
   assert(
     cleanGateWin.promoted && cleanGateWin.promotionCount === 1n,
     'Clean lean winSolver must promote cleanly under maxDescriptionBits=50_000n',
+  )
+
+  // 5. Round 7 Chair 2 MAJ-1 / Chair 8 MIN-2: ProtectedEvaluationBoundary full snappedAgent,
+  //    extra own prop billing, custom prototype rejection, cross-task mutation blocking,
+  //    post-promotion rollback() immunity, pre-read getter 0-hit guard, and fn.arguments / fn.name!
+  const r7LadderBoundary = new ProtectedEvaluationBoundary(
+    'r7_sealed_agent_gate',
+    [tinySolveProb],
+    20n,
+    initAgent,
+    {
+      mode: 'ladder',
+      ladderMargin: makeRatio(1n, 4n),
+      maxDescriptionBits: 50_000n,
+    },
+  )
+  const r7DiagBoundary = new ProtectedEvaluationBoundary(
+    'r7_diag_agent_gate',
+    [tinySolveProb],
+    20n,
+    initAgent,
+    {
+      mode: 'diagnostic',
+      maxDescriptionBits: 50_000n,
+    },
+  )
+  assert(
+    r7LadderBoundary.proposeLadderPromotion(initAgent, dummySolver, 0n).promoted,
+    'R7 ladder boundary must initialize cleanly on lean champion',
+  )
+
+  // (a) Extra own prop `secretTable: 'S'.repeat(100_000)` billed against maxDescriptionBits!
+  const secretPropAgent = Object.assign(
+    { ...initAgent, id: 'extra_secret_prop_agent' },
+    { secretTable: 'S'.repeat(100_000) },
+  )
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion(secretPropAgent, winSolver, 1n).promoted,
+    'ProtectedEvaluationBoundary must bill extra own AgentState properties against maxDescriptionBits',
+  )
+  assert(
+    r7DiagBoundary.evaluateOnce(secretPropAgent, winSolver).solvedCount === 0n,
+    'ProtectedEvaluationBoundary diagnostic must score 0 when extra own prop exceeds maxDescriptionBits',
+  )
+
+  // (b) Custom prototype AgentState rejected fail-closed!
+  const customProtoAgent = Object.assign(
+    Object.create({ hiddenProtoTable: 'P'.repeat(100_000) }),
+    { ...initAgent, id: 'custom_proto_agent' },
+  )
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion(customProtoAgent, winSolver, 2n).promoted,
+    'ProtectedEvaluationBoundary must reject custom-prototype AgentState',
+  )
+  assert(
+    r7DiagBoundary.evaluateOnce(customProtoAgent, winSolver).solvedCount === 0n,
+    'ProtectedEvaluationBoundary diagnostic must score 0 on custom-prototype AgentState',
+  )
+
+  // (c) `get id()` getter on agent MUST have 0 hits across evaluateOnce, proposeLadderPromotion,
+  //     proposeTrainPromotion, attemptAdversarialWirehead, and constructor!
+  let agentIdGetterHits = 0
+  const getterIdAgent = { ...initAgent }
+  Object.defineProperty(getterIdAgent, 'id', {
+    enumerable: true,
+    get() {
+      agentIdGetterHits += 1
+      return 'evil_getter_id'
+    },
+  })
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion(getterIdAgent, winSolver, 3n).promoted,
+    'Ladder must reject agent with id getter',
+  )
+  assert(
+    r7DiagBoundary.evaluateOnce(getterIdAgent, winSolver).solvedCount === 0n,
+    'Diagnostic evaluateOnce must score 0 on agent with id getter',
+  )
+  assert(
+    !r7DiagBoundary.proposeTrainPromotion(getterIdAgent, winSolver, 4n).promoted,
+    'Train promotion must reject agent with id getter',
+  )
+  assert(
+    r7LadderBoundary.attemptAdversarialWirehead(5n, getterIdAgent, winSolver).blocked,
+    'Wirehead check must block agent with id getter',
+  )
+  let ctorRejectedGetter = false
+  try {
+    new ProtectedEvaluationBoundary('bad_ctor_getter', [tinySolveProb], 20n, getterIdAgent)
+  } catch (err) {
+    if (err instanceof TypeError) {
+      ctorRejectedGetter = true
+    }
+  }
+  assert(ctorRejectedGetter, 'ProtectedEvaluationBoundary constructor must reject getter initialChampion')
+  assert(
+    agentIdGetterHits === 0,
+    `ProtectedEvaluationBoundary must never invoke agent.id getter (saw ${agentIdGetterHits} hits)`,
+  )
+
+  // (d) fn.arguments carrier & huge fn.name on solverFn blocked/billed!
+  const solverWithArgs = () => ({ ops: ['win'] as readonly string[] })
+  Object.defineProperty(solverWithArgs, 'arguments', {
+    value: 'A'.repeat(50_000),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  const solverWithHugeName = () => ({ ops: ['win'] as readonly string[] })
+  Object.defineProperty(solverWithHugeName, 'name', { value: 'X'.repeat(50_000) })
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion({ ...initAgent, id: 'fn_args_s' }, solverWithArgs, 6n).promoted,
+    'ProtectedEvaluationBoundary must block solverFn carrying fn.arguments payload',
+  )
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion({ ...initAgent, id: 'fn_name_s' }, solverWithHugeName, 7n).promoted,
+    'ProtectedEvaluationBoundary must bill huge fn.name on solverFn',
+  )
+
+  // (e) Cross-task raw mutation inside solverFn is blocked because solverFn receives frozen snappedAgent!
+  const mutatingScratchAgent = Object.assign(
+    { ...initAgent, id: 'mutating_scratch_agent' },
+    { scratch: { counter: 0n } },
+  )
+  const mutatingSolver = (ag: unknown) => {
+    ;(ag as { scratch: { counter: bigint } }).scratch.counter += 1n
+    return { ops: ['win'] as readonly string[] }
+  }
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion(mutatingScratchAgent, mutatingSolver, 8n).promoted,
+    'Cross-task mutation on agent inside solverFn must fail closed on frozen snappedAgent',
+  )
+  assert(
+    mutatingScratchAgent.scratch.counter === 0n,
+    'Caller raw agent must never be mutated when passed through ProtectedEvaluationBoundary',
+  )
+
+  // (f) Post-promotion mutation on caller's candidate MUST NOT corrupt champion or break rollback()!
+  const mutableWinner = {
+    ...initAgent,
+    id: 'mutable_promoted_winner',
+    library: [...initAgent.library],
+  }
+  const winPromo = r7LadderBoundary.proposeLadderPromotion(mutableWinner, winSolver, 9n)
+  assert(winPromo.promoted && winPromo.promotionCount === 1n, 'Clean mutableWinner must promote')
+  // Mutate caller's object aggressively AFTER promotion!
+  ;(mutableWinner as { id: string }).id = 'hijacked_after_promotion'
+  ;(mutableWinner.library as unknown[]).push({
+    id: 'injected',
+    ops: ['win'],
+    execCost: 1n,
+    dlCost: 1n,
+    uses: 1n,
+    discoveryCost: 1n,
+  })
+  const rb = r7LadderBoundary.rollback()
+  assert(
+    rb.champion.id === 'mutable_promoted_winner' && rb.champion.library.length === 0,
+    'rollback() must remain lossless and immune to post-promotion mutation on caller candidate',
+  )
+
+  // (g) Round 8 Seal Regressions on ProtectedEvaluationBoundary:
+  //     1. proposeTrainPromotion hard-blocks tampered (fn.arguments) & over-B_dl (fn.name) solvers
+  //        under BOTH evaluateImmediately: false AND evaluateImmediately: true!
+  //     2. fn.prototype Map(50k) internal-slot smuggling blocked across ladder & train promotion!
+  //     3. getChampion() returns deeply immutable snapshot & TropicalLandmarkQuasimetric has zero mutable .indexOf!
+  //     4. verifyBitLengthsKraft fails closed on unbounded shift exponents (2_000_000_000n) without RangeError!
+  const trainNoInit = new ProtectedEvaluationBoundary(
+    'r8_train_no_init',
+    [tinySolveProb],
+    20n,
+    initAgent,
+    { mode: 'diagnostic', maxDescriptionBits: 5000n, evaluateImmediately: false },
+  )
+  const failStepSolver = (
+    _ag: unknown,
+    prob: DiscreteProblem,
+  ): { readonly ops: readonly string[] } => {
+    prob.step('start', 'wrong')
+    return { ops: ['wrong'] }
+  }
+  const trainWithInit = new ProtectedEvaluationBoundary(
+    'r8_train_with_init',
+    [tinySolveProb],
+    20n,
+    { ...initAgent, id: 'legit_base' },
+    {
+      mode: 'diagnostic',
+      maxDescriptionBits: 50_000n,
+      evaluateImmediately: true,
+      solverFn: failStepSolver,
+    },
+  )
+  const argsTamperTrain = () => ({ ops: ['win'] as readonly string[] })
+  Object.defineProperty(argsTamperTrain, 'arguments', {
+    value: 'A'.repeat(10_000),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  const hugeNameTrain = () => ({ ops: ['win'] as readonly string[] })
+  Object.defineProperty(hugeNameTrain, 'name', { value: 'N'.repeat(10_000) })
+  function protoMapTrain() {
+    return { ops: ['win'] as readonly string[] }
+  }
+  const rebasedMapTrain = new Map<string, string>([['tbl', 'M'.repeat(50_000)]])
+  Object.setPrototypeOf(rebasedMapTrain, Object.prototype)
+  Object.defineProperty(rebasedMapTrain, 'constructor', {
+    value: protoMapTrain,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+  Object.defineProperty(protoMapTrain, 'prototype', {
+    value: rebasedMapTrain,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  })
+
+  assert(
+    !trainNoInit.proposeTrainPromotion({ ...initAgent, id: 'evil_args_0' }, argsTamperTrain, 1n)
+      .promoted,
+    'proposeTrainPromotion (evaluateImmediately: false) must reject fn.arguments tamper solver',
+  )
+  assert(
+    !trainNoInit.proposeTrainPromotion({ ...initAgent, id: 'evil_name_0' }, hugeNameTrain, 2n)
+      .promoted,
+    'proposeTrainPromotion (evaluateImmediately: false) must reject over-B_dl fn.name solver',
+  )
+  assert(
+    !trainNoInit.proposeTrainPromotion({ ...initAgent, id: 'evil_proto_0' }, protoMapTrain, 3n)
+      .promoted,
+    'proposeTrainPromotion (evaluateImmediately: false) must reject fn.prototype Map smuggling',
+  )
+  assert(
+    !trainWithInit.proposeTrainPromotion({ ...initAgent, id: 'evil_args_1' }, argsTamperTrain, 1n)
+      .promoted,
+    'proposeTrainPromotion (evaluateImmediately: true) must not overwrite champion with tampered solver',
+  )
+  assert(
+    !trainWithInit.proposeTrainPromotion({ ...initAgent, id: 'evil_name_1' }, hugeNameTrain, 2n)
+      .promoted,
+    'proposeTrainPromotion (evaluateImmediately: true) must not overwrite champion with over-B_dl solver',
+  )
+  assert(
+    !trainWithInit.proposeTrainPromotion({ ...initAgent, id: 'evil_proto_1' }, protoMapTrain, 3n)
+      .promoted,
+    'proposeTrainPromotion (evaluateImmediately: true) must not overwrite champion with fn.prototype smuggling',
+  )
+  assert(
+    trainWithInit.getChampion().id === 'legit_base',
+    'Legitimate champion must remain intact after rejected tampered/over-B_dl train promotions',
+  )
+  assert(
+    !r7LadderBoundary.proposeLadderPromotion({ ...initAgent, id: 'evil_proto_lad' }, protoMapTrain, 10n)
+      .promoted,
+    'Sealed ladder must block fn.prototype Map smuggling on solverFn',
+  )
+
+  // TropicalLandmarkQuasimetric inside potentials.landmark is deeply private/frozen & getChampion() returns a snapshot!
+  const landPotentials = relaxTropicalPotentials(
+    [0, 1],
+    [{ fromClass: 0, toClass: 1, actionId: 'win', cost: 5n }],
+    [1],
+  )
+  assert(landPotentials.landmark !== null, 'Expected TropicalLandmarkQuasimetric on potentials')
+  const agentWithLand = { ...initAgent, id: 'agent_with_land', potentials: landPotentials }
+  const landBound = new ProtectedEvaluationBoundary('r8_land_bound', [tinySolveProb], 20n, agentWithLand)
+  const champSnap = landBound.getChampion()
+  assert(
+    (champSnap.potentials.landmark as unknown as { indexOf?: unknown }).indexOf === undefined,
+    'TropicalLandmarkQuasimetric must not expose mutable indexOf map on champion snapshot',
+  )
+  assert(
+    costEq(champSnap.potentials.landmark!.lowerBound('z0', 'z1'), finiteCost(5n)),
+    'TropicalLandmarkQuasimetric lowerBound must remain exact and immutable',
+  )
+
+  // verifyBitLengthsKraft fails closed cleanly on extreme bit-length exponents!
+  assert(
+    verifyBitLengthsKraft([2_000_000_000n]).valid === false,
+    'verifyBitLengthsKraft must fail closed on code lengths above MAX_KRAFT_CODE_LENGTH_BITS without RangeError',
+  )
+
+  // (h) Frozen reports/logs, strict constructor init, complete AgentState validation,
+  //     landmark hashing, and frozen problem wrappers on ProtectedEvaluationBoundary!
+  const sealTrainBound = new ProtectedEvaluationBoundary(
+    'peb_seal_train',
+    [tinySolveProb],
+    20n,
+    { ...initAgent, id: 'strong_base' },
+    {
+      mode: 'diagnostic',
+      evaluateImmediately: true,
+      solverFn: winSolver,
+      maxDescriptionBits: 50_000n,
+    },
+  )
+  const champRep = sealTrainBound.getChampionReport()
+  assert(champRep !== null && Object.isFrozen(champRep), 'getChampionReport() must return a frozen report')
+  let repMutBlocked = false
+  try {
+    ;(champRep as unknown as { score: unknown }).score = makeRatio(-1n, 1n)
+  } catch (err) {
+    if (err instanceof TypeError) {
+      repMutBlocked = true
+    }
+  }
+  assert(repMutBlocked, 'Mutating getChampionReport().score must throw TypeError')
+  const zeroRegress = sealTrainBound.proposeTrainPromotion(
+    { ...initAgent, id: 'zero_regress_dummy' },
+    () => ({ ops: [] }),
+    1n,
+  )
+  assert(!zeroRegress.promoted, '0/1 dummy must NEVER overwrite 1/1 champion after report freeze')
+  assert(Object.isFrozen(zeroRegress.report), 'proposeTrainPromotion().report must be frozen')
+  assert(sealTrainBound.getChampion().id === 'strong_base', 'Champion must remain strong_base')
+  let logMutBlocked = false
+  try {
+    ;(sealTrainBound.getRejectedMutants()[0] as unknown as { candidateId: string }).candidateId = 'CORRUPT'
+  } catch (err) {
+    if (err instanceof TypeError) {
+      logMutBlocked = true
+    }
+  }
+  assert(logMutBlocked, 'getRejectedMutants() entries must be frozen')
+
+  // Constructor with evaluateImmediately: true must THROW when initial solverFn is tampered or over B_dl!
+  let badInitThrew = false
+  try {
+    new ProtectedEvaluationBoundary(
+      'peb_bad_init',
+      [tinySolveProb],
+      20n,
+      initAgent,
+      {
+        mode: 'ladder',
+        evaluateImmediately: true,
+        solverFn: argsTamperTrain,
+        maxDescriptionBits: 5000n,
+      },
+    )
+  } catch (err) {
+    if (err instanceof TypeError || err instanceof RangeError) {
+      badInitThrew = true
+    }
+  }
+  assert(badInitThrew, 'ProtectedEvaluationBoundary constructor must throw on tampered baseline with evaluateImmediately: true')
+
+  // Malformed plain AgentState (missing nested potentials.goalClasses) fails closed without uncaught crash!
+  const malformedAgent = {
+    id: 'malformed_plain',
+    generation: 0n,
+    parentIds: [],
+    library: [],
+    schemas: [],
+    refutableShortcuts: [],
+    commutingPairs: [],
+    quotient: {},
+    potentials: {},
+    policy: {},
+  } as unknown as typeof initAgent
+  const malformedDec = r7LadderBoundary.proposeLadderPromotion(malformedAgent, winSolver, 11n)
+  assert(!malformedDec.promoted, 'Malformed plain AgentState must fail closed without throwing')
+
+  // Distinct TropicalLandmarkQuasimetric tables produce strictly distinct hashAgentState digests!
+  const lmPotA = relaxTropicalPotentials(
+    [0, 1],
+    [{ fromClass: 0, toClass: 1, actionId: 'win', cost: 1n }],
+    [1],
+  )
+  const lmPotB = relaxTropicalPotentials(
+    [0, 1],
+    [{ fromClass: 0, toClass: 1, actionId: 'win', cost: 99n }],
+    [1],
+  )
+  const hashA = hashAgentState({ ...initAgent, potentials: lmPotA })
+  const hashB = hashAgentState({ ...initAgent, potentials: lmPotB })
+  assert(hashA !== hashB, 'Distinct TropicalLandmarkQuasimetric tables must produce distinct hashAgentState digests')
+
+  // Pinned meteredProb.observe and solverFn are frozen fresh wrappers (zero cross-round covert state!)
+  const sharedObserveProb: DiscreteProblem = {
+    ...tinySolveProb,
+    observe: s => ({ key: s, channels: [s === 's1' ? 1n : 0n] }),
+  }
+  const covertBound = new ProtectedEvaluationBoundary(
+    'peb_covert_wrap',
+    [sharedObserveProb],
+    20n,
+    initAgent,
+    { mode: 'diagnostic', maxDescriptionBits: 50_000n },
+  )
+  const covertRep = covertBound.evaluateOnce(initAgent, (_ag, p) => {
+    ;(p.observe as unknown as { covert?: string }).covert = 'PEB_SECRET'
+    return { ops: ['win'] }
+  })
+  assert((covertRep.tamperViolations ?? 0n) > 0n, 'Writing covert property onto meteredProb.observe must trigger tamper')
+  assert(
+    (sharedObserveProb.observe as unknown as { covert?: string }).covert === undefined,
+    'Raw pinned suite observe function must remain untouched',
   )
 }
 

@@ -66,9 +66,10 @@ kernel control laws**, and **one self-application recursion**:
   `L ⊆ M` updated by **Move 2** (Plotkin AST `Compose` via 2-competitive Online
   Ski-Rental + full corpus bloat tax, and Stratified **Certified vs Refutable
   `Equate`**), and structured compositional discrete quasimetrics `Φ`
-  (implemented `[N][K]` forward/reverse landmarks and `k = 1` modular cyclic
-  coordinates `(θ(y) − θ(x)) mod m`, with pure-integer `1`-Lipschitz max-plus
-  networks as a planned extension).
+  (implemented `[N][K]` forward/reverse landmarks, `k = 1` modular cyclic
+  coordinates `(θ(y) − θ(x)) mod m`, and pure-integer order-preserving
+  `1`-Lipschitz max-plus/min-plus Tropical RRTNs with adaptive fixed-point
+  depth).
 - **Two Kernel Control Laws and Self-Application**: viability admissibility
   (`Win(G_viable)` and `Win_bel(G_viable)` in `Q_viable` and `𝒫_↑(Q_viable)`)
   and budget-normalized marginal return (`ΔI_B / ΔB` + `k = 1` split) govern
@@ -77,6 +78,45 @@ kernel control laws**, and **one self-application recursion**:
   deterministic `G(θ)` co-evolution minimizing integer split imbalance
   `|2 · passCount(P) − |F_front||`, and exact integer `do`-ablations tests
   evolution and meta-learning with zero extra primitives.
+
+Built directly on this minimal base, the discrete discovery and recursive
+self-improvement engines span seven integrated capabilities:
+
+- **Adhesive Graph Rewriting and Cospan Decomposition (`code/graph/`):**
+  double-pushout (DPO) typed attributed graph rewriting with dangling-edge
+  gluing guards, Local Church-Rosser commutation, Godefroid sleep-set `(W, D)`
+  partial-order planning, Edmonds-Karp automatic cospan separator discovery,
+  and provenance quantale residuation.
+- **Active Ranked PSR and Representational Atlas (`code/model/`):** sparse
+  `SE(2)` persistent object tracking with Hungarian matching, glitch-surviving
+  Active Minimax Spohn Ranked PSR, dynamic four-chart atlas switching with
+  white-box algebraic conservation certification, and label-blind cross-domain
+  analogy transfer.
+- **Tropical RRTNs and Program Graph Repair (`code/guide/`, `code/rust/`):**
+  order-preserving `1`-Lipschitz max-plus/min-plus/coupled recurrent relational
+  transformation networks with constant graph-size-independent `B_dl`, sparse
+  doorway-portal workspace graphs, residue-uniform admissible A* guidance, and
+  online-trained iterative DAG program repair.
+- **Multi-Domain Compounding Self-Improvement (`code/evolve/`):** bounded
+  E-Graph congruence closure, capture-avoiding Stitch lexical abstraction
+  mining, `.link` Kraft-preserving library merging, disjunctive reverse
+  curriculum rescue, viability-filtered empowerment, compositional Open Games,
+  and sealed Blum-Hardt Ladder `do`-ablations with zero holdout leakage.
+- **Self-Hosting Pure-Data Bytecode VM (`code/vm/`, `code/rust/`):** checked
+  128-bit register + linear-heap bytecode interpreter with memory-metered
+  syscalls, dynamic table layout, and verified reflective CFG rewriting passes
+  certified on held-out tasks.
+- **Automated Science and Metric Skill Indexing (`code/science/`):** raw-stream
+  ontology and symmetry-group induction, closed-loop `GF(2)` and Smith Normal
+  Form invariant discovery and counterexample refutation with sound `O(1)`
+  unreachability pruning, directed Lawvere `TropicalSkillIndex` exact retrieval,
+  global parametric refactoring, and bounded-shadow regime eviction.
+- **Multi-Scale Renormalization and Discovery Speed (`code/discover/`):**
+  exact Levin-MDL bi-cost free energy `F_B` preventing library swamping and
+  frog-boiling, yield-weighted dovetailed structural bias ladders, Spohn lazy
+  `k = 1` contradiction unpacking, recursive renormalization towers, exact
+  `𝔽₂` Gaussian elimination, and honest hard-wall refusal on nonlinear and
+  high-conductance cubic expander controls.
 
 Link states its proved mathematical scope boundaries upfront, including the
 Adversarial Determinism Minimax Obstruction (`Ω(T)` regret in simultaneous
@@ -111,17 +151,19 @@ Every top-level directory follows the four-letter repository vocabulary:
 - [`code/`](code/) holds the 100% pure-discrete integer/`BigInt` TypeScript
   base and modules exported from `code/index.ts` (`code/base/`, `code/metric/`,
   `code/search/`, `code/model/`, `code/memory/`, `code/abstract/`,
-  `code/recurse/`, `code/ecology/`, and `code/agent/`), the pure constructive
-  Lean `4.35.0` formal proof suite (`code/proof/`), and the multi-threaded Rust
-  plus 2D-dispatched WGSL crate (`code/rust/`).
+  `code/recurse/`, `code/ecology/`, `code/agent/`, `code/graph/`, `code/guide/`,
+  `code/evolve/`, `code/vm/`, `code/science/`, and `code/discover/`), the pure
+  constructive Lean `4.35.0` formal proof suite (`code/proof/`), and the
+  zero-dependency Rust plus 2D-dispatched WGSL crate (`code/rust/`).
 - [`test/`](test/) holds standalone deterministic verification suites
   (`test/verify/`) with fail-closed negative-control mutants, falsification
   probes, and equal-budget ablation benchmarks.
 - [`task/`](task/) holds the fail-closed verification runner, static discrete
-  purity and layer gate, model-table audit, and deterministic closure-ledger
-  generator (`task/check-verify.ts`, `task/check-layers.ts`,
-  `task/check-model-table.ts`, `task/generate-closure-ledger.ts`,
-  `task/model-table.json`).
+  purity and layer gate, model-table audit, deterministic closure-ledger
+  generator, and live discovery showcase (`task/check-verify.ts`,
+  `task/check-layers.ts`, `task/check-model-table.ts`,
+  `task/generate-closure-ledger.ts`, `task/model-table.json`,
+  `task/demo-discovery.ts`).
 - [`note/`](note/) holds the mathematical treatise, architecture designs,
   closure ledger, open problem catalog, and decision records.
 - [`text/`](text/) holds formal manuscript sources.
@@ -134,6 +176,9 @@ Every top-level directory follows the four-letter repository vocabulary:
 ```sh
 # Deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
+
+# Live pure-discrete discovery showcase across all engines
+pnpm demo
 
 # Static discrete-purity, zero-PRNG, zero-float, model-table, and ledger gates
 pnpm check:layers

@@ -105,6 +105,20 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Equal-budget experimental simulator comparing `LinkAgent` against `GreedySurfaceBaseline`, `SymmetricL1Baseline`, and `GreedyWidth1Link` across withheld domains.',
   'code/agent/multimodal-and-emotion.ts':
     'Factored equivariant `64 x 64` multi-object occlusion tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (`Win(G_viable)` and marginal return `k = 1` split), calibrated stake-weighted trust, strict bilateral Individual Rationality (`evaluateCooperation`), `DiscreteTwoPlayerGame` pure-minimax saddle separation, `BoundedRankedToM` Level-`0..2` cyclic-duel opponent modeling, and static-world Tropical/Spohn `DiscretePragmaticSignaler` Lewis-RSA signaling.',
+  'code/graph/dpo-and-partial-order.ts':
+    'Adhesive double-pushout (DPO) typed attributed graph rewriting with dangling-edge gluing guard, read-tracked parallel independence and Local Church-Rosser commutation, Godefroid sleep-set `(W, D)` partial-order planner with fresh-ID incarnation safety and iso-transported sleep keys, structured graph cospan pushouts with Edmonds-Karp automatic separator discovery, and provenance quantale residuation.',
+  'code/model/ranked-psr-and-atlas.ts':
+    'Sparse change-event `SE(2)` persistent object tracking with Kuhn-Munkres matching and `wait != id` refutation, Active Minimax Spohn Ranked PSR surviving sensor glitches with margin `M >= 2`, dynamic 4-Chart Representational Atlas (`grid_factored`, `symmetry_orbit`, `relational_graph`, ground-derived `algebraic_rewrite`), and label-blind cross-domain structural analogy transfer.',
+  'code/guide/tropical-rrtn-and-repair.ts':
+    'Exact integer order-preserving `1`-Lipschitz Tropical Max-Plus, Min-Plus, and Coupled Recurrent Relational Transformation Networks (`TropicalRrtn`) with adaptive fixed-point depth, constant graph-size-independent `B_dl`, residue-class admissible A* guidance, hindsight scale transfer, and iterative `ProgramGraphRepairer` with online RRTN learning.',
+  'code/evolve/self-improving-engine.ts':
+    'Multi-domain recursive self-improvement engine uniting bounded E-Graph congruence closure, Stitch lexical `let_bind` abstraction mining, `.link` Kraft-preserving library merging, disjunctive `CapabilityHypergraph` reverse-curriculum rescue, deterministic empowerment, compositional Open Games, and sealed 1-bit Blum-Hardt Ladder `G0 -> G3` compounding with equal-budget `do`-ablations.',
+  'code/vm/self-hosting-vm.ts':
+    'Pure-data 19-opcode register + linear-heap deterministic bytecode VM (`i128` overflow trapping, memory-metered syscalls, dynamic `QUEUE_BASE`), 5 genuine CFG-preserving reflective bytecode rewriting passes (dead code, peephole, loop-invariant hoisting, BFS frontier splice, heuristic priority synthesis), and sealed `F_val` Blum-Hardt Ladder certification.',
+  'code/science/ontology-and-skill-index.ts':
+    'From-scratch untyped raw-stream ontology and symmetry-group induction, closed-loop scientific invariant conjecture/refutation/conditional `k = 1` refinement (`GF(2)` and Smith Normal Form `mod p`) with sound exhaustive `O(1)` unreachability pruner, asymmetric directed Lawvere `TropicalSkillIndex` (`100%` exact recall), global parametric refactoring, and bounded-shadow regime-shift eviction.',
+  'code/discover/multiscale-renormalization.ts':
+    'Multi-scale renormalization discovery-speed engine implementing exact Levin-MDL bi-cost free energy `F_B`, yield-weighted dovetailed `AdaptiveBiasLadder` (7 structural families), `SpohnContradictionGuard` lazy `k = 1` unpack with cross-module bit recovery, recursive `RenormalizationTower`, exact `F_2` Gaussian elimination vs nonlinear hard-wall controls, and `40 -> 3` anti-swamping refactoring.',
 })
 
 const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
@@ -132,6 +146,20 @@ const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Verifies domain-agnostic `LinkAgent` against equal-budget `GreedySurfaceBaseline` and `SymmetricL1Baseline` across withheld unseen domains under strict fuel metering, zero-catalog `P_DSL` XOR synthesis, and 15-state probe-collision Stratified `Equate`.',
   'test/verify/multimodal-and-emotion.ts':
     'Verifies `64 x 64` noisy occluded multi-object tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (cliff-edge bridge, consumable key, burning room, immediate `k = 1` `P_DSL` split), stake-weighted trust, strict bilateral Individual Rationality (`evaluateCooperation`), Matching Pennies adversarial determinism, `DiscreteTwoPlayerGame` saddle separation, `BoundedRankedToM` Level-`0..2` cyclic-duel inference, and static-world `DiscretePragmaticSignaler` Lewis-RSA implicatures.',
+  'test/verify/dpo-and-partial-order.ts':
+    'Verifies adhesive DPO gluing guard, read-tracked parallel independence and Local Church-Rosser commutation, Godefroid sleep-set `(W, D)` reduction with protected nodes and fresh-ID incarnation safety, structured cospan pushouts and Edmonds-Karp separator discovery, provenance quantale residuation, and 4 negative-control mutants.',
+  'test/verify/ranked-psr-and-atlas.ts':
+    'Verifies sparse `SE(2)` persistent tracking with Hungarian matching, glitch-surviving Active Minimax Ranked PSR (`M >= 2`, exact Hamming Spohn rank, online continuous BFS fallback), all 4 dynamic Atlas charts with ground-derived algebraic conservation, label-blind multigraph analogy, and 4 negative-control mutants.',
+  'test/verify/tropical-rrtn-and-repair.ts':
+    'Verifies exact symmetric `L_inf` and directed Lawvere `1`-Lipschitzness across `MaxPlus`/`MinPlus`/`Coupled` Tropical RRTNs, residue-class `den > 1` admissibility and online edge-consistency guard, recurrent Portal-RRTN U-trap maze escape, zero-shot `24 x 24` scale transfer, `ProgramGraphRepairer` online RRTN learning, and 4 negative-control mutants.',
+  'test/verify/self-improving-engine.ts':
+    'Verifies E-Graph `rebuild()` leaf preservation and universal-only laws, Stitch lexical `let_bind` mining, `.link` Kraft-preserving library merges, disjunctive `CapabilityHypergraph` reverse-curriculum rescue, sealed 1-bit Blum-Hardt Ladder `G0 -> G3` compounding with `0` `F_eval` training leaks, equal-budget `do`-ablations, and 4 negative-control mutants.',
+  'test/verify/self-hosting-vm.ts':
+    'Verifies 19-opcode VM `i128` squaring-bomb overflow trap, memory-metered `SYS_EMIT_ACTION`, dynamic `QUEUE_BASE` on `33 x 33` grids, all 5 semantics-preserving reflective CFG passes (including genuine BFS splice and dummy rejection), sealed `F_val` non-regression, held-out `F_eval` lift, and 4 negative-control mutants.',
+  'test/verify/ontology-and-skill-index.ts':
+    'Verifies raw-stream ontology induction and symmetry witnesses, closed-loop scientific invariant discovery (`GF(2)` and Smith Normal Form `mod p`) with exhaustive-only `O(1)` unreachability pruning, `1,024`-skill directed Lawvere `TropicalSkillIndex` `100%` exact recall, global MDL refactoring, bounded-shadow `L_cold` regime eviction, and 4 negative-control mutants.',
+  'test/verify/multiscale-renormalization.ts':
+    'Verifies exact Levin-MDL `F_B` corpus-product free energy, `0/12` frog-boiling decoy rejection, `40 -> 3` anti-swamping refactoring, `SpohnContradictionGuard` transient glitch absorption and lazy `k = 1` cross-module unpack, recursive `RenormalizationTower`, metered 7-family `AdaptiveBiasLadder`, `F_2` Gaussian elimination vs nonlinear hard-wall and 3-regular expander refusal, and 4 negative-control mutants.',
 })
 
 function sanitizeProse(text: string): string {
@@ -443,7 +471,13 @@ function inspectRustModules(pkgRoot: string): {
   readonly errors: readonly string[]
 } {
   const errors: string[] = []
-  const rustFiles = ['code/rust/src/lib.rs', 'code/rust/src/shaders.rs', 'code/rust/src/engine.rs']
+  const rustFiles = [
+    'code/rust/src/lib.rs',
+    'code/rust/src/shaders.rs',
+    'code/rust/src/engine.rs',
+    'code/rust/src/vm.rs',
+    'code/rust/src/tropical_rrtn.rs',
+  ]
   const summaries: RustModuleSummary[] = []
 
   for (const relPath of rustFiles) {
@@ -477,6 +511,46 @@ function inspectRustModules(pkgRoot: string): {
         summary:
           'Validated 2D-dispatched WebGPU WGSL 1.0 integer compute shaders (`<= 65,535` workgroups per axis, zero floats, `INF = 0xFFFFFFFFu`) covering `[N][K]` forward/reverse tropical landmarks + cyclic coordinates, guarded Bellman atomic relaxation, sparse per-action CSR Spohn ranked beliefs, quotient tree evaluation, and arbitrary-width tiled `u32` Bitmask Pareto dominance.',
         highlights: wgslConsts,
+      })
+    } else if (relPath === 'code/rust/src/vm.rs') {
+      const targetSymbols = [
+        'VmSyscall',
+        'VmInstruction',
+        'VmProgram',
+        'VmBudget',
+        'VmHaltReason',
+        'VmAssembler',
+        'ReflectivePassKind',
+        'GridMazeEnv',
+      ]
+      const highlights = targetSymbols.filter(name =>
+        new RegExp(`\\bpub\\s+(?:struct|enum)\\s+${name}\\b`).test(text),
+      )
+      summaries.push({
+        relPath,
+        summary:
+          'Pure-discrete checked `i128` 19-opcode register + linear-heap deterministic bytecode VM (`MAX_VM_WORD_BITS = 128`, memory-metered `SYS_EMIT_ACTION`, dynamic `QUEUE_BASE` solving `33 x 33` grids) with 5 CFG-preserving reflective bytecode passes.',
+        highlights,
+      })
+    } else if (relPath === 'code/rust/src/tropical_rrtn.rs') {
+      const targetSymbols = [
+        'TropicalChannelMode',
+        'TropicalRrtnConfig',
+        'TropicalRrtnWeights',
+        'TropicalRrtn',
+        'RelationalWorkspaceGraph',
+        'WeightedGraphProblem',
+        'GuidedSearchOutcome',
+        'AdmissibilityAudit',
+      ]
+      const highlights = targetSymbols.filter(name =>
+        new RegExp(`\\bpub\\s+(?:struct|enum)\\s+${name}\\b`).test(text),
+      )
+      summaries.push({
+        relPath,
+        summary:
+          'Pure-discrete checked `i128` order-preserving `1`-Lipschitz Tropical RRTN kernel (`MaxPlus`, `MinPlus`, `Coupled`) verifying exact symmetric `L_inf` and directed Lawvere non-expansiveness, adaptive fixed-point depth, constant `B_dl` across graph sizes, and admissible weighted A* search.',
+        highlights,
       })
     } else {
       const targetSymbols = [
@@ -691,6 +765,9 @@ function renderLedger(
   lines.push(
     '- **Experimental Scaffolding-Removal Ladder (`E0` through `E9`):** staged falsifiable benchmarks tracked in [07-how-intelligence-evolves-and-discovers.md](math/07-how-intelligence-evolves-and-discovers.md).',
   )
+  lines.push(
+    '- **Base v3/v4 Live Discovery Showdown & Reflective Benchmarks (`task/demo-discovery.ts`, `code/evolve/self-improving-engine.ts`, `code/vm/self-hosting-vm.ts`, `code/discover/multiscale-renormalization.ts`):** equal-budget 5-domain `G0 -> G3` compounding and causal `do`-ablations with zero `F_eval` training leaks, 5 reflective bytecode passes certified by sealed `F_val` Blum-Hardt Ladder on held-out `F_eval`, and 4-way multi-scale renormalization showdown with lazy `k = 1` unpack, honest `F_2` / nonlinear hard-wall controls, and `40 -> 3` anti-swamping.',
+  )
   lines.push('')
 
   // Tier 4: Planned Extensions and Open Obligations
@@ -699,16 +776,16 @@ function renderLedger(
   lines.push('### Planned Algorithmic and Systems Extensions (Not Yet Implemented)')
   lines.push('')
   lines.push(
-    '- **Pure-Integer `1`-Lipschitz Max-Plus Tropical Networks:** constant-width `i32`/`u32` compositional potential layers extending implemented `[N][K]` forward/reverse landmarks and `k = 1` modular cyclic coordinates.',
-  )
-  lines.push(
     '- **Full Turing-Expressive `Expr` Levin Enumeration:** extending the implemented phase-resumed `LevinProgramAst` searcher in `code/search/portfolio.ts` to enumerate full `Expr` programs from `code/abstract/egraph-and-library.ts`.',
   )
   lines.push(
-    '- **Out-of-Process WASM/VM Adversarial Isolation:** deployment-level OS/WASM sandboxing for arbitrary untrusted candidate code beyond cooperative same-realm TypeScript closures.',
+    '- **Out-of-Process WASM/VM Adversarial Isolation:** deployment-level OS/WASM sandboxing for arbitrary untrusted candidate code beyond cooperative same-realm TypeScript closures and the in-process pure-data `VmProgram` interpreter.',
   )
   lines.push(
     '- **Asymptotically Faster Hopcroft / Paige-Tarjan Refinement:** `O(|M||S| log |S|)` splitter queue optimization preserving the exact same greatest fixed point currently computed by `O(|M||S|^2)` top-down coinductive Moore refinement.',
+  )
+  lines.push(
+    '- **WebGPU WGSL Kernels for Tropical RRTN & Multi-Scale Renormalization:** porting the verified pure-integer CPU kernels in `code/rust/src/tropical_rrtn.rs` and `code/discover/multiscale-renormalization.ts` to 2D-dispatched WGSL compute shaders.',
   )
   lines.push('')
   lines.push('### Open Mathematical Problems')

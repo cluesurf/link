@@ -11,6 +11,8 @@
 
 pub mod engine;
 pub mod shaders;
+pub mod tropical_rrtn;
+pub mod vm;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
