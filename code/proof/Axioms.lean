@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 62 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 63 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -83,11 +83,12 @@ set_option autoImplicit false
 #print axioms Link.ranked_belief_true_state_bound
 #print axioms Link.ranked_belief_safe_planning_soundness
 
--- Link.GameAndPolicy (6)
+-- Link.GameAndPolicy (7)
 #print axioms Link.active_sensing_two_curtain_separation
 #print axioms Link.adversarial_determinism_matching_pennies_obstruction
 #print axioms Link.finite_game_saddle_free_minimax_obstruction
 #print axioms Link.lex_pareto_quantale_strict_partial_order
+#print axioms Link.pareto_antichain_quantale_soundness
 #print axioms Link.viability_gfp_soundness
 #print axioms Link.bitmask_pareto_frontier_dominance
 
@@ -159,6 +160,7 @@ open Lean in
     ``Link.adversarial_determinism_matching_pennies_obstruction,
     ``Link.finite_game_saddle_free_minimax_obstruction,
     ``Link.lex_pareto_quantale_strict_partial_order,
+    ``Link.pareto_antichain_quantale_soundness,
     ``Link.viability_gfp_soundness,
     ``Link.bitmask_pareto_frontier_dominance,
     ``Link.coinductive_moore_coarsest_bisimulation,

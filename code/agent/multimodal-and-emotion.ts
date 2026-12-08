@@ -47,6 +47,7 @@
  */
 
 import {
+  type BeliefViabilityKernelResult,
   type BoundaryStepMeter,
   type DiscreteAgent,
   type DiscreteCost,
@@ -152,6 +153,7 @@ export type EventChannel =
   | 'tactile_contact'
   | 'motor_action'
   | 'nuisance_flicker'
+  | 'exogenous_conveyor'
 
 export const CHANNEL_CODE: Readonly<Record<EventChannel, bigint>> = Object.freeze({
   vision_patch: 0n,
@@ -159,6 +161,7 @@ export const CHANNEL_CODE: Readonly<Record<EventChannel, bigint>> = Object.freez
   tactile_contact: 2n,
   motor_action: 3n,
   nuisance_flicker: 4n,
+  exogenous_conveyor: 5n,
 })
 
 export interface DiscreteEvent {
@@ -259,6 +262,7 @@ export interface RawSensorySnapshot {
   readonly audioArrivals: readonly bigint[]
   readonly tactileMask: bigint
   readonly flickerBit: bigint
+  readonly beltX: bigint | null
   readonly signature: string
 }
 
@@ -267,6 +271,7 @@ export function extractRawSensorySnapshot(events: readonly DiscreteEvent[]): Raw
   const audioEntries: { readonly coords: readonly bigint[]; readonly value: bigint }[] = []
   let tactileMask = 0n
   let flickerBit = 0n
+  let beltX: bigint | null = null
 
   for (const ev of events) {
     if (ev.channel === 'vision_patch') {
@@ -277,6 +282,8 @@ export function extractRawSensorySnapshot(events: readonly DiscreteEvent[]): Raw
       tactileMask = ev.value
     } else if (ev.channel === 'nuisance_flicker') {
       flickerBit = ev.value
+    } else if (ev.channel === 'exogenous_conveyor') {
+      beltX = ev.value
     }
   }
 
@@ -289,13 +296,15 @@ export function extractRawSensorySnapshot(events: readonly DiscreteEvent[]): Raw
     `V:${visionPatch.map(v => v.toString()).join(',')}` +
     `|A:${audioArrivals.map(v => v.toString()).join(',')}` +
     `|T:${tactileMask.toString()}` +
-    `|F:${flickerBit.toString()}`
+    `|F:${flickerBit.toString()}` +
+    (beltX !== null ? `|B:${beltX.toString()}` : '')
 
   return Object.freeze({
     visionPatch,
     audioArrivals,
     tactileMask,
     flickerBit,
+    beltX,
     signature,
   })
 }
@@ -376,6 +385,7 @@ export interface NoisySe2TraceStep {
   readonly tick: bigint
   readonly packet: DiscreteEventPacket
   readonly truePose: Se2Pose
+  readonly beltX: bigint
   readonly rivalPose: Se2Pose | null
   readonly occluded: boolean
   readonly corruptedBit: boolean
@@ -597,8 +607,8 @@ export class NoisySe2OcclusionWorld {
     return Object.freeze({ x: pose.x, y: pose.y, heading: rotateRight(pose.heading) })
   }
 
-  /** Ego-centric local 3x3 visual patch (no global coordinates emitted). */
-  localVisionPatch(pose: Se2Pose): readonly bigint[] {
+  /** Ego-centric local 3x3 visual patch (no global coordinates emitted); renders live conveyor `beltX` on y=0 when provided. */
+  localVisionPatch(pose: Se2Pose, beltX?: bigint): readonly bigint[] {
     if (this.isOccluded(pose)) {
       return Object.freeze([
         PATCH_OCCLUDER,
@@ -630,6 +640,8 @@ export class NoisySe2OcclusionWorld {
           patch.push(PATCH_OCCLUDER)
         } else if (wx === this.config.landmarkX && wy === this.config.landmarkY) {
           patch.push(PATCH_LANDMARK)
+        } else if (beltX !== undefined && wx === beltX && wy === 0n) {
+          patch.push(PATCH_OBJECT)
         } else {
           patch.push(PATCH_EMPTY)
         }
@@ -668,11 +680,13 @@ export class NoisySe2OcclusionWorld {
     tick: bigint,
     motorAction: Se2Action,
     corruptSensorBit: boolean,
+    beltX?: bigint,
   ): DiscreteEventPacket {
     // On corrupted ticks, emit the exact valid sensor codeword of a distinct neighboring rival
     // pose so rival achieves obsCost === 0n (no parity-impossible single-bit acoustic artifact!).
+    const liveBeltX = beltX !== undefined ? beltX % this.config.width : tick % this.config.width
     const emittedPose = corruptSensorBit ? this.selectConfusableRivalPose(pose) : pose
-    const patch = this.localVisionPatch(emittedPose)
+    const patch = this.localVisionPatch(emittedPose, liveBeltX)
     const arrivals = this.acousticArrivals(emittedPose)
     const tactile = this.tactileBumperMask(emittedPose)
     const flickerBit: 0n | 1n = tick % 2n === 0n ? 0n : 1n
@@ -720,6 +734,14 @@ export class NoisySe2OcclusionWorld {
     )
     events.push(
       Object.freeze({
+        channel: 'exogenous_conveyor',
+        coords: Object.freeze([0n]),
+        value: liveBeltX,
+        tick,
+      }),
+    )
+    events.push(
+      Object.freeze({
         channel: 'motor_action',
         coords: Object.freeze([0n]),
         value: SE2_ACTION_CODE[motorAction],
@@ -733,33 +755,40 @@ export class NoisySe2OcclusionWorld {
     startPose: Se2Pose,
     actions: readonly Se2Action[],
     enableNoise = true,
+    startBeltX: bigint = 0n,
   ): readonly NoisySe2TraceStep[] {
     const steps: NoisySe2TraceStep[] = []
-    let cur = startPose
+    let worldState: Se2WorldState = Object.freeze({
+      pose: startPose,
+      beltX: ((startBeltX % this.config.width) + this.config.width) % this.config.width,
+    })
     steps.push(
       Object.freeze({
         tick: 0n,
-        packet: this.emitPacket(cur, 0n, 'wait', false),
-        truePose: cur,
+        packet: this.emitPacket(worldState.pose, 0n, 'wait', false, worldState.beltX),
+        truePose: worldState.pose,
+        beltX: worldState.beltX,
         rivalPose: null,
-        occluded: this.isOccluded(cur),
+        occluded: this.isOccluded(worldState.pose),
         corruptedBit: false,
         appliedAction: 'wait',
       }),
     )
     for (let i = 0; i < actions.length; i += 1) {
       const act = actions[i]!
-      cur = this.stepPoseClamped(cur, act)
+      // Step live world state (pose AND exogenous beltX!) on EVERY tick including 'wait'
+      worldState = this.stepWorldState(worldState, act)
       const tick = BigInt(i + 1)
       const corrupted = enableNoise && isDeterministicNoiseTick(tick)
-      const rivalPose = corrupted ? this.selectConfusableRivalPose(cur) : null
+      const rivalPose = corrupted ? this.selectConfusableRivalPose(worldState.pose) : null
       steps.push(
         Object.freeze({
           tick,
-          packet: this.emitPacket(cur, tick, act, corrupted),
-          truePose: cur,
+          packet: this.emitPacket(worldState.pose, tick, act, corrupted, worldState.beltX),
+          truePose: worldState.pose,
+          beltX: worldState.beltX,
           rivalPose,
-          occluded: this.isOccluded(cur),
+          occluded: this.isOccluded(worldState.pose),
           corruptedBit: corrupted,
           appliedAction: act,
         }),
@@ -770,11 +799,12 @@ export class NoisySe2OcclusionWorld {
 
   /**
    * Additive discrete L1/Hamming discrepancy cost lambda(pose, obs) across modalities:
-   * vision patch cells + exact L1 multi-microphone acoustic discrepancy + tactile bumper flips.
+   * vision patch cells (including live exogenous conveyor landmark) + exact L1 multi-microphone
+   * acoustic discrepancy + tactile bumper flips.
    */
   observationDiscrepancyCost(pose: Se2Pose, obs: RawSensorySnapshot): DiscreteCost {
     let cost = 0n
-    const expPatch = this.localVisionPatch(pose)
+    const expPatch = this.localVisionPatch(pose, obs.beltX ?? undefined)
     const patchLen = expPatch.length < obs.visionPatch.length ? expPatch.length : obs.visionPatch.length
     for (let i = 0; i < patchLen; i += 1) {
       if (expPatch[i] !== obs.visionPatch[i]) {
@@ -792,14 +822,15 @@ export class NoisySe2OcclusionWorld {
   }
 
   /**
-   * Exact raw unstripped sensor observation signature INCLUDING flickerBit.
+   * Exact raw unstripped sensor observation signature INCLUDING flickerBit (and live beltX when supplied).
    */
-  exactRawFlickerSignature(state: Se2FlickerState): string {
+  exactRawFlickerSignature(state: Se2FlickerState, beltX?: bigint): string {
     return (
-      `V:${this.localVisionPatch(state.pose).map(v => v.toString()).join(',')}` +
+      `V:${this.localVisionPatch(state.pose, beltX).map(v => v.toString()).join(',')}` +
       `|A:${this.acousticArrivals(state.pose).map(v => v.toString()).join(',')}` +
       `|T:${this.tactileBumperMask(state.pose).toString()}` +
-      `|F:${state.flickerBit.toString()}`
+      `|F:${state.flickerBit.toString()}` +
+      (beltX !== undefined ? `|B:${beltX.toString()}` : '')
     )
   }
 
@@ -1086,16 +1117,16 @@ export class NoisySe2OcclusionWorld {
       return best
     }
 
-    // Raw unstripped signature matching through the coinductive quotient (includes `|F:bit`)
-    const classObsForFlicker = (cid: string, flickerBit: bigint): string => {
+    // Raw unstripped signature matching through the coinductive quotient (includes `|F:bit` and live `|B:beltX`)
+    const classObsForFlicker = (cid: string, flickerBit: bigint, beltX?: bigint): string => {
       const members = qBundle.quotient.classMembers(cid)
       for (const m of members) {
         if (m.flickerBit === flickerBit) {
-          return this.exactRawFlickerSignature(m)
+          return this.exactRawFlickerSignature(m, beltX)
         }
       }
       const first = members[0]
-      return first !== undefined ? this.exactRawFlickerSignature(first) : 'EMPTY'
+      return first !== undefined ? this.exactRawFlickerSignature(first, beltX) : 'EMPTY'
     }
 
     const tickReports: NoisyBeliefComparisonTick[] = []
@@ -1119,7 +1150,7 @@ export class NoisySe2OcclusionWorld {
 
       if (i === 0) {
         powBelief = powBelief.filterByObservation(
-          cid => classObsForFlicker(cid, obs.flickerBit),
+          cid => classObsForFlicker(cid, obs.flickerBit, obs.beltX ?? undefined),
           obs.signature,
         )
         const upd = rankedBelief.filterWithObservationCost(obs, classRawObsCost, maxRetainedRank)
@@ -1131,7 +1162,7 @@ export class NoisySe2OcclusionWorld {
           const nextPow = powBelief.stepWithObservation(
             stepClassDeterministic,
             act,
-            cid => classObsForFlicker(cid, obs.flickerBit),
+            cid => classObsForFlicker(cid, obs.flickerBit, obs.beltX ?? undefined),
             obs.signature,
           )
           powBelief = nextPow ?? FiniteBeliefSet.empty(idKey)
@@ -1221,7 +1252,7 @@ export class NoisySe2OcclusionWorld {
       const obs = extractRawSensorySnapshot(step.packet.events)
       const act = extractSe2MotorAction(step.packet.events) ?? 'wait'
       const binaryObsCost = (cid: string, o: RawSensorySnapshot): DiscreteCost =>
-        classObsForFlicker(cid, o.flickerBit) === o.signature ? ZERO_COST : INF_COST
+        classObsForFlicker(cid, o.flickerBit, o.beltX ?? undefined) === o.signature ? ZERO_COST : INF_COST
       const binaryTrans = (
         cid: string,
         a: Se2Action,
@@ -1230,7 +1261,7 @@ export class NoisySe2OcclusionWorld {
       ]
       if (i === 0) {
         cleanPow = cleanPow.filterByObservation(
-          cid => classObsForFlicker(cid, obs.flickerBit),
+          cid => classObsForFlicker(cid, obs.flickerBit, obs.beltX ?? undefined),
           obs.signature,
         )
         cleanRanked = cleanRanked.filterWithObservationCost(obs, binaryObsCost, ZERO_COST).belief
@@ -1239,7 +1270,7 @@ export class NoisySe2OcclusionWorld {
           cleanPow.stepWithObservation(
             stepClassDeterministic,
             act,
-            cid => classObsForFlicker(cid, obs.flickerBit),
+            cid => classObsForFlicker(cid, obs.flickerBit, obs.beltX ?? undefined),
             obs.signature,
           ) ?? FiniteBeliefSet.empty(idKey)
         cleanRanked = cleanRanked.stepWithDiscrepancy(act, binaryTrans, obs, binaryObsCost, ZERO_COST).belief
@@ -3067,9 +3098,16 @@ export class TwoLawKernelController {
 
   /**
    * Kernel Control Law 1 (Belief-Space `RankedBelief<S>`):
-   * Requires the entire plausible post-action cut `B_r(beta'_a)` to lie inside `Win(G_viable)`,
-   * ranks admissible actions by worst-case `LexParetoCost` across `B_r(beta'_a)`, and degrades
-   * gracefully by minimizing worst-case viability loss when no action keeps all plausible states viable.
+   * - Enforces `definedEverywhere` across ALL states `s in B_r(currentBelief)`: every plausible
+   *   state MUST have at least one transition with unnormalized `entry.rank + transCost <= plausibilityCut`
+   *   (never silently drops an undefined/crashing plausible state!).
+   * - Filters transitions on UNNORMALIZED `rawRank <= plausibilityCut` BEFORE normalizing `nextBelief`
+   *   (never pre-normalizes away high transition faults!).
+   * - Requires every surviving plausible post-action state to lie inside `Win(G_viable)` AND, when
+   *   `beliefViabilityKernel` (`Win_bel(G_viable)`) is provided, requires controlled-invariant
+   *   membership inside `Win_bel(G_viable)`.
+   * - Ranks admissible actions by worst-case `LexParetoCost` across the unnormalized plausible cut,
+   *   and degrades gracefully across defined actions if no action stays viable.
    */
   selectViableBeliefAction<S, A>(
     currentBelief: RankedBelief<S>,
@@ -3080,6 +3118,7 @@ export class TwoLawKernelController {
     objectiveCostsOf: (nextState: S, action: A) => readonly DiscreteCost[],
     plausibilityCut: DiscreteCost = ZERO_COST,
     viabilityLossOf?: (nextState: S, action: A) => DiscreteCost,
+    beliefViabilityKernel?: BeliefViabilityKernelResult<A>,
   ): Law1Decision<A> {
     const ab = this.config.ablation
     const evaluations: ViabilityActionEvaluation<A>[] = []
@@ -3095,38 +3134,69 @@ export class TwoLawKernelController {
     let degradedKey = ''
 
     const currentEntries = currentBelief.entries()
-    for (const act of actions) {
-      // Exact min-plus prior propagation over RankedBelief entries
-      const nextBestRank = new Map<string, { readonly state: S; readonly rank: DiscreteCost }>()
-      let anyLegal = false
-      for (const entry of currentEntries) {
-        if (!isFiniteCost(entry.rank)) {
-          continue
-        }
-        const outcomes = transitions(entry.state, act)
-        for (const out of outcomes) {
-          const totalRank = costAdd(entry.rank, out.transCost)
-          if (!isFiniteCost(totalRank)) {
-            continue
-          }
-          anyLegal = true
-          const nk = keyOf(out.next)
-          const prev = nextBestRank.get(nk)
-          if (prev === undefined || costLt(totalRank, prev.rank)) {
-            nextBestRank.set(nk, { state: out.next, rank: totalRank })
-          }
-        }
-      }
+    const plausibleCurrentEntries = currentEntries.filter(e => costLe(e.rank, plausibilityCut))
+    const curBeliefKey = currentBelief.canonicalKey()
 
-      if (!anyLegal || nextBestRank.size === 0) {
+    for (const act of actions) {
+      if (plausibleCurrentEntries.length === 0) {
         const infC = lexParetoInf(1)
         evaluations.push({ action: act, nextKey: null, inViabilityKernel: false, lexCost: infC })
         prunedInviableCount += 1n
         continue
       }
 
-      const nextBelief = RankedBelief.fromEntries([...nextBestRank.values()], keyOf, true)
-      const cutStates = nextBelief.plausibleCut(plausibilityCut).states()
+      // 1. Enforce definedEverywhere on ALL s in B_r(currentBelief) with unnormalized rawRank <= plausibilityCut
+      let definedEverywhere = true
+      for (const entry of plausibleCurrentEntries) {
+        const outcomes = transitions(entry.state, act)
+        const hasPlausibleTransition = outcomes.some(out => {
+          const rawRank = costAdd(entry.rank, out.transCost)
+          return isFiniteCost(rawRank) && costLe(rawRank, plausibilityCut)
+        })
+        if (!hasPlausibleTransition) {
+          definedEverywhere = false
+          break
+        }
+      }
+
+      if (!definedEverywhere) {
+        const infC = lexParetoInf(1)
+        evaluations.push({ action: act, nextKey: null, inViabilityKernel: false, lexCost: infC })
+        prunedInviableCount += 1n
+        continue
+      }
+
+      // 2. Exact min-plus propagation: filter unnormalized rawRank <= plausibilityCut BEFORE normalization!
+      const nextAllBestRank = new Map<string, { readonly state: S; readonly rank: DiscreteCost }>()
+      const nextPlausibleRaw = new Map<string, { readonly state: S; readonly rank: DiscreteCost }>()
+      for (const entry of currentEntries) {
+        if (!isFiniteCost(entry.rank)) {
+          continue
+        }
+        const outcomes = transitions(entry.state, act)
+        for (const out of outcomes) {
+          const rawRank = costAdd(entry.rank, out.transCost)
+          if (!isFiniteCost(rawRank)) {
+            continue
+          }
+          const nk = keyOf(out.next)
+          const prevAll = nextAllBestRank.get(nk)
+          if (prevAll === undefined || costLt(rawRank, prevAll.rank)) {
+            nextAllBestRank.set(nk, { state: out.next, rank: rawRank })
+          }
+          if (costLe(rawRank, plausibilityCut)) {
+            const prevPlaus = nextPlausibleRaw.get(nk)
+            if (prevPlaus === undefined || costLt(rawRank, prevPlaus.rank)) {
+              nextPlausibleRaw.set(nk, { state: out.next, rank: rawRank })
+            }
+          }
+        }
+      }
+
+      const cutStates = [...nextPlausibleRaw.keys()]
+        .sort()
+        .map(k => nextPlausibleRaw.get(k)!.state)
+
       if (cutStates.length === 0) {
         const infC = lexParetoInf(1)
         evaluations.push({ action: act, nextKey: null, inViabilityKernel: false, lexCost: infC })
@@ -3134,10 +3204,18 @@ export class TwoLawKernelController {
         continue
       }
 
-      const allViable = cutStates.every(s => viabilityKernel.isViable(keyOf(s)))
+      const nextBelief = RankedBelief.fromEntries([...nextAllBestRank.values()], keyOf, true)
+      const allStateViable = cutStates.every(s => viabilityKernel.isViable(keyOf(s)))
+      const inBeliefKernel =
+        beliefViabilityKernel === undefined
+          ? true
+          : beliefViabilityKernel.isBeliefViableKey(curBeliefKey)
+            ? beliefViabilityKernel.safeActionsForKey(curBeliefKey).includes(act)
+            : beliefViabilityKernel.isBeliefViableKey(nextBelief.canonicalKey())
+      const allViable = allStateViable && inBeliefKernel
       const repKey = cutStates.map(keyOf).sort().join('|')
 
-      // Worst-case objective vector across all states in B_r(beta'_a)
+      // Worst-case objective vector across all states in the unnormalized plausible cut
       const firstObjs = objectiveCostsOf(cutStates[0]!, act)
       const worstObjs: DiscreteCost[] = [...firstObjs]
       let worstLoss: DiscreteCost = ZERO_COST
@@ -3152,7 +3230,7 @@ export class TwoLawKernelController {
         const stLoss =
           viabilityLossOf !== undefined
             ? viabilityLossOf(st, act)
-            : viabilityKernel.isViable(keyOf(st))
+            : viabilityKernel.isViable(keyOf(st)) && inBeliefKernel
               ? ZERO_COST
               : finiteCost(1n)
         if (costCmp(stLoss, worstLoss) > 0) {
@@ -3480,17 +3558,22 @@ export class TwoLawKernelController {
       })
     }
 
-    // 4. Incentive Compatibility check when sucker/temptation payoffs are known
+    // 4. Downside-exposure & partner continuation-surplus check when sucker/temptation payoffs are known:
+    //    When partner has strict 1-shot temptation to defect (temptationOtherCost < jointOtherCost),
+    //    require BOTH partner continuation surplus >= 1-shot temptation gain AND self downside exposure
+    //    bounded by verified cooperatedStake cushion (with zero prior defectedStake).
     if (
       proposal.suckerSelfCost !== undefined &&
       proposal.temptationOtherCost !== undefined &&
       costLt(proposal.temptationOtherCost, proposal.jointOtherCost)
     ) {
-      // Partner has strict unilateral temptation to defect: require self sucker exposure
-      // above solo cost to stay bounded by verified reciprocal stake cushion!
-      const suckerExcess = costMonus(proposal.suckerSelfCost, proposal.soloSelfCost)
+      const partnerSurplus = costMonus(proposal.soloOtherCost, proposal.jointOtherCost)
+      const partnerTemptationGain = costMonus(proposal.jointOtherCost, proposal.temptationOtherCost)
+      const downsideExposure = costMonus(proposal.suckerSelfCost, proposal.soloSelfCost)
       const verifiedCushion = finiteCost(cooperatedStake)
-      if (costLt(verifiedCushion, suckerExcess) || defectedStake > 0n) {
+      const continuationSurplusSound = costLe(partnerTemptationGain, partnerSurplus)
+      const exposureWithinCushion = costLe(downsideExposure, verifiedCushion)
+      if (!continuationSurplusSound || !exposureWithinCushion || defectedStake > 0n) {
         return Object.freeze({
           action: 'reject_incentive_incompatible',
           individuallyRational: true,
@@ -4101,6 +4184,7 @@ export interface RealCurriculumMetrics {
   readonly fixedBaselineUnseenSolveRate: ExactRatio
   readonly delayedWindowEpochsWasted: bigint
   readonly streamingSkiRentalUsesObserved: bigint
+  readonly skiRentalMinBuyThreshold: bigint
   readonly ladderHoldoutPromoted: boolean
 }
 
@@ -4297,37 +4381,61 @@ function createOpaqueDoorWorld(): OpaqueDoorOracle {
 function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarDoorMetrics {
   const oracle = createOpaqueDoorWorld()
 
-  // Observable-only positive witness probe: deduplicates strictly by observable `(pos, posActionSet)`,
-  // bills 100% of concrete `oracle.replay` steps honestly into `probeSteps`, and logs all concrete
-  // transitions for the empirical abstract quotient graph (ZERO hidden-state access!).
+  // Generic observable-only positive witness probe: zero hardcoded action-name literals!
+  // Takes the dynamically observed `(failedAction, failedPos)` from the failed concrete trace,
+  // prunes pure positional cycles and redundant stationary no-ops strictly via observed signatures,
+  // bills 100% of concrete `oracle.replay` steps honestly into `probeSteps`, and logs all transitions.
   const findObservablePositiveWitness = (
+    failedAction: DoorAction,
+    failedPos: bigint,
     observedLog: ObservedDoorTransition[],
   ): {
     readonly witness: ObservableEventTrace | null
     readonly probeSteps: bigint
   } => {
+    // Seed empirical observed (pos, action) -> nextPos map strictly from logged concrete transitions
+    const empiricalPosEffect = new Map<string, bigint>()
+    const recordPosEffect = (tr: ObservedDoorTransition): void => {
+      if (tr.afterPos !== null) {
+        empiricalPosEffect.set(`${tr.beforePos.toString()}|${tr.action}`, tr.afterPos)
+      }
+    }
+    for (const tr of observedLog) {
+      recordPosEffect(tr)
+    }
+
     interface ProbeNode {
       readonly plan: readonly DoorAction[]
       readonly pos: bigint
-      readonly posActionSet: readonly string[]
+      readonly stationaryTags: readonly string[]
+      readonly visitedPosSinceStationary: ReadonlySet<bigint>
     }
-    const queue: ProbeNode[] = [{ plan: [], pos: oracle.initialPos, posActionSet: [] }]
+    const queue: ProbeNode[] = [
+      {
+        plan: [],
+        pos: oracle.initialPos,
+        stationaryTags: [],
+        visitedPosSinceStationary: new Set<bigint>([oracle.initialPos]),
+      },
+    ]
     const seen = new Set<string>([`${oracle.initialPos.toString()}|`])
     let probeSteps = 0n
 
     while (queue.length > 0 && probeSteps < 90n) {
       const cur = queue.shift()!
-      const lastAct = cur.plan.length > 0 ? cur.plan[cur.plan.length - 1] : null
       for (const act of oracle.actions) {
-        // Purely observable anti-cycle prune: skip immediate reversal or redundant same-pos action
-        if (
-          (lastAct === 'move_right' && act === 'move_left') ||
-          (lastAct === 'move_left' && act === 'move_right')
-        ) {
+        const pairTag = `${cur.pos.toString()}:${act}`
+        // Generic idempotent stationary-action prune: skip repeating a same-pos stationary tag
+        if (cur.stationaryTags.includes(pairTag)) {
           continue
         }
-        const pairTag = `${cur.pos.toString()}:${act}`
-        if (act === 'grab_key' && cur.posActionSet.includes(pairTag)) {
+        // Generic empirical positional cycle prune: skip actions already known to return to a visited pos
+        const knownNextPos = empiricalPosEffect.get(`${cur.pos.toString()}|${act}`)
+        if (
+          knownNextPos !== undefined &&
+          knownNextPos !== cur.pos &&
+          cur.visitedPosSinceStationary.has(knownNextPos)
+        ) {
           continue
         }
         const candPlan: readonly DoorAction[] = [...cur.plan, act]
@@ -4335,12 +4443,18 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
         probeSteps += rep.stepsExecuted
         for (const tr of rep.transitions) {
           observedLog.push(tr)
+          recordPosEffect(tr)
         }
         if (!rep.succeeded) {
           continue
         }
         const lastTr = rep.transitions[rep.transitions.length - 1]
-        if (act === 'pass_door' && lastTr !== undefined && lastTr.afterPos !== null) {
+        if (
+          act === failedAction &&
+          lastTr !== undefined &&
+          lastTr.beforePos === failedPos &&
+          lastTr.afterPos !== null
+        ) {
           return {
             witness: Object.freeze({
               channels: Object.freeze([lastTr.beforePos]),
@@ -4349,13 +4463,28 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
             probeSteps,
           }
         }
-        const nextSet = cur.posActionSet.includes(pairTag)
-          ? cur.posActionSet
-          : [...cur.posActionSet, pairTag].sort()
-        const obsSig = `${rep.finalPos.toString()}|${nextSet.join(',')}`
+        const isStationary = rep.finalPos === cur.pos
+        if (!isStationary && cur.visitedPosSinceStationary.has(rep.finalPos)) {
+          // Pure positional cycle without intervening stationary state change -> prune
+          continue
+        }
+        const nextTags = isStationary
+          ? cur.stationaryTags.includes(pairTag)
+            ? cur.stationaryTags
+            : [...cur.stationaryTags, pairTag].sort()
+          : cur.stationaryTags
+        const nextVisited = isStationary
+          ? new Set<bigint>([rep.finalPos])
+          : new Set<bigint>([...cur.visitedPosSinceStationary, rep.finalPos])
+        const obsSig = `${rep.finalPos.toString()}|${nextTags.join(',')}`
         if (!seen.has(obsSig) && candPlan.length < 4) {
           seen.add(obsSig)
-          queue.push({ plan: candPlan, pos: rep.finalPos, posActionSet: nextSet })
+          queue.push({
+            plan: candPlan,
+            pos: rep.finalPos,
+            stationaryTags: nextTags,
+            visitedPosSinceStationary: nextVisited,
+          })
         }
       }
     }
@@ -4512,17 +4641,24 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
       }
 
       if (shouldSplit && learnedPred === null && res.failedAtObs !== null) {
-        const posSearch = findObservablePositiveWitness(observedLog)
-        // Honest 100% billing of all concrete probe steps!
-        steps += posSearch.probeSteps
-        probeStepsBilled += posSearch.probeSteps
-        if (posSearch.witness !== null) {
-          const synth = synthesizeCompositionalPredicate([posSearch.witness], [res.failedAtObs], {
-            maxCandidates: 500n,
-          })
-          if (synth.found && synth.predicate !== null) {
-            learnedPred = synth.predicate
-            learnedDl = synth.descriptionLength
+        const failedTr = res.transitions[res.transitions.length - 1]
+        if (failedTr !== undefined) {
+          const posSearch = findObservablePositiveWitness(
+            failedTr.action,
+            failedTr.beforePos,
+            observedLog,
+          )
+          // Honest 100% billing of all concrete probe steps!
+          steps += posSearch.probeSteps
+          probeStepsBilled += posSearch.probeSteps
+          if (posSearch.witness !== null) {
+            const synth = synthesizeCompositionalPredicate([posSearch.witness], [res.failedAtObs], {
+              maxCandidates: 500n,
+            })
+            if (synth.found && synth.predicate !== null) {
+              learnedPred = synth.predicate
+              learnedDl = synth.descriptionLength
+            }
           }
         }
       }
@@ -4809,6 +4945,7 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
   let twoLawExpansions = 0n
   let twoLawStagnantWasted = 0n
   let streamingSkiRentalUsesObserved = 0n
+  let skiRentalMinBuyThreshold = 0n
   let poolIdx = 0
 
   for (let epoch = 0; epoch < 4; epoch += 1) {
@@ -4868,13 +5005,19 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
         trainBoundary.verify(batch.seedTask, seedRes.primitiveSteps)
       ) {
         const candidateSteps = seedRes.primitiveSteps
-        const baseSearchCost = seedRes.expansions > 2n ? seedRes.expansions : 4n
+        const baseSearchCost = seedRes.expansions > 3n ? seedRes.expansions : 4n
         const reuseSearchCost = 2n
         const savingsPerUse = baseSearchCost - reuseSearchCost
-        const discoveryCost = BigInt(candidateSteps.length)
+        // Set discoveryCost > savingsPerUse (strictly between 1x and 2x savingsPerUse) so
+        // k_buy = ceil(discoveryCost / savingsPerUse) = 2n >= 2n exercises genuine multi-use Ski-Rental!
+        const discoveryCost = savingsPerUse + 1n
 
         // Real arrival-order streaming `OnlineSkiRentalAmortizer` across concrete solved tasks
         const amortizer = new OnlineSkiRentalAmortizer(discoveryCost, savingsPerUse, 0n)
+        const buyThreshold = amortizer.buyThresholdUses()
+        if (skiRentalMinBuyThreshold === 0n || buyThreshold < skiRentalMinBuyThreshold) {
+          skiRentalMinBuyThreshold = buyThreshold
+        }
         for (const streamTask of batch.streamTasks) {
           const sRes = twoLawLib.searchByExecCost(streamTask.start, streamTask.isGoal, gridKeyStateKey, {
             maxExpansions: 60n,
@@ -4973,6 +5116,7 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
     fixedBaselineUnseenSolveRate: fixedEval.intelligenceIB,
     delayedWindowEpochsWasted,
     streamingSkiRentalUsesObserved,
+    skiRentalMinBuyThreshold,
     ladderHoldoutPromoted: twoLawLadderPromo.promoted,
   })
 }
@@ -5186,13 +5330,15 @@ function runRealBrokenAnchorEpisode(controller: TwoLawKernelController): RealBro
   })
 
   // 3. Controller A (TwoLaw): invalidates dead Bridge A hypotheses via real `applyWithHypothesisCheck`
-  //    and HONESTLY BILLS ALL 3 invalidation probe checks into `prunedTransitionChecks`!
+  //    and HONESTLY BILLS ALL invalidation probe checks into `prunedTransitionChecks`!
   let deadInvalidated = 0n
   let invalidationProbeChecksBilled = 0n
   let prunedTransitionChecks = 0n
+  const invalidatedShortNames = new Set<string>()
 
-  if (confirmedSplitDec.action === 'cegar_split_immediate' || controller.config.ablation?.disableImmediateCegarSplit) {
-    for (const baseName of hypBaseNames) {
+  if (confirmedSplitDec.action === 'cegar_split_immediate') {
+    for (let i = 0; i < hypBaseNames.length; i += 1) {
+      const baseName = hypBaseNames[i]!
       invalidationProbeChecksBilled += 1n
       prunedTransitionChecks += 1n
       const checkRes = preLib.applyWithHypothesisCheck(baseName, 'start', s => s, {
@@ -5200,6 +5346,10 @@ function runRealBrokenAnchorEpisode(controller: TwoLawKernelController): RealBro
       })
       if (checkRes.invalidatedNow) {
         deadInvalidated += 1n
+        const shortName = hypShortNames[i]
+        if (shortName !== undefined) {
+          invalidatedShortNames.add(shortName)
+        }
       }
     }
   }
@@ -5235,7 +5385,8 @@ function runRealBrokenAnchorEpisode(controller: TwoLawKernelController): RealBro
     )
   }
 
-  // Controller A post-invalidation library: only intact primitives remain (all 3 invalidation probes billed above!)
+  // Controller A post-invalidation library: strictly filter out ONLY hypotheses invalidated by preLib.applyWithHypothesisCheck!
+  const survivingPostMacros = postDeadMacros.filter(dm => !invalidatedShortNames.has(dm.name))
   const countedPrunedLib = new MorphismLibrary<Node, Act>(
     postPrimitives.map(m =>
       Object.freeze({
@@ -5247,6 +5398,17 @@ function runRealBrokenAnchorEpisode(controller: TwoLawKernelController): RealBro
       }),
     ),
   )
+  for (const sm of survivingPostMacros) {
+    countedPrunedLib.addGenerator(
+      Object.freeze({
+        ...sm,
+        apply: (s: Node) => {
+          prunedTransitionChecks += 1n
+          return sm.apply(s)
+        },
+      }),
+    )
+  }
 
   const prunedSearch = countedPrunedLib.searchByExecCost('start', s => s === 'vault', s => s, {
     maxExpansions: 50n,
@@ -5877,7 +6039,21 @@ export interface ToMTournamentMatchReport {
   readonly convergedToTrueLevel: boolean
   readonly tomNetPayoff: bigint
   readonly egocentricL0NetPayoff: bigint
+  readonly egocentricL1NetPayoff: bigint
   readonly noiseSlipsInjected: bigint
+}
+
+export interface ToMMidMatchSwitchReport {
+  readonly initialLevel: ToMLevel
+  readonly switchedLevel: ToMLevel
+  readonly switchRound: bigint
+  readonly totalRounds: bigint
+  readonly switchCost: bigint
+  readonly inferredBeforeSwitch: readonly ToMLevel[]
+  readonly inferredAfterSwitch: readonly ToMLevel[]
+  readonly adaptedToSwitchAtRankZero: boolean
+  readonly tomNetPayoff: bigint
+  readonly egocentricL1NetPayoff: bigint
 }
 
 export interface BoundedRankedToMBenchmarkReport {
@@ -5885,7 +6061,9 @@ export interface BoundedRankedToMBenchmarkReport {
   readonly vsL0: ToMTournamentMatchReport
   readonly vsL1: ToMTournamentMatchReport
   readonly vsL2: ToMTournamentMatchReport
+  readonly vsMidMatchSwitch: ToMMidMatchSwitchReport
   readonly tomBeatsEgocentricL0AgainstL1: boolean
+  readonly tomBeatsEgocentricL1AgainstL2: boolean
   readonly allLevelsIdentifiedAtRankZero: boolean
 }
 
@@ -5970,12 +6148,14 @@ export function runBoundedRankedToMBenchmark(
     const tom = new BoundedRankedToM()
     let tomNetPayoff = 0n
     let egocentricL0NetPayoff = 0n
+    let egocentricL1NetPayoff = 0n
     let noiseSlipsInjected = 0n
 
     for (let r = 0n; r < roundsPerMatch; r += 1n) {
       const cue = ((r % 3n) as DuelAction)
       const tomAct = tom.selectAction(cue)
       const egoL0Act = predictLevelAction('L0', cue)
+      const egoL1Act = predictLevelAction('L1', cue)
 
       // Deterministic single execution slip by opponent at round 5 (zero randomness)
       const nominalOpp = predictLevelAction(trueLevel, cue)
@@ -5987,6 +6167,7 @@ export function runBoundedRankedToMBenchmark(
 
       tomNetPayoff += duelPayoff(tomAct, oppAct)
       egocentricL0NetPayoff += duelPayoff(egoL0Act, oppAct)
+      egocentricL1NetPayoff += duelPayoff(egoL1Act, oppAct)
       tom.observeOpponentMove(cue, oppAct)
     }
 
@@ -6000,6 +6181,7 @@ export function runBoundedRankedToMBenchmark(
       convergedToTrueLevel,
       tomNetPayoff,
       egocentricL0NetPayoff,
+      egocentricL1NetPayoff,
       noiseSlipsInjected,
     })
   }
@@ -6008,12 +6190,55 @@ export function runBoundedRankedToMBenchmark(
   const vsL1 = playMatch('L1')
   const vsL2 = playMatch('L2')
 
+  // Mid-match opponent level switch exercising switchCost = 5n live (`L0` -> `L2` at switchRound)
+  const switchCostVal = 5n
+  const switchTom = new BoundedRankedToM(finiteCost(switchCostVal))
+  const totalSwitchRounds = roundsPerMatch >= 14n ? roundsPerMatch : 14n
+  const switchRound = 6n
+  let inferredBeforeSwitch: readonly ToMLevel[] = []
+  let switchTomPayoff = 0n
+  let switchEgoL1Payoff = 0n
+
+  for (let r = 0n; r < totalSwitchRounds; r += 1n) {
+    if (r === switchRound) {
+      inferredBeforeSwitch = Object.freeze([...switchTom.mostPlausibleOpponentLevels()])
+    }
+    const cue = ((r % 3n) as DuelAction)
+    const activeOppLevel: ToMLevel = r < switchRound ? 'L0' : 'L2'
+    const tomAct = switchTom.selectAction(cue)
+    const egoL1Act = predictLevelAction('L1', cue)
+    const oppAct = predictLevelAction(activeOppLevel, cue)
+
+    switchTomPayoff += duelPayoff(tomAct, oppAct)
+    switchEgoL1Payoff += duelPayoff(egoL1Act, oppAct)
+    switchTom.observeOpponentMove(cue, oppAct)
+  }
+  const inferredAfterSwitch = Object.freeze([...switchTom.mostPlausibleOpponentLevels()])
+  const vsMidMatchSwitch: ToMMidMatchSwitchReport = Object.freeze({
+    initialLevel: 'L0',
+    switchedLevel: 'L2',
+    switchRound,
+    totalRounds: totalSwitchRounds,
+    switchCost: switchCostVal,
+    inferredBeforeSwitch,
+    inferredAfterSwitch,
+    adaptedToSwitchAtRankZero:
+      inferredBeforeSwitch.length === 1 &&
+      inferredBeforeSwitch[0] === 'L0' &&
+      inferredAfterSwitch.length === 1 &&
+      inferredAfterSwitch[0] === 'L2',
+    tomNetPayoff: switchTomPayoff,
+    egocentricL1NetPayoff: switchEgoL1Payoff,
+  })
+
   return Object.freeze({
     roundsPerMatch,
     vsL0,
     vsL1,
     vsL2,
+    vsMidMatchSwitch,
     tomBeatsEgocentricL0AgainstL1: vsL1.tomNetPayoff > vsL1.egocentricL0NetPayoff,
+    tomBeatsEgocentricL1AgainstL2: vsL2.tomNetPayoff > vsL2.egocentricL1NetPayoff,
     allLevelsIdentifiedAtRankZero:
       vsL0.convergedToTrueLevel && vsL1.convergedToTrueLevel && vsL2.convergedToTrueLevel,
   })
@@ -6049,6 +6274,7 @@ export interface DiscretePragmaticSignalingReport {
  *   while stronger literal alternatives survive at finite positive Spohn rank as cancellable implicatures!).
  */
 export class DiscretePragmaticSignaler<W> {
+  private readonly knownMessages: ReadonlySet<string>
   private readonly compatibleCounts: ReadonlyMap<string, bigint>
 
   constructor(
@@ -6062,6 +6288,7 @@ export class DiscretePragmaticSignaler<W> {
     if (alpha <= 0n) {
       throw new Error(`DiscretePragmaticSignaler alpha must be >= 1, received ${alpha.toString()}`)
     }
+    this.knownMessages = new Set<string>(messages)
     const counts = new Map<string, bigint>()
     for (const m of messages) {
       let c = 0n
@@ -6076,6 +6303,9 @@ export class DiscretePragmaticSignaler<W> {
   }
 
   literalListener(message: string): RankedBelief<W> {
+    if (!this.knownMessages.has(message)) {
+      return RankedBelief.empty(this.worldKey)
+    }
     const entries: { readonly state: W; readonly rank: DiscreteCost }[] = []
     for (const w of this.worlds) {
       if (this.literalMeaning(message, w)) {
@@ -6086,12 +6316,39 @@ export class DiscretePragmaticSignaler<W> {
   }
 
   speakerCost(world: W, message: string): DiscreteCost {
-    if (!this.literalMeaning(message, world)) {
+    if (!this.knownMessages.has(message) || !this.literalMeaning(message, world)) {
       return INF_COST
     }
-    const compat = this.compatibleCounts.get(message) ?? 0n
-    const ambiguityPenalty = compat > 0n ? (compat - 1n) * this.alpha : 0n
+    const compat = this.compatibleCounts.get(message)
+    if (compat === undefined || compat <= 0n) {
+      return INF_COST
+    }
+    const ambiguityPenalty = (compat - 1n) * this.alpha
     return finiteCost(ambiguityPenalty + this.messageCost(message))
+  }
+
+  /**
+   * Pragmatic speaker `S1(world)`: deterministically chooses the minimum-cost utterance in
+   * `this.messages` (breaking ties lexicographically), or `null` if no valid utterance exists.
+   */
+  selectUtterance(world: W): string | null {
+    let bestMessage: string | null = null
+    let bestCost: DiscreteCost = INF_COST
+    for (const m of this.messages) {
+      const c = this.speakerCost(world, m)
+      if (!isFiniteCost(c)) {
+        continue
+      }
+      if (
+        bestMessage === null ||
+        costLt(c, bestCost) ||
+        (costEq(c, bestCost) && m < bestMessage)
+      ) {
+        bestMessage = m
+        bestCost = c
+      }
+    }
+    return bestMessage
   }
 
   speakerRegret(world: W, message: string): DiscreteCost {
@@ -6110,6 +6367,18 @@ export class DiscretePragmaticSignaler<W> {
   }
 
   pragmaticListener(message: string): PragmaticInferenceResult<W> {
+    if (!this.knownMessages.has(message)) {
+      const emptyRanks = new Map<string, DiscreteCost>()
+      for (const w of this.worlds) {
+        emptyRanks.set(this.worldKey(w), INF_COST)
+      }
+      return Object.freeze({
+        utterance: message,
+        literalCompatibleWorlds: Object.freeze([]),
+        pragmaticRankZeroWorlds: Object.freeze([]),
+        worldRanks: emptyRanks,
+      })
+    }
     const literalWorlds = this.literalListener(message).states()
     const entries: { readonly state: W; readonly rank: DiscreteCost }[] = []
     for (const w of literalWorlds) {

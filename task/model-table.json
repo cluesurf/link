@@ -164,7 +164,7 @@
     },
     {
       "id": "game_and_policy",
-      "name": "Contingent Active-Sensing Policy Trees, Adaptive Adversarial Determinism Obstructions, Absorbing-Top Lex-Pareto Quantale, Viability GFP, and Bitmask Pareto",
+      "name": "Contingent Active-Sensing Policy Trees, Adaptive Adversarial Determinism Obstructions, Absorbing-Top Lex-Pareto and Pareto-Antichain Quantales, Viability GFP, and Bitmask Pareto",
       "group": "multimodal-control",
       "verdict": "proved",
       "lean_module": "Link.GameAndPolicy",
@@ -173,6 +173,7 @@
         "Link.adversarial_determinism_matching_pennies_obstruction",
         "Link.finite_game_saddle_free_minimax_obstruction",
         "Link.lex_pareto_quantale_strict_partial_order",
+        "Link.pareto_antichain_quantale_soundness",
         "Link.viability_gfp_soundness",
         "Link.bitmask_pareto_frontier_dominance"
       ],

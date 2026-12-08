@@ -892,16 +892,23 @@ export interface CrossBranchTransferResult {
 }
 
 function computeModuleDescriptionBits(mod: ExecutableCapabilityModule): bigint {
-  let canonical: bigint
+  // Always bill at least the JS closure source so a dummy `ir` or `structure: 0n`
+  // can never lower B_dl below the executed function!
+  let canonical = canonicalValueDescriptionBits({
+    id: mod.id,
+    execute: Function.prototype.toString.call(mod.execute),
+  })
   if (mod.ir !== undefined) {
-    canonical = serializedIrBitLength(mod.ir)
-  } else if (mod.structure !== undefined) {
-    canonical = canonicalValueDescriptionBits(mod.structure)
-  } else {
-    canonical = canonicalValueDescriptionBits({
-      id: mod.id,
-      execute: Function.prototype.toString.call(mod.execute),
-    })
+    const irBits = serializedIrBitLength(mod.ir)
+    if (irBits > canonical) {
+      canonical = irBits
+    }
+  }
+  if (mod.structure !== undefined) {
+    const structBits = canonicalValueDescriptionBits(mod.structure)
+    if (structBits > canonical) {
+      canonical = structBits
+    }
   }
   const declared = mod.descriptionBits ?? 0n
   return declared > canonical ? declared : canonical
@@ -1009,10 +1016,12 @@ export class CoEvolutionMatrix {
       })
 
       const recordedOutputs: { readonly output: unknown; readonly stepsUsed: bigint }[] = []
+      let totalModuleSteps = 0n
       let failedProbeCount = 0n
       let moduleTamper = false
 
-      // Wrap every module in an unbypassable metered proxy so agents cannot under-report stepsUsed
+      // Wrap every module in an unbypassable cumulative metered proxy so agents cannot
+      // under-report stepsUsed or hide expensive wrong-module invocations!
       const meteredModules: ExecutableCapabilityModule[] = agent.modules.map(mod =>
         Object.freeze({
           ...mod,
@@ -1021,10 +1030,12 @@ export class CoEvolutionMatrix {
               moduleTamper = true
               return null
             }
-            const cappedBudget = requestedBudget < budget ? requestedBudget : budget
+            const remaining = budget > meterSteps ? budget - meterSteps : 0n
+            const cappedBudget = requestedBudget < remaining ? requestedBudget : remaining
             const res = mod.execute(inp, cappedBudget)
             if (res === null) {
               failedProbeCount += 1n
+              meter.chargeStep(1n)
               return null
             }
             if (typeof res.stepsUsed !== 'bigint' || res.stepsUsed < 0n) {
@@ -1032,6 +1043,8 @@ export class CoEvolutionMatrix {
               return null
             }
             const safeSteps = res.stepsUsed > 0n ? res.stepsUsed : 1n
+            totalModuleSteps += safeSteps
+            meter.chargeStep(safeSteps)
             recordedOutputs.push({ output: res.output, stepsUsed: safeSteps })
             return Object.freeze({ output: res.output, stepsUsed: safeSteps })
           },
@@ -1051,35 +1064,24 @@ export class CoEvolutionMatrix {
         continue
       }
 
-      // Find the true metered step count backing the returned output
-      let matchingModuleMinSteps: bigint | null = null
-      for (const rec of recordedOutputs) {
-        if (Object.is(rec.output, outcome.output)) {
-          if (matchingModuleMinSteps === null || rec.stepsUsed < matchingModuleMinSteps) {
-            matchingModuleMinSteps = rec.stepsUsed
-          }
-        }
-      }
+      // Verify output came from an executed metered module or direct manual meter charges
+      const matchingModuleExists = recordedOutputs.some(rec => Object.is(rec.output, outcome.output))
+      const totalTrackedModuleWork = totalModuleSteps + failedProbeCount
+      const manualMeterSteps = meterSteps > totalTrackedModuleWork ? meterSteps - totalTrackedModuleWork : 0n
 
-      // Reject unmetered / self-reported answers that bypassed both metered modules AND meter
-      if (matchingModuleMinSteps === null && meterSteps === 0n) {
+      if (!matchingModuleExists && manualMeterSteps === 0n) {
         continue
       }
 
-      // Reject lying agents whose self-reported stepsUsed under-reports true metered work
+      // Cumulative multi-module step accounting: every module invocation + failed probe counts!
       const baseMeteredSteps =
-        matchingModuleMinSteps !== null
-          ? matchingModuleMinSteps > meterSteps
-            ? matchingModuleMinSteps
-            : meterSteps
-          : meterSteps
+        meterSteps >= totalTrackedModuleWork ? meterSteps : totalTrackedModuleWork
       if (outcome.stepsUsed < baseMeteredSteps) {
         continue
       }
 
       const trustedSteps =
-        (outcome.stepsUsed > baseMeteredSteps ? outcome.stepsUsed : baseMeteredSteps) +
-        failedProbeCount
+        outcome.stepsUsed > baseMeteredSteps ? outcome.stepsUsed : baseMeteredSteps
       if (trustedSteps <= budget && family.verify(instance, outcome.output, trustedSteps)) {
         passed += 1n
       }

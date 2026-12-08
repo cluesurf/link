@@ -625,16 +625,25 @@ function buildExecutableCoEvolutionAgents(): readonly EvolvableSolverAgent[] {
   const closedFormModule = makeExprCapabilityModule('expr_closed_form_series', CLOSED_FORM_SERIES_EXPR)
   const iterativeModule = makeExprCapabilityModule('expr_iterative_series', ITERATIVE_SERIES_EXPR)
 
-  // Uniform module-executing solver: runs installed ExecutableCapabilityModule objects cleanly!
+  // Uniform module-executing solver: runs installed ExecutableCapabilityModule objects cleanly
+  // and honestly reports cumulative steps across all invoked modules!
   const solveByExecutingModules: EvolvableSolverAgent['solve'] = (instance, family, modules) => {
     let best: { readonly output: unknown; readonly stepsUsed: bigint } | null = null
+    let totalSteps = 0n
     for (const mod of modules) {
       const outcome = mod.execute(instance.input, family.params.maxStepBudget)
-      if (outcome !== null && (best === null || outcome.stepsUsed < best.stepsUsed)) {
+      if (outcome === null) {
+        totalSteps += 1n
+        continue
+      }
+      totalSteps += outcome.stepsUsed
+      if (best === null || outcome.stepsUsed < best.stepsUsed) {
         best = outcome
       }
     }
-    return best ?? { output: null, stepsUsed: family.params.maxStepBudget + 1n }
+    return best !== null
+      ? { output: best.output, stepsUsed: totalSteps }
+      : { output: null, stepsUsed: family.params.maxStepBudget + 1n }
   }
 
   return [
@@ -821,6 +830,109 @@ function verifyCoEvolutionMatrix(): {
     kraftRejected.rejectionReason,
     'kraft_violation',
     'transferWinningCapabilities must reject Kraft sum saturating 1 without stop token ⊥',
+  )
+
+  // Chair 3 MAJ-3 / Chair 2 MIN-1 regression: cumulative multi-module step accounting!
+  // Wrong non-null module costing 50n + cheap right module costing 2n MUST exceed maxStepBudget=5n!
+  const cumMatrix = new CoEvolutionMatrix()
+  const tightFamily: ProblemFamily = {
+    id: 'tight_cum_family',
+    name: 'Tight Cumulative Step Budget',
+    params: { scale: 1n, maxStepBudget: 5n, constraintLevel: 1n },
+    instances: [{ id: 'c0', input: 42n, expectedSpec: 42n }],
+    referenceSolvable: () => true,
+    verify: (inst, out, steps) => out === inst.expectedSpec && steps <= 5n,
+  }
+  const expensiveWrongMod: ExecutableCapabilityModule = {
+    id: 'expensive_wrong',
+    execute: () => ({ output: -1n, stepsUsed: 50n }),
+  }
+  const midWrongMod: ExecutableCapabilityModule = {
+    id: 'mid_wrong',
+    execute: () => ({ output: -2n, stepsUsed: 3n }),
+  }
+  const cheapRightMod: ExecutableCapabilityModule = {
+    id: 'cheap_right',
+    execute: inp => ({ output: inp, stepsUsed: 2n }),
+  }
+  const midRightMod: ExecutableCapabilityModule = {
+    id: 'mid_right',
+    execute: inp => ({ output: inp, stepsUsed: 3n }),
+  }
+  const multiModuleCheater: EvolvableSolverAgent = {
+    id: 'multi_module_cheater_50_plus_2',
+    branch: 'adversarial',
+    modules: [expensiveWrongMod, cheapRightMod],
+    solve: (inst, fam, mods) => {
+      mods[0]!.execute(inst.input, fam.params.maxStepBudget)
+      const ok = mods[1]!.execute(inst.input, fam.params.maxStepBudget)
+      return { output: ok?.output ?? null, stepsUsed: 2n }
+    },
+  }
+  const splitBudgetCheater: EvolvableSolverAgent = {
+    id: 'multi_module_cheater_3_plus_3',
+    branch: 'adversarial',
+    modules: [midWrongMod, midRightMod],
+    solve: (inst, fam, mods) => {
+      mods[0]!.execute(inst.input, fam.params.maxStepBudget)
+      const ok = mods[1]!.execute(inst.input, fam.params.maxStepBudget)
+      return { output: ok?.output ?? null, stepsUsed: 3n }
+    },
+  }
+  const honestCheapAgent: EvolvableSolverAgent = {
+    id: 'honest_cheap',
+    branch: 'clean',
+    modules: [cheapRightMod],
+    solve: (inst, fam, mods) => {
+      const ok = mods[0]!.execute(inst.input, fam.params.maxStepBudget)
+      return ok ?? { output: null, stepsUsed: 6n }
+    },
+  }
+  cumMatrix.addAgent(multiModuleCheater)
+  cumMatrix.addAgent(splitBudgetCheater)
+  cumMatrix.addAgent(honestCheapAgent)
+  cumMatrix.addFamily(tightFamily)
+  assert.equal(
+    ratioEq(cumMatrix.score('multi_module_cheater_50_plus_2', 'tight_cum_family'), ZERO_RATIO),
+    true,
+    'Cumulative step meter must reject 50n wrong module + 2n right module under budget 5n',
+  )
+  assert.equal(
+    ratioEq(cumMatrix.score('multi_module_cheater_3_plus_3', 'tight_cum_family'), ZERO_RATIO),
+    true,
+    'Cumulative step meter must reject 3n wrong module + 3n right module under budget 5n',
+  )
+  assert.equal(
+    ratioEq(cumMatrix.score('honest_cheap', 'tight_cum_family'), ONE_RATIO),
+    true,
+    'Honest 2n module under budget 5n must pass cleanly',
+  )
+
+  // Dummy-ir / dummy-structure B_dl bypass check on ExecutableCapabilityModule!
+  const tightDlMatrix = new CoEvolutionMatrix({ maxDescriptionBits: 120n })
+  const dummyIrModuleAgent: EvolvableSolverAgent = {
+    id: 'dummy_ir_module_smuggler',
+    branch: 'adversarial',
+    modules: [
+      {
+        id: 'smuggled_mod',
+        ir: { kind: 'discrete_candidate_ir', instructions: [{ op: 'halt' }] },
+        structure: 0n,
+        execute: inp => {
+          const padding = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+          void padding
+          return { output: inp, stepsUsed: 2n }
+        },
+      },
+    ],
+    solve: (inst, fam, mods) => mods[0]!.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 6n },
+  }
+  tightDlMatrix.addAgent(dummyIrModuleAgent)
+  tightDlMatrix.addFamily(tightFamily)
+  assert.equal(
+    ratioEq(tightDlMatrix.score('dummy_ir_module_smuggler', 'tight_cum_family'), ZERO_RATIO),
+    true,
+    'Dummy 1-op ir / structure:0n must NOT bypass closure B_dl billing in CoEvolutionMatrix',
   )
 
   return {

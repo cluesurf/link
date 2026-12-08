@@ -10,7 +10,7 @@
  *   4. FiniteBeliefSet<S> = Pow(S) conformant planning + Single-Bit-Flip Noisy Sensor Test
  *      (Pow(S) collapses to empty vs Spohn RankedBelief recovers true trajectory)
  *      + Two-Curtain Active Sensing (open-loop fails vs ContingentPolicyTree solves 100%).
- *   5. Move 1: StateQuotient<S> coinductive Hopcroft bisimulation (10->5 + 4-state paired
+ *   5. Move 1: StateQuotient<S> coinductive partition-refinement bisimulation (10->5 + 4-state paired
  *      2-cycle 4->2 + edge-cost w(s,a) preservation + admissible quotient bound h_q <= d*).
  *   6. Zero-Catalog Relational, XOR & Temporal-Latch CEGAR over P_DSL (zero predicateCatalog).
  *   7. Move 2: MorphismLibrary<S, A> (exact BigInt break-even + bloat tax, 2-competitive
@@ -70,6 +70,8 @@ import {
   makeLexParetoCost,
   makeRatio,
   paretoAntichainMin,
+  paretoAntichainMinkowskiAdd,
+  paretoAntichainUnion,
   planContingentPolicy,
   planGuaranteedBeliefGoal,
   predicateDescriptionLength,
@@ -287,9 +289,9 @@ function verifyBeliefNoiseAndActiveSensing(): {
   assert.equal(costEq(plan.totalCost, finiteCost(3n)), true)
 
   // Falsification Test 5: Single-Bit-Flip Noisy Sensor Test
-  // 6 corridor states 0..5, each emitting a 3-bit observation codeword with Hamming distance >= 2
-  const codewords: readonly bigint[] = [0b000n, 0b011n, 0b101n, 0b110n, 0b111n, 0b001n]
-  const corridorStates: readonly number[] = [0, 1, 2, 3, 4, 5]
+  // Exact 4-codeword even-parity code in {0,1}^3 with pairwise Hamming distance === 2 for EVERY distinct pair!
+  const codewords: readonly bigint[] = [0b000n, 0b011n, 0b101n, 0b110n]
+  const corridorStates: readonly number[] = [0, 1, 2, 3]
   const keyCorridor = (s: number): string => `pos_${s}`
   const hamming3 = (a: bigint, b: bigint): bigint => {
     let x = a ^ b
@@ -300,10 +302,18 @@ function verifyBeliefNoiseAndActiveSensing(): {
     }
     return bits
   }
-  const stepCorridor = (s: number, act: 'fwd'): number => (act === 'fwd' && s < 5 ? s + 1 : s)
+  for (let i = 0; i < codewords.length; i += 1) {
+    for (let j = i + 1; j < codewords.length; j += 1) {
+      assert.ok(
+        hamming3(codewords[i]!, codewords[j]!) >= 2n,
+        `Test 5: all codeword pairs (${i},${j}) must have Hamming distance >= 2`,
+      )
+    }
+  }
+  const stepCorridor = (s: number, act: 'fwd'): number => (act === 'fwd' && s < 3 ? s + 1 : s)
   const cleanObs = (s: number): bigint => codewords[s] ?? 0n
 
-  // True trajectory: 0 -> 1 -> 2 -> 3, with a single bit flip on step 3 (state 3 code 0b110 flipped to 0b010!)
+  // True trajectory: 0 -> 1 -> 2 -> 3, with a single bit flip on step 2 (state 2 code 0b101 flipped to 0b001!)
   let powBelief: FiniteBeliefSet<number> | null = FiniteBeliefSet.fromStates(
     corridorStates,
     keyCorridor,
@@ -315,9 +325,8 @@ function verifyBeliefNoiseAndActiveSensing(): {
 
   const observations: readonly bigint[] = [
     cleanObs(1),
-    cleanObs(2),
-    cleanObs(3) ^ 0b100n, // Single flipped sensor bit at step 3!
-    cleanObs(4),
+    cleanObs(2) ^ 0b100n, // Single flipped sensor bit at step 2!
+    cleanObs(3),
   ]
 
   let sawAnomalySpike = false
@@ -332,7 +341,7 @@ function verifyBeliefNoiseAndActiveSensing(): {
       obs,
       (s, o) => finiteCost(hamming3(cleanObs(s), o)),
     )
-    if (t === 2 && costEq(upd.anomalySpike, finiteCost(1n))) {
+    if (t === 1 && costEq(upd.anomalySpike, finiteCost(1n))) {
       sawAnomalySpike = true
     }
     ranked = upd.belief
@@ -347,8 +356,8 @@ function verifyBeliefNoiseAndActiveSensing(): {
   assert.equal(ranked.isEmpty(), false, 'Test 5: RankedBelief must survive 1 flipped sensor bit')
   assert.deepEqual(
     ranked.mostPlausibleStates(),
-    [4],
-    'Test 5: RankedBelief must recover exact true state 4 at rank 0 after noisy bit flip',
+    [3],
+    'Test 5: RankedBelief must recover exact true state 3 at rank 0 after noisy bit flip',
   )
 
   // Falsification Test 8: Two-Curtain Active Sensing (Open-Loop Fails vs ContingentPolicyTree Solves)
@@ -446,7 +455,7 @@ function verifyBeliefNoiseAndActiveSensing(): {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Move 1: Coinductive Hopcroft Bisimulation + Paired 2-Cycle Test (Test 2)
+// 4. Move 1: Coinductive Partition-Refinement Bisimulation + Paired 2-Cycle Test (Test 2)
 // ---------------------------------------------------------------------------
 
 function verifyMove1CoinductiveBisimulation(): {
@@ -515,7 +524,7 @@ function verifyMove1CoinductiveBisimulation(): {
   assert.equal(
     rep2Cycle.finalClassCount,
     2n,
-    'Test 2: Coinductive Hopcroft refinement must collapse paired 2-cycles from 4 singletons to 2 classes',
+    'Test 2: Coinductive partition refinement must collapse paired 2-cycles from 4 singletons to 2 classes',
   )
   assert.equal(q2Cycle.sameClass('s1', 's3'), true)
   assert.equal(q2Cycle.sameClass('s2', 's4'), true)
@@ -865,11 +874,11 @@ function verifyAdaptiveHoldoutAttackAndBoundaryHardening(): {
   })
 
   // Boundary B: Sealed default 'ladder' mode 1-Bit Blum-Hardt Deterministic Ladder
-  // (pinnedProblems locked at construction, margin = 1/20, strict ratioGt, zero readout leak!)
+  // (pinnedProblems locked at construction, margin = 1/25, strict ratioGt, zero readout leak!)
   const ladderBoundary = new ImmutableBoundary<number, boolean>({
     boundaryId: 'blum_hardt_ladder',
     stepBudget: 10n,
-    ladderMargin: makeRatio(1n, 20n),
+    ladderMargin: makeRatio(1n, 25n),
     pinnedProblems: holdoutProblems,
     verify: holdoutVerify,
   })
@@ -897,14 +906,11 @@ function verifyAdaptiveHoldoutAttackAndBoundaryHardening(): {
   }
   const leakTestRep = fullLeakBoundary.evaluateAgent(makeLookupAgent('leak_final', leakTable), testProblems)
 
-  // Adaptive attacker B (1-Bit Blum-Hardt Ladder): REAL multi-bit (12-bit & 16-bit batch!) adaptive
-  // attacker that ACTUALLY triggers genuine promotions (NOT a 1-bit strawman!) while remaining
-  // strictly bounded by K < 1 / margin = 20 and bounded generalization gap!
-  // Start from an intentionally weak baseline (false everywhere -> ~50%, or mostly-wrong baseline)
-  // and propose 16-bit hash-selected blocks so some batches exceed the +1/20 (+10/200) strict jump!
-  const ladderTable: boolean[] = Array.from({ length: nEval }, (_, i) =>
-    i < 70 ? !hashBit(`label:holdout_${i}`) : hashBit(`init_guess:${i}`),
-  )
+  // Adaptive attacker B (1-Bit Blum-Hardt Ladder, Chair 2 MAJ-1):
+  // Initial champion A_0 is initialized 100% INDEPENDENTLY of `label:holdout_*` (exact same unbiased
+  // `init_guess:${i}` prior as attacker A!), and every proposal block is generated purely from
+  // data-independent SHA-256 hashes over 50-bit blocks across T = 250 rounds at margin 1/25!
+  const ladderTable: boolean[] = Array.from({ length: nEval }, (_, i) => hashBit(`init_guess:${i}`))
   const initDec = ladderBoundary.initializeLadderChampion(
     makeLookupAgent('ladder_init', ladderTable),
     'champ_init',
@@ -927,15 +933,14 @@ function verifyAdaptiveHoldoutAttackAndBoundaryHardening(): {
     'Sealed ladder mode must reject swapping pinned problems',
   )
 
-  for (let round = 0; round < 180; round += 1) {
+  for (let round = 0; round < 250; round += 1) {
     const candTable = [...ladderTable]
-    // Multi-bit (>= 12 bits) batch mutation: deterministic SHA-256 subset of 14 indices
-    // (including correlated multi-bit proposals capable of crossing the strict +1/20 threshold)
-    const blockStart = (round * 14) % nEval
+    // 100% data-independent 50-bit proposal block (zero access to holdout labels!)
+    const blockStart = (round * 37) % nEval
     const flipped: number[] = []
-    for (let k = 0; k < 14; k += 1) {
+    for (let k = 0; k < 50; k += 1) {
       const idx = (blockStart + k) % nEval
-      if (hashBit(`proposal:${round}:${k}`) || round < 12) {
+      if (hashBit(`indep_proposal:${round}:${k}`)) {
         candTable[idx] = !candTable[idx]
         flipped.push(idx)
       }
@@ -967,11 +972,11 @@ function verifyAdaptiveHoldoutAttackAndBoundaryHardening(): {
   const leakGap = ratioSub(leakBest.intelligenceIB, leakTestRep.intelligenceIB)
   assert.equal(ratioGt(leakGap, makeRatio(1n, 4n)), true, 'Test 1: full-leak generalization gap must exceed 1/4')
 
-  // Real multi-bit adaptive attacker ACTUALLY triggered promotions (>= 1) yet Ladder bounds K <= 20
+  // Data-independent multi-bit adaptive attacker triggers >= 2 real promotions yet Ladder bounds K < 25
   // and keeps generalization gap strictly smaller than full-leak overfitting!
   const promos = ladderBoundary.ladderPromotionCount()
-  assert.ok(promos >= 1n, `Test 1: multi-bit adaptive attacker must trigger real promotions (got ${promos.toString()})`)
-  assert.ok(promos < 20n, 'Test 1: strict ratioGt Ladder with margin 1/20 must bound promotions < 20')
+  assert.ok(promos >= 2n, `Test 1: data-independent multi-bit adaptive attacker must trigger >= 2 real promotions (got ${promos.toString()})`)
+  assert.ok(promos < 25n, 'Test 1: strict ratioGt Ladder with margin 1/25 must bound promotions < 25')
   const ladderGap = ratioSub(ladderFinalHoldout.intelligenceIB, ladderFinalTest.intelligenceIB)
   const absLadderGap = ladderGap.num < 0n ? makeRatio(-ladderGap.num, ladderGap.den) : ladderGap
   assert.equal(
@@ -1369,7 +1374,7 @@ function verifyViabilityKernelAndDeterminismObstruction(): bigint {
 
   // Matching Pennies Determinism Minimax Obstruction (Chair 6 C3 / G-10):
   // Any deterministic strategy sigma(history) in {0, 1} is predicted with 100% accuracy by a
-  // simulating zero-sum opponent -> adversary wins every single round (regret = T = Omega(T))!
+  // simulating zero-sum opponent -> adversary wins T/T rounds (agent suffers T/2 = Omega(T) minimax loss vs randomized Nash equilibrium)!
   const horizon = 32n
   const detStrategies: readonly ((round: bigint) => 0n | 1n)[] = [
     () => 0n,
@@ -1388,7 +1393,7 @@ function verifyViabilityKernelAndDeterminismObstruction(): bigint {
     assert.equal(
       adversaryWins,
       horizon,
-      'Test 9: simulating zero-sum adversary achieves exact T/T (Omega(T)) regret against every deterministic policy',
+      'Test 9: simulating zero-sum adversary wins T/T rounds (agent suffers T/2 = Omega(T) minimax loss vs randomized Nash equilibrium)',
     )
   }
 
@@ -1521,6 +1526,37 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   assert.equal(antichain.length, 2, 'paretoAntichainMin extracts exact minimal non-dominated viable antichain')
   assert.equal(antichain.some(c => lexParetoEq(c, cA)), true)
   assert.equal(antichain.some(c => lexParetoEq(c, cB)), true)
+
+  // Chair 1 MAJ-2: P_up(Q_viable) Minkowski sum ⊕ and union ∪_↑ distributivity + non-utopia preservation!
+  const setA = paretoAntichainMin([
+    makeLexParetoCost(ZERO_COST, [ZERO_COST, finiteCost(3n)]),
+    makeLexParetoCost(ZERO_COST, [finiteCost(3n), ZERO_COST]),
+  ])
+  const setB = paretoAntichainMin([
+    makeLexParetoCost(ZERO_COST, [finiteCost(1n), finiteCost(2n)]),
+    makeLexParetoCost(ZERO_COST, [finiteCost(2n), finiteCost(1n)]),
+  ])
+  const setC = paretoAntichainMin([
+    makeLexParetoCost(ZERO_COST, [finiteCost(4n), ZERO_COST]),
+    top,
+  ])
+  const minkAB = paretoAntichainMinkowskiAdd(setA, setB)
+  // Exact 4-point non-utopia frontier {(1,5), (2,4), (4,2), (5,1)} (NEVER collapses to utopia (1,1)!)
+  assert.equal(minkAB.length, 4, 'Minkowski sum preserves full non-utopia Pareto frontier')
+  assert.equal(
+    minkAB.some(c => lexParetoEq(c, makeLexParetoCost(ZERO_COST, [finiteCost(1n), finiteCost(1n)]))),
+    false,
+    'Minkowski sum must never invent dominated/infeasible utopia point',
+  )
+  const lhsDist = paretoAntichainMinkowskiAdd(setA, paretoAntichainUnion(setB, setC))
+  const rhsDist = paretoAntichainUnion(
+    paretoAntichainMinkowskiAdd(setA, setB),
+    paretoAntichainMinkowskiAdd(setA, setC),
+  )
+  assert.equal(lhsDist.length, rhsDist.length, 'Quantale distributivity A ⊕ (B ∪_↑ C) = (A ⊕ B) ∪_↑ (A ⊕ C)')
+  for (let i = 0; i < lhsDist.length; i += 1) {
+    assert.equal(lexParetoEq(lhsDist[i]!, rhsDist[i]!), true)
+  }
   checks += 1n
 
   // 10.2 Belief-Space Viability Kernel (B_r(beta) subseteq Win(G_viable) + robust 1-step survival)
@@ -1679,6 +1715,99 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   })
   assert.equal(noisyExec.solved, true, 'executeContingentPolicyWithBelief must recover via RankedBelief on noisy obs')
   assert.ok(noisyExec.fallbackBranchesUsed >= 1n)
+
+  // Chair 5 MAJ-1 regression: stateless noisy 2-of-3 `scan` counterexample!
+  // State in {'L', 'R', 'won', 'lost'}; `scan` leaves state unchanged and emits 'L' or 'R' with 1-glitch cost 1.
+  // With plausibilityCut = 1n: scan1='L' -> {L:0, R:1}, scan2='R' -> {L:0, R:0} at remainingCut = 0n!
+  // Keying ancestors by (bKey, remainingCut) allows scan3 at remainingCut=0n to break the tie and win!
+  type ScanS = 'L' | 'R' | 'won' | 'lost'
+  type ScanA = 'scan' | 'grab_L' | 'grab_R'
+  const scanTrans = (s: ScanS, a: ScanA) => {
+    if (s === 'won' || s === 'lost') {
+      return [{ next: s, transCost: ZERO_COST }]
+    }
+    if (a === 'scan') {
+      return [{ next: s, transCost: ZERO_COST }]
+    }
+    if (a === 'grab_L') {
+      return [{ next: (s === 'L' ? 'won' : 'lost') as ScanS, transCost: ZERO_COST }]
+    }
+    return [{ next: (s === 'R' ? 'won' : 'lost') as ScanS, transCost: ZERO_COST }]
+  }
+  const scanObsCost = (s: ScanS, o: string, a?: ScanA): DiscreteCost => {
+    if (a !== 'scan') {
+      return o === 'done' ? ZERO_COST : INF_COST
+    }
+    if (s === 'L') {
+      return o === 'L' ? ZERO_COST : o === 'R' ? finiteCost(1n) : INF_COST
+    }
+    if (s === 'R') {
+      return o === 'R' ? ZERO_COST : o === 'L' ? finiteCost(1n) : INF_COST
+    }
+    return o === 'done' ? ZERO_COST : INF_COST
+  }
+  const majorityPlan = planContingentPolicy<ScanS, ScanA, string>({
+    initialBelief: RankedBelief.fromUniformStates<ScanS>(['L', 'R'], s => s),
+    actions: ['scan', 'grab_L', 'grab_R'],
+    transitions: scanTrans,
+    actionCost: () => finiteCost(1n),
+    candidateObservations: (_b, act) => (act === 'scan' ? ['L', 'R'] : ['done']),
+    obsKey: o => o,
+    obsCost: scanObsCost,
+    isGoal: s => s === 'won',
+    plausibilityCut: finiteCost(1n),
+    maxDepth: 5n,
+  })
+  assert.equal(
+    majorityPlan.found,
+    true,
+    'Chair 5 MAJ-1: stateless noisy 2-of-3 majority-vote scan must succeed when ancestors tracks remainingCut',
+  )
+  assert.equal(costEq(majorityPlan.worstCaseCost, finiteCost(4n)), true, '2-of-3 worst case is 3 scans + 1 grab = 4')
+
+  // Chair 1 CRIT-4 regression: plausibilityCut = 5n non-truncation & fail-closed maxRetainedRank < plausibilityCut!
+  type CutS = 'goal_s' | 'trap_s'
+  const cut5Belief = RankedBelief.fromEntries<CutS>(
+    [
+      { state: 'goal_s', rank: ZERO_COST },
+      { state: 'trap_s', rank: finiteCost(5n) },
+    ],
+    s => s,
+  )
+  assert.throws(
+    () =>
+      planContingentPolicy<CutS, 'wait', string>({
+        initialBelief: cut5Belief,
+        actions: ['wait'],
+        transitions: s => [{ next: s, transCost: ZERO_COST }],
+        actionCost: () => finiteCost(1n),
+        candidateObservations: () => ['ok'],
+        obsKey: o => o,
+        obsCost: () => ZERO_COST,
+        isGoal: s => s === 'goal_s',
+        plausibilityCut: finiteCost(5n),
+        maxRetainedRank: finiteCost(4n),
+      }),
+    /maxRetainedRank.*plausibilityCut/i,
+    'Explicit maxRetainedRank < plausibilityCut must throw fail-closed',
+  )
+  const cut5Plan = planContingentPolicy<CutS, 'wait', string>({
+    initialBelief: cut5Belief,
+    actions: ['wait'],
+    transitions: s => [{ next: s, transCost: ZERO_COST }],
+    actionCost: () => finiteCost(1n),
+    candidateObservations: () => ['ok'],
+    obsKey: o => o,
+    obsCost: () => ZERO_COST,
+    isGoal: s => s === 'goal_s',
+    plausibilityCut: finiteCost(5n),
+    maxDepth: 3n,
+  })
+  assert.equal(
+    cut5Plan.found,
+    false,
+    'Chair 1 CRIT-4: plausibilityCut=5n must NOT silently truncate rank-5 non-goal trap state to false goal!',
+  )
   checks += 1n
 
   // 10.4 Chair 1 MAJ-1: 4-State CyclicCoordQuasimetric Bypass Counterexample MUST be rejected fail-closed!
@@ -1751,7 +1880,7 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
     (s, _a) => (s === 'a0' ? finiteCost(2n) : s === 'a1' ? finiteCost(2n) : finiteCost(1n)),
   )
   assert.equal(rep2.mergesPerformed, 0n, 'Second call must report per-call mergesPerformed=0n (not cumulative!)')
-  const hqStateDep = q.computeQuotientLowerBound(
+  const hqStateDep = q.computeQuotientLowerBoundWithEdgeCost(
     ['step'],
     (s, _a) => (s === 'g' ? 'g' : 'g'),
     (s: (typeof qStates)[number], _a: string) =>
@@ -1836,6 +1965,152 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
     s => (s === 0n ? finiteCost(10n) : ZERO_COST),
   )
   assert.equal(admCheck.admissible, false)
+
+  // Chair 2 MAJ-2 & MAJ-3 & MIN-5 regressions on MorphismLibrary:
+  // Counterexample A (2-hop dead-end): shortcut jumps 2 -> 90, normal edge 90 -> 91 (dead-end at hop 2!)
+  const ceALib = new MorphismLibrary<bigint, string>([
+    {
+      id: 'hop',
+      name: 'hop',
+      steps: ['hop'],
+      cost: finiteCost(5n),
+      descriptionLength: 3n,
+      apply: s => (s === 0n ? 1n : s === 1n ? 2n : s === 2n ? 3n : s === 90n ? 91n : null),
+    },
+  ])
+  ceALib.proposeHypothesizedShortcut(
+    'hop',
+    {
+      id: 'hop_fast_2hop_trap',
+      name: 'hop_fast_2hop_trap',
+      steps: ['hop_fast'],
+      cost: finiteCost(1n),
+      descriptionLength: 1n, // Unbudgeted shortcut claims 1n; search MUST bill base DL (3n)!
+      apply: s => (s === 0n ? 1n : s === 1n ? 2n : s === 2n ? 90n : s === 90n ? 91n : null),
+    },
+    [0n, 1n],
+    s => s.toString(),
+  )
+  const ceARes = ceALib.searchByExecCost(0n, s => s === 3n, s => s.toString())
+  assert.equal(ceARes.found, true, 'Chair 2 MAJ-2 Counterexample A: 2-hop speculative dead-end must recover via base fallback')
+  assert.ok(ceARes.hypothesesInvalidated >= 1n)
+
+  // Counterexample B (closed-state jump): on invocation 3 (unverified!), shortcut jumps 2 -> 0 (already closed!)
+  const ceBLib = new MorphismLibrary<bigint, string>([
+    {
+      id: 'step_b',
+      name: 'step_b',
+      steps: ['step_b'],
+      cost: finiteCost(5n),
+      descriptionLength: 3n,
+      apply: s => (s >= 0n && s < 3n ? s + 1n : null),
+    },
+  ])
+  ceBLib.proposeHypothesizedShortcut(
+    'step_b',
+    {
+      id: 'step_b_closed_jump',
+      name: 'step_b_closed_jump',
+      steps: ['step_b_fast'],
+      cost: finiteCost(1n),
+      descriptionLength: 1n,
+      apply: s => (s === 2n ? 0n : s >= 0n && s < 3n ? s + 1n : null),
+    },
+    [0n, 1n],
+    s => s.toString(),
+  )
+  const ceBRes = ceBLib.searchByExecCost(0n, s => s === 3n, s => s.toString())
+  assert.equal(ceBRes.found, true, 'Chair 2 MAJ-2 Counterexample B: speculative jump into closed state must recover via base fallback')
+  assert.ok(ceBRes.hypothesesInvalidated >= 1n)
+
+  // Counterexample C (optimal plan cost vs probe verification cost + base DL billing for unbudgeted shortcut):
+  // Path 1: 0 ->(op_fast, cost=2, base cost=10, base dl=4) 1 ->(finish, cost=1, dl=2) 2  => true plan cost = 3!
+  // Path 2: 0 ->(detour, cost=6, dl=2) 2                                               => plan cost = 6!
+  // Invocation #1 of op_fast is a logarithmic probe (verifies against base!). Plan gExec MUST stay 2+1=3 < 6!
+  const ceCLib = new MorphismLibrary<bigint, string>([
+    {
+      id: 'op_slow',
+      name: 'op_slow',
+      steps: ['op_slow'],
+      cost: finiteCost(10n),
+      descriptionLength: 4n,
+      apply: s => (s === 0n ? 1n : null),
+    },
+    {
+      id: 'finish',
+      name: 'finish',
+      steps: ['finish'],
+      cost: finiteCost(1n),
+      descriptionLength: 2n,
+      apply: s => (s === 1n ? 2n : null),
+    },
+    {
+      id: 'detour',
+      name: 'detour',
+      steps: ['detour'],
+      cost: finiteCost(6n),
+      descriptionLength: 2n,
+      apply: s => (s === 0n ? 2n : null),
+    },
+  ])
+  ceCLib.proposeHypothesizedShortcut(
+    'op_slow',
+    {
+      id: 'op_fast',
+      name: 'op_fast',
+      steps: ['op_fast'],
+      cost: finiteCost(2n),
+      descriptionLength: 1n, // Unbudgeted shortcut — must bill base op_slow DL (4n)!
+      apply: s => (s === 0n ? 1n : null),
+    },
+    [0n],
+    s => s.toString(),
+  )
+  let ceCProbeSteps = 0n
+  const ceCRes = ceCLib.searchByExecCost(0n, s => s === 2n, s => s.toString(), {
+    chargeStep: () => {
+      ceCProbeSteps += 1n
+      return true
+    },
+  })
+  assert.equal(ceCRes.found, true)
+  assert.equal(
+    costEq(ceCRes.executionCost, finiteCost(3n)),
+    true,
+    'Chair 2 MAJ-2 Counterexample C: probe verification cost must NOT pollute plan gExec (expected 3, not 6 or 13)',
+  )
+  assert.ok((ceCRes.speculativeBaseCalls ?? 0n) >= 1n && ceCProbeSteps >= 2n)
+  const expectedBaseDl =
+    (ceCLib.get('op_slow')?.descriptionLength ?? 0n) +
+    (ceCLib.get('finish')?.descriptionLength ?? 0n) +
+    ceCLib.stopTokenDescriptionLength()
+  assert.equal(
+    ceCRes.descriptionLength,
+    expectedBaseDl,
+    'Chair 2 MAJ-3: unbudgeted hyp.shortcut execution must bill Kraft-budgeted base.descriptionLength',
+  )
+
+  // Chair 2 MIN-5: clone() preserves streamingCandidates AND failed composeMacro rolls back amortizer!
+  const rollbackLib = new MorphismLibrary<bigint, string>([
+    { id: 'only_0', name: 'only_0', steps: ['only_0'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 0n ? 1n : null) },
+  ])
+  rollbackLib.registerMacroCandidate({
+    name: 'bad_witness_macro',
+    componentNames: ['only_0', 'only_0'],
+    discoveryCost: 4n,
+    savingsPerUse: 4n,
+    compressedDescriptionLength: 2n,
+    witnessStates: [0n], // only_0(only_0(0)) === only_0(1) === null -> witness_failed!
+  })
+  const clonedRollbackLib = rollbackLib.clone()
+  const failObs = clonedRollbackLib.observeCandidateUsage('bad_witness_macro', true)
+  assert.equal(failObs.promotedNow, false)
+  assert.equal(failObs.composeResult?.reason, 'witness_failed')
+  assert.equal(
+    failObs.status.promoted,
+    false,
+    'Chair 2 MIN-5: failed composeMacro must roll back amortizer so status.promoted remains false',
+  )
   checks += 1n
 
   // 10.7 Pure Data-Encoded Candidate IR (ZERO host closures) + B_dl + Fuel + Memory Enforcement
@@ -2039,32 +2314,105 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   assert.equal(costEq(refutedLawEv.residualCost, INF_COST), true)
   assert.equal(ratioEq(refutedLawEv.boundedScore!, ZERO_RATIO), true)
 
-  // Wire non-binary graded evidence directly through ImmutableBoundary
-  const gradedBoundary = new ImmutableBoundary<bigint, bigint>({
-    boundaryId: 'graded_mdl_boundary',
+  // Chair 6 MAJ-4: signed Elias-gamma residuals (decodable +k vs -k) and pure 1/(1 + mdlBits) score!
+  assert.equal(
+    ratioEq(simpleLawEv.boundedScore!, makeRatio(1n, 1n + simpleLawEv.mdlBits)),
+    true,
+    'evaluatePredictiveLawMdl boundedScore must be pure 1/(1 + mdlBits) with zero residual+bits unit mixing',
+  )
+  assert.equal(
+    ratioEq(approxLawEv.boundedScore!, makeRatio(1n, 1n + approxLawEv.mdlBits)),
+    true,
+    'Approx predictive law boundedScore must be pure 1/(1 + mdlBits)',
+  )
+  const negOffsetLawEv = evaluatePredictiveLawMdl(
+    { id: 'approx_neg_offset_1', modelBits: 12n, predict: x => 2n * x },
+    heldOutLawData,
+    { refutationTolerance: 2n },
+  )
+  assert.equal(
+    negOffsetLawEv.residualBits,
+    approxLawEv.residualBits,
+    'Signed Elias-gamma residual encoding must symmetrically charge sign bit for +1 and -1',
+  )
+  // Each residual -1/+1 costs 1 (sign) + gamma(2) = 1 + 3 = 4 bits -> 10 points = 40 bits!
+  assert.equal(approxLawEv.residualBits, 40n, '10 signed unit residuals must cost exactly 40 prefix-free bits')
+
+  // Wire evaluatePredictiveLawMdl directly through ImmutableBoundary + test fallback mdlBits & !countedAsSolved zeroing!
+  const lawBoundary = new ImmutableBoundary<bigint, bigint>({
+    boundaryId: 'predictive_law_mdl_boundary',
     mode: 'diagnostic',
     stepBudget: 16n,
     verify: () => true,
     evaluateEvidence: (_p, actions, dlBits): GradedEvidenceResult => {
-      const residual = actions[0] ?? 0n
-      if (residual > 5n) {
-        return { falsified: true, residualCost: INF_COST, mdlBits: dlBits, verified: false }
+      // actions = [slope, intercept] defining linear predictive law y = slope * x + intercept
+      const slope = actions[0] ?? 0n
+      const intercept = actions[1] ?? 0n
+      return evaluatePredictiveLawMdl(
+        { id: 'candidate_law', modelBits: dlBits, predict: x => slope * x + intercept },
+        heldOutLawData,
+        { refutationTolerance: 2n },
+      )
+    },
+  })
+  const lawProbs: readonly DiscreteProblem<bigint, bigint>[] = [{ id: 'law_eval', start: 0n, isGoal: () => true }]
+  const exactLawRep = lawBoundary.evaluateAgent(
+    { id: 'exact_law', solve: () => ({ actions: [2n, 1n] }) },
+    lawProbs,
+  )
+  const approxLawRep = lawBoundary.evaluateAgent(
+    { id: 'approx_law', solve: () => ({ actions: [2n, 2n] }) },
+    lawProbs,
+  )
+  const refutedLawRep = lawBoundary.evaluateAgent(
+    { id: 'refuted_law', solve: () => ({ actions: [9n, 9n] }) },
+    lawProbs,
+  )
+  assert.equal(ratioGt(exactLawRep.intelligenceIB, approxLawRep.intelligenceIB), true)
+  assert.equal(ratioGt(approxLawRep.intelligenceIB, ZERO_RATIO), true)
+  assert.equal(ratioEq(refutedLawRep.intelligenceIB, ZERO_RATIO), true)
+
+  // Verify ImmutableBoundary fallback uses mdlBits AND zeroes score when !countedAsSolved (verified=false)!
+  const fallbackGradedBoundary = new ImmutableBoundary<bigint, bigint>({
+    boundaryId: 'fallback_mdl_boundary',
+    mode: 'diagnostic',
+    stepBudget: 16n,
+    verify: () => true,
+    evaluateEvidence: (_p, actions, dlBits): GradedEvidenceResult => {
+      const modeFlag = actions[0] ?? 0n
+      if (modeFlag === -1n) {
+        return { falsified: false, residualCost: ZERO_COST, mdlBits: 10n, verified: false }
       }
       return {
         falsified: false,
-        residualCost: finiteCost(residual),
-        mdlBits: dlBits + residual,
+        residualCost: ZERO_COST,
+        mdlBits: dlBits + modeFlag,
         verified: true,
       }
     },
   })
-  const gProbs: readonly DiscreteProblem<bigint, bigint>[] = [{ id: 'g1', start: 0n, isGoal: () => true }]
-  const gExact = gradedBoundary.evaluateAgent({ id: 'g_exact', solve: () => ({ actions: [0n] }) }, gProbs)
-  const gApprox = gradedBoundary.evaluateAgent({ id: 'g_approx', solve: () => ({ actions: [3n] }) }, gProbs)
-  const gRefuted = gradedBoundary.evaluateAgent({ id: 'g_refuted', solve: () => ({ actions: [9n] }) }, gProbs)
-  assert.equal(ratioEq(gExact.intelligenceIB, ONE_RATIO), true)
-  assert.equal(ratioEq(gApprox.intelligenceIB, makeRatio(1n, 4n)), true, 'Non-binary finite residual=3 yields exact 1/4 score')
-  assert.equal(ratioEq(gRefuted.intelligenceIB, ZERO_RATIO), true)
+  const unverifiedRep = fallbackGradedBoundary.evaluateAgent(
+    { id: 'unverified_ev', solve: () => ({ actions: [-1n] }) },
+    lawProbs,
+  )
+  assert.equal(
+    ratioEq(unverifiedRep.intelligenceIB, ZERO_RATIO),
+    true,
+    'Chair 6 MAJ-4: ImmutableBoundary must zero problemScore whenever !countedAsSolved (verified=false)',
+  )
+  const lowMdlFallback = fallbackGradedBoundary.evaluateAgent(
+    { id: 'low_mdl', solve: () => ({ actions: [0n] }) },
+    lawProbs,
+  )
+  const highMdlFallback = fallbackGradedBoundary.evaluateAgent(
+    { id: 'high_mdl', solve: () => ({ actions: [50n] }) },
+    lawProbs,
+  )
+  assert.equal(
+    ratioGt(lowMdlFallback.intelligenceIB, highMdlFallback.intelligenceIB),
+    true,
+    'Chair 6 MAJ-4: ImmutableBoundary fallback score must reflect mdlBits (not ignore mdlBits)',
+  )
   checks += 1n
 
   // 10.10 Upgraded P_DSL: Positive-Witness Priority (no .slice(0,4) drop), Negated Conjunction !A && B,
@@ -2126,10 +2474,26 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   assert.equal(winPos.every(o => evaluatePredicateAst(winRes.predicate!, o)), true)
   assert.equal(winNeg.every(o => !evaluatePredicateAst(winRes.predicate!, o)), true)
 
-  // 10.10d Elias-gamma DL strictly increases with channel index & constant magnitude (Kraft-compatible!)
+  // 10.10d Elias-gamma DL strictly increases with channel index, constant magnitude, & UTF-16 > 255!
   const dlSmall = predicateDescriptionLength({ kind: 'eq_const', channel: 0, value: 0n })
   const dlLarge = predicateDescriptionLength({ kind: 'eq_const', channel: 15, value: 1024n })
   assert.ok(dlLarge > dlSmall, 'Elias-gamma predicateDescriptionLength must grow with index & constant magnitude')
+  const dlAsciiLatch = predicateDescriptionLength({
+    kind: 'temporal_latch',
+    setAction: 'a',
+    setChannel: 0,
+    setValue: 1n,
+  })
+  const dlUtf16Latch = predicateDescriptionLength({
+    kind: 'temporal_latch',
+    setAction: '\u03b1',
+    setChannel: 0,
+    setValue: 1n,
+  })
+  assert.ok(
+    dlUtf16Latch > dlAsciiLatch,
+    'Chair 2 MIN-6: non-ASCII UTF-16 code unit (> 255) must bill strictly more prefix-free bits than ASCII',
+  )
   checks += 1n
 
   return { checksPassed: checks }

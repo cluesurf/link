@@ -4,23 +4,23 @@ Six formal research areas organize the development of `@cluesurf/link` under **B
 
 ## 1. Factored Action-Game Geometry and Structured Quasimetrics
 
-Formalize the factored weighted action-game category `((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`, the Grothendieck action category `S ⋊ M`, the Lexicographic-Pareto discrete cost quantale `Q = ℕ_∞ ×_lex ℕ_∞^m`, strict separation across `d_S < d_T < d_C`, exact Lawvere-Yoneda `Cost.monus` isometry, the Additive `L_1` Zero-Curl Obstruction, the `C_n` Tropical `L_∞` lower bound (`k · ⌊D⌋ ≥ n`), Matoušek's expander wall, and Structured Compositional Quasimetrics `Φ` (`[N][K]` forward/reverse landmarks, modular cyclic coordinates `(θ(y) − θ(x)) mod m`, and pure-integer `1`-Lipschitz max-plus networks).
+Formalize the factored weighted action-game category `(S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)`, the Grothendieck action category `S ⋊ M`, the viability-collapsed Lexicographic-Pareto cost monoid `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` (lifted to minimal Pareto antichains `𝒫_↑(Q_viable)`), strict separation across `d_S < d_T < d_C`, exact Lawvere-Yoneda `Cost.monus` isometry, the Additive `L_1` Zero-Curl Obstruction, the `C_n` Tropical `L_∞` lower bound (`k · ⌊D⌋ ≥ n`), Matoušek's (1996, 1997) `L_∞` walls, and Structured Compositional Quasimetrics `Φ` (`[N][K]` forward/reverse landmarks, modular cyclic coordinates `(θ(y) − θ(x)) mod m`, and planned pure-integer `1`-Lipschitz max-plus networks).
 
 - **Closed in Base v2**: constructive Lean proofs of exact `Cost.monus` adjunction, Yoneda lower bound and attainment, `L_1` zero-curl, `C_n` `k · ⌊D⌋ ≥ n`, `d_S < d_T < d_C`, guarded `Cost32` overflow-free arithmetic, and deterministic TS/Rust/WGSL engines with bit-exact parity.
 - **Open obligations**: tight polylogarithmic compositional dimension bounds for Cayley graphs and factored planning spaces (Open Problem 6) and native `wgpu` dynamic landmark refinement at `N ≥ 10^6`.
 
 ## 2. Spohn Ranked Beliefs and Contingent Policy Trees
 
-Formalize discrete transition and observation discrepancy kernels `τ` and `λ`, min-plus Viterbi filtering normalized by `Cost.monus` (`β ∈ [S, ℕ ∪ {∞}]`), exact recovery of `Pow(S)` at `{0, ∞}`, non-collapse under bounded sensor bit flips, and **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with `r`-plausible minimax cost `c_r(π)` solving active-sensing POMDPs (Two-Curtain and occluded multi-object worlds).
+Formalize discrete primitive-action transition and observation discrepancy kernels `τ : S × A × S → Cost` and `λ : S × A × O → Cost`, min-plus Viterbi filtering normalized by guarded `Cost.monus` (`β ∈ [S_disc, Cost]`), exact recovery of `Pow(S)` at `{0, ∞}`, non-collapse under bounded sensor bit flips, and **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with non-vacuous `r`-plausible minimax cost `c_r(π, β)` solving active-sensing POMDPs (Two-Curtain and occluded multi-object worlds).
 
 - **Closed in Base v2**: constructive Lean formalization of Spohn ranked beliefs and contingent policy tree soundness, plus sparse per-action CSR belief kernels in Rust/WGSL and noisy multi-object verification suites.
 - **Open obligations**: quantitative stability bounds linking sensor fault rate `η`, plausibility radius `r`, planning horizon `H`, and `P_DSL` split false-positive rate (Open Problem 5).
 
 ## 3. Factored Weighted Bisimulation and Compositional `P_DSL` CEGAR
 
-Formalize goal-indexed factored quotients `q_G : S → Z_1 × ... × Z_m` in `Part(S)`, weighted Lawvere bisimulation preserving `(G, dom, w)`, **top-down coinductive Hopcroft / Paige-Tarjan `Merge`** (resolving the 4-state paired 2-cycle counterexample), white-box symbolic vs black-box empirical `P_DSL` CEGAR splitting (relational comparators, spatial stencils, integer aggregates, temporal latches, XOR witness-pair fallback), **Discrete Contraction Impossibility** on separated `ℕ` spaces, and exact integer cross-multiplied `ℚ_≥0` contraction bounds `q^H e_H (q − p) ≤ δ q (q^H − p^H)`.
+Formalize goal-indexed factored quotients `q_G : S → Z_1 × ... × Z_m` in `Part(S)`, weighted Lawvere bisimulation preserving `(G, dom, w)`, **top-down coinductive Moore partition refinement** (`O(|M||S|^2)`, matching the Hopcroft / Paige-Tarjan greatest fixed point and resolving the 4-state paired 2-cycle counterexample), white-box symbolic vs black-box empirical `P_DSL` CEGAR splitting (relational comparators, spatial stencils, integer aggregates, temporal latches, XOR witness-pair fallback), **Discrete Contraction Impossibility** on separated `ℕ` spaces, and exact integer cross-multiplied `ℚ_≥0` contraction bounds `q^H e_H (q − p) ≤ δ q (q^H − p^H)`.
 
-- **Closed in Base v2**: constructive Lean proofs of weighted bisimulation, coinductive Hopcroft refinement, finite CEGAR split termination, discrete Gronwall + rational cross-multiplied contraction, plus zero-catalog XOR and `64 × 64` multi-object suites.
+- **Closed in Base v2**: constructive Lean proofs of weighted bisimulation, coinductive Moore refinement, finite CEGAR split termination, discrete Gronwall + rational cross-multiplied contraction, plus zero-catalog XOR and `64 × 64` multi-object suites.
 - **Open obligations**: joint representation-and-quasimetric sample complexity without an equivalence oracle (Open Problem 1) and graph-theoretic conditions guaranteeing macro contraction `L_k < L_F^k` (Open Problem 7).
 
 ## 4. Bi-Cost Combinator Libraries and Stratified E-Graph Rewriting
@@ -39,7 +39,7 @@ Formalize pure integer multi-resource budgets `B = (B_steps, B_mem, B_dl)` (zero
 
 ## 6. Kernel Control Laws and Multi-Agent Limits
 
-Formalize the **Two Kernel Control Laws** (Viability-Kernel Admissibility Gate `Win(G_viable)` via Lexicographic-Pareto `ℕ_∞ ×_lex ℕ_∞^m` and Budget-Normalized Marginal Return `ΔI_B / ΔB` + immediate `k = 1` split), bounded Level-`k` ranked-belief Theory of Mind, stake-weighted trust calibration and individually rational cooperation, the **Adversarial Determinism Minimax Obstruction** (`Ω(T)` regret on Matching Pennies without exogenous entropy), and clean-ancilla reversible ternary embedding `U_f^3 = I` with Bennett pebbling metered inside `B`.
+Formalize the **Two Kernel Control Laws** (Viability-Kernel Admissibility Gate `Win(G_viable)` and `Win_bel(G_viable)` via viability-collapsed Lexicographic-Pareto `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` and Pareto antichains `𝒫_↑(Q_viable)`, plus Budget-Normalized Marginal Return `ΔI_B / ΔB` and immediate `k = 1` split), bounded Level-`k` ranked-belief Theory of Mind, stake-weighted trust calibration and individually rational cooperation, the **Adversarial Determinism Minimax Obstruction** (`Ω(T)` regret on Matching Pennies without exogenous entropy), and clean-ancilla reversible ternary embedding `U_f^3 = I` with Bennett pebbling metered inside `B`.
 
 - **Closed in Base v2**: constructive Lean proofs of `U_f` bijectivity, order `3`, fixed-law tripartite dynamics, and the Adversarial Determinism Minimax Obstruction, plus multi-hazard control tests (cliff-edge bridge, consumable key, burning room) against equal-budget rational baselines.
 - **Open obligations**: large-scale real-world coding (`lake`, `cargo`, `tsc`), multimodal control, and community `.link` capability bundle merging.

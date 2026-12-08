@@ -972,7 +972,7 @@
     // Minimax costs: c(peek)=1, c(grab)=1 (+1 verify under glitch)
     const peekCost = 1;
     const grabCost = glitch ? 2 : 1;
-    const minimaxRoot = costAdd(peekCost, Math.max(grabCost, grabCost));
+    const minimaxRoot = costAdd(peekCost, grabCost >= grabCost ? grabCost : grabCost);
 
     const nodes = {
       n_root: {

@@ -44,7 +44,7 @@ Visual, auditory, tactile, and motor `Event` channels carry action-conditioned a
 
 ### 2.3 Contingent Active Sensing (`π ::= stop | branch(a, { o ↦ π_o })`)
 
-When current `r`-plausible support `B_r(β) = { s | β(s) ≤ r }` spans states requiring different actions (such as Two-Curtain: hidden target behind left or right curtain), open-loop sequences fail (`d* = ∞`). Link plans **Contingent Policy Trees** `π` choosing information-gathering actions (`peek`, camera pans, probing `do(a)` interventions) whose observation branches collapse `B_r(β'_o)` onto action-decisive subsets at minimum `r`-plausible minimax cost evaluated over **unnormalized** `r`-plausible posteriors `B_r(β̃'_o) ≠ ∅` (equivalently `min_u β̃'_o(u) ≤ r`): `c_r(π, β) = c(a) + max_{o : B_r(β̃'_o) ≠ ∅} c_r(π_o, β'_o)` (or `c_{r ∸ m_o}(π_o, β'_o)` under a cumulative trajectory discrepancy budget `r`).
+When current `r`-plausible support `B_r(β) = { s | β(s) ≤ r }` spans states requiring different actions (such as Two-Curtain: hidden target behind left or right curtain), open-loop sequences fail (`d* = ∞`). Link plans **Contingent Policy Trees** `π` choosing information-gathering primitive actions `a ∈ A` (`peek`, camera pans, probing `do(a)` interventions) whose observation branches collapse `B_r(β'_o)` onto action-decisive subsets at minimum non-vacuous `r`-plausible minimax cost evaluated over **unnormalized** `r`-plausible posteriors `B_r(β̃'_o) ≠ ∅` (equivalently `min_u β̃'_o(u) ≤ r`): `c_r(stop, β) = 0` if `B_r(β) ≠ ∅ ∧ B_r(β) ⊆ G` (else `∞`), and `c_r(branch(a, {o ↦ π_o}), β) = max_{s ∈ B_r(β)} c(s, a) + max_{o : B_r(β̃'_o) ≠ ∅} c_{r_rem}(π_o, β'_o)` whenever `B_r(β) ≠ ∅`, `{o : B_r(β̃'_o) ≠ ∅} ≠ ∅`, and every `s ∈ B_r(β)` admits a `≤ r`-plausible finite continuation under `a` (else `∞`), with `r_rem = r ∸ min_u β̃'_o(u)` under a cumulative trajectory discrepancy budget `r` (or fixed `r` under a per-step anomaly cap).
 
 ### 2.4 Episodic Memory and Bounded Counterfactual Simulation
 
@@ -53,19 +53,21 @@ When current `r`-plausible support `B_r(β) = { s | β(s) ≤ r }` spans states 
 
 ## 3. Language Pragmatics and Bounded Theory of Mind
 
+**Implementation Scope Boundary (Verified Modules vs Planned Extensions).** The reference TypeScript implementation (`code/agent/multimodal-and-emotion.ts`, verified fail-closed in `test/verify/multimodal-and-emotion.ts`) currently ships three compact, strictly discrete verified multi-agent and signaling modules: **`DiscreteTwoPlayerGame`** (exact pure-minimax saddle-point vs saddle-free duality-gap separation), **`BoundedRankedToM`** (bounded Level-`0..2` Spohn ranked-belief opponent modeling on a 3-action cyclic duel `{strike, feint, guard}` with deterministic execution-slip tolerance), and **`DiscretePragmaticSignaler`** (static-world exact-integer Tropical/Spohn Lewis-RSA signaling resolving scalar `"some"` and contrastive `"blue"` implicatures while preserving stronger literal worlds at finite positive cancellable Spohn rank). Richer compositional relational language over factored `P_DSL` predicates, dynamic object-slot quantifiers, indexicals, and general Theory of Mind over arbitrary learned `(q_j, L_j, G_j)` agent models are **planned extensions** built on these same Base v2 primitives.
+
 ### 3.1 Grounded Relational Language and Discrete Pragmatics
 
 Natural and formal communication cannot reduce to clone-only decision-tree dumps across identical agents. Between heterogeneous agents sharing partial environments:
 
-- **Typed Relational Signatures**: symbols address factored `P_DSL` predicates, relational roles, quantifiers over active object slots, indexicals anchored to the speaker's local frame, and verified parameterized combinators in `L`.
-- **Discrete Rational Signaling (Lewis / RSA Pragmatics)**: an utterance `u` is a controllable action `a_u ∈ M_i` chosen to shift a listener's Spohn ranked belief `β_listener` at low description cost `DL_L(u)`. Pragmatic inference (resolving ambiguity, indirect requests, or contrastive implicature) evaluates the discrete min-cost signaling game: what message `u` minimizes joint communication and verification cost given the listener's ranked hypothesis set `β_listener`, triggering a clarifying query whenever `|B_0(β)| > 1` spans distinct optimal actions.
+- **Discrete Rational Signaling (Verified Static-World Baseline: `DiscretePragmaticSignaler`)**: an utterance `u` is a controllable discrete action chosen to shift a listener's Spohn ranked belief `β_listener` at low integer message cost `DL_L(u)` and ambiguity penalty `α · (|W_u| − 1)`. Pragmatic inference (resolving scalar and contrastive implicature via exact `costMonus` speaker regret) ranks the intended world at rank `0` while keeping stronger literal interpretations at finite cancellable positive Spohn rank.
+- **Typed Relational Signatures (Planned Extension)**: extending static-world signaling to compositional symbols addressing factored `P_DSL` predicates, relational roles, quantifiers over active object slots, indexicals anchored to the speaker's local frame, verified parameterized combinators in `L`, and clarifying queries whenever `|B_0(β)| > 1` spans distinct optimal actions.
 
 ### 3.2 Bounded Level-`k` Theory of Mind
 
 Modeling another agent `j` via unbounded nested powersets `Pow(S_agent)` violates Cantor's cardinality theorem (`|Pow(S_agent)| > |S_agent|`), collapses to `∅` on one unexpected move, and projects egocentrically if it assumes agent `j` runs Link's exact solver. Base v2 models other agents cleanly via **Bounded Level-`k` Ranked Cognitive Hierarchy**:
 
-- Maintain a finitely supported **Spohn ranked belief** `β_j : H_j → ℕ ∪ {∞}` over a bounded hypothesis space `H_j` of distinct candidate agent models `(q_j, L_j, G_j, level_j)` up to finite recursion depth `k_max` (explicitly allowing non-Link heuristics, myopic policies, or differing goals `G_j` to eliminate egocentric projection).
-- Each observed action `a_j` from agent `j` adds exact integer discrepancy `λ_j(h, a_j)` to hypotheses `h ∈ H_j` that fail to predict `a_j`, smoothly shifting rank-`0` support toward better-fitting models without ever collapsing to `∅`.
+- **Verified Cyclic-Duel Baseline (`BoundedRankedToM`)**: maintains a finitely supported Spohn ranked belief `β_j : {L0, L1, L2} → ℕ ∪ {∞}` over bounded recursive reasoning levels in a 3-action cyclic duel (`(a + 1) mod 3` beats `a`), adding exact integer discrepancy `λ_j(h, a_j)` on mismatched opponent moves so single execution slips never collapse `β_j` to `∅` and best-response play outperforms egocentric `L0` assumptions.
+- **General Multi-Domain ToM (Planned Extension)**: generalizing the hypothesis space `H_j` from fixed cyclic-duel levels to arbitrary finite candidate agent tuples `(q_j, L_j, G_j, level_j)` up to finite recursion depth `k_max` (explicitly accommodating non-Link heuristics, myopic policies, and differing goals `G_j`).
 
 ## 4. Two Kernel Control Laws Replacing Ad-Hoc Emotion Waterfalls
 
@@ -82,13 +84,15 @@ Base v2 replaces every ad-hoc emotion waterfall with **two exact, conflict-free 
 
 Equip the action-game category with the viability-collapsed Lexicographic-Pareto cost monoid `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` (collapsing all `viability = ∞` outcomes to a single absorbing top `⊤` so addition remains order-monotone, and lifting to minimal Pareto antichains `𝒫_↑(Q_viable)` under union and Minkowski sum for multi-objective shortest-path enrichment). Hard viability loss sits strictly above all `m` finite task costs. State-space and belief-space viability kernels are two cleanly separated greatest fixed points:
 
-1. **State-Space Viability Kernel `Win(G_viable) ⊆ S`** (fully observed or bounded transition-fault setting):
+1. **State-Space Viability Kernel `Win(G_viable) ⊆ S`** (fully observed or bounded transition-fault setting, requiring at least one `≤ r`-plausible successor so dead-end actions cannot satisfy the universal quantifier vacuously):
 
-$$s \in \mathrm{Win}(G_{\mathrm{viable}}) \iff G_{\mathrm{viable}}(s) = 1 \land \exists a \in \mathrm{dom}(s),\; \forall s' \in S \text{ with } \tau(s, a, s') \le r,\; s' \in \mathrm{Win}(G_{\mathrm{viable}})$$
+$$s \in \mathrm{Win}(G_{\mathrm{viable}}) \iff G_{\mathrm{viable}}(s) = 1 \land \exists a \in \mathrm{dom}(s),\; \bigl(\exists s' \in S,\; \tau(s, a, s') \le r\bigr) \land \bigl(\forall s' \in S \text{ with } \tau(s, a, s') \le r,\; s' \in \mathrm{Win}(G_{\mathrm{viable}})\bigr)$$
 
-2. **Belief-Space Viability Kernel `Win_bel(G_viable) ⊆ [S_disc, Cost]`** (partially observed and noisy sensing setting, quantifying over unnormalized `r`-plausible posteriors `min_u β̃'_o(u) ≤ r` and guarded normalized posteriors `β'_o`):
+2. **Belief-Space Viability Kernel `Win_bel(G_viable) ⊆ [S_disc, Cost]`** (partially observed and noisy sensing setting, quantifying over unnormalized `r`-plausible posteriors `min_u β̃'_o(u) ≤ r` and guarded normalized posteriors `β'_o` with explicit non-emptiness guards `B_r(β) ≠ ∅` and `∃ o ∈ O, min_u β̃'_o(u) ≤ r`):
 
-$$\beta \in \mathrm{Win}_{\mathrm{bel}}(G_{\mathrm{viable}}) \iff B_r(\beta) \subseteq G_{\mathrm{viable}} \land \exists a \in \mathrm{dom}(\beta),\; \forall o \in O \text{ with } \min_{u \in S} \tilde{\beta}'_o(u) \le r,\; \beta'_o \in \mathrm{Win}_{\mathrm{bel}}(G_{\mathrm{viable}})$$
+$$\beta \in \mathrm{Win}_{\mathrm{bel}, r}(G_{\mathrm{viable}}) \iff B_r(\beta) \ne \emptyset \land B_r(\beta) \subseteq G_{\mathrm{viable}} \land \exists a \in \bigcap_{s \in B_r(\beta)} \mathrm{dom}(s),\; \Bigl(\exists o \in O,\; \min_{u \in S} \tilde{\beta}'_o(u) \le r\Bigr) \land \Bigl(\forall o \in O \text{ with } \min_{u \in S} \tilde{\beta}'_o(u) \le r,\; \beta'_o \in \mathrm{Win}_{\mathrm{bel}, r_{\mathrm{next}}}(G_{\mathrm{viable}})\Bigr)$$
+
+Setting `r_next = r` enforces a stationary **per-step anomaly cap** `r` across infinite horizons, whereas setting `r_next = r ∸ min_{u ∈ S} β̃'_o(u)` tracks a **cumulative trajectory discrepancy budget** `r` across remaining budget levels `r_rem ∈ {0, ..., r}`. The explicit guards `B_r(β) ≠ ∅` and `∃ o ∈ O, min_u β̃'_o(u) ≤ r` prevent vacuous satisfaction on empty beliefs or dead-end actions.
 
 An action `a` is admissible if and only if it keeps the state inside `Win(G_viable)` (or keeps every `r`-plausible posterior belief inside `Win_bel(G_viable)`, minimizing lexicographic viability loss in `Q_viable` when every branch incurs unavoidable degradation). Every multi-hazard conflict resolves cleanly without priority hacks:
 - **Narrow cliff-edge bridge**: stepping along the safe corridor stays strictly inside `Win(G_viable)` (`viability = 0`), so the agent crosses without panic freeze.

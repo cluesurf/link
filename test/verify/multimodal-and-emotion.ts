@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
+  DiscretePragmaticSignaler,
   FactoredProductQuotient,
   INF_COST,
   NoisySe2OcclusionWorld,
@@ -21,6 +22,7 @@ import {
   ZERO_RATIO,
   canonicalChannelSignature,
   costEq,
+  extractRawSensorySnapshot,
   finiteCost,
   makeRatio,
   ratioEq,
@@ -35,7 +37,12 @@ import {
   verifyMatchingPenniesObstruction,
   verifyTwoPlayerGameSaddleSeparation,
 } from '../../code/agent/multimodal-and-emotion'
-import { RankedBelief, computeViabilityKernel, ratioFormat } from '../../code/base/minimal-kernel'
+import {
+  RankedBelief,
+  computeBeliefViabilityKernel,
+  computeViabilityKernel,
+  ratioFormat,
+} from '../../code/base/minimal-kernel'
 
 function canonicalSerialize(value: unknown): string {
   if (typeof value === 'bigint') {
@@ -131,6 +138,11 @@ function executeFullPipeline() {
     'turn_right', // t=20: (4,3,E) visible goal
   ]
   const noisySe2Trace = se2World.generateNoisyTrajectory({ x: 0n, y: 1n, heading: 1n }, se2Actions, true)
+  const waitSe2Trace = se2World.generateNoisyTrajectory(
+    { x: 0n, y: 1n, heading: 1n },
+    ['wait', 'wait', 'wait'],
+    false,
+  )
   const beliefComparison = se2World.comparePowersetVsRankedBelief(noisySe2Trace)
 
   // 2. Factored Equivariant Product Quotient (64x64, K = 4 sparsely-coupled noisy occluded scene)
@@ -164,6 +176,8 @@ function executeFullPipeline() {
   return {
     flickerAudit,
     se2WaitAudit,
+    noisySe2Trace,
+    waitSe2Trace,
     se2Group,
     se2GroupAnonymous,
     driftReport,
@@ -209,6 +223,8 @@ function main(): void {
   const {
     flickerAudit,
     se2WaitAudit,
+    noisySe2Trace,
+    waitSe2Trace,
     se2Group,
     se2GroupAnonymous,
     driftReport,
@@ -252,10 +268,34 @@ function main(): void {
   assert.equal(flickerAudit.distinctCausalClassesPreserved, true)
   assert.equal(flickerAudit.remainingContradictions, 0n)
 
-  // 3. Non-Abelian SE(2) group discovery (named AND anonymous orbit-based) & exogenous drift
+  // 3. Non-Abelian SE(2) group discovery (named AND anonymous orbit-based) & live exogenous drift
   assert.equal(se2WaitAudit.waitTicksTested, 8n)
   assert.equal(se2WaitAudit.waitStateChangedCount, 8n)
   assert.equal(se2WaitAudit.waitIsIdentity, false, 'Exogenous belt inside NoisySe2OcclusionWorld must prove wait != id')
+
+  // Verify live beltX stepping & rendering inside generateNoisyTrajectory, localVisionPatch, AND packet stream!
+  for (const step of noisySe2Trace) {
+    assert.equal(step.beltX, step.tick % 5n, 'Live beltX must advance on every trajectory tick')
+    const snap = extractRawSensorySnapshot(step.packet.events)
+    assert.equal(
+      snap.beltX,
+      step.beltX,
+      'Emitted packet must carry live exogenous_conveyor sensor channel matching step.beltX',
+    )
+  }
+  assert.equal(waitSe2Trace.length, 4)
+  assert.equal(waitSe2Trace[0]!.beltX, 0n)
+  assert.equal(waitSe2Trace[1]!.beltX, 1n)
+  assert.equal(waitSe2Trace[2]!.beltX, 2n)
+  const waitPatch0 = extractRawSensorySnapshot(waitSe2Trace[0]!.packet.events).visionPatch.join(',')
+  const waitPatch1 = extractRawSensorySnapshot(waitSe2Trace[1]!.packet.events).visionPatch.join(',')
+  const waitPatch2 = extractRawSensorySnapshot(waitSe2Trace[2]!.packet.events).visionPatch.join(',')
+  assert.notEqual(
+    waitPatch0,
+    waitPatch1,
+    'Live beltX rendered in localVisionPatch must mutate sensory patch across consecutive wait ticks (wait != id)',
+  )
+  assert.notEqual(waitPatch1, waitPatch2)
 
   for (const grp of [se2Group, se2GroupAnonymous]) {
     assert.equal(grp.stateCount, 80n)
@@ -434,6 +474,117 @@ function main(): void {
     )
     assert.equal(beliefDec.degradedMode, false)
 
+    // Adversarial definedEverywhere test: currentBelief = { left: 0, right: 0 }, risky maps left -> safe
+    // while right -> [] (undefined/crashing!). selectViableBeliefAction MUST REJECT risky!
+    type UndefAct = 'risky' | 'safe_retreat'
+    const undefDec = ctrl.selectViableBeliefAction<MiniS, UndefAct>(
+      belief,
+      ['risky', 'safe_retreat'],
+      s => s,
+      (s, a) => {
+        if (a === 'risky') {
+          return s === 'left' ? [{ next: 'safe', transCost: ZERO_COST }] : []
+        }
+        return [{ next: 'safe', transCost: ZERO_COST }]
+      },
+      vk,
+      (_nxt, a) => [a === 'risky' ? finiteCost(1n) : finiteCost(5n)],
+    )
+    const riskyEval = undefDec.evaluations.find(e => e.action === 'risky')
+    assert.equal(
+      riskyEval?.inViabilityKernel,
+      false,
+      'selectViableBeliefAction must mark risky non-viable when right -> [] (never silently drop undefined plausible state)',
+    )
+    assert.equal(
+      undefDec.chosenAction,
+      'safe_retreat',
+      'selectViableBeliefAction must REJECT risky and select safe_retreat',
+    )
+    assert.equal(undefDec.degradedMode, false)
+
+    // Adversarial unnormalized rawRank test: faulty_only has transCost = 3n > plausibilityCut = 0n!
+    // Must NEVER pre-normalize rank 3 down to 0 and pretend faulty_only is plausible!
+    type FaultAct = 'faulty_only' | 'clean_act'
+    const singleBelief = RankedBelief.fromUniformStates(['left'] as MiniS[], s => s)
+    const faultDec = ctrl.selectViableBeliefAction<MiniS, FaultAct>(
+      singleBelief,
+      ['faulty_only', 'clean_act'],
+      s => s,
+      (_s, a) => [
+        { next: 'safe', transCost: a === 'faulty_only' ? finiteCost(3n) : ZERO_COST },
+      ],
+      vk,
+      (_nxt, a) => [a === 'faulty_only' ? finiteCost(1n) : finiteCost(5n)],
+      ZERO_COST,
+    )
+    assert.equal(
+      faultDec.chosenAction,
+      'clean_act',
+      'selectViableBeliefAction must filter unnormalized rawRank <= plausibilityCut BEFORE normalizing',
+    )
+
+    // Direct BeliefViabilityKernelResult (`Win_bel(G_viable)`) gating test:
+    // enter_fog stays inside state-level Win(G_viable) at step 1, yet enters an unresolvable ambiguous
+    // belief { trap_a: 0, trap_b: 0 } where no single action keeps both states safe -> NOT in Win_bel(G_viable)!
+    type BelS = 'clear' | 'trap_a' | 'trap_b' | 'pit'
+    type BelA = 'enter_fog' | 'stay_clear' | 'act_a' | 'act_b'
+    const belStates: readonly BelS[] = ['clear', 'trap_a', 'trap_b', 'pit']
+    const belActs: readonly BelA[] = ['enter_fog', 'stay_clear', 'act_a', 'act_b']
+    const belStep = (s: BelS, a: BelA): BelS | null => {
+      if (s === 'pit') return null
+      if (s === 'clear') {
+        if (a === 'stay_clear') return 'clear'
+        if (a === 'enter_fog') return 'trap_a'
+        return null
+      }
+      if (s === 'trap_a') return a === 'act_a' ? 'clear' : 'pit'
+      if (s === 'trap_b') return a === 'act_b' ? 'clear' : 'pit'
+      return null
+    }
+    const belStateVk = computeViabilityKernel(belStates, s => s, belActs, belStep, s => s !== 'pit')
+    const belTransitions = (s: BelS, a: BelA) => {
+      if (s === 'clear' && a === 'enter_fog') {
+        return [
+          { next: 'trap_a' as BelS, transCost: ZERO_COST },
+          { next: 'trap_b' as BelS, transCost: ZERO_COST },
+        ]
+      }
+      const nxt = belStep(s, a)
+      return nxt === null ? [] : [{ next: nxt, transCost: ZERO_COST }]
+    }
+    const bClear = RankedBelief.fromUniformStates(['clear'] as BelS[], s => s)
+    const bFogTrap = RankedBelief.fromUniformStates(['trap_a', 'trap_b'] as BelS[], s => s)
+    const belVk = computeBeliefViabilityKernel<BelS, BelA, string>({
+      beliefs: [bClear, bFogTrap],
+      keyOf: s => s,
+      viabilityKernel: belStateVk,
+      actions: belActs,
+      transitions: belTransitions,
+      candidateObservations: () => ['fog_blind'],
+      obsKey: o => o,
+      obsCost: () => ZERO_COST,
+      plausibilityCut: ZERO_COST,
+    })
+    assert.equal(belVk.isBeliefViableKey(bClear.canonicalKey()), true)
+    assert.equal(belVk.isBeliefViableKey(bFogTrap.canonicalKey()), false)
+    const belGatedDec = ctrl.selectViableBeliefAction<BelS, BelA>(
+      bClear,
+      ['enter_fog', 'stay_clear'],
+      s => s,
+      belTransitions,
+      belStateVk,
+      (_nxt, a) => [a === 'enter_fog' ? finiteCost(1n) : finiteCost(5n)],
+      ZERO_COST,
+      undefined,
+      belVk,
+    )
+    assert.equal(
+      belGatedDec.chosenAction,
+      'stay_clear',
+      'selectViableBeliefAction gated by BeliefViabilityKernelResult must reject enter_fog even though trap_a/trap_b are individually state-viable',
+    )
+
     // Graceful degradation when EVERY legal action leaves Win(G_viable): must pick minimum loss, never freeze null!
     const trappedDec = ctrl.selectViableAction<MiniS, MiniA>(
       'left',
@@ -525,6 +676,10 @@ function main(): void {
   assert.equal(curr.twoLawMacrosPromoted, 2n)
   assert.equal(curr.twoLawKraftValid, true)
   assert.ok(curr.streamingSkiRentalUsesObserved >= 4n, 'Macro promotion must come from real streaming Ski-Rental observations')
+  assert.ok(
+    curr.skiRentalMinBuyThreshold >= 2n,
+    `Curriculum Ski-Rental must exercise multi-use k_buy >= 2n (got ${curr.skiRentalMinBuyThreshold.toString()})`,
+  )
   assert.equal(curr.ladderHoldoutPromoted, true, 'Default strict ladder holdout boundary must promote TwoLaw over fixed baseline')
   assert.equal(curr.twoLawStagnantEpochsWasted, 0n)
   assert.ok(curr.delayedWindowEpochsWasted > curr.twoLawStagnantEpochsWasted)
@@ -576,6 +731,24 @@ function main(): void {
   assert.equal(trust.viabilityRiskRejected, true)
   assert.equal(trust.incentiveIncompatibleRejected, true)
   assert.equal(trust.genuineReciprocalCoopAccepted, true)
+  // Continuation-surplus check: even with huge cooperatedStake (100n), reject when partner's
+  // 1-shot temptation gain (4n) strictly exceeds partner's continuation surplus (2n)!
+  const surplusCheck = new TwoLawKernelController().evaluateCooperation({
+    peerHistory: [{ stake: 100n, outcome: 'cooperated' }],
+    proposedStake: 5n,
+    soloSelfCost: finiteCost(10n),
+    soloOtherCost: finiteCost(8n),
+    jointSelfCost: finiteCost(6n),
+    jointOtherCost: finiteCost(6n),
+    suckerSelfCost: finiteCost(12n),
+    temptationOtherCost: finiteCost(2n),
+    viabilitySafeIfDefected: true,
+  })
+  assert.equal(
+    surplusCheck.action,
+    'reject_incentive_incompatible',
+    'Step 4 continuation-surplus check must reject when partner temptation gain exceeds continuation surplus',
+  )
   assert.equal(trust.repeatedSimulation.steadyBeatsDripChomp, true)
   assert.equal(
     trust.repeatedSimulation.hardenedBeatsNaiveAgainstDripChomp,
@@ -640,9 +813,24 @@ function main(): void {
 
   assert.equal(rankedTom.allLevelsIdentifiedAtRankZero, true)
   assert.equal(rankedTom.tomBeatsEgocentricL0AgainstL1, true)
+  assert.equal(
+    rankedTom.tomBeatsEgocentricL1AgainstL2,
+    true,
+    'BoundedRankedToM must strictly beat egocentric L1 baseline against L2 opponent',
+  )
   assert.ok(rankedTom.vsL0.tomNetPayoff > 0n)
   assert.ok(rankedTom.vsL1.tomNetPayoff > 0n && rankedTom.vsL1.egocentricL0NetPayoff < 0n)
-  assert.ok(rankedTom.vsL2.tomNetPayoff > 0n)
+  assert.ok(rankedTom.vsL2.tomNetPayoff > 0n && rankedTom.vsL2.egocentricL1NetPayoff < 0n)
+  assert.equal(rankedTom.vsMidMatchSwitch.switchCost, 5n)
+  assert.equal(
+    rankedTom.vsMidMatchSwitch.adaptedToSwitchAtRankZero,
+    true,
+    'BoundedRankedToM must adapt from L0 to L2 mid-match overcoming switchCost = 5n',
+  )
+  assert.ok(
+    rankedTom.vsMidMatchSwitch.tomNetPayoff > rankedTom.vsMidMatchSwitch.egocentricL1NetPayoff,
+    'BoundedRankedToM must beat egocentric L1 across mid-match L0 -> L2 opponent switch',
+  )
 
   assert.equal(pragmaticSignaling.scalarLiteralSize, 2n)
   assert.equal(pragmaticSignaling.scalarSomeImplicatureResolved, true)
@@ -650,6 +838,27 @@ function main(): void {
   assert.equal(pragmaticSignaling.contrastiveLiteralSize, 2n)
   assert.equal(pragmaticSignaling.contrastiveBlueImplicatureResolved, true)
   assert.equal(costEq(pragmaticSignaling.contrastiveCircleRemainsCancellableRank, finiteCost(2n)), true)
+
+  // Verify DiscretePragmaticSignaler unknown-message guard AND selectUtterance(world)
+  const testSignaler = new DiscretePragmaticSignaler<string>(
+    ['none', 'some_not_all', 'all'],
+    w => w,
+    ['none', 'some', 'all'],
+    () => 1n,
+    (m, w) => {
+      if (m === 'none') return w === 'none'
+      if (m === 'some') return w === 'some_not_all' || w === 'all'
+      if (m === 'all') return w === 'all'
+      return false
+    },
+    2n,
+  )
+  assert.equal(costEq(testSignaler.speakerCost('all', 'unlisted_msg'), INF_COST), true)
+  assert.equal(testSignaler.literalListener('unlisted_msg').isEmpty(), true)
+  assert.equal(testSignaler.pragmaticListener('unlisted_msg').pragmaticRankZeroWorlds.length, 0)
+  assert.equal(testSignaler.selectUtterance('all'), 'all')
+  assert.equal(testSignaler.selectUtterance('some_not_all'), 'some')
+  assert.equal(testSignaler.selectUtterance('none'), 'none')
 
   console.log(
     `PASS multimodal-and-emotion` +

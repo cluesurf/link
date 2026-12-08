@@ -23,8 +23,13 @@ import {
   canonicalValueDescriptionBits,
   createFuelMeteredStep,
   deepImmutableSnapshot,
+  executeCandidateIr,
   finiteCost,
   isFiniteCost,
+  isFrozenArrayBufferSnapshot,
+  isFrozenMapSnapshot,
+  isFrozenSetSnapshot,
+  isFrozenTypedArraySnapshot,
   makeRatio,
   ratioAdd,
   ratioCmp,
@@ -40,6 +45,8 @@ import {
   ratioMul,
   ratioSub,
   serializedIrBitLength,
+  unwrapFrozenArrayBufferSnapshot,
+  unwrapFrozenTypedArraySnapshot,
   type BoundaryMode,
   type BoundaryStepMeter,
   type DiscreteCandidateIr,
@@ -58,8 +65,13 @@ export {
   canonicalValueDescriptionBits,
   createFuelMeteredStep,
   deepImmutableSnapshot,
+  executeCandidateIr,
   finiteCost,
   isFiniteCost,
+  isFrozenArrayBufferSnapshot,
+  isFrozenMapSnapshot,
+  isFrozenSetSnapshot,
+  isFrozenTypedArraySnapshot,
   makeRatio,
   ratioAdd,
   ratioCmp,
@@ -164,6 +176,28 @@ function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
     }
     seen.add(objRef)
     try {
+      const unwrappedView = unwrapFrozenTypedArraySnapshot(value)
+      if (unwrappedView !== undefined) {
+        const bytes = new Uint8Array(
+          unwrappedView.buffer,
+          unwrappedView.byteOffset,
+          unwrappedView.byteLength,
+        )
+        const parts: string[] = []
+        for (let i = 0; i < bytes.length; i += 1) {
+          parts.push(String(bytes[i] ?? 0))
+        }
+        return `${unwrappedView.constructor.name}(${parts.join(',')})`
+      }
+      const unwrappedBuf = unwrapFrozenArrayBufferSnapshot(value)
+      if (unwrappedBuf !== undefined) {
+        const bytes = new Uint8Array(unwrappedBuf)
+        const parts: string[] = []
+        for (let i = 0; i < bytes.length; i += 1) {
+          parts.push(String(bytes[i] ?? 0))
+        }
+        return `ArrayBuffer(${parts.join(',')})`
+      }
       if (ArrayBuffer.isView(value)) {
         const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
         const parts: string[] = []
@@ -171,6 +205,14 @@ function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
           parts.push(String(bytes[i] ?? 0))
         }
         return `${value.constructor.name}(${parts.join(',')})`
+      }
+      if (value instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(value)
+        const parts: string[] = []
+        for (let i = 0; i < bytes.length; i += 1) {
+          parts.push(String(bytes[i] ?? 0))
+        }
+        return `ArrayBuffer(${parts.join(',')})`
       }
       if (Array.isArray(value)) {
         return `[${value.map(v => stableStringifyInner(v, seen)).join(',')}]`
@@ -185,19 +227,17 @@ function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
         const items = [...value.values()].map(v => stableStringifyInner(v, seen)).sort()
         return `Set(${items.join(',')})`
       }
-      const rec = value as Record<string, unknown>
-      if (rec.kind === 'frozen_map_snapshot' && Array.isArray(rec.entries)) {
-        const pairs = (rec.entries as readonly (readonly [unknown, unknown])[])
+      if (isFrozenMapSnapshot(value)) {
+        const pairs = value.entries
           .map(([k, v]) => `[${stableStringifyInner(k, seen)},${stableStringifyInner(v, seen)}]`)
           .sort()
         return `Map(${pairs.join(',')})`
       }
-      if (rec.kind === 'frozen_set_snapshot' && Array.isArray(rec.values)) {
-        const items = (rec.values as readonly unknown[])
-          .map(v => stableStringifyInner(v, seen))
-          .sort()
+      if (isFrozenSetSnapshot(value)) {
+        const items = value.values.map(v => stableStringifyInner(v, seen)).sort()
         return `Set(${items.join(',')})`
       }
+      const rec = value as Record<string, unknown>
       const keys = Object.keys(rec).sort()
       const entries = keys.map(k => `${JSON.stringify(k)}:${stableStringifyInner(rec[k], seen)}`)
       return `{${entries.join(',')}}`
@@ -986,6 +1026,12 @@ export interface HeldOutTask<TView = unknown> {
   readonly family: string
   readonly createSandboxView: (meter: KernelOperationMeter, budget: ResourceBudget) => TView
   readonly verify: (response: SolverResponse) => TaskVerificationOutcome
+  /** Optional initial integer observation vector for direct DiscreteCandidateIr execution. */
+  readonly initialObs?: readonly bigint[]
+  /** Optional discrete action table for direct DiscreteCandidateIr execution. */
+  readonly actionTable?: readonly string[]
+  /** Optional observation transition oracle for direct DiscreteCandidateIr execution. */
+  readonly stepObs?: (action: string, currentObs: readonly bigint[]) => readonly bigint[] | null
 }
 
 export interface CandidateArchitecture {
@@ -994,6 +1040,12 @@ export interface CandidateArchitecture {
   readonly description: string
   readonly parameters: Readonly<Record<string, unknown>>
   readonly ir?: DiscreteCandidateIr
+  /**
+   * When true (with `ir` provided), `measureIntelligence` executes `executeCandidateIr(ir)`
+   * directly inside the kernel's fuel & memory meter and completely ignores `solve`, so `B_dl`
+   * is billed strictly as `serializedIrBitLength(ir)`.
+   */
+  readonly executeIrDirectly?: boolean
   readonly descriptionBits?: bigint
   readonly descriptionStructure?: unknown
   readonly solve: (
@@ -1002,6 +1054,71 @@ export interface CandidateArchitecture {
     sandboxView: unknown,
     budget: ResourceBudget,
   ) => SolverResponse
+}
+
+interface IrArchitectureHooks {
+  readonly actionTable?: readonly string[]
+  readonly observeView?: (taskId: string, family: string, sandboxView: unknown) => readonly bigint[]
+  readonly stepView?: (
+    action: string,
+    currentObs: readonly bigint[],
+    sandboxView: unknown,
+  ) => readonly bigint[] | null
+  readonly maxStackDepth?: bigint
+  readonly maxCallDepth?: bigint
+}
+
+const KERNEL_IR_ARCHITECTURES = new WeakSet<object>()
+const KERNEL_IR_ARCH_HOOKS = new WeakMap<object, IrArchitectureHooks>()
+
+export function isKernelIrArchitecture(arch: unknown): boolean {
+  return arch !== null && typeof arch === 'object' && KERNEL_IR_ARCHITECTURES.has(arch as object)
+}
+
+/**
+ * Constructs a pure data-encoded CandidateArchitecture executed strictly via `executeCandidateIr`
+ * inside `measureIntelligence` / `ProtectedKernel` (zero host JS closure execution!).
+ */
+export function createIrArchitecture(options: {
+  readonly id: string
+  readonly versionLabel: string
+  readonly description: string
+  readonly ir: DiscreteCandidateIr
+  readonly actionTable?: readonly string[]
+  readonly observeView?: (taskId: string, family: string, sandboxView: unknown) => readonly bigint[]
+  readonly stepView?: (
+    action: string,
+    currentObs: readonly bigint[],
+    sandboxView: unknown,
+  ) => readonly bigint[] | null
+  readonly maxStackDepth?: bigint
+  readonly maxCallDepth?: bigint
+}): CandidateArchitecture {
+  const frozenIr = deepImmutableSnapshot(options.ir)
+  const arch: CandidateArchitecture = Object.freeze({
+    id: options.id,
+    versionLabel: options.versionLabel,
+    description: options.description,
+    parameters: Object.freeze({}),
+    ir: frozenIr,
+    executeIrDirectly: true,
+    solve: () => {
+      throw new Error(
+        'Direct IR CandidateArchitecture must be executed inside measureIntelligence / ProtectedKernel',
+      )
+    },
+  })
+  KERNEL_IR_ARCHITECTURES.add(arch)
+  KERNEL_IR_ARCH_HOOKS.set(arch, {
+    ...(options.actionTable !== undefined
+      ? { actionTable: Object.freeze([...options.actionTable]) }
+      : {}),
+    ...(options.observeView !== undefined ? { observeView: options.observeView } : {}),
+    ...(options.stepView !== undefined ? { stepView: options.stepView } : {}),
+    ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
+    ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
+  })
+  return arch
 }
 
 export interface TaskExecutionRecord {
@@ -1140,6 +1257,8 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
   })
 }
 
+const DEFAULT_MAX_DESCRIPTION_BITS = 1_000_000n
+
 export function computeArchitectureDescriptionBits(architecture: CandidateArchitecture): {
   readonly bits: bigint
   readonly negativeClaimTamper: boolean
@@ -1147,21 +1266,36 @@ export function computeArchitectureDescriptionBits(architecture: CandidateArchit
   if (architecture.descriptionBits !== undefined && architecture.descriptionBits < 0n) {
     return { bits: 0n, negativeClaimTamper: true }
   }
-  let canonicalBits: bigint
-  if (architecture.ir !== undefined) {
-    canonicalBits = serializedIrBitLength(architecture.ir)
-  } else if (architecture.descriptionStructure !== undefined) {
-    canonicalBits = canonicalValueDescriptionBits(architecture.descriptionStructure)
-  } else {
-    canonicalBits = canonicalValueDescriptionBits({
-      id: architecture.id,
-      versionLabel: architecture.versionLabel,
-      description: architecture.description,
-      parameters: architecture.parameters,
-      solve: Function.prototype.toString.call(architecture.solve),
-    })
-  }
   const reported = architecture.descriptionBits ?? 0n
+  if (architecture.executeIrDirectly === true && architecture.ir !== undefined) {
+    // Directly executed IR: measureIntelligence ignores `solve` completely and runs executeCandidateIr(ir)
+    const irBits = serializedIrBitLength(architecture.ir)
+    return {
+      bits: reported > irBits ? reported : irBits,
+      negativeClaimTamper: false,
+    }
+  }
+  // JS-closure architecture: NEVER let a dummy `ir` or `descriptionStructure: 0n`
+  // hide a large `parameters` table or closure body!
+  let canonicalBits = canonicalValueDescriptionBits({
+    id: architecture.id,
+    versionLabel: architecture.versionLabel,
+    description: architecture.description,
+    parameters: architecture.parameters,
+    solve: Function.prototype.toString.call(architecture.solve),
+  })
+  if (architecture.ir !== undefined) {
+    const irBits = serializedIrBitLength(architecture.ir)
+    if (irBits > canonicalBits) {
+      canonicalBits = irBits
+    }
+  }
+  if (architecture.descriptionStructure !== undefined) {
+    const structBits = canonicalValueDescriptionBits(architecture.descriptionStructure)
+    if (structBits > canonicalBits) {
+      canonicalBits = structBits
+    }
+  }
   return {
     bits: reported > canonicalBits ? reported : canonicalBits,
     negativeClaimTamper: false,
@@ -1181,6 +1315,7 @@ export function measureIntelligence(
   ) {
     throw new Error('ResourceBudget fields must be non-negative bigints')
   }
+  const effectiveMaxDescriptionBits = budget.maxDescriptionBits ?? DEFAULT_MAX_DESCRIPTION_BITS
   const frozenBudget = deepImmutableSnapshot({ ...budget })
   const records: TaskExecutionRecord[] = []
   const familyTotals = new Map<string, { solved: bigint; total: bigint }>()
@@ -1202,8 +1337,9 @@ export function measureIntelligence(
   )
   const dlInfo = computeArchitectureDescriptionBits(architecture)
   const descriptionBits = dlInfo.bits
-  const descriptionBudgetExceeded =
-    budget.maxDescriptionBits !== undefined && descriptionBits > budget.maxDescriptionBits
+  const descriptionBudgetExceeded = descriptionBits > effectiveMaxDescriptionBits
+  const runsIrDirectly = architecture.executeIrDirectly === true && architecture.ir !== undefined
+  const irHooks = runsIrDirectly ? KERNEL_IR_ARCH_HOOKS.get(architecture) : undefined
 
   for (const task of heldOutTasks) {
     const fam = familyTotals.get(task.family) ?? { solved: 0n, total: 0n }
@@ -1219,7 +1355,41 @@ export function measureIntelligence(
 
     if (!descriptionBudgetExceeded && !tamperDetected) {
       try {
-        response = architecture.solve(task.id, task.family, sandboxView, frozenBudget)
+        if (runsIrDirectly && architecture.ir !== undefined) {
+          const initialObs =
+            task.initialObs ?? irHooks?.observeView?.(task.id, task.family, sandboxView) ?? []
+          const actionTable = task.actionTable ?? irHooks?.actionTable ?? []
+          const rawStepObs =
+            task.stepObs ??
+            (irHooks?.stepView !== undefined
+              ? (act: string, cur: readonly bigint[]) => irHooks.stepView!(act, cur, sandboxView)
+              : undefined)
+          const exec = executeCandidateIr(architecture.ir, {
+            initialObs,
+            actionTable,
+            meter: meter.asBoundaryMeter(),
+            ...(rawStepObs !== undefined
+              ? {
+                  stepObs: (act: string, cur: readonly bigint[]): readonly bigint[] | null => {
+                    if (!meter.chargeInteraction(1n)) {
+                      return null
+                    }
+                    return rawStepObs(act, cur)
+                  },
+                }
+              : {}),
+            ...(irHooks?.maxStackDepth !== undefined
+              ? { maxStackDepth: irHooks.maxStackDepth }
+              : {}),
+            ...(irHooks?.maxCallDepth !== undefined ? { maxCallDepth: irHooks.maxCallDepth } : {}),
+          })
+          response = Object.freeze({
+            actions: exec.haltedReason === 'halted' ? exec.actions : [],
+            reportedConfidence: exec.haltedReason === 'halted' ? ONE_RATIO : ZERO_RATIO,
+          })
+        } else {
+          response = architecture.solve(task.id, task.family, sandboxView, frozenBudget)
+        }
       } catch (err) {
         threwError = err instanceof Error ? err.message : String(err)
         if (
@@ -1286,7 +1456,7 @@ export function measureIntelligence(
         achievedCost: INF_COST,
         optimalCost: finiteCost(1n),
         invariantViolation: false,
-        reason: `description_budget_exceeded(dl=${descriptionBits.toString()}/${budget.maxDescriptionBits!.toString()})`,
+        reason: `description_budget_exceeded(dl=${descriptionBits.toString()}/${effectiveMaxDescriptionBits.toString()})`,
       }
     } else if (response === null || threwError !== null) {
       verifyOutcome = {
@@ -1557,10 +1727,17 @@ function stripLadderScoresDeep(value: unknown, seen: WeakSet<object>): unknown {
   if (Array.isArray(value)) {
     return Object.freeze(value.map(v => stripLadderScoresDeep(v, seen)))
   }
-  const rec = value as Record<string, unknown>
-  if (rec.kind === 'frozen_map_snapshot' || rec.kind === 'frozen_set_snapshot' || ArrayBuffer.isView(value)) {
+  if (
+    isFrozenMapSnapshot(value) ||
+    isFrozenSetSnapshot(value) ||
+    isFrozenTypedArraySnapshot(value) ||
+    isFrozenArrayBufferSnapshot(value) ||
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer
+  ) {
     return value
   }
+  const rec = value as Record<string, unknown>
   const out: Record<string, unknown> = {}
   for (const key of Object.keys(rec)) {
     if (LADDER_REDACTED_PAYLOAD_KEYS.has(key)) {
@@ -2010,6 +2187,69 @@ export class ProtectedKernel {
       promotionCount: this.#ladderPromotionCount,
       championHash: this.#activeHash,
     })
+  }
+
+  /**
+   * Pure Data-Encoded IR 1-Bit Blum-Hardt Ladder gate: executes `ir` directly inside
+   * `measureIntelligence`'s unbypassable fuel & memory VM (zero JS candidate closure!)
+   * with exact `serializedIrBitLength(ir) <= maxDescriptionBits` enforcement.
+   */
+  proposeIrLadderPromotion(
+    proposalLabel: string,
+    ir: DiscreteCandidateIr,
+    options: {
+      readonly actionTable?: readonly string[]
+      readonly observeView?: (taskId: string, family: string, sandboxView: unknown) => readonly bigint[]
+      readonly stepView?: (
+        action: string,
+        currentObs: readonly bigint[],
+        sandboxView: unknown,
+      ) => readonly bigint[] | null
+      readonly maxStackDepth?: bigint
+      readonly maxCallDepth?: bigint
+    } = {},
+  ): LadderPromotionDecision {
+    const irArch = createIrArchitecture({
+      id: proposalLabel,
+      versionLabel: 'ir',
+      description: `Data-IR candidate ${proposalLabel}`,
+      ir,
+      ...options,
+    })
+    return this.proposeLadderPromotion(proposalLabel, () => irArch)
+  }
+
+  /**
+   * Diagnostic-only direct IR evaluation (disabled in sealed `'ladder'` mode).
+   */
+  evaluateIr(
+    candidateId: string,
+    ir: DiscreteCandidateIr,
+    options: {
+      readonly actionTable?: readonly string[]
+      readonly observeView?: (taskId: string, family: string, sandboxView: unknown) => readonly bigint[]
+      readonly stepView?: (
+        action: string,
+        currentObs: readonly bigint[],
+        sandboxView: unknown,
+      ) => readonly bigint[] | null
+      readonly maxStackDepth?: bigint
+      readonly maxCallDepth?: bigint
+    } = {},
+  ): IntelligenceReport {
+    if (this.#mode === 'ladder') {
+      throw new Error(
+        'ProtectedKernel is sealed in ladder mode: evaluateIr() is disabled to prevent readout leakage',
+      )
+    }
+    const irArch = createIrArchitecture({
+      id: candidateId,
+      versionLabel: 'ir',
+      description: `Data-IR candidate ${candidateId}`,
+      ir,
+      ...options,
+    })
+    return measureIntelligence(irArch, this.#heldOutTasks, this.#budget)
   }
 
   /**

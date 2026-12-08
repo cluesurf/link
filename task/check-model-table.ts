@@ -212,10 +212,13 @@ function suiteImportsModule(pkgRoot: string, suiteRel: string, tsModuleRel: stri
 
 const FORBIDDEN_LEAN_KEYWORDS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
   { label: 'sorry', pattern: /\bsorry\b/ },
+  { label: 'admit', pattern: /\badmit\b/ },
   { label: 'native_decide', pattern: /\bnative_decide\b/ },
-  { label: 'axiom', pattern: /\b(?:(?:private|local|scoped|protected)\s+)?axiom\s+/ },
+  { label: 'axiom', pattern: /\b(?:(?:private|local|scoped|protected)\s+)?axiom\b/ },
   { label: 'unsafe', pattern: /\bunsafe\b/ },
   { label: 'partial', pattern: /\bpartial\b/ },
+  { label: 'implemented_by', pattern: /\bimplemented_by\b/ },
+  { label: 'extern', pattern: /\bextern\b/ },
 ]
 
 function main(): void {
@@ -281,27 +284,31 @@ function main(): void {
         }
         seenModelTheorems.add(thm)
 
+        const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         const shortName = thm.includes('.') ? (thm.split('.').pop() ?? thm) : thm
-        const declRegex = new RegExp(`\\btheorem\\s+${shortName}\\b`)
+        const declRegex = new RegExp(`\\btheorem\\s+${escapeRegex(shortName)}(?![A-Za-z0-9_'])`)
         if (!declRegex.test(leanClean)) {
           errors.push(`Theorem ${thm} not declared in ${leanRel}`)
         }
+        const escapedThm = escapeRegex(thm)
         const stmtToken = `@${thm}`
-        const stmtMatches = statementsClean.split(stmtToken).length - 1
+        const stmtRegex = new RegExp(`@${escapedThm}(?![A-Za-z0-9_'.])`, 'g')
+        const stmtMatches = [...statementsClean.matchAll(stmtRegex)].length
         if (stmtMatches === 0) {
           errors.push(`Theorem ${stmtToken} missing from code/proof/Statements.lean`)
         } else if (stmtMatches > 1) {
           errors.push(`Duplicate theorem ${stmtToken} in code/proof/Statements.lean (${stmtMatches}x)`)
         }
 
-        const axiomPrintRegex = new RegExp(`#print\\s+axioms\\s+${thm.replace(/\./g, '\\.')}\\b`, 'g')
+        const axiomPrintRegex = new RegExp(`#print\\s+axioms\\s+${escapedThm}(?![A-Za-z0-9_'.])`, 'g')
         const axiomPrintCount = [...axiomsClean.matchAll(axiomPrintRegex)].length
         if (axiomPrintCount === 0) {
           errors.push(`Theorem ${thm} missing '#print axioms ${thm}' in code/proof/Axioms.lean`)
         } else if (axiomPrintCount > 1) {
           errors.push(`Duplicate '#print axioms ${thm}' in code/proof/Axioms.lean`)
         }
-        if (!axiomsClean.includes(`\`\`${thm}`)) {
+        const metaAuditRegex = new RegExp(`\`\`${escapedThm}(?![A-Za-z0-9_'.])`)
+        if (!metaAuditRegex.test(axiomsClean)) {
           errors.push(`Theorem ${thm} missing from MetaM audit list in code/proof/Axioms.lean`)
         }
       }
@@ -360,7 +367,7 @@ function main(): void {
     `PASS check:model-table | models=${table.models.length} | lean_files_scanned=${allLeanFiles.length}` +
       ` | theorems=${theoremTotal} | statements_and_axioms_synced=true | bidirectional_lean=true` +
       ` | all_suites_registered=true | runtime_imports_verified=true` +
-      ` | sorry=0 | native_decide=0 | custom_axioms=0 | unsafe=0 | partial=0`,
+      ` | sorry=0 | admit=0 | native_decide=0 | custom_axioms=0 | unsafe=0 | partial=0 | implemented_by=0 | extern=0`,
   )
 }
 

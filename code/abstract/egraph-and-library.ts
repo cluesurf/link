@@ -2320,6 +2320,7 @@ export function verifySymbolKraftInequality(
 ): KraftVerificationReport {
   const hasStopToken = codeLengths.has(LIBRARY_STOP_TOKEN)
   const rawStop = codeLengths.get(LIBRARY_STOP_TOKEN)
+  let hasInvalidLength = rawStop !== undefined && rawStop < 1n
   const stopDl = rawStop !== undefined && rawStop >= 1n ? rawStop : 1n
 
   let missingActivePrimitive = false
@@ -2333,6 +2334,9 @@ export function verifySymbolKraftInequality(
   let scaledSum = 0n
   let maxDl = stopDl
   for (const [sym, rawDl] of codeLengths.entries()) {
+    if (rawDl < 1n) {
+      hasInvalidLength = true
+    }
     const dl = rawDl < 1n ? 1n : rawDl
     if (dl > maxDl) {
       maxDl = dl
@@ -2354,6 +2358,7 @@ export function verifySymbolKraftInequality(
   }
   const exactSum = makeRatio(exactNum, commonDen)
   const valid =
+    !hasInvalidLength &&
     hasStopToken &&
     !missingActivePrimitive &&
     ratioLe(exactSum, ONE_RATIO) &&
@@ -2365,7 +2370,7 @@ export function verifySymbolKraftInequality(
     scaledDenom: KRAFT_DENOM,
     exactSum,
     entryCount: BigInt(codeLengths.size),
-    stopTokenBits: stopDl,
+    stopTokenBits: rawStop ?? stopDl,
     includesStopToken: hasStopToken,
   })
 }

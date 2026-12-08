@@ -1340,13 +1340,17 @@ function buildEquationalSuites(seed: bigint): {
   }))
 
   // F_eval: 5 held-out compound expressions over fresh variables (p, q, r) & monoid words
+  // (every single task is genuinely unseen up to alpha-renaming!)
   const evalTasks: EquationalInstance[] = [
     {
-      // Task 0: 1-step identity so Gen 0 BFS solves 1/5
-      id: 'equational_rewrite_0_trivial_id',
-      startExpr: exprApply('add', [exprVar('p'), exprConst(0n)]),
-      targetCost: 2n,
-      optimalSteps: 1n,
+      // Task 0: 2-step compound identity add(mul(p, 1), 0) -> p (absent from F_train up to alpha-renaming; Gen 0 BFS solves 1/5)
+      id: 'equational_rewrite_0_compound_id',
+      startExpr: exprApply('add', [
+        exprApply('mul', [exprVar('p'), exprConst(1n)]),
+        exprConst(0n),
+      ]),
+      targetCost: 1n,
+      optimalSteps: 2n,
       isMonoid: false,
       testEnvs: evalEnvs,
     },
@@ -1523,6 +1527,27 @@ function makeEquationalTask(inst: EquationalInstance): HeldOutTask<DiscreteEnvir
       }
     },
   }
+}
+
+/**
+ * Constructs a standalone Family 4 equational rewrite `HeldOutTask<DiscreteEnvironment>`
+ * (exposed for negative-control alpha-renaming disjointness verification).
+ */
+export function createEquationalRewriteTask(
+  id: string,
+  startExpr: Expr,
+  targetCost: bigint,
+  optimalSteps: bigint,
+  isMonoid = false,
+): HeldOutTask<DiscreteEnvironment> {
+  return makeEquationalTask({
+    id,
+    startExpr,
+    targetCost,
+    optimalSteps,
+    isMonoid,
+    testEnvs: [],
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -3292,17 +3317,93 @@ export interface GeneratedBenchmarkSplit {
 }
 
 /**
+ * Alpha-normalizes any `Expr` AST by canonically renaming free variables (`v0`, `v1`, ...)
+ * in deterministic first-seen traversal order and bound variables (`b0`, `b1`, ...) in scope,
+ * so alpha-isomorphic expressions (e.g. `add(var('x'), 0n)` vs `add(var('p'), 0n)`) produce
+ * identical canonical keys.
+ */
+export function alphaCanonicalExprKey(
+  expr: Expr,
+  freeVars: Map<string, string> = new Map<string, string>(),
+  boundEnv: ReadonlyMap<string, string> = new Map<string, string>(),
+  nextBound: { value: number } = { value: 0 },
+): string {
+  switch (expr.kind) {
+    case 'constant':
+      return `c(${typeof expr.value}:${String(expr.value)})`
+    case 'variable': {
+      const bound = boundEnv.get(expr.name)
+      if (bound !== undefined) {
+        return `bv(${bound})`
+      }
+      let mapped = freeVars.get(expr.name)
+      if (mapped === undefined) {
+        mapped = `v${freeVars.size}`
+        freeVars.set(expr.name, mapped)
+      }
+      return `v(${mapped})`
+    }
+    case 'apply':
+      return `a(${expr.op};${expr.args.map(a => alphaCanonicalExprKey(a, freeVars, boundEnv, nextBound)).join(',')})`
+    case 'compose':
+      return `comp(${expr.steps.map(s => alphaCanonicalExprKey(s, freeVars, boundEnv, nextBound)).join(',')})`
+    case 'conditional':
+      return `if(${alphaCanonicalExprKey(expr.condition, freeVars, boundEnv, nextBound)};${alphaCanonicalExprKey(expr.thenBranch, freeVars, boundEnv, nextBound)};${alphaCanonicalExprKey(expr.elseBranch, freeVars, boundEnv, nextBound)})`
+    case 'loop': {
+      const cKey = alphaCanonicalExprKey(expr.count, freeVars, boundEnv, nextBound)
+      const iKey = alphaCanonicalExprKey(expr.init, freeVars, boundEnv, nextBound)
+      const inner = new Map(boundEnv)
+      const accB = `b${nextBound.value}`
+      nextBound.value += 1
+      const idxB = `b${nextBound.value}`
+      nextBound.value += 1
+      inner.set(expr.accVar, accB)
+      inner.set(expr.indexVar, idxB)
+      const bKey = alphaCanonicalExprKey(expr.body, freeVars, inner, nextBound)
+      return `loop(${cKey};${iKey};${accB},${idxB};${bKey})`
+    }
+    case 'lambda': {
+      const inner = new Map(boundEnv)
+      const normParams: string[] = []
+      for (const p of expr.params) {
+        const bp = `b${nextBound.value}`
+        nextBound.value += 1
+        inner.set(p, bp)
+        normParams.push(bp)
+      }
+      return `lam(${normParams.join(',')};${alphaCanonicalExprKey(expr.body, freeVars, inner, nextBound)})`
+    }
+    case 'verify': {
+      const eKey = alphaCanonicalExprKey(expr.expr, freeVars, boundEnv, nextBound)
+      const inner = new Map(boundEnv)
+      const bv = `b${nextBound.value}`
+      nextBound.value += 1
+      inner.set(expr.boundVar, bv)
+      const pKey = alphaCanonicalExprKey(expr.predicate, freeVars, inner, nextBound)
+      return `ver(${eKey};${bv};${pKey})`
+    }
+  }
+}
+
+/**
  * Computes a canonical structural fingerprint of a `HeldOutTask<DiscreteEnvironment>`
- * from its action alphabet, initial observation, goal observation, and 1-step transition
- * neighborhood (without mutating task state).
+ * from its action alphabet, alpha-normalized initial/goal observations, and reachable
+ * transition neighborhood (without mutating task state), so alpha-isomorphic train/eval
+ * expressions (`add(var('x'), 0n)` vs `add(var('p'), 0n)`) collide and fail closed.
  */
 export function canonicalBenchmarkTaskSignature(task: HeldOutTask<DiscreteEnvironment>): string {
   const probeBudget: ResourceBudget = { operations: 128n, memoryUnits: 2048n, interactions: 128n }
   const meter = createKernelMeter(probeBudget)
   const env = task.createSandboxView(meter, probeBudget)
-  const visited = new Set<string>([env.initialObs.obsKey])
-  const queue: { readonly handle: string; readonly obs: DiscreteObservation }[] = [
-    { handle: env.initialHandle, obs: env.initialObs },
+  const exprFreeVars = new Map<string, string>()
+  const canonicalObsKey = (obs: DiscreteObservation): string =>
+    obs.term !== undefined ? alphaCanonicalExprKey(obs.term, exprFreeVars) : obs.obsKey
+
+  const initCanonKey = canonicalObsKey(env.initialObs)
+  const goalCanonKey = env.goalObs !== null ? canonicalObsKey(env.goalObs) : null
+  const visited = new Set<string>([initCanonKey])
+  const queue: { readonly handle: string; readonly obs: DiscreteObservation; readonly canonKey: string }[] = [
+    { handle: env.initialHandle, obs: env.initialObs, canonKey: initCanonKey },
   ]
   const nodeSigs: string[] = []
   let head = 0
@@ -3317,24 +3418,25 @@ export function canonicalBenchmarkTaskSignature(task: HeldOutTask<DiscreteEnviro
       if (out === null) {
         stepSigs.push(`${act}:X`)
       } else {
+        const nextCanonKey = canonicalObsKey(out.observation)
         stepSigs.push(
-          `${act}:${out.observation.obsKey}:${out.isGoal ? 'G' : 'N'}:${out.observation.channels.map(c => c.toString()).join(',')}`,
+          `${act}:${nextCanonKey}:${out.isGoal ? 'G' : 'N'}:${out.observation.channels.map(c => c.toString()).join(',')}`,
         )
-        if (!visited.has(out.observation.obsKey) && queue.length < maxNodes) {
-          visited.add(out.observation.obsKey)
-          queue.push({ handle: out.stateHandle, obs: out.observation })
+        if (!visited.has(nextCanonKey) && queue.length < maxNodes) {
+          visited.add(nextCanonKey)
+          queue.push({ handle: out.stateHandle, obs: out.observation, canonKey: nextCanonKey })
         }
       }
     }
-    nodeSigs.push(`${cur.obs.obsKey}[${cur.obs.channels.map(c => c.toString()).join(',')}]:{${stepSigs.join(';')}}`)
+    nodeSigs.push(`${cur.canonKey}[${cur.obs.channels.map(c => c.toString()).join(',')}]:{${stepSigs.join(';')}}`)
   }
 
   const raw = JSON.stringify({
     family: task.family,
     actions: env.actions,
-    initKey: env.initialObs.obsKey,
+    initKey: initCanonKey,
     initCh: env.initialObs.channels.map(c => c.toString()),
-    goalKey: env.goalObs?.obsKey ?? null,
+    goalKey: goalCanonKey,
     goalCh: env.goalObs?.channels.map(c => c.toString()) ?? null,
     nodes: nodeSigs,
   })

@@ -36,6 +36,7 @@ import {
   ProtectedEvaluationBoundary,
   type QuotientEdge,
   allocateKraftCodebook,
+  auditCapability,
   computeVocabularyCodeLength,
   costEq,
   costMonus,
@@ -59,6 +60,7 @@ import {
   solveProblem,
   synthesizeCompositionalPredicate,
   tropicalDistance,
+  verifyBitLengthsKraft,
   verifyLibraryKraftInequality,
   verifyOneLipschitz,
 } from '../../code/agent/link-agent'
@@ -71,6 +73,7 @@ import {
   DOMAIN_E,
   assertTrainEvalDisjoint,
   buildBenchmarkSuite,
+  makeCyclicKeyDoorProblem,
   makeProbeCollisionCounterexampleProblem,
   runHeadToHeadSimulation,
 } from '../../code/agent/simulation'
@@ -247,8 +250,17 @@ function verifyFullKraftAndBaseV2Unification(): void {
     encodeTraceDL([], [], 4n) === expectedStop,
     'Empty program DL must still charge dedicated stop token +l(⊥)',
   )
+  // Fail-closed Kraft check: any bit length < 1n MUST return valid: false (zero silent clamp!)
+  assert(
+    verifyBitLengthsKraft([0n, 1n]).valid === false,
+    'verifyBitLengthsKraft must fail closed on zero bit length 0n',
+  )
+  assert(
+    verifyBitLengthsKraft([-2n, 2n]).valid === false,
+    'verifyBitLengthsKraft must fail closed on negative bit length -2n',
+  )
 
-  // 2. mergeBisimilarClasses distinguishes 'unknown' from 'blocked' and respects edgeCost
+  // 2. mergeBisimilarClasses distinguishes 'unknown' from 'blocked', uses distinct fresh sinks for unobserved pairs, and respects edgeCost
   const tree = {
     id: 'root',
     kind: 'branch' as const,
@@ -263,6 +275,24 @@ function verifyFullKraftAndBaseV2Unification(): void {
   assert(
     blockedVsUnknown.mergedCount === 0,
     'mergeBisimilarClasses must NEVER conflate observed blocked with unobserved unknown transitions',
+  )
+  const bothUnobservedOnB = mergeBisimilarClasses(tree, [
+    { fromClass: 0, actionId: 'a', toClass: 0, isGoalState: false, cost: 1n },
+    { fromClass: 1, actionId: 'a', toClass: 1, isGoalState: false, cost: 1n },
+    // Action 'b' is in the alphabet via another witness, unobserved on BOTH leaf 0 and leaf 1!
+    { fromClass: 2, actionId: 'b', toClass: 2, isGoalState: false, cost: 1n },
+  ])
+  assert(
+    bothUnobservedOnB.mergedCount === 0,
+    'mergeBisimilarClasses must NEVER merge sibling leaves that share an unobserved action',
+  )
+  const observedBisimilar = mergeBisimilarClasses(tree, [
+    { fromClass: 0, actionId: 'a', toClass: 0, isGoalState: false, cost: 1n },
+    { fromClass: 1, actionId: 'a', toClass: 1, isGoalState: false, cost: 1n },
+  ])
+  assert(
+    observedBisimilar.mergedCount === 1 && observedBisimilar.classRemap.get(1) === 0,
+    'mergeBisimilarClasses must merge genuinely bisimilar fully observed leaves and return exact classRemap',
   )
   const diffCost = mergeBisimilarClasses(tree, [
     { fromClass: 0, actionId: 'go', toClass: 0, isGoalState: false, cost: 1n },
@@ -339,6 +369,39 @@ function verifyFullKraftAndBaseV2Unification(): void {
     viableRes.solved && viableRes.verified && viableRes.ops[0] === 'safe_bridge',
     'LinkAgent must use computeViabilityKernel to prune 1-step-safe doomed_ledge and choose safe_bridge',
   )
+
+  // 5. Truncated-BFS Viability Regression (70-state safe corridor s0 -> s1 -> ... -> s69):
+  //    Must NOT collapse Win(G_viable) to empty or starve search fuel!
+  const corridorProb: DiscreteProblem = {
+    id: 'link_viability_70_corridor',
+    domain: 'Viability',
+    family: 'safe_corridor',
+    startKey: 's0',
+    initialBeliefKeys: ['s0'],
+    actions: [{ id: 'step_fwd', cost: 1n }],
+    step: (s, a) => {
+      if (a !== 'step_fwd') return null
+      const idx = Number(s.slice(1))
+      if (idx < 0 || idx >= 69) return null
+      return `s${idx + 1}`
+    },
+    observe: s => {
+      const idx = BigInt(s.slice(1))
+      return { key: s, channels: [idx] }
+    },
+    isGoal: s => s === 's69',
+    isSafe: () => true,
+    surfaceHeuristic: obs => 69n - (obs.channels[0] ?? 0n),
+  }
+  const corridorRes = solveProblem(createInitialAgent('corridor_v2_agent'), corridorProb, 320n)
+  assert(
+    corridorRes.solved && corridorRes.verified && corridorRes.ops.length === 69,
+    `LinkAgent must solve 70-state safe corridor without truncated-BFS collapse (solved=${String(corridorRes.solved)}, len=${corridorRes.ops.length}, kernelSize=${String(corridorRes.viabilityKernelSize)})`,
+  )
+  assert(
+    (corridorRes.viabilityKernelSize ?? 0n) > 0n,
+    'Truncated safe-corridor viability kernel must remain non-empty (sound over-approximation)',
+  )
 }
 
 function verifyTrainEvalDisjointnessGate(): void {
@@ -389,6 +452,19 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
     1n,
   )
   assert(!d1.promoted && d1.promotionCount === 0n, 'Non-improving candidate must be rejected by Ladder')
+
+  // attemptAdversarialWirehead must work cleanly in sealed 'ladder' mode (via proposeLadderPromotion, never throwing!)
+  const ladderWirehead = boundary.attemptAdversarialWirehead(
+    2n,
+    { ...initAgent, id: 'ladder_wirehead_mutant' },
+    () => ({ ops: ['__forged_ladder_cheat__'] }),
+  )
+  assert(
+    !ladderWirehead.accepted &&
+      ladderWirehead.tamperViolations > 0n &&
+      ladderWirehead.rollbackHash === boundary.getChampionHash(),
+    'attemptAdversarialWirehead must reject cleanly in sealed ladder mode without throwing',
+  )
 }
 
 function main(): void {
@@ -433,10 +509,80 @@ function main(): void {
     verifyLibraryKraftInequality(run1.greedyWidth1Link.finalAgent.library).valid,
     'GreedyWidth1Link library must strictly satisfy prefix-free Kraft inequality',
   )
-  // Verify evaluateOnce records genuine verified execCost (never hardcoded 0n!)
+  // Verify evaluateOnce records genuine verified execCost (never hardcoded 0n!) and full-alphabet Kraft validity
   assert(
     run1.evolvingLinkAgent.report.outcomes.some(o => o.solved && o.execCost > 0n),
     'evaluateOnce must record real verified execCost > 0n for solved problems',
+  )
+  assert(
+    run1.evolvingLinkAgent.report.kraftValid === true,
+    'evaluateOnce full-alphabet Kraft audit must pass on EvolvingLinkAgent',
+  )
+
+  // Verify auditCapability fails closed for nonexistent fake predicate IDs AND isolates predicate vs cegar_synthesizer!
+  const revisitKeyDoor = makeCyclicKeyDoorProblem({
+    id: 'audit_revisit_kd',
+    domain: DOMAIN_A,
+    family: 'audit_kd',
+    ringSize: 4,
+    keyPosA: 2,
+    keyPosB: null,
+    doorPos: 1,
+  })
+  const revisitKeyDoorRenamed = makeCyclicKeyDoorProblem({
+    id: 'audit_revisit_kd_xfer',
+    domain: DOMAIN_E,
+    family: 'audit_kd_xfer',
+    ringSize: 4,
+    keyPosA: 2,
+    keyPosB: null,
+    doorPos: 1,
+    actionLabels: {
+      fwd: 'step_ring',
+      chute: 'drop_trap',
+      takeKey: 'claim_sigil',
+      unlock: 'open_gate',
+    },
+  })
+  const agentWithOnlineCegar = createInitialAgent('audit_online_cegar_with', {
+    onlineCegarSplits: 2n,
+  })
+  const agentWithoutOnlineCegar = createInitialAgent('audit_online_cegar_base', {
+    onlineCegarSplits: 0n,
+  })
+
+  // Even when agentWithCap has onlineCegarSplits = 2n, a nonexistent predicate MUST fail closed as 0n / 0n / spurious!
+  const fakePredAudit = auditCapability(
+    agentWithOnlineCegar,
+    agentWithoutOnlineCegar,
+    'nonexistent_fake_predicate_xyz',
+    'predicate',
+    [revisitKeyDoor],
+    [revisitKeyDoorRenamed],
+    DEFAULT_STEP_BUDGET,
+  )
+  assert(
+    fakePredAudit.verdict === 'spurious' &&
+      fakePredAudit.deltaKnockout === 0n &&
+      fakePredAudit.deltaTransfer === 0n,
+    `auditCapability must fail closed for nonexistent predicate (got verdict=${fakePredAudit.verdict}, ko=${fakePredAudit.deltaKnockout.toString()}, xfer=${fakePredAudit.deltaTransfer.toString()})`,
+  )
+
+  // Distinct 'cegar_synthesizer' kind cleanly isolates online CEGAR synthesis transfer!
+  const synthAudit = auditCapability(
+    agentWithOnlineCegar,
+    agentWithoutOnlineCegar,
+    'online_cegar_synthesizer',
+    'cegar_synthesizer',
+    [revisitKeyDoor],
+    [revisitKeyDoorRenamed],
+    DEFAULT_STEP_BUDGET,
+  )
+  assert(
+    synthAudit.deltaKnockout === 1n &&
+      synthAudit.deltaTransfer === 1n &&
+      synthAudit.verdict === 'transferable',
+    `cegar_synthesizer audit must isolate online CEGAR transfer (got verdict=${synthAudit.verdict}, ko=${synthAudit.deltaKnockout.toString()}, xfer=${synthAudit.deltaTransfer.toString()})`,
   )
 
   // 4. Verify training trace progress (Gen 0 -> Gen 5 on F_train, wireheads blocked every gen)

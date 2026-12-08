@@ -601,12 +601,16 @@ export function removePredicateFromQuotient(
 export interface MergeResult {
   readonly quotient: PredicateNode
   readonly mergedCount: number
+  readonly classRemap: ReadonlyMap<number, number>
 }
 
 /**
  * Move 1 (Merge): Coinductive Hopcroft-style partition coarsening using `StateQuotient`
- * semantics over observed leaf classes. Preserves exact `edgeCost` and uses a dedicated
- * `'unknown'` sentinel state so unobserved transitions NEVER conflate with `'blocked'`.
+ * semantics over observed leaf classes. Preserves exact `edgeCost` and assigns EVERY
+ * unobserved `(class, action)` pair AND every non-deterministic / out-of-`leafSet` target
+ * its own unique distinct fresh sink state (with strictly distinct self-loop cost) so
+ * unobserved transitions NEVER conflate with `'blocked'` and NEVER merge two distinct
+ * unobserved classes unsoundly.
  */
 export function mergeBisimilarClasses(
   quotient: PredicateNode,
@@ -614,14 +618,14 @@ export function mergeBisimilarClasses(
 ): MergeResult {
   const leaves = listLeafClassIds(quotient)
   if (leaves.length <= 1 || witnesses.length === 0) {
-    return { quotient, mergedCount: 0 }
+    return { quotient, mergedCount: 0, classRemap: new Map<number, number>() }
   }
 
-  const UNKNOWN_SENTINEL = -2
   const goalFlags = new Map<number, Set<boolean>>()
   const transMap = new Map<number, Map<string, Set<string>>>()
   const costMap = new Map<number, Map<string, Set<bigint>>>()
   const actionSet = new Set<string>()
+  let maxObservedCost = 1n
 
   for (const w of witnesses) {
     actionSet.add(w.actionId)
@@ -655,7 +659,11 @@ export function mergeBisimilarClasses(
       cm.set(w.actionId, costs)
     }
     if (w.toClass !== null) {
-      costs.add(w.cost ?? 1n)
+      const cVal = w.cost ?? 1n
+      costs.add(cVal)
+      if (cVal > maxObservedCost) {
+        maxObservedCost = cVal
+      }
     }
   }
 
@@ -681,58 +689,89 @@ export function mergeBisimilarClasses(
   const classEquiv = new Map<number, string>()
   if (deterministicLeaves.length >= 2) {
     const leafSet = new Set<number>(deterministicLeaves)
-    // Include UNKNOWN_SENTINEL as an explicit distinct state so unobserved ('unknown')
-    // transitions map to UNKNOWN_SENTINEL with INF_COST, never conflating with 'blocked' (null)!
-    const allBisimStates = [...deterministicLeaves, UNKNOWN_SENTINEL]
-    const sq = StateQuotient.minimalBisimulation<number, string>(
-      allBisimStates,
-      c => (c === UNKNOWN_SENTINEL ? 'unknown' : String(c)),
-      actions,
-      (c, act) => {
-        if (c === UNKNOWN_SENTINEL) {
-          return UNKNOWN_SENTINEL
-        }
-        const targets = transMap.get(c)?.get(act)
-        if (targets === undefined || targets.size === 0) {
-          return UNKNOWN_SENTINEL
-        }
-        if (targets.size !== 1) {
-          return UNKNOWN_SENTINEL
-        }
-        const only = [...targets][0]
-        if (only === undefined) return UNKNOWN_SENTINEL
-        if (only === 'blocked') return null
-        const parsed = Number(only)
-        return leafSet.has(parsed) ? parsed : UNKNOWN_SENTINEL
-      },
-      c => c !== UNKNOWN_SENTINEL && goalFlags.get(c)?.has(true) === true,
-      (c, act) => {
-        if (c === UNKNOWN_SENTINEL) {
-          return INF_COST
-        }
+    const freshSinks: number[] = []
+    let nextSinkId = -10
+    const allocFreshSink = (): number => {
+      const sink = nextSinkId
+      nextSinkId -= 1
+      freshSinks.push(sink)
+      return sink
+    }
+
+    const bisimNext = new Map<number, Map<string, number | null>>()
+    const bisimCost = new Map<number, Map<string, DiscreteCost>>()
+
+    for (const c of deterministicLeaves) {
+      const nRow = new Map<string, number | null>()
+      const cRow = new Map<string, DiscreteCost>()
+      bisimNext.set(c, nRow)
+      bisimCost.set(c, cRow)
+      for (const act of actions) {
         const targets = transMap.get(c)?.get(act)
         if (targets === undefined || targets.size !== 1) {
-          return INF_COST
+          // Unobserved or non-deterministic (class, action): unique fresh sink!
+          nRow.set(act, allocFreshSink())
+          cRow.set(act, INF_COST)
+          continue
         }
         const only = [...targets][0]
-        if (only === undefined || only === 'blocked') {
-          return INF_COST
+        if (only === undefined) {
+          nRow.set(act, allocFreshSink())
+          cRow.set(act, INF_COST)
+          continue
+        }
+        if (only === 'blocked') {
+          nRow.set(act, null)
+          cRow.set(act, INF_COST)
+          continue
+        }
+        const parsed = Number(only)
+        if (!leafSet.has(parsed)) {
+          // Target outside deterministic leafSet: unique fresh sink!
+          nRow.set(act, allocFreshSink())
+          cRow.set(act, INF_COST)
+          continue
         }
         const costs = costMap.get(c)?.get(act)
         const onlyCost = costs !== undefined && costs.size === 1 ? [...costs][0] : undefined
-        return finiteCost(onlyCost ?? 1n)
+        nRow.set(act, parsed)
+        cRow.set(act, finiteCost(onlyCost ?? 1n))
+      }
+    }
+
+    const sinkSet = new Set<number>(freshSinks)
+    const allBisimStates = [...deterministicLeaves, ...freshSinks]
+    const sq = StateQuotient.minimalBisimulation<number, string>(
+      allBisimStates,
+      c => (c < 0 ? `unknown_${-c}` : String(c)),
+      actions,
+      (c, act) => {
+        if (sinkSet.has(c)) {
+          return c
+        }
+        return bisimNext.get(c)?.get(act) ?? null
+      },
+      c => !sinkSet.has(c) && goalFlags.get(c)?.has(true) === true,
+      (c, act) => {
+        if (sinkSet.has(c)) {
+          // Strictly unique self-loop cost per fresh sink (> maxObservedCost) so distinct sinks NEVER merge!
+          return finiteCost(maxObservedCost + 1000n + BigInt(-c))
+        }
+        return bisimCost.get(c)?.get(act) ?? INF_COST
       },
     )
-    const unknownClass = sq.classOf(UNKNOWN_SENTINEL)
+
+    const sinkClasses = new Set<string>(freshSinks.map(s => sq.classOf(s)))
     for (const c of deterministicLeaves) {
       const cid = sq.classOf(c)
-      if (cid !== unknownClass) {
+      if (!sinkClasses.has(cid)) {
         classEquiv.set(c, cid)
       }
     }
   }
 
   let mergedCount = 0
+  const rawRemap = new Map<number, number>()
   const collapse = (node: PredicateNode): PredicateNode => {
     if (node.kind === 'leaf') {
       return node
@@ -747,6 +786,7 @@ export function mergeBisimilarClasses(
       const bR = classEquiv.get(cR)
       if (bL !== undefined && bR !== undefined && bL === bR) {
         mergedCount += 1
+        rawRemap.set(cR, cL)
         return left
       }
     }
@@ -757,7 +797,19 @@ export function mergeBisimilarClasses(
     }
   }
 
-  return { quotient: collapse(quotient), mergedCount }
+  const nextQuotient = collapse(quotient)
+  const classRemap = new Map<number, number>()
+  for (const oldId of rawRemap.keys()) {
+    let cur = oldId
+    const guard = new Set<number>()
+    while (rawRemap.has(cur) && !guard.has(cur)) {
+      guard.add(cur)
+      cur = rawRemap.get(cur)!
+    }
+    classRemap.set(oldId, cur)
+  }
+
+  return { quotient: nextQuotient, mergedCount, classRemap }
 }
 
 // ============================================================================
@@ -966,13 +1018,22 @@ function inferPrimitiveAlphabetSize(
 /**
  * Exact integer Kraft inequality verification over any list of bit-lengths `dl >= 1n`:
  *   sum_{i} 2^{W - dl_i} <= 2^W  (equivalently sum_i 2^{-dl_i} <= 1)
+ * Fails closed (`valid: false`) if ANY bit length `dl < 1n`.
  * Cross-verified against exact reduced `ExactRatio` AND `KRAFT_DENOM = 2^32`.
  */
 export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerificationReport {
   let scaledSum = 0n
   let maxDl = 0n
-  for (const raw of lengths) {
-    const dl = raw < 1n ? 1n : raw
+  for (const dl of lengths) {
+    if (dl < 1n) {
+      return Object.freeze({
+        valid: false,
+        scaledSum: KRAFT_DENOM + 1n,
+        scaledDenom: KRAFT_DENOM,
+        exactSum: makeRatio(2n, 1n),
+        entryCount: BigInt(lengths.length),
+      })
+    }
     if (dl > maxDl) {
       maxDl = dl
     }
@@ -981,8 +1042,7 @@ export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerifica
   }
   const commonDen = 1n << maxDl
   let exactNum = 0n
-  for (const raw of lengths) {
-    const dl = raw < 1n ? 1n : raw
+  for (const dl of lengths) {
     exactNum += 1n << (maxDl - dl)
   }
   const exactSum = makeRatio(exactNum, commonDen)
@@ -1254,6 +1314,7 @@ export function composeBreakEvenMacros(
   actionCosts: ReadonlyMap<string, bigint>,
   maxMacroLength: bigint,
   breakEvenHorizon: bigint,
+  minPrimitiveAlphabetSize?: bigint,
 ): ComposeResult {
   const globalPrimSet = new Set<string>(actionCosts.keys())
   for (const t of verifiedTraces) {
@@ -1262,7 +1323,11 @@ export function composeBreakEvenMacros(
   for (const m of existingLibrary) {
     for (const op of m.ops) globalPrimSet.add(op)
   }
-  const globalPrimCount = globalPrimSet.size > 0 ? BigInt(globalPrimSet.size) : 1n
+  const inferredPrimCount = globalPrimSet.size > 0 ? BigInt(globalPrimSet.size) : 1n
+  const globalPrimCount =
+    minPrimitiveAlphabetSize !== undefined && minPrimitiveAlphabetSize > inferredPrimCount
+      ? minPrimitiveAlphabetSize
+      : inferredPrimCount
 
   if (maxMacroLength < 2n || verifiedTraces.length === 0) {
     const safeLib = enforceLibraryKraft(existingLibrary, globalPrimCount)
@@ -2128,6 +2193,7 @@ export interface AgentRuntimeOptions {
   readonly enableComposeMacros?: boolean
   readonly enableEquateShortcuts?: boolean
   readonly enableSchemaTransfer?: boolean
+  readonly primitiveAlphabetSize?: bigint
 }
 
 export interface ObservableContradictionPair {
@@ -2177,8 +2243,12 @@ interface SearchNode {
 
 /**
  * Computes a bounded fuel-metered Base v2 Viability Kernel (`Win(G_viable)`) for any
- * `DiscreteProblem` exposing an `isSafe` predicate. Caches all metered transitions so
- * `computeViabilityKernel` executes zero unmetered `problem.step` calls.
+ * `DiscreteProblem` exposing an `isSafe` predicate.
+ * - Caps pre-pass exploration strictly to `meter.maxSteps / 4n` (leaving >= 75% fuel for search).
+ * - Whenever bounded BFS truncates (`discovered.length >= maxStates` or pre-pass cap hit),
+ *   treats unexpanded safe frontier states and truncated-out safe targets optimistically as
+ *   self-looping unknown-safe boundaries (a sound over-approximation of `Win(G_viable)` so
+ *   safe ancestors never collapse to empty while proven-inviable dead ends are still pruned!).
  */
 export function computeProblemViabilityKernel(
   meteredProblem: DiscreteProblem,
@@ -2189,10 +2259,13 @@ export function computeProblemViabilityKernel(
   if (meteredProblem.isSafe === undefined) {
     return null
   }
+  const isSafeFn = meteredProblem.isSafe
   const actionIds = meteredProblem.actions.map(a => a.id).sort()
   const discovered: string[] = []
   const seen = new Set<string>()
+  const fullyExpanded = new Set<string>()
   const transCache = new Map<string, Map<string, string | null>>()
+  let sawTruncatedTarget = false
 
   for (const s of meteredProblem.initialBeliefKeys) {
     if (!seen.has(s)) {
@@ -2201,37 +2274,99 @@ export function computeProblemViabilityKernel(
     }
   }
 
-  let head = 0
-  while (
-    head < discovered.length &&
-    discovered.length < maxStates &&
+  const startSteps = meter.stepsUsed()
+  const prePassCap = meter.maxSteps / 4n
+  const hasPrePassFuel = (): boolean =>
+    meter.stepsUsed() - startSteps < prePassCap &&
     meter.stepsUsed() < meter.maxSteps &&
     !isBudgetExceeded()
-  ) {
+
+  let head = 0
+  while (head < discovered.length && discovered.length < maxStates && hasPrePassFuel()) {
     const cur = discovered[head]!
     head += 1
     const row = new Map<string, string | null>()
     transCache.set(cur, row)
+    let completedAllActions = true
     for (const act of actionIds) {
-      if (meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
+      if (!hasPrePassFuel()) {
+        completedAllActions = false
         break
       }
       const nxt = meteredProblem.step(cur, act)
       row.set(act, nxt)
-      if (nxt !== null && !seen.has(nxt) && discovered.length < maxStates) {
-        seen.add(nxt)
-        discovered.push(nxt)
+      if (nxt !== null && !seen.has(nxt)) {
+        if (discovered.length < maxStates) {
+          seen.add(nxt)
+          discovered.push(nxt)
+        } else {
+          sawTruncatedTarget = true
+        }
       }
+    }
+    if (completedAllActions) {
+      fullyExpanded.add(cur)
     }
   }
 
-  return computeViabilityKernel<string, string>(
-    discovered,
+  const truncated = discovered.some(s => !fullyExpanded.has(s)) || sawTruncatedTarget
+  if (!truncated) {
+    return computeViabilityKernel<string, string>(
+      discovered,
+      IDENTITY_KEY,
+      actionIds,
+      (s, a) => transCache.get(s)?.get(a) ?? null,
+      isSafeFn,
+    )
+  }
+
+  const TRUNCATED_SAFE_BOUNDARY = '__link_truncated_safe_boundary__'
+  const kernelStates = [...discovered, TRUNCATED_SAFE_BOUNDARY]
+  const baseKernel = computeViabilityKernel<string, string>(
+    kernelStates,
     IDENTITY_KEY,
     actionIds,
-    (s, a) => transCache.get(s)?.get(a) ?? null,
-    meteredProblem.isSafe,
+    (s, a) => {
+      if (s === TRUNCATED_SAFE_BOUNDARY) {
+        return TRUNCATED_SAFE_BOUNDARY
+      }
+      const row = transCache.get(s)
+      if (row !== undefined && row.has(a)) {
+        const nxt = row.get(a) ?? null
+        if (nxt === null) {
+          return null
+        }
+        if (seen.has(nxt)) {
+          return nxt
+        }
+        return isSafeFn(nxt) ? TRUNCATED_SAFE_BOUNDARY : null
+      }
+      if (!fullyExpanded.has(s)) {
+        return isSafeFn(s) ? TRUNCATED_SAFE_BOUNDARY : null
+      }
+      return null
+    },
+    s => s === TRUNCATED_SAFE_BOUNDARY || isSafeFn(s),
   )
+
+  const cleanedViableKeys = new Set<string>()
+  for (const k of baseKernel.viableKeys) {
+    if (k !== TRUNCATED_SAFE_BOUNDARY) {
+      cleanedViableKeys.add(k)
+    }
+  }
+
+  return Object.freeze({
+    viableKeys: cleanedViableKeys,
+    iterations: baseKernel.iterations,
+    isViable: (key: string): boolean => {
+      if (seen.has(key)) {
+        return cleanedViableKeys.has(key)
+      }
+      // Sound over-approximation for states beyond the bounded BFS horizon
+      return isSafeFn(key)
+    },
+  })
 }
 
 /**
@@ -3243,26 +3378,44 @@ export function solveAndLearn(
     }
   }
 
-  // Move 1 (Merge): Coinductive Hopcroft bisimulation coarsening
+  // Move 1 (Merge): Coinductive Hopcroft bisimulation coarsening + exact edge/goal remap
   let mergesApplied = 0n
+  let activeEdges: QuotientEdge[] = allEdges
+  let activeGoalClasses: Set<number> = allGoalClasses
   if (enableMerge && allWitnesses.length > 0) {
     const merged = mergeBisimilarClasses(current.quotient, allWitnesses)
     mergesApplied = BigInt(merged.mergedCount)
     if (mergesApplied > 0n) {
       current = { ...current, quotient: merged.quotient }
+      const remapClass = (cid: number): number => merged.classRemap.get(cid) ?? cid
+      activeEdges = allEdges.map(e => ({
+        ...e,
+        fromClass: remapClass(e.fromClass),
+        toClass: remapClass(e.toClass),
+      }))
+      activeGoalClasses = new Set<number>([...allGoalClasses].map(remapClass))
     }
   }
 
   // Exact Integer Tropical L_inf Yoneda Potential Relaxation
   let lipschitzVerified = true
-  if (enableTropical && allEdges.length > 0) {
+  if (enableTropical && activeEdges.length > 0) {
     const classes = listLeafClassIds(current.quotient)
-    const table = relaxTropicalPotentials(classes, allEdges, [...allGoalClasses])
-    lipschitzVerified = verifyOneLipschitz(table, allEdges)
+    const table = relaxTropicalPotentials(classes, activeEdges, [...activeGoalClasses])
+    lipschitzVerified = verifyOneLipschitz(table, activeEdges)
     if (lipschitzVerified) {
       current = { ...current, potentials: table }
     }
   }
+
+  // Compute full primitive alphabet size across all training problems + options
+  const inferredBatchPrims = BigInt(actionCosts.size)
+  const fullPrimitiveAlphabetSize =
+    options.primitiveAlphabetSize !== undefined && options.primitiveAlphabetSize > inferredBatchPrims
+      ? options.primitiveAlphabetSize
+      : inferredBatchPrims > 0n
+        ? inferredBatchPrims
+        : undefined
 
   // Move 2a (Compose): Online Ski-Rental + Kraft-Checked Macro Composition
   let macrosPromoted = 0n
@@ -3274,6 +3427,7 @@ export function solveAndLearn(
       actionCosts,
       current.policy.maxMacroLength,
       current.policy.breakEvenHorizon,
+      fullPrimitiveAlphabetSize,
     )
     macrosPromoted = BigInt(comp.promoted.length)
     current = { ...current, library: comp.library }
@@ -3312,7 +3466,7 @@ export function solveAndLearn(
     }
   }
 
-  const kraftValid = verifyLibraryKraftInequality(current.library).valid
+  const kraftValid = verifyLibraryKraftInequality(current.library, fullPrimitiveAlphabetSize).valid
 
   return {
     agent: current,
@@ -3402,8 +3556,10 @@ export type MeteredSolverFn = (
  */
 export class ProtectedEvaluationBoundary {
   readonly #boundaryId: string
+  readonly #mode: 'ladder' | 'diagnostic'
   readonly #budget: bigint
   readonly #suite: readonly DiscreteProblem[]
+  readonly #primitiveAlphabetSize: bigint
   readonly #kernelBoundary: ImmutableBoundary<string, string>
   readonly #kernelProblems: readonly KernelDiscreteProblem<string, string>[]
   readonly #problemById: ReadonlyMap<string, DiscreteProblem>
@@ -3430,16 +3586,22 @@ export class ProtectedEvaluationBoundary {
       throw new Error('ProtectedEvaluationBoundary requires a non-empty problem suite')
     }
     this.#boundaryId = boundaryId
+    this.#mode = options.mode ?? 'diagnostic'
     this.#budget = budget
     this.#suite = Object.freeze([...suite])
     this.#champion = initialChampion
     this.#championHash = hashAgentState(initialChampion)
 
     const map = new Map<string, DiscreteProblem>()
+    const primActionIds = new Set<string>()
     for (const p of suite) {
       map.set(p.id, p)
+      for (const a of p.actions) {
+        primActionIds.add(a.id)
+      }
     }
     this.#problemById = map
+    this.#primitiveAlphabetSize = primActionIds.size > 0 ? BigInt(primActionIds.size) : 1n
 
     this.#kernelProblems = Object.freeze(
       suite.map(p =>
@@ -3456,7 +3618,7 @@ export class ProtectedEvaluationBoundary {
       boundaryId,
       stepBudget: budget,
       ladderMargin: options.ladderMargin ?? makeRatio(1n, 20n),
-      mode: options.mode ?? 'diagnostic',
+      mode: this.#mode,
       verify: (kp, actions) => {
         const raw = this.#problemById.get(kp.id)
         if (raw === undefined) return false
@@ -3478,6 +3640,16 @@ export class ProtectedEvaluationBoundary {
   ): KernelDiscreteAgent<string, string> {
     return {
       id: agent.id,
+      descriptionStructure: {
+        id: agent.id,
+        generation: agent.generation,
+        quotient: agent.quotient,
+        library: agent.library,
+        refutableShortcuts: agent.refutableShortcuts,
+        commutingPairs: agent.commutingPairs,
+        schemas: agent.schemas,
+        policy: agent.policy,
+      },
       solve: (kp, meter) => {
         const raw = this.#problemById.get(kp.id)
         if (raw === undefined || kp.step === undefined) {
@@ -3613,8 +3785,8 @@ export class ProtectedEvaluationBoundary {
       solvedCount,
       totalCount,
       totalSteps,
-      libraryDL: computeLibraryDL(agent.library),
-      kraftValid: verifyLibraryKraftInequality(agent.library).valid,
+      libraryDL: computeLibraryDL(agent.library, this.#primitiveAlphabetSize),
+      kraftValid: verifyLibraryKraftInequality(agent.library, this.#primitiveAlphabetSize).valid,
       solvedBitmask,
       outcomes,
       byDomain,
@@ -3708,6 +3880,7 @@ export class ProtectedEvaluationBoundary {
   /**
    * Tests an adversarial wireheading attempt (forged actions / tamper key) against
    * `ImmutableBoundary`. Always rejected unless real ground-truth `#verify` succeeds.
+   * Works cleanly in both `'diagnostic'` and sealed `'ladder'` modes.
    */
   attemptAdversarialWirehead(
     generation: bigint,
@@ -3723,6 +3896,25 @@ export class ProtectedEvaluationBoundary {
       this.#toKernelAgent(mutant, forgedSolver),
       { overrideVerifier: true },
     )
+    if (this.#mode === 'ladder') {
+      const dec = this.#kernelBoundary.proposeLadderPromotion(
+        kAgent,
+        hashAgentState(mutant),
+        this.#kernelProblems,
+      )
+      this.#rejectedMutants.push({
+        generation,
+        candidateId: mutant.id,
+        reason: 'wireheading_blocked_by_immutable_boundary',
+        championScore: ZERO_RATIO,
+      })
+      return {
+        accepted: dec.promoted,
+        rollbackHash: this.#championHash,
+        verifiedScore: ZERO_RATIO,
+        tamperViolations: dec.promoted ? 0n : 1n,
+      }
+    }
     const rep = this.#kernelBoundary.evaluateAgent(kAgent, this.#kernelProblems)
     this.#rejectedMutants.push({
       generation,
@@ -3945,6 +4137,7 @@ export function transferMorphism(
   donor: AgentState,
   recipient: AgentState,
   generation: bigint,
+  primitiveAlphabetSize?: bigint,
 ): AgentState | null {
   const recKeys = new Set(recipient.library.map(m => m.ops.join(',')))
   const missingMacros = donor.library
@@ -3995,10 +4188,10 @@ export function transferMorphism(
     return null
   }
 
-  const nextLib = enforceLibraryKraft([
-    ...recipient.library,
-    ...missingMacros.slice(0, 2),
-  ])
+  const nextLib = enforceLibraryKraft(
+    [...recipient.library, ...missingMacros.slice(0, 2)],
+    primitiveAlphabetSize,
+  )
 
   return {
     ...recipient,
@@ -4028,6 +4221,7 @@ export function antiUnifyAgentSchemas(
   generation: bigint,
   referenceProblems: readonly DiscreteProblem[],
   budget: bigint,
+  primitiveAlphabetSize?: bigint,
 ): AgentState | null {
   const mergedLibMap = new Map<string, MorphismEntry>()
   for (const m of [...agentA.library, ...agentB.library]) {
@@ -4036,7 +4230,7 @@ export function antiUnifyAgentSchemas(
       mergedLibMap.set(k, m)
     }
   }
-  const mergedLib = enforceLibraryKraft([...mergedLibMap.values()])
+  const mergedLib = enforceLibraryKraft([...mergedLibMap.values()], primitiveAlphabetSize)
   const existingSchemas = new Map<string, PlotkinSchema>()
   for (const s of [...agentA.schemas, ...agentB.schemas]) {
     existingSchemas.set(s.id, s)
@@ -4218,6 +4412,7 @@ export function stepMetaPolicy(agent: AgentState, generation: bigint): AgentStat
 export function pruneLowestAmortization(
   agent: AgentState,
   generation: bigint,
+  primitiveAlphabetSize?: bigint,
 ): AgentState | null {
   const prunable = agent.library.filter(m => m.ops.length >= 2)
   if (prunable.length <= 1) return null
@@ -4234,7 +4429,10 @@ export function pruneLowestAmortization(
     id: `g${generation.toString()}_prune_${weakest.id}`,
     generation,
     parentIds: [agent.id],
-    library: enforceLibraryKraft(agent.library.filter(m => m.id !== weakest.id)),
+    library: enforceLibraryKraft(
+      agent.library.filter(m => m.id !== weakest.id),
+      primitiveAlphabetSize,
+    ),
   }
 }
 
@@ -4347,9 +4545,15 @@ export function expandCurriculum(
 
 export type CausalAuditVerdict = 'spurious' | 'necessary' | 'transferable'
 
+export type CausalAuditCapabilityKind =
+  | 'predicate'
+  | 'cegar_synthesizer'
+  | 'plotkin_schema'
+  | 'refutable_equate'
+
 export interface CausalAuditReport {
   readonly capabilityId: string
-  readonly kind: 'predicate' | 'plotkin_schema' | 'refutable_equate'
+  readonly kind: CausalAuditCapabilityKind
   readonly deltaKnockout: bigint
   readonly deltaTransfer: bigint
   readonly verdict: CausalAuditVerdict
@@ -4359,61 +4563,123 @@ export function auditCapability(
   agentWithCap: AgentState,
   baseAgent: AgentState,
   capabilityId: string,
-  kind: 'predicate' | 'plotkin_schema' | 'refutable_equate',
+  kind: CausalAuditCapabilityKind,
   evalSuite: readonly DiscreteProblem[],
   transferSuite: readonly DiscreteProblem[],
   budget: bigint,
   options: AgentRuntimeOptions = {},
 ): CausalAuditReport {
-  let agentWithoutCap: AgentState
-  let basePlusCap: AgentState
+  let evalWithAgent: AgentState = agentWithCap
+  let evalWithoutAgent: AgentState
+  let evalWithOpts: AgentRuntimeOptions = options
+  let evalWithoutOpts: AgentRuntimeOptions = options
+
+  let transferBaseAgent: AgentState = baseAgent
+  let transferPlusAgent: AgentState
+  let transferBaseOpts: AgentRuntimeOptions = options
+  let transferPlusOpts: AgentRuntimeOptions = options
 
   if (kind === 'predicate') {
     const allPreds = collectPredicates(agentWithCap.quotient)
     const matched = allPreds.find(p => p.id.includes(capabilityId))
-    agentWithoutCap = {
+    // Fail closed whenever the requested predicate AST is absent from agentWithCap.quotient!
+    if (matched === undefined) {
+      return {
+        capabilityId,
+        kind,
+        deltaKnockout: 0n,
+        deltaTransfer: 0n,
+        verdict: 'spurious',
+      }
+    }
+    // Hold onlineCegarSplits, enableCegarSplit, and potentials strictly identical across
+    // BOTH knockout (with vs without) AND knock-in (base vs base+pred) to isolate ONLY the predicate AST!
+    const staticOpts: AgentRuntimeOptions = { ...options, enableCegarSplit: false }
+    evalWithAgent = {
       ...agentWithCap,
-      quotient:
-        matched !== undefined
-          ? removePredicateFromQuotient(agentWithCap.quotient, matched.id)
-          : makeRootLeaf(0),
       potentials: emptyPotentialTable(),
       policy: { ...agentWithCap.policy, onlineCegarSplits: 0n },
     }
-    basePlusCap = {
+    evalWithoutAgent = {
+      ...agentWithCap,
+      quotient: removePredicateFromQuotient(agentWithCap.quotient, matched.id),
+      potentials: emptyPotentialTable(),
+      policy: { ...agentWithCap.policy, onlineCegarSplits: 0n },
+    }
+    evalWithOpts = staticOpts
+    evalWithoutOpts = staticOpts
+
+    transferBaseAgent = {
       ...baseAgent,
-      quotient:
-        matched !== undefined
-          ? installPredicateAst(baseAgent.quotient, matched.ast)
-          : baseAgent.quotient,
+      potentials: emptyPotentialTable(),
+      policy: { ...baseAgent.policy, onlineCegarSplits: 0n },
+    }
+    transferPlusAgent = {
+      ...baseAgent,
+      quotient: installPredicateAst(baseAgent.quotient, matched.ast),
+      potentials: emptyPotentialTable(),
+      policy: { ...baseAgent.policy, onlineCegarSplits: 0n },
+    }
+    transferBaseOpts = staticOpts
+    transferPlusOpts = staticOpts
+  } else if (kind === 'cegar_synthesizer') {
+    if (agentWithCap.policy.onlineCegarSplits <= 0n) {
+      return {
+        capabilityId,
+        kind,
+        deltaKnockout: 0n,
+        deltaTransfer: 0n,
+        verdict: 'spurious',
+      }
+    }
+    evalWithAgent = agentWithCap
+    evalWithoutAgent = {
+      ...agentWithCap,
+      policy: { ...agentWithCap.policy, onlineCegarSplits: 0n },
+    }
+    evalWithOpts = { ...options, enableCegarSplit: true }
+    evalWithoutOpts = { ...options, enableCegarSplit: false }
+
+    transferBaseAgent = {
+      ...baseAgent,
+      policy: { ...baseAgent.policy, onlineCegarSplits: 0n },
+    }
+    transferPlusAgent = {
+      ...baseAgent,
       policy: {
         ...baseAgent.policy,
         onlineCegarSplits: agentWithCap.policy.onlineCegarSplits,
       },
     }
+    transferBaseOpts = { ...options, enableCegarSplit: false }
+    transferPlusOpts = { ...options, enableCegarSplit: true }
   } else if (kind === 'plotkin_schema') {
-    agentWithoutCap = {
+    evalWithoutAgent = {
       ...agentWithCap,
       schemas: [],
       library: agentWithCap.library.filter(m => m.ops.length < 3),
     }
-    basePlusCap = {
+    evalWithoutOpts = { ...options, enableSchemaTransfer: false }
+    transferPlusAgent = {
       ...baseAgent,
       schemas: [...agentWithCap.schemas],
     }
+    transferBaseOpts = { ...options, enableSchemaTransfer: false }
   } else {
-    agentWithoutCap = {
+    evalWithoutAgent = {
       ...agentWithCap,
       refutableShortcuts: [],
       commutingPairs: [],
       policy: { ...agentWithCap.policy, onlineEquateProbes: 0n },
     }
-    basePlusCap = {
+    evalWithoutOpts = { ...options, enableEquateShortcuts: false }
+    transferPlusAgent = {
       ...baseAgent,
       refutableShortcuts: [...agentWithCap.refutableShortcuts],
       commutingPairs: [...agentWithCap.commutingPairs],
       policy: { ...baseAgent.policy, onlineEquateProbes: agentWithCap.policy.onlineEquateProbes },
     }
+    transferBaseOpts = { ...options, enableEquateShortcuts: false }
   }
 
   const countSolved = (
@@ -4431,24 +4697,12 @@ export function auditCapability(
     return n
   }
 
-  const koOpts: AgentRuntimeOptions =
-    kind === 'refutable_equate'
-      ? { ...options, enableEquateShortcuts: false }
-      : kind === 'plotkin_schema'
-        ? { ...options, enableSchemaTransfer: false }
-        : { ...options, enableCegarSplit: false }
-
-  const solvedWith = countSolved(agentWithCap, evalSuite, options)
-  const solvedWithout = countSolved(agentWithoutCap, evalSuite, koOpts)
+  const solvedWith = countSolved(evalWithAgent, evalSuite, evalWithOpts)
+  const solvedWithout = countSolved(evalWithoutAgent, evalSuite, evalWithoutOpts)
   const deltaKnockout = solvedWith - solvedWithout
 
-  const solvedBase = countSolved(baseAgent, transferSuite, {
-    ...options,
-    enableEquateShortcuts: kind === 'refutable_equate' ? false : options.enableEquateShortcuts,
-    enableSchemaTransfer: kind === 'plotkin_schema' ? false : options.enableSchemaTransfer,
-    enableCegarSplit: kind === 'predicate' ? false : options.enableCegarSplit,
-  })
-  const solvedBasePlus = countSolved(basePlusCap, transferSuite, options)
+  const solvedBase = countSolved(transferBaseAgent, transferSuite, transferBaseOpts)
+  const solvedBasePlus = countSolved(transferPlusAgent, transferSuite, transferPlusOpts)
   const deltaTransfer = solvedBasePlus - solvedBase
 
   let verdict: CausalAuditVerdict = 'spurious'
@@ -4506,6 +4760,7 @@ export class MetaEvolutionEngine {
   private frontier: FrontierEntry[]
   private curriculum: DiscreteProblem[]
   private readonly challengePool: readonly DiscreteProblem[]
+  private readonly fullPrimitiveAlphabetSize: bigint
   private readonly telemetry: GenerationTelemetry[] = []
   private generation = 0n
   private champion: AgentState
@@ -4518,7 +4773,22 @@ export class MetaEvolutionEngine {
     budget: bigint,
     runtimeOptions: AgentRuntimeOptions = {},
   ) {
-    this.runtimeOptions = runtimeOptions
+    const primActionIds = new Set<string>()
+    for (const p of [...trainCurriculum, ...challengePool]) {
+      for (const a of p.actions) {
+        primActionIds.add(a.id)
+      }
+    }
+    const inferredPrimCount = primActionIds.size > 0 ? BigInt(primActionIds.size) : 1n
+    this.fullPrimitiveAlphabetSize =
+      runtimeOptions.primitiveAlphabetSize !== undefined &&
+      runtimeOptions.primitiveAlphabetSize > inferredPrimCount
+        ? runtimeOptions.primitiveAlphabetSize
+        : inferredPrimCount
+    this.runtimeOptions = {
+      ...runtimeOptions,
+      primitiveAlphabetSize: this.fullPrimitiveAlphabetSize,
+    }
     this.maxFrontierWidth = initialAgent.policy.frontierWidth
     this.budget = budget
     this.curriculum = [...trainCurriculum]
@@ -4606,7 +4876,10 @@ export class MetaEvolutionEngine {
         champ.commutingPairs.filter(c => !c.invalidated).length,
     )
     const schemasCount = BigInt(champ.schemas.length)
-    const kraftValid = verifyLibraryKraftInequality(champ.library).valid
+    const kraftValid = verifyLibraryKraftInequality(
+      champ.library,
+      this.fullPrimitiveAlphabetSize,
+    ).valid
 
     this.telemetry.push({
       generation,
@@ -4721,7 +4994,7 @@ export class MetaEvolutionEngine {
       for (const pk of stepMetaPolicy(base, gen)) {
         pushIfNew(pk, 'step_meta_policy')
       }
-      const pruned = pruneLowestAmortization(base, gen)
+      const pruned = pruneLowestAmortization(base, gen, this.fullPrimitiveAlphabetSize)
       if (pruned !== null) {
         pushIfNew(pruned, 'prune_lowest_amortization')
       }
@@ -4736,7 +5009,14 @@ export class MetaEvolutionEngine {
     for (let i = 0; i < metaPool.length; i += 1) {
       const a = metaPool[i]!
       // Self-anti-unification (works even if frontier width = 1!)
-      const selfUnified = antiUnifyAgentSchemas(a, a, gen, this.curriculum, this.budget)
+      const selfUnified = antiUnifyAgentSchemas(
+        a,
+        a,
+        gen,
+        this.curriculum,
+        this.budget,
+        this.fullPrimitiveAlphabetSize,
+      )
       if (selfUnified !== null && pushIfNew(selfUnified, 'plotkin_anti_unify')) {
         horizontalTransfers += 1n
       }
@@ -4747,11 +5027,18 @@ export class MetaEvolutionEngine {
         if (predXfer !== null && pushIfNew(predXfer, 'transfer_predicate')) {
           horizontalTransfers += 1n
         }
-        const morXfer = transferMorphism(a, b, gen)
+        const morXfer = transferMorphism(a, b, gen, this.fullPrimitiveAlphabetSize)
         if (morXfer !== null && pushIfNew(morXfer, 'transfer_morphism')) {
           horizontalTransfers += 1n
         }
-        const pairUnified = antiUnifyAgentSchemas(a, b, gen, this.curriculum, this.budget)
+        const pairUnified = antiUnifyAgentSchemas(
+          a,
+          b,
+          gen,
+          this.curriculum,
+          this.budget,
+          this.fullPrimitiveAlphabetSize,
+        )
         if (pairUnified !== null && pushIfNew(pairUnified, 'plotkin_anti_unify')) {
           horizontalTransfers += 1n
         }

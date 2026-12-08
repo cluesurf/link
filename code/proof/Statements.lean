@@ -3,7 +3,7 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 62 public headline theorems exported by the
+Referee-auditable manifest referencing all 63 public headline theorems exported by the
 `Link` Lean `4.35.0` formal proof suite across all 11 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
@@ -103,12 +103,13 @@ private def manifest_RankedBelief : List Unit := [
   checkHeadline (@Link.ranked_belief_safe_planning_soundness)
 ]
 
-/-- `Link.GameAndPolicy` (6 headline theorems). -/
+/-- `Link.GameAndPolicy` (7 headline theorems). -/
 private def manifest_GameAndPolicy : List Unit := [
   checkHeadline (@Link.active_sensing_two_curtain_separation),
   checkHeadline (@Link.adversarial_determinism_matching_pennies_obstruction),
   checkHeadline (@Link.finite_game_saddle_free_minimax_obstruction),
   checkHeadline (@Link.lex_pareto_quantale_strict_partial_order),
+  checkHeadline (@Link.pareto_antichain_quantale_soundness),
   checkHeadline (@Link.viability_gfp_soundness),
   checkHeadline (@Link.bitmask_pareto_frontier_dominance)
 ]
@@ -142,7 +143,7 @@ private def pinnedTypeChecks : List Unit := [
   checkHeadline (Link.active_sensing_two_curtain_separation :
     (∀ {n : Nat} {A O : Type}
       (T : Fin n → A → Fin n) (obs : Fin n → A → O)
-      (τ : Fin n → A → Fin n → Link.Cost) (lam : Fin n → O → Link.Cost)
+      (τ : Fin n → A → Fin n → Link.Cost) (lam : Fin n → A → O → Link.Cost)
       (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O) (r : Nat),
       (∀ o : O, o ∈ allObs) →
       ∀ (π : Link.PolicyTree A O) (β : Fin n → Link.Cost) (s : Fin n),
@@ -153,15 +154,44 @@ private def pinnedTypeChecks : List Unit := [
           G (Link.execPolicy T obs π s) = true)) ∧
     (let β1 : Fin 1 → Link.Cost := fun _ => Link.Cost.finite 0
      let τ1 : Fin 1 → Unit → Fin 1 → Link.Cost := fun _ _ _ => Link.Cost.finite 0
-     let lamGlitch : Fin 1 → Bool → Link.Cost := fun _ o => if o then Link.Cost.finite 0 else Link.Cost.finite 2
-     Link.minAnomaly (Link.viterbiUpdate β1 τ1 lamGlitch () false) = Link.Cost.finite 0 ∧
-     Link.minAnomaly (Link.viterbiRaw β1 τ1 lamGlitch () false) = Link.Cost.finite 2 ∧
-     Link.isReachableObs τ1 lamGlitch 1 β1 () false = false) ∧
+     let lamGlitch2 : Fin 1 → Unit → Bool → Link.Cost := fun _ _ o => if o then Link.Cost.finite 0 else Link.Cost.finite 2
+     let lamGlitch1 : Fin 1 → Unit → Bool → Link.Cost := fun _ _ o => if o then Link.Cost.finite 0 else Link.Cost.finite 1
+     let πCum : Link.PolicyTree Unit Bool :=
+       .branch () (fun o1 =>
+         if o1 then .stop
+         else .branch () (fun o2 => if o2 then .stop else .branch () (fun _ => .stop)))
+     Link.minAnomaly (Link.viterbiUpdate β1 τ1 lamGlitch2 () false) = Link.Cost.finite 0 ∧
+     Link.minAnomaly (Link.viterbiRaw β1 τ1 lamGlitch2 () false) = Link.Cost.finite 2 ∧
+     Link.isReachableObs τ1 lamGlitch2 1 β1 () false = false ∧
+     Link.policyEval τ1 lamGlitch1 (fun _ => true) (fun _ => 1) [true, false] 1 πCum β1 = Link.Cost.finite 2 ∧
+     Link.policyEval τ1 lamGlitch1 (fun _ => true) (fun _ => 1) [true, false] 2 πCum β1 = Link.Cost.finite 3) ∧
+    (let βEmpty : Fin 1 → Link.Cost := fun _ => Link.Cost.inf
+     let βSingle : Fin 1 → Link.Cost := fun _ => Link.Cost.finite 0
+     let τId1 : Fin 1 → Unit → Fin 1 → Link.Cost := fun _ _ _ => Link.Cost.finite 0
+     let τBlocked : Fin 1 → Unit → Fin 1 → Link.Cost := fun _ _ _ => Link.Cost.inf
+     let lamOk1 : Fin 1 → Unit → Unit → Link.Cost := fun _ _ _ => Link.Cost.finite 0
+     let lamBlocked : Fin 1 → Unit → Unit → Link.Cost := fun _ _ _ => Link.Cost.inf
+     let βLR : Fin 3 → Link.Cost := fun s => if s.val < 2 then Link.Cost.finite 0 else Link.Cost.inf
+     let τCrashR : Fin 3 → Unit → Fin 3 → Link.Cost :=
+       fun s _ s' => if s.val = 0 && s'.val = 2 then Link.Cost.finite 0 else Link.Cost.inf
+     let lamAll0 : Fin 3 → Unit → Unit → Link.Cost := fun _ _ _ => Link.Cost.finite 0
+     let gWon : Fin 3 → Bool := fun s => s.val == 2
+     Link.policyEval τId1 lamOk1 (fun _ => true) (fun _ => 1) [()] 0 .stop βEmpty = Link.Cost.inf ∧
+     Link.policyEval τBlocked lamOk1 (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Link.Cost.inf ∧
+     Link.policyEval τId1 lamBlocked (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Link.Cost.inf ∧
+     Link.policyEval τCrashR lamAll0 gWon (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βLR = Link.Cost.inf) ∧
     (Link.execPolicy Link.twoCurtainStep Link.twoCurtainObs Link.twoCurtainOptimalPolicy .hiddenLeft = .won ∧
      Link.execPolicy Link.twoCurtainStep Link.twoCurtainObs Link.twoCurtainOptimalPolicy .hiddenRight = .won ∧
      Link.isReachableObs Link.twoCurtainTau Link.twoCurtainLam 0 Link.twoCurtainInitBelief .peek .none = false ∧
      Link.policyEval Link.twoCurtainTau Link.twoCurtainLam Link.twoCurtainGoal (fun _ => 1) Link.allTwoCurtainObs 0
        Link.twoCurtainOptimalPolicy Link.twoCurtainInitBelief = Link.Cost.finite 2 ∧
+     Link.isReachableObs Link.twoCurtainTau Link.twoCurtainLam 0 Link.twoCurtainInitBelief .wait .none = true ∧
+     Link.isReachableObs Link.twoCurtainTau Link.twoCurtainLam 0 Link.twoCurtainInitBelief .wait .seeLeft = false ∧
+     Link.isReachableObs Link.twoCurtainTau Link.twoCurtainLam 0 Link.twoCurtainInitBelief .wait .seeRight = false ∧
+     Link.viterbiUpdate Link.twoCurtainInitBelief Link.twoCurtainTau Link.twoCurtainLam .wait .none ⟨0, by decide⟩ = Link.Cost.finite 0 ∧
+     Link.viterbiUpdate Link.twoCurtainInitBelief Link.twoCurtainTau Link.twoCurtainLam .wait .none ⟨1, by decide⟩ = Link.Cost.finite 0 ∧
+     Link.policyEval Link.twoCurtainTau Link.twoCurtainLam Link.twoCurtainGoal (fun _ => 1) Link.allTwoCurtainObs 0
+       (.branch .wait (fun _ => Link.twoCurtainOptimalPolicy)) Link.twoCurtainInitBelief = Link.Cost.finite 3 ∧
      (∀ γ : List Link.TwoCurtainAction,
        Link.execOpenLoop Link.twoCurtainStep γ .hiddenLeft ≠ .won ∨
        Link.execOpenLoop Link.twoCurtainStep γ .hiddenRight ≠ .won))),
@@ -179,6 +209,8 @@ private def pinnedTypeChecks : List Unit := [
   checkHeadline (Link.finite_game_saddle_free_minimax_obstruction :
     ∀ {m n : Nat} (hm : 0 < m) (hn : 0 < n) (U : Fin m → Fin n → Int),
       Link.pureMaximin hm hn U ≤ Link.pureMinimax hm hn U ∧
+      (∃ w0 : Fin m → Nat, Link.mixedWeightSum w0 = 1 ∧
+        ∀ j : Fin n, Link.pureMaximin hm hn U ≤ Link.mixedPayoff w0 U j) ∧
       (∀ (π : Link.AdaptiveStrategy (Fin m) (Fin n)) (T : Nat),
         let adv : Link.AdaptiveAdversary (Fin m) (Fin n) :=
           fun hist => Link.argMinFin hn (fun j => U (π hist) j)
@@ -191,13 +223,46 @@ private def pinnedTypeChecks : List Unit := [
           0 < gap ∧
           (T : Int) * gap ≤
             (T : Int) * Link.pureMinimax hm hn U - Link.adaptiveCumulativePayoff U π adv T) ∧
-        (∀ (W : Nat) (V : Int),
+        (∀ (w : Fin m → Nat) (V : Int),
+          let W := Link.mixedWeightSum w
           0 < W →
-          (W : Int) * Link.pureMaximin hm hn U ≤ V →
+          (∀ j : Fin n, V ≤ Link.mixedPayoff w U j) →
+          V ≤ (W : Int) * Link.pureMinimax hm hn U ∧
           (W : Int) * Link.adaptiveCumulativePayoff U π adv T +
-            (T : Int) * (V - (W : Int) * Link.pureMaximin hm hn U) ≤ (T : Int) * V))),
+            (T : Int) * (V - (W : Int) * Link.pureMaximin hm hn U) ≤ (T : Int) * V ∧
+          ((∀ w' : Fin m → Nat, Link.mixedWeightSum w' = W →
+              Link.finMinInt hn (Link.mixedPayoff w' U) ≤ V) →
+            (W : Int) * Link.pureMaximin hm hn U ≤ V)))),
+  checkHeadline (Link.pareto_antichain_quantale_soundness :
+    (∀ {m : Nat} (U : List (Link.LexParetoCost m)),
+      Link.IsParetoAntichain (Link.paretoAntichainReduce U) ∧
+      (∀ x : Link.LexParetoCost m,
+        Link.inUpwardClosure (Link.paretoAntichainReduce U) x ↔ Link.inUpwardClosure U x)) ∧
+    (∀ {m : Nat} (A B C : List (Link.LexParetoCost m)) (x : Link.LexParetoCost m),
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd (Link.paretoMinkowskiAdd A B) C) x ↔
+        Link.inUpwardClosure (Link.paretoMinkowskiAdd A (Link.paretoMinkowskiAdd B C)) x) ∧
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd A B) x ↔
+        Link.inUpwardClosure (Link.paretoMinkowskiAdd B A) x) ∧
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd (Link.paretoOne m) A) x ↔ Link.inUpwardClosure A x) ∧
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd A (Link.paretoOne m)) x ↔ Link.inUpwardClosure A x) ∧
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd [] A) x ↔ False) ∧
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd A []) x ↔ False)) ∧
+    (∀ {m : Nat} (A B C : List (Link.LexParetoCost m)) (x : Link.LexParetoCost m),
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd (Link.paretoUnion A B) C) x ↔
+        Link.inUpwardClosure (Link.paretoUnion (Link.paretoMinkowskiAdd A C) (Link.paretoMinkowskiAdd B C)) x) ∧
+      (Link.inUpwardClosure (Link.paretoMinkowskiAdd C (Link.paretoUnion A B)) x ↔
+        Link.inUpwardClosure (Link.paretoUnion (Link.paretoMinkowskiAdd C A) (Link.paretoMinkowskiAdd C B)) x)) ∧
+    (let p1 : Link.LexParetoCost 2 := .finite 0 (fun i => if i.val = 0 then Link.Cost.finite 1 else Link.Cost.finite 10)
+     let p2 : Link.LexParetoCost 2 := .finite 0 (fun i => if i.val = 0 then Link.Cost.finite 10 else Link.Cost.finite 1)
+     let utopia : Link.LexParetoCost 2 := .finite 0 (fun _ => Link.Cost.finite 1)
+     let reduced := Link.paretoAntichainReduce [p1, p2]
+     reduced.length = 2 ∧
+     Link.IsParetoAntichain reduced ∧
+     ¬ Link.inUpwardClosure [p1, p2] utopia ∧
+     ¬ Link.inUpwardClosure reduced utopia ∧
+     Link.lexParetoInf p1 p2 = utopia)),
   checkHeadline (Link.viability_gfp_soundness :
-    ∀ {n k : Nat} (τ : Fin n → Fin k → Fin n → Link.Cost) (G_viable : Fin n → Bool) (r : Nat),
+    (∀ {n k : Nat} (τ : Fin n → Fin k → Fin n → Link.Cost) (G_viable : Fin n → Bool) (r : Nat),
       Link.viabilityStep τ G_viable r (Link.winViable τ G_viable r) = Link.winViable τ G_viable r ∧
       (∀ s : Fin n,
         Link.winViable τ G_viable r s = true ↔
@@ -207,7 +272,12 @@ private def pinnedTypeChecks : List Unit := [
         ∀ s : Fin n, X s → Link.winViable τ G_viable r s = true) ∧
       (∀ X : Fin n → Bool,
         (∀ s : Fin n, X s = true → Link.viabilityStep τ G_viable r X s = true) →
-        ∀ s : Fin n, X s = true → Link.winViable τ G_viable r s = true)),
+        ∀ s : Fin n, X s = true → Link.winViable τ G_viable r s = true)) ∧
+    (Link.doomedBlockedTau ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ = Link.Cost.finite 0 ∧
+     (∀ s' : Fin 2, Link.doomedBlockedTau ⟨0, by decide⟩ ⟨1, by decide⟩ s' = Link.Cost.inf) ∧
+     Link.doomedBlockedGoal ⟨0, by decide⟩ = true ∧
+     Link.doomedBlockedGoal ⟨1, by decide⟩ = false ∧
+     Link.winViable Link.doomedBlockedTau Link.doomedBlockedGoal 0 ⟨0, by decide⟩ = false)),
   checkHeadline (Link.adaptive_query_tree_nfl_conservation :
     ∀ {n : Nat} (T1 T2 : Link.AdaptiveQueryTree n),
       Link.WellFormedTree [] T1 → Link.WellFormedTree [] T2 →
@@ -223,7 +293,7 @@ private def pinnedTypeChecks : List Unit := [
       (∃ nAdv : Nat, 2 * Link.skiOptCost C nAdv ≤ nAdv))
 ]
 
-/-- Total headline theorem manifest across all 11 Link modules (62 headline theorems). -/
+/-- Total headline theorem manifest across all 11 Link modules (63 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_ReversibleAssociative,
@@ -238,7 +308,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteAlgorithms
 ]
 
-/-- Certified total headline theorem count (`62`) and pinned type checks (`9`). -/
+/-- Certified total headline theorem count (`63`) and pinned type checks (`10`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 62 ∧ pinnedTypeChecks.length = 9 :=
+    (allManifests.map List.length).sum = 63 ∧ pinnedTypeChecks.length = 10 :=
   ⟨rfl, rfl⟩

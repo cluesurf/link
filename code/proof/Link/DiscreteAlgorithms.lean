@@ -44,25 +44,26 @@ private theorem costBeq_iff (c1 c2 : Cost) : costBeq c1 c2 = true ↔ c1 = c2 :=
     | inf => exact ⟨fun _ => rfl, fun _ => rfl⟩
 
 /-- Valid partial extended-cost weighted bisimulation preserving goals `G`,
-    action domain (`T s1 a = none ↔ T s2 a = none`), extended action weights `w : Fin n → Fin m → Cost`,
-    and partial transitions `OptionRel R (T s1 a) (T s2 a)`. -/
+    action domain (`T s1 a = none ↔ T s2 a = none`), defined-action extended weights
+    (`(T s1 a).isSome = true → w s1 a = w s2 a`), and partial transitions `OptionRel R (T s1 a) (T s2 a)`. -/
 def IsWeightedBisim {n m : Nat}
     (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (R : Fin n → Fin n → Prop) : Prop :=
   ∀ s1 s2 : Fin n, R s1 s2 →
     G s1 = G s2 ∧
-    (∀ a : Fin m, w s1 a = w s2 a) ∧
+    (∀ a : Fin m, (T s1 a).isSome = true → w s1 a = w s2 a) ∧
     (∀ a : Fin m, OptionRel R (T s1 a) (T s2 a))
 
 /-- `k`-step Moore top-down coinductive bisimulation equivalence predicate
-    for partial transitions `Option (Fin n)` and extended weights `Cost`. -/
+    for partial transitions `Option (Fin n)` and extended weights `Cost` guarded by `dom(T)`. -/
 def bisimEq {n m : Nat}
     (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost) :
     Nat → Fin n → Fin n → Bool
   | 0, s1, s2 =>
     (G s1 == G s2) &&
       (List.finRange m).all (fun a =>
-        costBeq (w s1 a) (w s2 a) && ((T s1 a).isSome == (T s2 a).isSome))
+        ((T s1 a).isSome == (T s2 a).isSome) &&
+          (!(T s1 a).isSome || costBeq (w s1 a) (w s2 a)))
   | k + 1, s1, s2 =>
     bisimEq T G w k s1 s2 &&
       (List.finRange m).all (fun a => optionBisimEq (bisimEq T G w k) (T s1 a) (T s2 a))
@@ -156,7 +157,9 @@ private theorem bisimEq_refl {n m : Nat}
     rw [List.all_eq_true]
     intro a _
     rw [Bool.and_eq_true_iff]
-    exact ⟨(costBeq_iff _ _).mpr rfl, bool_eq_refl_local _⟩
+    refine ⟨bool_eq_refl_local _, ?_⟩
+    rw [(costBeq_iff _ _).mpr rfl]
+    exact Bool.or_true _
   | succ j ih =>
     unfold bisimEq
     rw [Bool.and_eq_true_iff]
@@ -180,15 +183,20 @@ private theorem bisimEq_symm {n m : Nat}
       exact bool_eq_refl_local (G s2)
     · rw [List.all_eq_true] at hW ⊢
       intro a ha
-      rcases Bool.and_eq_true_iff.mp (hW a ha) with ⟨hCost, hDom⟩
+      rcases Bool.and_eq_true_iff.mp (hW a ha) with ⟨hDom, hCost⟩
+      have hDEq : (T s1 a).isSome = (T s2 a).isSome := beq_iff_eq.mp hDom
       rw [Bool.and_eq_true_iff]
       refine ⟨?_, ?_⟩
-      · have hEq : w s1 a = w s2 a := (costBeq_iff _ _).mp hCost
-        rw [hEq]
-        exact (costBeq_iff _ _).mpr rfl
-      · have hDEq : (T s1 a).isSome = (T s2 a).isSome := beq_iff_eq.mp hDom
-        rw [hDEq]
+      · rw [hDEq]
         exact bool_eq_refl_local _
+      · rw [← hDEq]
+        cases hIs : (T s1 a).isSome with
+        | false => rfl
+        | true =>
+          rw [hIs] at hCost
+          have hEq : w s1 a = w s2 a := (costBeq_iff _ _).mp hCost
+          rw [hEq, (costBeq_iff _ _).mpr rfl]
+          rfl
   | succ j ih =>
     unfold bisimEq at h ⊢
     rcases Bool.and_eq_true_iff.mp h with ⟨hPrev, hAll⟩
@@ -216,18 +224,24 @@ private theorem bisimEq_trans {n m : Nat}
       exact bool_eq_refl_local (G s3)
     · rw [List.all_eq_true] at hW12 hW23 ⊢
       intro a ha
-      rcases Bool.and_eq_true_iff.mp (hW12 a ha) with ⟨hC12, hD12⟩
-      rcases Bool.and_eq_true_iff.mp (hW23 a ha) with ⟨hC23, hD23⟩
+      rcases Bool.and_eq_true_iff.mp (hW12 a ha) with ⟨hD12, hC12⟩
+      rcases Bool.and_eq_true_iff.mp (hW23 a ha) with ⟨hD23, hC23⟩
+      have h1 : (T s1 a).isSome = (T s2 a).isSome := beq_iff_eq.mp hD12
+      have h2 : (T s2 a).isSome = (T s3 a).isSome := beq_iff_eq.mp hD23
       rw [Bool.and_eq_true_iff]
       refine ⟨?_, ?_⟩
-      · have h1 : w s1 a = w s2 a := (costBeq_iff _ _).mp hC12
-        have h2 : w s2 a = w s3 a := (costBeq_iff _ _).mp hC23
-        rw [h1, h2]
-        exact (costBeq_iff _ _).mpr rfl
-      · have h1 : (T s1 a).isSome = (T s2 a).isSome := beq_iff_eq.mp hD12
-        have h2 : (T s2 a).isSome = (T s3 a).isSome := beq_iff_eq.mp hD23
-        rw [h1, h2]
+      · rw [h1, h2]
         exact bool_eq_refl_local _
+      · cases hIs : (T s1 a).isSome with
+        | false => rfl
+        | true =>
+          have hIs2 : (T s2 a).isSome = true := h1.symm.trans hIs
+          rw [hIs] at hC12
+          rw [hIs2] at hC23
+          have hc1 : w s1 a = w s2 a := (costBeq_iff _ _).mp hC12
+          have hc2 : w s2 a = w s3 a := (costBeq_iff _ _).mp hC23
+          rw [hc1, hc2, (costBeq_iff _ _).mpr rfl]
+          rfl
   | succ j ih =>
     unfold bisimEq at h12 h23 ⊢
     rcases Bool.and_eq_true_iff.mp h12 with ⟨hP12, hA12⟩
@@ -624,17 +638,20 @@ private theorem bisim_contained_in_bisimEq {n m : Nat}
     · rw [List.all_eq_true]
       intro a _
       rw [Bool.and_eq_true_iff]
-      refine ⟨(costBeq_iff _ _).mpr (hW a), ?_⟩
       have hOpt := hT a
       cases h1 : T s1 a with
       | none =>
         cases h2 : T s2 a with
-        | none => rfl
+        | none => exact ⟨rfl, rfl⟩
         | some _ => rw [h1, h2] at hOpt; exact False.elim hOpt
       | some _ =>
         cases h2 : T s2 a with
         | none => rw [h1, h2] at hOpt; exact False.elim hOpt
-        | some _ => rfl
+        | some _ =>
+          have hWEq : w s1 a = w s2 a := hW a (by rw [h1]; rfl)
+          refine ⟨rfl, ?_⟩
+          rw [(costBeq_iff _ _).mpr hWEq]
+          rfl
   | succ j ih =>
     intro s1 s2 hR
     rcases hBisim s1 s2 hR with ⟨_, _, hT⟩
@@ -697,7 +714,7 @@ private theorem weightedBisim_preserves_execPartialWord {n m : Nat}
             rcases hRest with ⟨hREnd, hGEnd, hCEnd⟩
             refine ⟨hREnd, hGEnd, ?_⟩
             dsimp only
-            rw [hW a, hCEnd]
+            rw [hW a (by rw [h1]; rfl), hCEnd]
 
 /-- 4-State Paired 2-Cycle Partial Transition System (`0 ↔ 1`, `2 ↔ 3`, single defined action `Fin 1`). -/
 def pairedCycleT (s : Fin 4) (_ : Fin 1) : Option (Fin 4) :=
@@ -714,11 +731,22 @@ def pairedCycleG (s : Fin 4) : Bool :=
 /-- Unit extended action costs `Cost.finite 1` on the 4-state paired 2-cycle. -/
 def pairedCycleW (_ : Fin 4) (_ : Fin 1) : Cost := Cost.finite 1
 
+/-- 2-state undefined-action witness (`T _ 0 = none`, `G ≡ true`, distinct dummy weights `w 0 0 = 1 ≠ 2 = w 1 0`). -/
+def undefActionT (_ : Fin 2) (_ : Fin 1) : Option (Fin 2) := none
+
+/-- Goal predicate for the 2-state undefined-action witness (`G 0 = G 1 = true`). -/
+def undefActionG (_ : Fin 2) : Bool := true
+
+/-- Distinct dummy weights outside `dom(T)` (`w 0 0 = 1`, `w 1 0 = 2`). -/
+def undefActionW (s : Fin 2) (_ : Fin 1) : Cost :=
+  if s.val = 0 then Cost.finite 1 else Cost.finite 2
+
 /-- Moore Top-Down Coinductive Coarsest Bisimulation & 4-State Paired 2-Cycle Separation Theorem:
-1. Soundness over partial `Option (Fin n)` and extended `Cost`: for every nonempty finite partial weighted system `(T, G, w)`, `coinductiveBisim T G w` induces a valid `IsWeightedBisim` preserving goals `G`, action domains `dom(T)`, extended costs `w : Cost`, and partial transitions.
+1. Soundness over partial `Option (Fin n)` and extended `Cost`: for every nonempty finite partial weighted system `(T, G, w)`, `coinductiveBisim T G w` induces a valid `IsWeightedBisim` preserving goals `G`, action domains `dom(T)`, defined-action extended costs `w : Cost` (guarded by `(T s1 a).isSome = true`), and partial transitions.
 2. Maximality (Greatest Fixed Point): EVERY valid partial extended-cost bisimulation `R` is contained in `coinductiveBisim T G w` (`R s1 s2 → coinductiveBisim s1 = coinductiveBisim s2`).
 3. Exact Distance & Goal Preservation: any two bisimilar states (`coinductiveBisim s1 = coinductiveBisim s2`) have identical domain validity, identical terminal goal status, and identical accumulated extended cost `Cost` across EVERY action word `word : List (Fin m)`.
-4. 4-State Paired 2-Cycle Witness: local pairwise 1-step merge on the singleton partition `id : Fin 4 → Fin 4` fails for EVERY distinct pair `(s1, s2)` (stalling at `4` classes), whereas Moore top-down coinductive partition refinement (`coinductiveBisim`) collapses to the exact minimal `2` classes (`2 < 4`). -/
+4. 4-State Paired 2-Cycle Witness: local pairwise 1-step merge on the singleton partition `id : Fin 4 → Fin 4` fails for EVERY distinct pair `(s1, s2)` (stalling at `4` classes), whereas Moore top-down coinductive partition refinement (`coinductiveBisim`) collapses to the exact minimal `2` classes (`2 < 4`).
+5. Undefined-Action Weight Guard Witness: 2 states with `T _ 0 = none` and distinct dummy weights `w 0 0 = 1 ≠ 2 = w 1 0` collapse to `1` equivalence class because weights outside `dom(T)` do not split bisimilar states. -/
 theorem coinductive_moore_coarsest_bisimulation :
     (∀ {n m : Nat}, 0 < n →
       ∀ (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost),
@@ -737,8 +765,15 @@ theorem coinductive_moore_coarsest_bisimulation :
            Option.map (mergeClass s1 s2) (pairedCycleT s2 ⟨0, by decide⟩))) ∧
     classCount (id : Fin 4 → Fin 4) = 4 ∧
     classCount (coinductiveBisim pairedCycleT pairedCycleG pairedCycleW) = 2 ∧
-    classCount (coinductiveBisim pairedCycleT pairedCycleG pairedCycleW) < classCount (id : Fin 4 → Fin 4) := by
-  refine ⟨?_, ?_, by decide, by decide, by decide⟩
+    classCount (coinductiveBisim pairedCycleT pairedCycleG pairedCycleW) < classCount (id : Fin 4 → Fin 4) ∧
+    (undefActionW ⟨0, by decide⟩ ⟨0, by decide⟩ = Cost.finite 1 ∧
+     undefActionW ⟨1, by decide⟩ ⟨0, by decide⟩ = Cost.finite 2 ∧
+     undefActionW ⟨0, by decide⟩ ⟨0, by decide⟩ ≠ undefActionW ⟨1, by decide⟩ ⟨0, by decide⟩ ∧
+     (∀ s : Fin 2, undefActionT s ⟨0, by decide⟩ = none) ∧
+     coinductiveBisim undefActionT undefActionG undefActionW ⟨0, by decide⟩ =
+       coinductiveBisim undefActionT undefActionG undefActionW ⟨1, by decide⟩ ∧
+     classCount (coinductiveBisim undefActionT undefActionG undefActionW) = 1) := by
+  refine ⟨?_, ?_, by decide, by decide, by decide, ?_⟩
   · intro n m hn T G w
     have hSound : IsWeightedBisim T G w (fun s1 s2 => coinductiveBisim T G w s1 = coinductiveBisim T G w s2) := by
       intro s1 s2 hEq
@@ -763,9 +798,11 @@ theorem coinductive_moore_coarsest_bisimulation :
         intro a
         exact List.all_eq_true.mp hAll a (List.mem_finRange a)
       refine ⟨beq_iff_eq.mp hG, ?_, ?_⟩
-      · intro a
+      · intro a hSome
         have hPair := Bool.and_eq_true_iff.mp (List.all_eq_true.mp hW a (List.mem_finRange a))
-        exact (costBeq_iff _ _).mp hPair.1
+        have hCost := hPair.2
+        rw [hSome] at hCost
+        exact (costBeq_iff _ _).mp hCost
       · intro a
         have hTa := hTrans a
         cases h1 : T s1 a with
@@ -801,6 +838,9 @@ theorem coinductive_moore_coarsest_bisimulation :
     | ⟨3, _⟩, ⟨1, _⟩ => exact (by decide : ¬ (Option.map (mergeClass (⟨3, by decide⟩ : Fin 4) ⟨1, by decide⟩) (pairedCycleT ⟨3, by decide⟩ ⟨0, by decide⟩) = Option.map (mergeClass ⟨3, by decide⟩ ⟨1, by decide⟩) (pairedCycleT ⟨1, by decide⟩ ⟨0, by decide⟩))) hBad.2
     | ⟨3, _⟩, ⟨2, _⟩ => cases hBad.1
     | ⟨3, _⟩, ⟨3, _⟩ => exact hne rfl
+  · refine ⟨rfl, rfl, by decide, ?_, rfl, by decide⟩
+    intro s
+    rfl
 
 /-!
 ## 2. Exact-Integer E-Graph Congruence Closure and Minimum-Cost Extraction Soundness

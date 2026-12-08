@@ -568,6 +568,7 @@ export class TropicalPotentialQuasimetric {
   private readonly forwardPotentials: DiscreteCost[][]
   private readonly reversePotentials: DiscreteCost[][]
   private readonly cyclicCoords: readonly CyclicCoordQuasimetric[]
+  private cyclicCoordsCertified: boolean
 
   constructor(options: {
     readonly states: readonly string[]
@@ -621,6 +622,7 @@ export class TropicalPotentialQuasimetric {
     this.forwardPotentials = fwd
     this.reversePotentials = rev
     this.cyclicCoords = Object.freeze([...(options.cyclicCoords ?? [])])
+    this.cyclicCoordsCertified = this.cyclicCoords.length === 0
   }
 
   get landmarkCount(): bigint {
@@ -728,11 +730,17 @@ export class TropicalPotentialQuasimetric {
     // Verify exact 1-Lipschitz Bellman fixed-point invariant on every edge
     // and fail-closed total-domain coverage + 1-Lipschitz validity for all CyclicCoordQuasimetrics.
     let edgeViolations = 0n
+    const edgeRecords = compiled.map(edge => ({
+      from: this.states[edge.u] ?? '',
+      to: this.states[edge.v] ?? '',
+      cost: edge.cost,
+    }))
+    let allCyclicValid = true
     for (const cyc of this.cyclicCoords) {
-      for (const sKey of this.states) {
-        if (!cyc.hasKey(sKey)) {
-          edgeViolations += 1n
-        }
+      const audit = cyc.validateAgainstGraph(this.states, edgeRecords)
+      if (!audit.valid) {
+        allCyclicValid = false
+        edgeViolations += BigInt(audit.missingKeys.length) + audit.violatedEdgeCount
       }
     }
     for (const edge of compiled) {
@@ -755,18 +763,9 @@ export class TropicalPotentialQuasimetric {
           edgeViolations += 1n
         }
       }
-      for (const cyc of this.cyclicCoords) {
-        const uKey = this.states[edge.u]
-        const vKey = this.states[edge.v]
-        if (uKey !== undefined && vKey !== undefined) {
-          const dc = cyc.distanceByKey(uKey, vKey)
-          // Fail-closed: if u or v is outside dom(theta) (dc === INF_COST) or dc > edge.cost, reject!
-          if (!costLe(dc, edge.cost)) {
-            edgeViolations += 1n
-          }
-        }
-      }
     }
+
+    this.cyclicCoordsCertified = allCyclicValid && edgeViolations === 0n
 
     return {
       sweepsRun,
@@ -807,12 +806,11 @@ export class TropicalPotentialQuasimetric {
           }
         }
       }
-    }
-
-    for (const cyc of this.cyclicCoords) {
-      const dc = cyc.distanceByKey(from, to)
-      if (costLt(best, dc)) {
-        best = dc
+      for (const cyc of this.cyclicCoords) {
+        const dc = cyc.distanceByKey(from, to)
+        if (costLt(best, dc)) {
+          best = dc
+        }
       }
     }
 
@@ -821,6 +819,11 @@ export class TropicalPotentialQuasimetric {
 
   /** Exports into the canonical minimal-kernel TropicalLandmarkQuasimetric representation. */
   toLandmarkQuasimetric(): TropicalLandmarkQuasimetric {
+    if (this.cyclicCoords.length > 0 && !this.cyclicCoordsCertified) {
+      throw new Error(
+        'TropicalPotentialQuasimetric cannot export uncertified CyclicCoordQuasimetric (must pass relaxBellmanFixedPoint with 0 edgeViolations)',
+      )
+    }
     return new TropicalLandmarkQuasimetric({
       keys: this.states,
       anchorKeys: this.anchorKeys,
@@ -831,13 +834,15 @@ export class TropicalPotentialQuasimetric {
   }
 
   clone(): TropicalPotentialQuasimetric {
-    return new TropicalPotentialQuasimetric({
+    const copy = new TropicalPotentialQuasimetric({
       states: this.states,
       anchorKeys: this.anchorKeys,
       forwardPotentials: this.forwardPotentials,
       reversePotentials: this.reversePotentials,
       cyclicCoords: this.cyclicCoords,
     })
+    copy.cyclicCoordsCertified = this.cyclicCoordsCertified
+    return copy
   }
 
   /** Exhaustive O(N^3) verification of reflexivity, non-negativity, and directed triangle inequality. */
@@ -972,6 +977,23 @@ export class TropicalPotentialQuasimetric {
     options: TropicalPotentialOptions = {},
   ): { readonly model: TropicalPotentialQuasimetric; readonly relaxation: BellmanRelaxationReport } {
     const norm = normalizeGraph(graph)
+    const edges: WeightedDirectedEdge[] = norm.minEdges.map(e => ({
+      from: norm.states[e.fromIdx] ?? '',
+      to: norm.states[e.toIdx] ?? '',
+      cost: e.cost,
+    }))
+
+    // Fail-closed validation of every CyclicCoordQuasimetric (total coverage + edge 1-Lipschitzness)
+    for (const cyc of options.cyclicCoords ?? []) {
+      const audit = cyc.validateAgainstGraph(norm.states, edges)
+      if (!audit.valid) {
+        throw new Error(
+          `Inadmissible CyclicCoordQuasimetric rejected fail-closed in TropicalPotentialQuasimetric.fromGraph ` +
+            `(missingKeys=${audit.missingKeys.length}, violatedEdges=${audit.violatedEdgeCount.toString()})`,
+        )
+      }
+    }
+
     const anchors =
       options.anchorKeys !== undefined
         ? options.anchorKeys
@@ -983,11 +1005,6 @@ export class TropicalPotentialQuasimetric {
       cyclicCoords: options.cyclicCoords,
     })
 
-    const edges: WeightedDirectedEdge[] = norm.minEdges.map(e => ({
-      from: norm.states[e.fromIdx] ?? '',
-      to: norm.states[e.toIdx] ?? '',
-      cost: e.cost,
-    }))
     const relaxation = model.relaxBellmanFixedPoint(edges, options.maxSweeps)
     return { model, relaxation }
   }

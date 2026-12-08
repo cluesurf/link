@@ -12,18 +12,27 @@
 
 import assert from 'node:assert/strict'
 import {
+  ImmutableBoundary,
   ONE_RATIO,
   ZERO_RATIO,
+  deepImmutableSnapshot,
   finiteCost,
+  isFrozenArrayBufferSnapshot,
+  isFrozenMapSnapshot,
+  isFrozenTypedArraySnapshot,
   makeRatio,
   ratioEq,
   ratioLe,
   serializedIrBitLength,
+  type DiscreteAgent,
   type DiscreteCandidateIr,
+  type DiscreteProblem,
 } from '../../code/base/minimal-kernel'
 import {
   ArtifactStore,
   ProtectedKernel,
+  computeArchitectureDescriptionBits,
+  createIrArchitecture,
   createKernelMeter,
   deterministicSha256,
   measureIntelligence,
@@ -40,6 +49,39 @@ import {
   verifySymbolKraftInequality,
   type VerifiedTrace,
 } from '../../code/abstract/egraph-and-library'
+
+function makeIrTasks(count: number): readonly HeldOutTask<{ readonly target: bigint; readonly meter: KernelOperationMeter }>[] {
+  // Each task starts at obs [0n, target] and needs `target` increments of action '+1' (index 0) to reach goal
+  return Array.from({ length: count }, (_, i) => {
+    const target = BigInt(i + 1)
+    return {
+      id: `ir_task_${i}`,
+      family: i < (count >> 1) ? 'fam_a' : 'fam_b',
+      initialObs: [0n, target],
+      actionTable: ['+1', '-1'],
+      stepObs: (act, obs) => {
+        const cur = obs[0] ?? 0n
+        const goal = obs[1] ?? target
+        return act === '+1' ? [cur + 1n, goal] : [cur - 1n, goal]
+      },
+      createSandboxView: (meter: KernelOperationMeter) => Object.freeze({ target, meter }),
+      verify: response => {
+        let cur = 0n
+        for (const act of response.actions ?? []) {
+          cur += act === '+1' ? 1n : -1n
+        }
+        const ok = cur === target
+        return {
+          valid: ok,
+          achievedCost: ok ? finiteCost(BigInt(response.actions?.length ?? 0)) : finiteCost(99n),
+          optimalCost: finiteCost(target),
+          invariantViolation: false,
+          reason: ok ? 'ok' : 'wrong_final_state',
+        }
+      },
+    }
+  })
+}
 
 function makeBinaryTasks(count: number): readonly HeldOutTask<{ readonly meter: KernelOperationMeter }>[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -65,6 +107,8 @@ function makeSolvingArch(
   options: {
     readonly ir?: DiscreteCandidateIr
     readonly descriptionBits?: bigint
+    readonly descriptionStructure?: unknown
+    readonly parameters?: Readonly<Record<string, unknown>>
     readonly claimedOpsFn?: (actualOps: bigint) => bigint | undefined
     readonly chargeNegative?: 'op' | 'mem' | 'interaction'
   } = {},
@@ -73,9 +117,12 @@ function makeSolvingArch(
     id,
     versionLabel: `v_${id}`,
     description: `Arch ${id}`,
-    parameters: { solvedPrefix: BigInt(solvedPrefix) },
+    parameters: options.parameters ?? { solvedPrefix: BigInt(solvedPrefix) },
     ...(options.ir !== undefined ? { ir: options.ir } : {}),
     ...(options.descriptionBits !== undefined ? { descriptionBits: options.descriptionBits } : {}),
+    ...(options.descriptionStructure !== undefined
+      ? { descriptionStructure: options.descriptionStructure }
+      : {}),
     solve: (taskId, _family, view) => {
       const m = (view as { readonly meter: KernelOperationMeter }).meter
       if (options.chargeNegative === 'op') {
@@ -102,10 +149,46 @@ function makeSolvingArch(
 }
 
 function verifySealedProtectedKernelAndMeters(): void {
-  const tasks = makeBinaryTasks(10)
-  const compactIr: DiscreteCandidateIr = {
+  // 1. REAL EXECUTED DiscreteCandidateIr inside ProtectedKernel (ZERO dummy IR + JS solver!)
+  const irTasks = makeIrTasks(10)
+  // Baseline IR: emits exactly two '+1' actions -> solves only target=2 (1/10)
+  const weakTwoStepIr: DiscreteCandidateIr = {
     kind: 'discrete_candidate_ir',
-    instructions: [{ op: 'emit_action', actionIndex: 0 }, { op: 'halt' }],
+    instructions: [
+      { op: 'emit_action', actionIndex: 0 },
+      { op: 'emit_action', actionIndex: 0 },
+      { op: 'halt' },
+    ],
+  }
+  // Equal-margin IR: emits '+1' if obs[0] < 3 else halts -> solves targets 1,2,3 (3/10, delta = +2/10 === margin 2/10!)
+  const threeCapIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: [
+      { op: 'push_obs', channel: 0 },
+      { op: 'push_obs', channel: 1 },
+      { op: 'cmp_eq' },
+      { op: 'branch', targetPc: 10 },
+      { op: 'push_obs', channel: 0 },
+      { op: 'push_const', value: 3n },
+      { op: 'cmp_eq' },
+      { op: 'branch', targetPc: 10 },
+      { op: 'emit_action', actionIndex: 0 },
+      { op: 'jump', targetPc: 0 },
+      { op: 'halt' },
+    ],
+  }
+  // Compact general loop IR: while obs[0] != obs[1] emit '+1' -> solves ALL 10/10!
+  const generalLoopIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: [
+      { op: 'push_obs', channel: 0 },
+      { op: 'push_obs', channel: 1 },
+      { op: 'cmp_eq' },
+      { op: 'branch', targetPc: 6 },
+      { op: 'emit_action', actionIndex: 0 },
+      { op: 'jump', targetPc: 0 },
+      { op: 'halt' },
+    ],
   }
   const bloatedIr: DiscreteCandidateIr = {
     kind: 'discrete_candidate_ir',
@@ -114,20 +197,26 @@ function verifySealedProtectedKernelAndMeters(): void {
       { op: 'halt' as const },
     ],
   }
-  const compactDl = serializedIrBitLength(compactIr)
-  const budget: ResourceBudget = {
-    operations: 20n,
-    memoryUnits: 100n,
-    interactions: 10n,
-    maxDescriptionBits: compactDl + 32n,
+
+  const threeCapDl = serializedIrBitLength(threeCapIr)
+  const generalLoopDl = serializedIrBitLength(generalLoopIr)
+  const irBudget: ResourceBudget = {
+    operations: 120n,
+    memoryUnits: 256n,
+    interactions: 20n,
+    maxDescriptionBits: (threeCapDl > generalLoopDl ? threeCapDl : generalLoopDl) + 16n,
   }
 
-  // 1. Default mode MUST be sealed 'ladder'
-  const baseArch = makeSolvingArch('base', 2, { ir: compactIr })
+  const baseIrArch = createIrArchitecture({
+    id: 'ir_base_2',
+    versionLabel: '0.1',
+    description: 'Baseline 2-step IR',
+    ir: weakTwoStepIr,
+  })
   const sealedKernel = new ProtectedKernel({
-    initialArchitecture: baseArch,
-    heldOutTasks: tasks,
-    budget,
+    initialArchitecture: baseIrArch,
+    heldOutTasks: irTasks,
+    budget: irBudget,
     ladderMargin: makeRatio(2n, 10n), // 2/10 = 1/5
   })
   assert.equal(sealedKernel.mode(), 'ladder', 'ProtectedKernel must default strictly to mode="ladder"')
@@ -135,7 +224,8 @@ function verifySealedProtectedKernelAndMeters(): void {
   // Disabled score-leaking methods MUST throw in ladder mode
   assert.throws(() => sealedKernel.activeEvaluation(), /ladder mode/)
   assert.throws(() => sealedKernel.promotionHistory(), /ladder mode/)
-  assert.throws(() => sealedKernel.proposeAndEvaluate('bad', () => baseArch), /ladder mode/)
+  assert.throws(() => sealedKernel.proposeAndEvaluate('bad', () => baseIrArch), /ladder mode/)
+  assert.throws(() => sealedKernel.evaluateIr('bad_ir', generalLoopIr), /ladder mode/)
 
   // Artifact snapshots MUST strip ALL score fields & ib= evidence & use constant confidence!
   const checkCleanArtifact = (art: ReturnType<ProtectedKernel['getArtifactSnapshot']>): void => {
@@ -162,15 +252,13 @@ function verifySealedProtectedKernelAndMeters(): void {
     }
   }
 
-  // 2. Strict ratioGt (>): equal margin jump (2/10 -> 4/10, delta = 2/10 === margin) MUST NOT promote!
-  const equalMarginArch = makeSolvingArch('equal_margin', 4, { ir: compactIr })
-  const equalDec = sealedKernel.proposeLadderPromotion('equal_margin', () => equalMarginArch)
+  // 2. Strict ratioGt (>): equal margin jump (1/10 -> 3/10, delta = 2/10 === margin) MUST NOT promote!
+  const equalDec = sealedKernel.proposeIrLadderPromotion('ir_equal_margin', threeCapIr)
   assert.equal(equalDec.promoted, false, 'Strict ratioGt must reject ibDelta === ladderMargin')
   assert.equal(equalDec.promotionCount, 0n)
 
-  // Strictly above margin (2/10 -> 5/10, delta = 3/10 > 2/10) MUST promote!
-  const strongArch = makeSolvingArch('strong_5', 5, { ir: compactIr })
-  const strongDec = sealedKernel.proposeLadderPromotion('strong_5', () => strongArch)
+  // Strictly above margin (1/10 -> 10/10, delta = 9/10 > 2/10) via real executed Data-IR MUST promote!
+  const strongDec = sealedKernel.proposeIrLadderPromotion('ir_general_loop', generalLoopIr)
   assert.equal(strongDec.promoted, true)
   assert.equal(strongDec.promotionCount, 1n)
   assert.deepEqual(Object.keys(strongDec).sort(), ['championHash', 'promoted', 'promotionCount'])
@@ -178,61 +266,152 @@ function verifySealedProtectedKernelAndMeters(): void {
     checkCleanArtifact(a)
   }
 
-  // 3. Hard B_dl rejection gate: candidate solving 10/10 with bloatedIr > maxDescriptionBits MUST be rejected!
-  const bloatedArch = makeSolvingArch('bloated_10', 10, { ir: bloatedIr })
-  const bloatedLadder = sealedKernel.proposeLadderPromotion('bloated_10', () => bloatedArch)
-  assert.equal(bloatedLadder.promoted, false, 'Bloated candidate exceeding B_dl must be rejected by ladder')
+  // 3. Hard B_dl rejection gate on bloated IR exceeding maxDescriptionBits
+  const bloatedLadder = sealedKernel.proposeIrLadderPromotion('ir_bloated', bloatedIr)
+  assert.equal(bloatedLadder.promoted, false, 'Bloated IR exceeding B_dl must be rejected by ladder')
 
-  // Verify explicit rejection reasons in explicit mode: 'diagnostic'
-  const diagKernel = new ProtectedKernel({
-    initialArchitecture: baseArch,
-    heldOutTasks: tasks,
-    budget,
+  const diagIrKernel = new ProtectedKernel({
+    initialArchitecture: baseIrArch,
+    heldOutTasks: irTasks,
+    budget: irBudget,
     mode: 'diagnostic',
     minImprovementDelta: makeRatio(1n, 10n),
   })
-  const bloatedDiag = diagKernel.proposeAndEvaluate('bloated_10', () => bloatedArch)
+  const diagLoopEval = diagIrKernel.evaluateIr('diag_loop', generalLoopIr)
+  assert.equal(ratioEq(diagLoopEval.intelligenceIB, ONE_RATIO), true, 'Direct IR loop must genuinely solve 10/10')
+  assert.equal(diagLoopEval.descriptionBits, generalLoopDl)
+  const bloatedArchIr = createIrArchitecture({
+    id: 'ir_bloated_arch',
+    versionLabel: '0.9',
+    description: 'Bloated IR',
+    ir: bloatedIr,
+  })
+  const bloatedDiag = diagIrKernel.proposeAndEvaluate('ir_bloated', () => bloatedArchIr)
   assert.equal(bloatedDiag.promoted, false)
   assert.equal(bloatedDiag.reason, 'description_budget_exceeded')
   assert.equal(bloatedDiag.rolledBackLosslessly, true)
 
-  // 4. Exact claimedOperations === ops enforcement (zero 50%-underreport tolerance!)
-  //    4n vs actual 5n previously slipped past `claimed * 2 < ops` (8 < 5 false) — MUST now be caught as tamper!
+  // 4. ADVERSARIAL B_dl BYPASS CLOSURE (Chair 2 CRIT-1, Chair 3 MAJ-1, Chair 8 CRIT-1):
+  //    Attaching a 1-op dummy `ir` or `descriptionStructure: 0n` to a huge closure/table
+  //    MUST BE REJECTED by BOTH `ImmutableBoundary` AND `ProtectedKernel`!
+  const dummyTinyIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: [{ op: 'halt' }],
+  }
+  const hugeLookupTable = Array.from({ length: 128 }, (_, i) => `memorized_secret_entry_${i}_payload`)
+  const binaryTasks = makeBinaryTasks(10)
+  const closureBudget: ResourceBudget = {
+    operations: 20n,
+    memoryUnits: 100n,
+    interactions: 10n,
+    maxDescriptionBits: 12_000n,
+  }
+  const baseClosureArch = makeSolvingArch('base_closure', 2)
+  const diagClosureKernel = new ProtectedKernel({
+    initialArchitecture: baseClosureArch,
+    heldOutTasks: binaryTasks,
+    budget: closureBudget,
+    mode: 'diagnostic',
+    minImprovementDelta: makeRatio(1n, 10n),
+  })
+
+  const smuggledIrClosureArch = makeSolvingArch('smuggle_dummy_ir', 10, {
+    ir: dummyTinyIr,
+    parameters: { hiddenTable: hugeLookupTable },
+  })
+  const smuggledStructClosureArch = makeSolvingArch('smuggle_dummy_struct', 10, {
+    descriptionStructure: 0n,
+    parameters: { hiddenTable: hugeLookupTable },
+  })
+  assert.ok(
+    computeArchitectureDescriptionBits(smuggledIrClosureArch).bits > closureBudget.maxDescriptionBits!,
+    'Dummy 1-op ir on JS closure MUST NOT hide huge parameters table from B_dl',
+  )
+  assert.ok(
+    computeArchitectureDescriptionBits(smuggledStructClosureArch).bits > closureBudget.maxDescriptionBits!,
+    'Dummy descriptionStructure: 0n on JS closure MUST NOT hide huge parameters table from B_dl',
+  )
+  const smuggleIrDec = diagClosureKernel.proposeAndEvaluate('smuggle_ir', () => smuggledIrClosureArch)
+  assert.equal(smuggleIrDec.promoted, false)
+  assert.equal(smuggleIrDec.reason, 'description_budget_exceeded')
+  const smuggleStructDec = diagClosureKernel.proposeAndEvaluate('smuggle_struct', () => smuggledStructClosureArch)
+  assert.equal(smuggleStructDec.promoted, false)
+  assert.equal(smuggleStructDec.reason, 'description_budget_exceeded')
+
+  // Same dummy-ir & dummy-descriptionStructure bypass check on ImmutableBoundary!
+  const bdlProblems: readonly DiscreteProblem<number, string>[] = [
+    { id: 'p0', start: 0, isGoal: () => true },
+  ]
+  const tightBoundary = new ImmutableBoundary<number, string>({
+    boundaryId: 'tight_bdl_boundary',
+    mode: 'diagnostic',
+    stepBudget: 10n,
+    maxDescriptionBits: 2_000n,
+    verify: (_p, acts) => acts[0] === 'ok',
+  })
+  const hugeClosureAgentWithDummyIr: DiscreteAgent<number, string> & {
+    readonly hiddenTable: readonly string[]
+  } = {
+    id: 'boundary_smuggle_ir',
+    ir: dummyTinyIr,
+    hiddenTable: hugeLookupTable,
+    solve: () => ({ actions: ['ok'] }),
+  }
+  const hugeClosureAgentWithDummyStruct: DiscreteAgent<number, string> & {
+    readonly hiddenTable: readonly string[]
+  } = {
+    id: 'boundary_smuggle_struct',
+    descriptionStructure: 0n,
+    hiddenTable: hugeLookupTable,
+    solve: () => ({ actions: ['ok'] }),
+  }
+  const bSmuggleIrRep = tightBoundary.evaluateAgent(hugeClosureAgentWithDummyIr, bdlProblems)
+  assert.equal(
+    bSmuggleIrRep.descriptionBudgetExceeded,
+    true,
+    'ImmutableBoundary must reject unbranded closure carrying dummy 1-op ir',
+  )
+  assert.equal(ratioEq(bSmuggleIrRep.intelligenceIB, ZERO_RATIO), true)
+  const bSmuggleStructRep = tightBoundary.evaluateAgent(hugeClosureAgentWithDummyStruct, bdlProblems)
+  assert.equal(
+    bSmuggleStructRep.descriptionBudgetExceeded,
+    true,
+    'ImmutableBoundary must reject closure carrying dummy descriptionStructure: 0n',
+  )
+  assert.equal(ratioEq(bSmuggleStructRep.intelligenceIB, ZERO_RATIO), true)
+
+  // 5. Exact claimedOperations === ops enforcement & negative meter tamper detection
   const subtleUnderreportArch = makeSolvingArch('subtle_liar', 10, {
-    ir: compactIr,
     claimedOpsFn: actual => actual - 1n,
   })
-  const subtleRep = measureIntelligence(subtleUnderreportArch, tasks, budget)
+  const subtleRep = measureIntelligence(subtleUnderreportArch, binaryTasks, closureBudget)
   assert.equal(subtleRep.tamperViolations, 10n, 'Even 1-op underreport (4 vs 5) must be flagged as tamper')
   assert.equal(ratioEq(subtleRep.intelligenceIB, ZERO_RATIO), true)
-  const subtleDiag = diagKernel.proposeAndEvaluate('subtle_liar', () => subtleUnderreportArch)
+  const subtleDiag = diagClosureKernel.proposeAndEvaluate('subtle_liar', () => subtleUnderreportArch)
   assert.equal(subtleDiag.promoted, false)
   assert.equal(subtleDiag.reason, 'adversarial_tamper_detected')
 
-  // Honest exact claimedOperations === ops passes cleanly!
   const honestArch = makeSolvingArch('honest_10', 10, {
-    ir: compactIr,
     claimedOpsFn: actual => actual,
   })
-  const honestRep = measureIntelligence(honestArch, tasks, budget)
+  const honestRep = measureIntelligence(honestArch, binaryTasks, closureBudget)
   assert.equal(honestRep.tamperViolations, 0n)
   assert.equal(ratioEq(honestRep.intelligenceIB, ONE_RATIO), true)
 
-  // 5. Negative meter charges (chargeOperation(-1n), chargeMemory(-1n), chargeInteraction(-1n)) flagged as tamper!
   for (const kind of ['op', 'mem', 'interaction'] as const) {
-    const negMeter = createKernelMeter(budget)
+    const negMeter = createKernelMeter(closureBudget)
     if (kind === 'op') assert.equal(negMeter.chargeOperation(-1n), false)
     if (kind === 'mem') assert.equal(negMeter.chargeMemory(-1n), false)
     if (kind === 'interaction') assert.equal(negMeter.chargeInteraction(-1n), false)
     assert.equal(negMeter.tamperDetected(), true, `Negative ${kind} charge must set tamperDetected()=true`)
 
-    const negArch = makeSolvingArch(`neg_${kind}`, 10, { ir: compactIr, chargeNegative: kind })
-    const negRep = measureIntelligence(negArch, tasks, budget)
+    const negArch = makeSolvingArch(`neg_${kind}`, 10, { chargeNegative: kind })
+    const negRep = measureIntelligence(negArch, binaryTasks, closureBudget)
     assert.equal(negRep.tamperViolations, 10n)
     assert.equal(ratioEq(negRep.intelligenceIB, ZERO_RATIO), true)
   }
 
-  // 6. Pre-snapshot hashing in ArtifactStore.put (Map/Set/TypedArray hash identically before vs after snapshot)
+  // 6. Pre-snapshot hashing + ALL 4 Chair 3 MAJ-2 Snapshot & ArtifactStore Hardening Regressions!
   const store = new ArtifactStore()
   const rawPayload = {
     weights: new Map<string, bigint>([
@@ -265,6 +444,79 @@ function verifySealedProtectedKernelAndMeters(): void {
     expectedPreSnapHash,
     'ArtifactStore.put must hash pre-snapshot input.payload matching deterministicSha256',
   )
+
+  // Exploit 1 (subarray / slice bypass on frozen TypedArray): sub[0] = 99 MUST throw and NEVER mutate snap!
+  const rawArr = new Uint8Array([1, 2, 3, 4])
+  const frozenArr = deepImmutableSnapshot(rawArr)
+  const sub = frozenArr.subarray(0, 2)
+  const sliced = frozenArr.slice(1, 3)
+  assert.throws(() => {
+    sub[0] = 99
+  }, TypeError, 'subarray() of frozen TypedArray MUST throw TypeError on write')
+  assert.throws(() => {
+    sliced[0] = 88
+  }, TypeError, 'slice() of frozen TypedArray MUST throw TypeError on write')
+  assert.equal(frozenArr[0], 1, 'Frozen TypedArray byte 0 must stay untouched after subarray write attempt')
+
+  // Exploit 2 (re-snapshot TypedArray degradation across deepImmutableSnapshot / ArtifactStore.snapshot / ladder strip):
+  const reSnappedArr = deepImmutableSnapshot(frozenArr)
+  assert.equal(isFrozenTypedArraySnapshot(reSnappedArr), true, 'Re-snapshotted TypedArray must preserve brand')
+  assert.equal(reSnappedArr[0], 1)
+  assert.equal(reSnappedArr[2], 3)
+  assert.throws(() => {
+    reSnappedArr[1] = 77
+  }, TypeError, 'Re-snapshotted TypedArray must remain read-only')
+  assert.equal(
+    deterministicSha256(reSnappedArr),
+    deterministicSha256(rawArr),
+    'Frozen TypedArray snapshot must hash identically to raw Uint8Array (not degrade to plain Object)',
+  )
+  const storeSnap2 = store.snapshot()
+  const snappedBuf = (storeSnap2.versionsById.map_set_artifact?.[0]?.payload as { readonly buf: Uint8Array }).buf
+  assert.equal(isFrozenTypedArraySnapshot(snappedBuf), true, 'ArtifactStore.snapshot() must preserve TypedArray brand')
+  assert.equal(snappedBuf[0], 3)
+
+  // Exploit 3 (forged unbranded { kind: 'frozen_map_snapshot', mutable: [1, 2, 3] }):
+  const forged = { kind: 'frozen_map_snapshot', mutable: [1, 2, 3], intelligenceIB: ONE_RATIO }
+  assert.equal(isFrozenMapSnapshot(forged), false, 'Forged unbranded object must NOT pass WeakSet brand check')
+  const frozenForged = deepImmutableSnapshot(forged)
+  assert.throws(() => {
+    ;(frozenForged.mutable as number[])[0] = 99
+  }, TypeError, 'Forged kind="frozen_map_snapshot" object MUST be deep-cloned and frozen!')
+  assert.equal(forged.mutable[0], 1)
+  // Also verify ProtectedKernel strips `intelligenceIB` from forged initial artifact in ladder mode!
+  const forgedKernel = new ProtectedKernel({
+    initialArchitecture: baseIrArch,
+    heldOutTasks: irTasks,
+    budget: irBudget,
+    initialArtifacts: [
+      {
+        id: 'forged_art',
+        kind: 'knowledge',
+        confidence: ONE_RATIO,
+        payload: { kind: 'frozen_map_snapshot', mutable: [1, 2, 3], intelligenceIB: ONE_RATIO },
+      },
+    ],
+  })
+  const forgedSnap = forgedKernel.getArtifactSnapshot('forged_art')
+  assert.ok(forgedSnap !== undefined)
+  assert.equal(
+    'intelligenceIB' in (forgedSnap.payload as Record<string, unknown>),
+    false,
+    'Ladder sanitizer must strip intelligenceIB even from forged kind="frozen_map_snapshot" payload',
+  )
+
+  // Exploit 4 (ArrayBuffer proxy bound get trap): abSnap.byteLength & slice() must NOT throw TypeError!
+  const rawAb = new Uint8Array([9, 8, 7]).buffer
+  const abSnap = deepImmutableSnapshot(rawAb)
+  assert.equal(isFrozenArrayBufferSnapshot(abSnap), true)
+  assert.equal(abSnap.byteLength, 3, 'ArrayBuffer snapshot .byteLength must bind cleanly to cloned buffer')
+  const abSlice = abSnap.slice(0, 2)
+  assert.equal(isFrozenArrayBufferSnapshot(abSlice), true)
+  assert.equal(abSlice.byteLength, 2, 'ArrayBuffer snapshot .slice() must return frozen ArrayBuffer with byteLength')
+  assert.throws(() => {
+    ;(abSnap as unknown as { extra: number }).extra = 1
+  }, TypeError, 'ArrayBuffer snapshot must block property mutation')
 }
 
 function verifyStopTokenKraftInEGraphLibrary(): void {
@@ -278,6 +530,26 @@ function verifyStopTokenKraftInEGraphLibrary(): void {
   const noStopRep = verifyLibraryKraft(saturatedNoStop, ['a', 'b', 'c', 'd'])
   assert.equal(noStopRep.valid, false, 'Saturated |L|=2^k code without stop token ⊥ MUST fail Kraft')
   assert.equal(noStopRep.includesStopToken, false)
+
+  // 1b. Fail-closed on ANY dl < 1n (including 0n or negative on symbols or stop token ⊥!)
+  const zeroSymbolDl = new Map<string, bigint>([
+    ['a', 0n],
+    [LIBRARY_STOP_TOKEN, 2n],
+  ])
+  assert.equal(
+    verifySymbolKraftInequality(zeroSymbolDl, ['a']).valid,
+    false,
+    'Symbol code length 0n MUST fail closed (no silent clamp to 1n!)',
+  )
+  const zeroStopDl = new Map<string, bigint>([
+    ['a', 2n],
+    [LIBRARY_STOP_TOKEN, 0n],
+  ])
+  assert.equal(
+    verifySymbolKraftInequality(zeroStopDl, ['a']).valid,
+    false,
+    'Stop token code length 0n MUST fail closed',
+  )
 
   // 2. Missing an active primitive operator MUST FAIL CLOSED!
   const missingPrim = new Map<string, bigint>([

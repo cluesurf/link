@@ -76,7 +76,7 @@ interface RustModuleSummary {
 
 const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   'code/base/minimal-kernel.ts':
-    'Single canonical discrete base (`DiscreteCost`, `ExactRatio`, viability-collapsed `LexParetoCost` with absorbing top `T` and `paretoAntichainMin`, guarded `RankedBelief<S>`, `ContingentPolicyTree`, `DiscretePredicateAst` `P_DSL` synthesis, top-down coinductive Moore `StateQuotient` refinement, Kraft-valid `MorphismLibrary` with 2-competitive `OnlineSkiRentalAmortizer` and Stratified `Equate`, `[N][K]` `TropicalLandmarkQuasimetric` + `CyclicCoordQuasimetric`, and `ImmutableBoundary` with 1-bit Blum-Hardt Ladder).',
+    'Single canonical discrete base (`DiscreteCost`, `ExactRatio`, viability-collapsed `LexParetoCost` with absorbing top `T`, `paretoAntichainMin`, `paretoAntichainUnion`, and `paretoAntichainMinkowskiAdd`, guarded `RankedBelief<S>`, `ContingentPolicyTree`, `DiscretePredicateAst` `P_DSL` synthesis, top-down coinductive Moore `StateQuotient` refinement, Kraft-valid `MorphismLibrary` with 2-competitive `OnlineSkiRentalAmortizer` and Stratified `Equate`, `[N][K]` `TropicalLandmarkQuasimetric` + `CyclicCoordQuasimetric`, and `ImmutableBoundary` with branded `createDataIrAgent` and 1-bit Blum-Hardt Ladder).',
   'code/base/problem-space.ts':
     'Pure-discrete transition graphs (`ProblemGraph`), BFS, Dijkstra, A*, bidirectional search with missing-gap extraction, three-distance separation (`d_S < d_T < d_C`), and bi-cost-honest macro-edge crystallization.',
   'code/base/associative-memory.ts':
@@ -104,12 +104,12 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   'code/agent/simulation.ts':
     'Equal-budget experimental simulator comparing `LinkAgent` against `GreedySurfaceBaseline`, `SymmetricL1Baseline`, and `GreedyWidth1Link` across withheld domains.',
   'code/agent/multimodal-and-emotion.ts':
-    'Factored equivariant `64 x 64` multi-object occlusion tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (`Win(G_viable)` and marginal return `k = 1` split), calibrated stake-weighted trust, and strict bilateral Individual Rationality (`evaluateCooperation`).',
+    'Factored equivariant `64 x 64` multi-object occlusion tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (`Win(G_viable)` and marginal return `k = 1` split), calibrated stake-weighted trust, strict bilateral Individual Rationality (`evaluateCooperation`), `DiscreteTwoPlayerGame` pure-minimax saddle separation, `BoundedRankedToM` Level-`0..2` cyclic-duel opponent modeling, and static-world Tropical/Spohn `DiscretePragmaticSignaler` Lewis-RSA signaling.',
 })
 
 const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   'test/verify/discrete-minimal-kernel.ts':
-    'Verifies `code/base/minimal-kernel.ts` over pure `BigInt`: `DiscreteCost` + `costMonus` adjunction, viability-collapsed `LexParetoCost` and Pareto antichains, `CyclicCoordQuasimetric` + `[N][K]` landmarks, guarded Spohn `RankedBelief` bit-flip recovery, Two-Curtain `ContingentPolicyTree`, coinductive Moore 4-state 2-cycle collapse, zero-catalog XOR `P_DSL` synthesis, 15-state Stratified `Equate`, Kraft checks, and `T = 500` 1-bit Blum-Hardt Ladder resistance.',
+    'Verifies `code/base/minimal-kernel.ts` over pure `BigInt`: `DiscreteCost` + `costMonus` adjunction, viability-collapsed `LexParetoCost` and Pareto antichain Minkowski quantale, `CyclicCoordQuasimetric` + `[N][K]` landmarks, guarded Spohn `RankedBelief` bit-flip recovery, Two-Curtain `ContingentPolicyTree`, coinductive Moore 4-state 2-cycle collapse, zero-catalog XOR `P_DSL` synthesis, 15-state Stratified `Equate`, Kraft checks, signed two-part MDL boundary wiring, and `T = 250` data-independent 1-bit Blum-Hardt Ladder resistance.',
   'test/verify/base-math-theorems.ts':
     'Tests canonical production exports from `code/base/minimal-kernel.ts` over exact `BigInt` and `ExactRatio`: Lawvere-Yoneda `costMonus`, `L_1` zero-curl, `C_n` `k * floor(D) >= n` vs `k = 1` modular escape, discrete Gronwall + rational cross-multiplication, 2-competitive Ski-Rental, and adaptive holdout bounds.',
   'test/verify/problem-space-three-distances.ts':
@@ -124,12 +124,14 @@ const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Verifies `DiscreteFactoredWorldModel` (anti-collapse gate, white-box vs black-box closure, `RankedBelief` anomaly revision), exact-integer MDL CSSR causal reconstruction, `CoinductiveBisimulationReducer`, balanced `TernaryVsa`, `DiscreteAssociativeMemory`, and `NineSystemMemory`.',
   'test/verify/abstraction-and-recursion.ts':
     'Verifies exact-integer `Expr` bounded interpreter, bounded DAG-aware `EGraph` congruence closure (`extractBestDag`), Plotkin AST anti-unification, Kraft-checked Ski-Rental library compression, write/readout-isolated `ProtectedKernel` promotion/rollback with 1-bit Blum-Hardt Ladder, and `UnifiedDiscreteSolver`.',
+  'test/verify/protected-kernel.ts':
+    'Verifies sealed-ladder `ProtectedKernel` (default `mode: ladder`, disabled score-leaking methods, score-stripped snapshots, zero `marginOverride`, strict `ratioGt`, enforced `B_dl` `maxDescriptionBits`, negative-meter tamper rejection, and exact `claimedOperations === ops`), pre-snapshot `ArtifactStore.put` content hashing on `Map`/`Set`/`TypedArray` payloads, and stop-token `⊥` plus full active primitive alphabet Kraft verification (`verifyLibraryKraft`, `rebalanceCodeLengthsHuffman`, `compressOperatorLibrary`).',
   'test/verify/capability-ecology.ts':
     'Verifies exact `BigInt`/`ExactRatio` break-even economics with corpus bloat tax, 2-competitive deterministic Online Ski-Rental, Bitmask Pareto stepping-stone escape, executable `Expr`-backed `G(theta)` co-evolution, surgical integer `do`-ablation causal identification, and fixed-resource saturation.',
   'test/verify/link-agent-simulation.ts':
     'Verifies domain-agnostic `LinkAgent` against equal-budget `GreedySurfaceBaseline` and `SymmetricL1Baseline` across withheld unseen domains under strict fuel metering, zero-catalog `P_DSL` XOR synthesis, and 15-state probe-collision Stratified `Equate`.',
   'test/verify/multimodal-and-emotion.ts':
-    'Verifies `64 x 64` noisy occluded multi-object tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (cliff-edge bridge, consumable key, burning room, immediate `k = 1` `P_DSL` split), stake-weighted trust, strict bilateral Individual Rationality (`evaluateCooperation`), and Matching Pennies adversarial determinism.',
+    'Verifies `64 x 64` noisy occluded multi-object tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (cliff-edge bridge, consumable key, burning room, immediate `k = 1` `P_DSL` split), stake-weighted trust, strict bilateral Individual Rationality (`evaluateCooperation`), Matching Pennies adversarial determinism, `DiscreteTwoPlayerGame` saddle separation, `BoundedRankedToM` Level-`0..2` cyclic-duel inference, and static-world `DiscretePragmaticSignaler` Lewis-RSA implicatures.',
 })
 
 function sanitizeProse(text: string): string {
@@ -580,8 +582,14 @@ function renderLedger(
   // Tier 1: Proved in Lean
   lines.push(`## Tier 1: Proved in Lean \`${leanVersion}\` (\`code/proof/\`)`)
   lines.push('')
+  const hasManifestCount = axioms.auditedTheorems.has('manifest_total_count')
+  const auditedHeadlineCount = hasManifestCount
+    ? axioms.auditedTheorems.size - 1
+    : axioms.auditedTheorems.size
   const axiomNote = axioms.present
-    ? `Automated axiom audit manifest \`code/proof/Axioms.lean\` covers ${axioms.auditedTheorems.size} theorems alongside \`code/proof/Statements.lean\` (${statements.referencedTheorems.size} headline theorems, ${statements.pinnedCheckCount} pinned type checks).`
+    ? hasManifestCount
+      ? `Automated axiom audit manifest \`code/proof/Axioms.lean\` covers ${auditedHeadlineCount} headline theorems plus \`manifest_total_count\` (${axioms.auditedTheorems.size} entries total) alongside \`code/proof/Statements.lean\` (${statements.referencedTheorems.size} headline theorems, ${statements.pinnedCheckCount} pinned type checks).`
+      : `Automated axiom audit manifest \`code/proof/Axioms.lean\` covers ${axioms.auditedTheorems.size} headline theorems alongside \`code/proof/Statements.lean\` (${statements.referencedTheorems.size} headline theorems, ${statements.pinnedCheckCount} pinned type checks).`
     : `Enforced automatically via \`code/proof/Statements.lean\` (${statements.referencedTheorems.size} headline theorems, ${statements.pinnedCheckCount} pinned type checks) and \`#print axioms\` inspection in \`pnpm check:lean\`.`
   lines.push(
     `Toolchain: \`leanprover/lean4:v${leanVersion}\` (pure Lean 4 standard library, \`0 sorry\`, \`0 Classical.choice\`, \`0 native_decide\`, \`0\` custom axioms across ${leanAudit.modules.length} modules, ${totalHeadlines} registered headline theorems, and ${totalDeclared} declared theorems). ${axiomNote}`,
@@ -672,13 +680,13 @@ function renderLedger(
   )
   lines.push('')
   lines.push(
-    '- **Equal-Budget Domain-Agnostic Comparisons (`code/agent/simulation.ts`, `test/verify/link-agent-simulation.ts`):** evaluates `LinkAgent` against `GreedySurfaceBaseline`, `SymmetricL1Baseline`, and `GreedyWidth1Link` on withheld domains under matched training and step budgets.',
+    '- **Equal-Budget Domain-Agnostic Comparisons (`code/agent/simulation.ts`, `test/verify/link-agent-simulation.ts`):** evaluates `LinkAgent` against `GreedySurfaceBaseline`, `SymmetricL1Baseline`, and `GreedyWidth1Link` on withheld domains under matched per-task fuel budget and `F_train` access.',
   )
   lines.push(
     '- **Surgical Integer `do`-Ablations (`code/ecology/capability-ecology.ts`, `code/recurse/benchmarks.ts`):** measures exact integer knockout and unseen-domain knock-in deltas (`Delta_ko`, `Delta_ki^{src}`, `Delta_ki^{tgt}`) separating active mechanisms from confounded passenger switches.',
   )
   lines.push(
-    '- **Falsification Probes and Negative-Control Mutants (`test/verify/`):** verifies 4-state paired 2-cycle collapse (`2` classes vs bottom-up stall at `4`), 1-bit sensor flip survival, Two-Curtain active sensing separation, 15-state probe-collision Stratified `Equate` safety, `T = 500` 1-bit Blum-Hardt adaptive attack resistance, and Rust `N = 10^5` scaling runs.',
+    '- **Falsification Probes and Negative-Control Mutants (`test/verify/`):** verifies 4-state paired 2-cycle collapse (`2` classes vs bottom-up stall at `4`), 1-bit sensor flip survival, Two-Curtain active sensing separation, 15-state probe-collision Stratified `Equate` safety, `T = 250` data-independent 1-bit Blum-Hardt adaptive attack resistance, and Rust `N = 10^5` scaling runs.',
   )
   lines.push(
     '- **Experimental Scaffolding-Removal Ladder (`E0` through `E9`):** staged falsifiable benchmarks tracked in [07-how-intelligence-evolves-and-discovers.md](math/07-how-intelligence-evolves-and-discovers.md).',

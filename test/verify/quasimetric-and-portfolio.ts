@@ -1217,6 +1217,101 @@ function main(): void {
   assert.equal(badLipRelax.converged, false)
   assert.ok(badLipRelax.edgeViolations > 0n)
 
+  // Chair 1 CRIT-5 regression tests (all 3 counterexamples):
+  // 1. TropicalPotentialQuasimetric.fromGraph & trainTropicalPotentialFromTrajectories MUST throw fail-closed
+  //    on partial-domain OR non-1-Lipschitz CyclicCoordQuasimetric!
+  assert.throws(
+    () =>
+      TropicalPotentialQuasimetric.fromGraph(
+        { states: bypassStates, edges: bypassEdges },
+        { anchorKeys: ['c0'], cyclicCoords: [partialBypassCyc] },
+      ),
+    /Inadmissible CyclicCoordQuasimetric/i,
+    'fromGraph must throw fail-closed on partial-domain CyclicCoordQuasimetric',
+  )
+  assert.throws(
+    () =>
+      TropicalPotentialQuasimetric.fromGraph(
+        { states: bypassStates, edges: bypassEdges },
+        { anchorKeys: ['c0'], cyclicCoords: [badLipschitzCyc] },
+      ),
+    /Inadmissible CyclicCoordQuasimetric/i,
+    'fromGraph must throw fail-closed on non-1-Lipschitz CyclicCoordQuasimetric',
+  )
+  const bypassTrajs: readonly DiscreteQuasimetricTrajectory[] = [
+    {
+      transitions: bypassEdges.map((e, idx) => ({
+        from: e.from,
+        to: e.to,
+        action: `edge_${idx}`,
+        cost: e.cost,
+      })),
+    },
+  ]
+  assert.throws(
+    () =>
+      trainTropicalPotentialFromTrajectories(bypassTrajs, {
+        anchorKeys: ['c0'],
+        cyclicCoords: [badLipschitzCyc],
+      }),
+    /Inadmissible CyclicCoordQuasimetric/i,
+    'trainTropicalPotentialFromTrajectories must throw fail-closed on inadmissible CyclicCoordQuasimetric',
+  )
+  // 2. toLandmarkQuasimetric() MUST throw fail-closed on uncertified / violated cyclic coordinates!
+  assert.throws(
+    () => partialPot.toLandmarkQuasimetric(),
+    /uncertified CyclicCoordQuasimetric/i,
+    'toLandmarkQuasimetric must reject partial-domain uncertified CyclicCoordQuasimetric',
+  )
+  assert.throws(
+    () => badLipPot.toLandmarkQuasimetric(),
+    /uncertified CyclicCoordQuasimetric/i,
+    'toLandmarkQuasimetric must reject non-1-Lipschitz uncertified CyclicCoordQuasimetric',
+  )
+  // 3. Unseen out-of-table keys on certified cyclic TropicalPotentialQuasimetric & TropicalLandmarkQuasimetric
+  //    MUST return safe admissible ZERO_COST (NEVER inadmissible INF_COST)!
+  const validCycleStates = ['c0', 'c1', 'c2'] as const
+  const validCycleEdges = [
+    { from: 'c0', to: 'c1', cost: c(1n) },
+    { from: 'c1', to: 'c2', cost: c(1n) },
+    { from: 'c2', to: 'c0', cost: c(1n) },
+  ]
+  const validCyc = buildCyclicCoordForCycle(validCycleStates)
+  const { model: certifiedCyclicPot } = TropicalPotentialQuasimetric.fromGraph(
+    { states: validCycleStates, edges: validCycleEdges },
+    { anchorKeys: ['c0'], cyclicCoords: [validCyc] },
+  )
+  const certifiedCyclicLm = certifiedCyclicPot.toLandmarkQuasimetric()
+  assert.equal(
+    costEq(certifiedCyclicPot.distance('c0', 'unseen_external'), ZERO_COST),
+    true,
+    'TropicalPotentialQuasimetric.distance must return admissible ZERO_COST on unseen out-of-table keys',
+  )
+  assert.equal(
+    costEq(certifiedCyclicPot.distance('unseen_external', 'c2'), ZERO_COST),
+    true,
+    'TropicalPotentialQuasimetric.distance must return admissible ZERO_COST when source is unseen',
+  )
+  assert.equal(
+    costEq(certifiedCyclicLm.lowerBound('c0', 'unseen_external'), ZERO_COST),
+    true,
+    'TropicalLandmarkQuasimetric.lowerBound must return admissible ZERO_COST on unseen out-of-table keys',
+  )
+  assert.equal(
+    costEq(certifiedCyclicLm.lowerBound('unseen_external', 'c2'), ZERO_COST),
+    true,
+    'TropicalLandmarkQuasimetric.lowerBound must return admissible ZERO_COST when source is unseen',
+  )
+  // Chair 5 MIN-5 regression: Levin VM executeOneVmStep charges memory and fails cleanly under tight memoryUnits
+  const tightMemCorridor = buildPeriodicBranchingCorridor(10, [1], 2, 4, {
+    operations: 20_000n,
+    memoryUnits: 12n,
+    interactions: 20_000n,
+  })
+  const levinTightMem = solveLevinEnumeration(tightMemCorridor, { maxPhase: 16n })
+  assert.equal(levinTightMem.status, 'unresolved', 'Levin VM must enforce memoryUnits inside executeOneVmStep')
+  assert.equal(levinTightMem.unresolvedReason, 'budget_exhausted')
+
   // Test B: 2-step alternating periodic corridor (pattern [1, 2], length 20, branching 3)
   const periodic2Budget: ResourceBudget = {
     operations: 12_000n,

@@ -2,8 +2,8 @@
  * Honest Head-to-Head Multi-Domain Evolution Simulator for @cluesurf/link.
  *
  * Compares four architectures under the EXACT same ground-truth verifier V,
- * unbypassable BigInt fuel meter (`createFuelMeteredStep`), equal training access
- * to `F_train`, and strictly single-shot final evaluation on held-out `F_eval`
+ * unbypassable BigInt fuel meter (`createFuelMeteredStep`), matched per-task fuel budget
+ * and `F_train` access, and strictly single-shot final evaluation on held-out `F_eval`
  * (24 unseen tasks across 4 core domains + 1 completely withheld transfer suite):
  *
  *   1. GreedySurfaceBaseline  - trained on F_train (surface state-action table + beam-4
@@ -1213,7 +1213,7 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
 }
 
 // ============================================================================
-// 6. Honest Equal-Budget Baselines (Both Trained on F_train, Metered Identically!)
+// 6. Honest Baselines (Matched Per-Task Fuel Budget & F_train Access, Metered Identically!)
 // ============================================================================
 
 export interface TrainedSurfaceTable {
@@ -1225,8 +1225,8 @@ export interface TrainedSurfaceTable {
 
 /**
  * Trains GreedySurfaceBaseline on F_train across `trainingPasses` iterative passes under
- * identical per-task fuel budget `budget` (matching EvolvingLinkAgent's multi-generation
- * training budget) with full conformant belief-set tracking (`FiniteBeliefSet<string>`).
+ * matched per-task fuel budget `budget` and `F_train` access,
+ * with full conformant belief-set tracking (`FiniteBeliefSet<string>`).
  */
 export function trainGreedySurfaceBaseline(
   trainTasks: readonly DiscreteProblem[],
@@ -1375,7 +1375,7 @@ export interface TrainedSymmetricL1Model {
 
 /**
  * Trains SymmetricL1Baseline on F_train across `trainingPasses` iterative passes under
- * identical fuel budget B (matching EvolvingLinkAgent's multi-generation training budget)
+ * matched per-task fuel budget B and `F_train` access,
  * with observation-matched conformant belief-set tracking (`FiniteBeliefSet<string>`).
  */
 export function trainSymmetricL1Baseline(
@@ -1631,12 +1631,12 @@ export function runHeadToHeadSimulation(
 
   // === PHASE 1: TRAINING (STRICTLY ON F_train, ZERO ACCESS TO F_eval!) ===
 
-  // 1. Train GreedySurfaceBaseline on F_train (equal multi-pass budget matching generations!)
+  // 1. Train GreedySurfaceBaseline on F_train (matched per-task fuel budget and F_train access)
   const surfaceTrained = trainGreedySurfaceBaseline(fullTrainTasks, budget, generations)
   const surfaceAgent = createInitialAgent('greedy_surface_baseline', { frontierWidth: 1n })
   const surfaceSolver = makeGreedySurfaceSolver(surfaceTrained)
 
-  // 2. Train SymmetricL1Baseline on F_train (equal multi-pass budget matching generations!)
+  // 2. Train SymmetricL1Baseline on F_train (matched per-task fuel budget and F_train access)
   const symL1Trained = trainSymmetricL1Baseline(fullTrainTasks, budget, generations)
   const symL1Agent = createInitialAgent('symmetric_l1_baseline', { frontierWidth: 1n })
   const symL1Solver = makeSymmetricL1Solver(symL1Trained)
@@ -1731,6 +1731,15 @@ export function runHeadToHeadSimulation(
       evolvingInit,
       'ch[0]==1',
       'predicate',
+      suite.evalSuite,
+      suite.transferSuite,
+      budget,
+    ),
+    auditCapability(
+      evolvingChamp,
+      evolvingInit,
+      'online_cegar_synthesizer',
+      'cegar_synthesizer',
       suite.evalSuite,
       suite.transferSuite,
       budget,
@@ -1839,7 +1848,7 @@ export function formatSimulationReport(
 
   // Section 3: Final Single-Shot Head-to-Head Evaluation on Held-Out F_eval
   lines.push(
-    '3. Single-Shot Held-Out Evaluation on Unseen F_eval (Equal Training Access, Unbypassable Fuel Meter)',
+    '3. Single-Shot Held-Out Evaluation on Unseen F_eval (Matched Per-Task Fuel Budget & F_train Access)',
   )
   lines.push(subRule)
   lines.push(

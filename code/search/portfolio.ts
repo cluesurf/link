@@ -2043,6 +2043,7 @@ interface LevinVmState<S, A> {
   readonly visitedKeys: Set<string>
   totalCost: DiscreteCost
   readonly stack: LevinVmFrame[]
+  peakStackDepth: number
   stepsExecuted: bigint
   halted: boolean
 }
@@ -2116,6 +2117,17 @@ export function solveLevinEnumeration<S, A>(
 
   type StepOutcome = 'stepped' | 'halted' | 'goal' | 'budget_exhausted'
 
+  const chargeVmStackGrowth = (vm: LevinVmState<S, A>): boolean => {
+    if (vm.stack.length > vm.peakStackDepth) {
+      const delta = BigInt(vm.stack.length - vm.peakStackDepth)
+      vm.peakStackDepth = vm.stack.length
+      if (!tracker.allocateMemory(delta)) {
+        return false
+      }
+    }
+    return true
+  }
+
   const executeOneVmStep = (vm: LevinVmState<S, A>): StepOutcome => {
     while (vm.stack.length > 0) {
       const frame = vm.stack.pop()
@@ -2130,12 +2142,18 @@ export function solveLevinEnumeration<S, A>(
         if (frame.remaining > 0n) {
           vm.stack.push({ kind: 'repeat_rem', remaining: frame.remaining - 1n, body: frame.body })
           vm.stack.push({ kind: 'ast', node: frame.body })
+          if (!chargeVmStackGrowth(vm)) {
+            return 'budget_exhausted'
+          }
         }
         continue
       }
       if (frame.kind === 'loop_body') {
         vm.stack.push({ kind: 'loop_body', body: frame.body })
         vm.stack.push({ kind: 'ast', node: frame.body })
+        if (!chargeVmStackGrowth(vm)) {
+          return 'budget_exhausted'
+        }
         continue
       }
 
@@ -2143,16 +2161,25 @@ export function solveLevinEnumeration<S, A>(
       if (node.kind === 'seq') {
         vm.stack.push({ kind: 'ast', node: node.second })
         vm.stack.push({ kind: 'ast', node: node.first })
+        if (!chargeVmStackGrowth(vm)) {
+          return 'budget_exhausted'
+        }
         continue
       }
       if (node.kind === 'repeat') {
         vm.stack.push({ kind: 'repeat_rem', remaining: node.count - 1n, body: node.body })
         vm.stack.push({ kind: 'ast', node: node.body })
+        if (!chargeVmStackGrowth(vm)) {
+          return 'budget_exhausted'
+        }
         continue
       }
       if (node.kind === 'loop') {
         vm.stack.push({ kind: 'loop_body', body: node.body })
         vm.stack.push({ kind: 'ast', node: node.body })
+        if (!chargeVmStackGrowth(vm)) {
+          return 'budget_exhausted'
+        }
         continue
       }
 
@@ -2164,6 +2191,9 @@ export function solveLevinEnumeration<S, A>(
           return 'halted'
         }
         vm.stack.push({ kind: 'ast', node: macro.program })
+        if (!chargeVmStackGrowth(vm)) {
+          return 'budget_exhausted'
+        }
         continue
       }
 
@@ -2187,6 +2217,9 @@ export function solveLevinEnumeration<S, A>(
       }
 
       const nextKey = problem.states.keyOf(next)
+      if (!tracker.allocateMemory(estimateStateMemoryUnits(problem, next, nextKey))) {
+        return 'budget_exhausted'
+      }
       const stepCost = validateStepCost(problem.cost(vm.state, action, next))
       vm.stepsExecuted += 1n
       vm.state = next
@@ -2232,6 +2265,7 @@ export function solveLevinEnumeration<S, A>(
           visitedKeys: new Set<string>([startKey]),
           totalCost: ZERO_COST,
           stack: [{ kind: 'ast', node: prog }],
+          peakStackDepth: 1,
           stepsExecuted: 0n,
           halted: false,
         })

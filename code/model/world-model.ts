@@ -865,16 +865,21 @@ export class DiscreteFactoredWorldModel {
     interface PartialVec {
       readonly vals: bigint[]
       readonly rank: bigint
-      readonly maxStepCost: DiscreteCost
+      readonly maxStepCost: DiscreteCost | null
     }
-    let partials: PartialVec[] = [{ vals: [], rank: 0n, maxStepCost: ZERO_COST }]
+    let partials: PartialVec[] = [{ vals: [], rank: 0n, maxStepCost: null }]
     const maxBeam = 32
     for (let j = 0; j < this.factorCount; j += 1) {
       const choices = perFactorChoices[j]!
       const nextPartials: PartialVec[] = []
       for (const p of partials) {
         for (const ch of choices) {
-          const stepCost = costLt(p.maxStepCost, ch.minCost) ? ch.minCost : p.maxStepCost
+          const stepCost =
+            p.maxStepCost === null
+              ? ch.minCost
+              : costLt(p.maxStepCost, ch.minCost)
+                ? ch.minCost
+                : p.maxStepCost
           nextPartials.push({
             vals: [...p.vals, ch.value],
             rank: p.rank + ch.rank,
@@ -904,9 +909,10 @@ export class DiscreteFactoredWorldModel {
       out.push({
         next: nextState,
         transCost: item.rank === 0n ? ZERO_COST : finiteCost(item.rank),
-        minStepCost: isFiniteCost(item.maxStepCost) && !costEq(item.maxStepCost, ZERO_COST)
-          ? item.maxStepCost
-          : finiteCost(1n),
+        minStepCost:
+          item.maxStepCost !== null && isFiniteCost(item.maxStepCost)
+            ? item.maxStepCost
+            : finiteCost(1n),
       })
     }
     return out

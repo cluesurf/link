@@ -32,54 +32,83 @@ def maxCostList : List Cost → Cost
   | c :: cs => Cost.max c (maxCostList cs)
 
 /-- An observation `o` is `r`-plausibly reachable from belief `β` under action `a` iff
-    its UNNORMALIZED Viterbi posterior `β̃'_o = viterbiRaw β τ lam a o` satisfies
+    its UNNORMALIZED action-conditioned Viterbi posterior `β̃'_o = viterbiRaw β τ lam a o` satisfies
     `min_u β̃'_o(u) ≤ r` (equivalently `B_r(β̃'_o) ≠ ∅`, never gated on normalized `β'_o`). -/
 def isReachableObs {n : Nat} {A O : Type}
-    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
+    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost)
     (r : Nat) (β : Fin n → Cost) (a : A) (o : O) : Bool :=
   costLeNat (minAnomaly (viterbiRaw β τ lam a o)) r
 
-/-- Check whether every `r`-plausible state in belief `β` satisfies goal predicate `G`. -/
+/-- Remaining cumulative discrepancy budget `r ∸ min_u β̃'_o(u)` after observing `o`. -/
+def remainingBudget (r : Nat) (minRaw : Cost) : Nat :=
+  match minRaw with
+  | .finite m => r - m
+  | .inf => 0
+
+/-- Check whether `B_r(β)` is NON-EMPTY and every `r`-plausible state in belief `β` satisfies goal predicate `G`. -/
 def allPlausibleGoal {n : Nat} (G : Fin n → Bool) (r : Nat) (β : Fin n → Cost) : Bool :=
+  (List.finRange n).any (fun s => costLeNat (β s) r) &&
   (List.finRange n).all (fun s => !costLeNat (β s) r || G s)
 
-/-- Contingent policy tree `r`-plausible minimax evaluation `c_r(π, β) ∈ Cost`:
-    - At `.stop`, returns `Cost.finite 0` iff every `r`-plausible state in `β` is a goal (`allPlausibleGoal`), else `Cost.inf`.
-    - At `.branch a cont`, adds `stepCost a` to the maximum of `c_r(cont o, β'_o)` quantified ONLY over
-      observations `o ∈ allObs` whose UNNORMALIZED posterior satisfies `min_u β̃'_o(u) ≤ r`. -/
-def policyEval {n : Nat} {A O : Type}
-    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
-    (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O) (r : Nat) :
-    PolicyTree A O → (Fin n → Cost) → Cost
-  | .stop, β =>
-    if allPlausibleGoal G r β then Cost.finite 0 else Cost.inf
-  | .branch a cont, β =>
-    let reachable := allObs.filter (fun o => isReachableObs τ lam r β a o)
-    Cost.add (Cost.finite (stepCost a))
-      (maxCostList (reachable.map (fun o =>
-        policyEval τ lam G stepCost allObs r (cont o) (viterbiUpdate β τ lam a o))))
+/-- Check whether `B_r(β)` is NON-EMPTY and every `r`-plausible state `s ∈ B_r(β)` has at least one
+    `≤ r`-plausible continuation `s'` under action `a` (`β(s) + τ(s, a, s') ≤ r`). -/
+def allPlausibleHaveContinuation {n : Nat} {A : Type}
+    (τ : Fin n → A → Fin n → Cost) (r : Nat) (β : Fin n → Cost) (a : A) : Bool :=
+  (List.finRange n).any (fun s => costLeNat (β s) r) &&
+  (List.finRange n).all (fun s =>
+    !costLeNat (β s) r ||
+    (List.finRange n).any (fun s' => costLeNat (Cost.add (β s) (τ s a s')) r))
 
-/-- Deterministic closed-loop execution of a contingent policy tree under `(T, obs)`. -/
+/-- Contingent policy tree `r`-plausible minimax evaluation `c_r(π, β) ∈ Cost`:
+    - At `.stop`, returns `Cost.finite 0` iff `B_r(β) ≠ ∅` and every `r`-plausible state is a goal (`allPlausibleGoal`), else `Cost.inf`.
+    - At `.branch a cont`, returns `Cost.inf` if `B_r(β) = ∅`, if some `s ∈ B_r(β)` lacks a `≤ r`-plausible transition continuation under `a`,
+      or if `reachable` is empty; otherwise adds `stepCost a` to the maximum of `c_{r_rem}(cont o, β'_o)` quantified ONLY over
+      observations `o ∈ allObs` with `min_u β̃'_o(u) ≤ r`, passing the cumulative decremented fault budget `r_rem = r - min_u β̃'_o(u)`. -/
+def policyEval {n : Nat} {A O : Type}
+    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost)
+    (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O) :
+    Nat → PolicyTree A O → (Fin n → Cost) → Cost
+  | r, .stop, β =>
+    if allPlausibleGoal G r β then Cost.finite 0 else Cost.inf
+  | r, .branch a cont, β =>
+    if !allPlausibleHaveContinuation τ r β a then
+      Cost.inf
+    else
+      let reachable := allObs.filter (fun o => isReachableObs τ lam r β a o)
+      if reachable.isEmpty then
+        Cost.inf
+      else
+        Cost.add (Cost.finite (stepCost a))
+          (maxCostList (reachable.map (fun o =>
+            let raw := viterbiRaw β τ lam a o
+            let rRem := remainingBudget r (minAnomaly raw)
+            policyEval τ lam G stepCost allObs rRem (cont o) (viterbiUpdate β τ lam a o))))
+
+/-- Deterministic closed-loop execution of a contingent policy tree under `(T, obs)` with post-transition observation `obs (T s a) a`. -/
 def execPolicy {S A O : Type} (T : S → A → S) (obs : S → A → O) : PolicyTree A O → S → S
   | .stop, s => s
-  | .branch a cont, s => execPolicy T obs (cont (obs s a)) (T s a)
+  | .branch a cont, s =>
+    let s' := T s a
+    execPolicy T obs (cont (obs s' a)) s'
 
-/-- Exact additive step cost incurred along deterministic closed-loop execution of `π` from state `s`. -/
+/-- Exact additive step cost incurred along deterministic closed-loop execution of `π` from state `s` under post-transition `obs (T s a) a`. -/
 def execPolicyCost {S A O : Type} (T : S → A → S) (obs : S → A → O) (stepCost : A → Nat) :
     PolicyTree A O → S → Nat
   | .stop, _ => 0
-  | .branch a cont, s => stepCost a + execPolicyCost T obs stepCost (cont (obs s a)) (T s a)
+  | .branch a cont, s =>
+    let s' := T s a
+    stepCost a + execPolicyCost T obs stepCost (cont (obs s' a)) s'
 
-/-- Accumulated transition and observation discrepancy along a closed-loop execution of `π` from state `s`. -/
+/-- Accumulated transition and action-conditioned post-transition observation discrepancy along closed-loop execution of `π` from state `s`. -/
 def execPolicyDiscrepancy {n : Nat} {A O : Type}
     (T : Fin n → A → Fin n) (obs : Fin n → A → O)
-    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost) :
+    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost) :
     PolicyTree A O → Fin n → Cost
   | .stop, _ => Cost.finite 0
   | .branch a cont, s =>
     let s' := T s a
-    let o := obs s a
-    Cost.add (Cost.add (τ s a s') (lam s' o))
+    let o := obs s' a
+    Cost.add (Cost.add (τ s a s') (lam s' a o))
       (execPolicyDiscrepancy T obs τ lam (cont o) s')
 
 /-- Deterministic open-loop execution of an action word `γ : List A`. -/
@@ -113,10 +142,10 @@ private theorem minAnomaly_le_state {n : Nat} (raw : Fin n → Cost) (s : Fin n)
 
 private theorem policyEval_sound {n : Nat} {A O : Type}
     (T : Fin n → A → Fin n) (obs : Fin n → A → O)
-    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
-    (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O) (r : Nat)
+    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost)
+    (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O)
     (hObsComplete : ∀ o : O, o ∈ allObs) :
-    ∀ (π : PolicyTree A O) (β : Fin n → Cost) (s : Fin n),
+    ∀ (π : PolicyTree A O) (r : Nat) (β : Fin n → Cost) (s : Fin n),
       Cost.le (Cost.add (β s) (execPolicyDiscrepancy T obs τ lam π s)) (Cost.finite r) →
       Cost.le (Cost.finite (execPolicyCost T obs stepCost π s))
         (policyEval τ lam G stepCost allObs r π β) ∧
@@ -125,70 +154,128 @@ private theorem policyEval_sound {n : Nat} {A O : Type}
   intro π
   induction π with
   | stop =>
-    intro β s hDisc
+    intro r β s hDisc
     simp only [execPolicyDiscrepancy, Cost.add_zero_right] at hDisc
     simp only [execPolicyCost, execPolicy, policyEval]
     cases hAll : allPlausibleGoal G r β with
     | true =>
       refine ⟨Cost.le_refl _, fun _ => ?_⟩
       unfold allPlausibleGoal at hAll
-      have hS := List.all_eq_true.mp hAll s (List.mem_finRange s)
+      rcases Bool.and_eq_true_iff.mp hAll with ⟨_, hAllG⟩
+      have hS := List.all_eq_true.mp hAllG s (List.mem_finRange s)
       have hPlaus : costLeNat (β s) r = true := (costLeNat_iff (β s) r).mpr hDisc
       rw [hPlaus] at hS
       exact hS
     | false =>
       exact ⟨Cost.le_inf _, fun hNe => False.elim (hNe rfl)⟩
   | branch a cont ih =>
-    intro β s hDisc
+    intro r β s hDisc
     dsimp only [execPolicyDiscrepancy] at hDisc
     let s' := T s a
-    let o := obs s a
-    let stepDisc := Cost.add (τ s a s') (lam s' o)
+    let o := obs s' a
+    let stepDisc := Cost.add (τ s a s') (lam s' a o)
     let restDisc := execPolicyDiscrepancy T obs τ lam (cont o) s'
     have hAssoc : Cost.add (β s) (Cost.add stepDisc restDisc) =
-        Cost.add (Cost.add (Cost.add (β s) (τ s a s')) (lam s' o)) restDisc := by
+        Cost.add (Cost.add (Cost.add (β s) (τ s a s')) (lam s' a o)) restDisc := by
       rw [← Cost.add_assoc, ← Cost.add_assoc]
-    have hDisc' : Cost.le (Cost.add (Cost.add (Cost.add (β s) (τ s a s')) (lam s' o)) restDisc) (Cost.finite r) :=
+    have hDisc' : Cost.le (Cost.add (Cost.add (Cost.add (β s) (τ s a s')) (lam s' a o)) restDisc) (Cost.finite r) :=
       hAssoc ▸ hDisc
     have hStepBound := ranked_belief_true_state_bound β τ lam s s' a o
+    have hRawRest : Cost.le (Cost.add (viterbiRaw β τ lam a o s') restDisc) (Cost.finite r) :=
+      Cost.le_trans (Cost.add_le_add hStepBound.1 (Cost.le_refl restDisc)) hDisc'
     have hRawLe : Cost.le (viterbiRaw β τ lam a o s') (Cost.finite r) :=
-      Cost.le_trans hStepBound.1 (Cost.le_trans (Cost.le_add_right _ restDisc) hDisc')
+      Cost.le_trans (Cost.le_add_right _ restDisc) hRawRest
     have hAnomLe : Cost.le (minAnomaly (viterbiRaw β τ lam a o)) (Cost.finite r) :=
       Cost.le_trans (minAnomaly_le_state (viterbiRaw β τ lam a o) s') hRawLe
     have hReach : isReachableObs τ lam r β a o = true :=
       (costLeNat_iff _ r).mpr hAnomLe
-    have hObsIn : o ∈ allObs.filter (fun o' => isReachableObs τ lam r β a o') :=
+    let reachable := allObs.filter (fun o' => isReachableObs τ lam r β a o')
+    have hObsIn : o ∈ reachable :=
       List.mem_filter.mpr ⟨hObsComplete o, hReach⟩
-    have hNextDisc : Cost.le (Cost.add (viterbiUpdate β τ lam a o s') restDisc) (Cost.finite r) :=
-      Cost.le_trans (Cost.add_le_add hStepBound.2.2 (Cost.le_refl restDisc)) hDisc'
-    have hSub := ih o (viterbiUpdate β τ lam a o) s' hNextDisc
-    let subEval := policyEval τ lam G stepCost allObs r (cont o) (viterbiUpdate β τ lam a o)
-    let reachList := (allObs.filter (fun o' => isReachableObs τ lam r β a o')).map
-      (fun o' => policyEval τ lam G stepCost allObs r (cont o') (viterbiUpdate β τ lam a o'))
-    have hSubLeMax : Cost.le subEval (maxCostList reachList) :=
-      mem_le_maxCostList (List.mem_map_of_mem hObsIn)
-    have hCostLe :
-        Cost.le (Cost.finite (stepCost a + execPolicyCost T obs stepCost (cont o) s'))
-          (Cost.add (Cost.finite (stepCost a)) (maxCostList reachList)) := by
-      show Cost.le (Cost.add (Cost.finite (stepCost a)) (Cost.finite (execPolicyCost T obs stepCost (cont o) s')))
-        (Cost.add (Cost.finite (stepCost a)) (maxCostList reachList))
-      exact Cost.add_le_add (Cost.le_refl _) (Cost.le_trans hSub.1 hSubLeMax)
-    refine ⟨hCostLe, ?_⟩
-    intro hNotInf
-    apply hSub.2
-    intro hSubInf
-    have hMaxInf : maxCostList reachList = Cost.inf := by
-      dsimp only [subEval] at hSubLeMax
-      rw [hSubInf] at hSubLeMax
-      cases hM : maxCostList reachList with
-      | inf => rfl
-      | finite _ =>
-        rw [hM] at hSubLeMax
-        exact False.elim hSubLeMax
-    apply hNotInf
-    show Cost.add (Cost.finite (stepCost a)) (maxCostList reachList) = Cost.inf
-    rw [hMaxInf]
-    rfl
+    have hReachNotEmpty : reachable.isEmpty = false := by
+      cases hR : reachable with
+      | nil =>
+        rw [hR] at hObsIn
+        cases hObsIn
+      | cons _ _ => rfl
+    let raw := viterbiRaw β τ lam a o
+    let mCost := minAnomaly raw
+    let rRem := remainingBudget r mCost
+    have hDecomp : Cost.add mCost (viterbiUpdate β τ lam a o s') = raw s' :=
+      hStepBound.2.2.2
+    have hNextDisc : Cost.le (Cost.add (viterbiUpdate β τ lam a o s') restDisc) (Cost.finite rRem) := by
+      have hComb : Cost.le (Cost.add mCost (Cost.add (viterbiUpdate β τ lam a o s') restDisc)) (Cost.finite r) := by
+        rw [← Cost.add_assoc, hDecomp]
+        exact hRawRest
+      dsimp only [rRem, remainingBudget]
+      cases hM : mCost with
+      | inf =>
+        rw [hM] at hComb
+        exact False.elim hComb
+      | finite m =>
+        rw [hM] at hComb
+        cases hSum : Cost.add (viterbiUpdate β τ lam a o s') restDisc with
+        | inf =>
+          rw [hSum] at hComb
+          exact False.elim hComb
+        | finite k =>
+          rw [hSum] at hComb
+          change m + k ≤ r at hComb
+          change k ≤ r - m
+          omega
+    have hSub := ih o rRem (viterbiUpdate β τ lam a o) s' hNextDisc
+    dsimp only [policyEval]
+    cases hApp : allPlausibleHaveContinuation τ r β a with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte]
+      exact ⟨Cost.le_inf _, fun hNe => False.elim (hNe rfl)⟩
+    | true =>
+      have hEvalEq :
+          (if !true then Cost.inf
+           else if reachable.isEmpty then Cost.inf
+           else Cost.add (Cost.finite (stepCost a))
+             (maxCostList (reachable.map (fun o' =>
+               let raw' := viterbiRaw β τ lam a o'
+               let rRem' := remainingBudget r (minAnomaly raw')
+               policyEval τ lam G stepCost allObs rRem' (cont o') (viterbiUpdate β τ lam a o'))))) =
+          Cost.add (Cost.finite (stepCost a))
+            (maxCostList (reachable.map (fun o' =>
+              let raw' := viterbiRaw β τ lam a o'
+              let rRem' := remainingBudget r (minAnomaly raw')
+              policyEval τ lam G stepCost allObs rRem' (cont o') (viterbiUpdate β τ lam a o')))) := by
+        simp only [Bool.not_true, hReachNotEmpty, Bool.false_eq_true, ↓reduceIte]
+      change Cost.le (Cost.finite (execPolicyCost T obs stepCost (.branch a cont) s)) _ ∧
+        (_ ≠ Cost.inf → G (execPolicy T obs (.branch a cont) s) = true)
+      rw [hEvalEq]
+      let subEval := policyEval τ lam G stepCost allObs rRem (cont o) (viterbiUpdate β τ lam a o)
+      let reachList := reachable.map (fun o' =>
+        let raw' := viterbiRaw β τ lam a o'
+        let rRem' := remainingBudget r (minAnomaly raw')
+        policyEval τ lam G stepCost allObs rRem' (cont o') (viterbiUpdate β τ lam a o'))
+      have hSubLeMax : Cost.le subEval (maxCostList reachList) :=
+        mem_le_maxCostList (List.mem_map_of_mem hObsIn)
+      have hCostLe :
+          Cost.le (Cost.finite (stepCost a + execPolicyCost T obs stepCost (cont o) s'))
+            (Cost.add (Cost.finite (stepCost a)) (maxCostList reachList)) := by
+        show Cost.le (Cost.add (Cost.finite (stepCost a)) (Cost.finite (execPolicyCost T obs stepCost (cont o) s')))
+          (Cost.add (Cost.finite (stepCost a)) (maxCostList reachList))
+        exact Cost.add_le_add (Cost.le_refl _) (Cost.le_trans hSub.1 hSubLeMax)
+      refine ⟨hCostLe, ?_⟩
+      intro hNotInf
+      apply hSub.2
+      intro hSubInf
+      have hMaxInf : maxCostList reachList = Cost.inf := by
+        dsimp only [subEval] at hSubLeMax
+        rw [hSubInf] at hSubLeMax
+        cases hM : maxCostList reachList with
+        | inf => rfl
+        | finite _ =>
+          rw [hM] at hSubLeMax
+          exact False.elim hSubLeMax
+      apply hNotInf
+      show Cost.add (Cost.finite (stepCost a)) (maxCostList reachList) = Cost.inf
+      rw [hMaxInf]
+      rfl
 
 /-- Four-state Two-Curtain active-sensing POMDP. -/
 inductive TwoCurtainState where
@@ -212,9 +299,10 @@ def finToTwoCurtain (s : Fin 4) : TwoCurtainState :=
   | 2 => .won
   | _ => .lost
 
-/-- Actions in the Two-Curtain POMDP. -/
+/-- Actions in the Two-Curtain POMDP (including non-peeking `wait` distinguished via action-conditioned `λ(s', a, o)`). -/
 inductive TwoCurtainAction where
   | peek : TwoCurtainAction
+  | wait : TwoCurtainAction
   | grabLeft : TwoCurtainAction
   | grabRight : TwoCurtainAction
   deriving DecidableEq, Repr
@@ -230,6 +318,8 @@ inductive TwoCurtainObs where
 def twoCurtainStep : TwoCurtainState → TwoCurtainAction → TwoCurtainState
   | .hiddenLeft, .peek => .hiddenLeft
   | .hiddenRight, .peek => .hiddenRight
+  | .hiddenLeft, .wait => .hiddenLeft
+  | .hiddenRight, .wait => .hiddenRight
   | .hiddenLeft, .grabLeft => .won
   | .hiddenRight, .grabLeft => .lost
   | .hiddenLeft, .grabRight => .lost
@@ -237,7 +327,8 @@ def twoCurtainStep : TwoCurtainState → TwoCurtainAction → TwoCurtainState
   | .won, _ => .won
   | .lost, _ => .lost
 
-/-- Observation emission of the Two-Curtain POMDP. -/
+/-- Action-conditioned post-transition observation emission of the Two-Curtain POMDP:
+    `.peek` reveals the hidden curtain while `.wait` emits `.none` on `{hiddenLeft, hiddenRight}`. -/
 def twoCurtainObs : TwoCurtainState → TwoCurtainAction → TwoCurtainObs
   | .hiddenLeft, .peek => .seeLeft
   | .hiddenRight, .peek => .seeRight
@@ -251,14 +342,10 @@ def allTwoCurtainObs : List TwoCurtainObs :=
 def twoCurtainTau (s : Fin 4) (a : TwoCurtainAction) (s' : Fin 4) : Cost :=
   if (twoCurtainToFin (twoCurtainStep (finToTwoCurtain s) a)).val == s'.val then Cost.finite 0 else Cost.inf
 
-/-- Spohn observation cost `λ` for the Two-Curtain POMDP on `Fin 4` (emitting `seeLeft`/`seeRight` only on `hiddenLeft`/`hiddenRight`). -/
-def twoCurtainLam (s' : Fin 4) (o : TwoCurtainObs) : Cost :=
-  match s'.val, o with
-  | 0, .seeLeft => Cost.finite 0
-  | 1, .seeRight => Cost.finite 0
-  | 2, .none => Cost.finite 0
-  | 3, .none => Cost.finite 0
-  | _, _ => Cost.inf
+/-- Action-conditioned Spohn observation cost `λ(s', a, o)` for the Two-Curtain POMDP on `Fin 4`:
+    `.peek` emits `seeLeft`/`seeRight` while `.wait` emits `.none` on `{hiddenLeft, hiddenRight}`. -/
+def twoCurtainLam (s' : Fin 4) (a : TwoCurtainAction) (o : TwoCurtainObs) : Cost :=
+  if twoCurtainObs (finToTwoCurtain s') a == o then Cost.finite 0 else Cost.inf
 
 /-- Goal predicate for Two-Curtain on `Fin 4` (`won = 2`). -/
 def twoCurtainGoal (s : Fin 4) : Bool :=
@@ -282,14 +369,23 @@ private theorem twoCurtain_lost_absorbing (γ : List TwoCurtainAction) :
   | cons a rest ih =>
     cases a <;> exact ih
 
-/-- Active Sensing Strict Separation and Reachable-Unnormalized Policy-Tree Soundness Theorem:
-1. General `r`-plausible soundness: for ANY `(T, obs, τ, lam, G, r)` and ANY contingent policy tree `π`, whenever the true trajectory discrepancy plus initial rank is `≤ r`, the actual execution cost is `≤ policyEval ... π β` and finite `policyEval` guarantees `G (execPolicy ... π s) = true`.
-2. Unnormalized vs normalized pruning witness: on a finite-discrepancy (`λ = 2 > r = 1`) observation, the normalized posterior has `min_u β'_o(u) = 0 ≤ 1`, yet `isReachableObs` checks the UNNORMALIZED posterior `min_u β̃'_o(u) = 2 > 1` and strictly prunes the observation (`isReachableObs = false`).
-3. Two-Curtain strict separation: `twoCurtainOptimalPolicy` solves both `{hiddenLeft, hiddenRight}`, prunes unreachable `.none` after `.peek`, evaluates via `policyEval` to exact minimax cost `Cost.finite 2`, while EVERY open-loop word `γ` fails on at least one initial belief state. -/
+/-- Active Sensing Strict Separation, Non-Vacuous Continuation Guard, and Cumulative Budget Policy-Tree Soundness Theorem:
+1. General `r`-plausible soundness with action-conditioned `λ(s', a, o)`, post-transition `obs (T s a) a`, and cumulative decremented budget `r_rem = r - min_u β̃'_o(u)`: for ANY `(T, obs, τ, lam, G, r)` and ANY contingent policy tree `π`, whenever `β(s) + execPolicyDiscrepancy ≤ r`, actual execution cost is `≤ policyEval ... r π β` and finite `policyEval` guarantees `G (execPolicy ... π s) = true`.
+2. Unnormalized vs normalized pruning AND cumulative budget decrement witness:
+   - On a `λ = 2 > r = 1` glitch, normalized `minAnomaly (viterbiUpdate ...) = 0 ≤ 1`, yet `isReachableObs` checks unnormalized `minAnomaly (viterbiRaw ...) = 2 > 1` and prunes (`false`).
+   - With `1`-cost glitch (`λ = 1`) and budget `r = 1`, taking a first glitch decrements `r_rem = 1 - 1 = 0`, pruning a second glitch branch so `policyEval` evaluates to `Cost.finite 2` (whereas `r = 2` retains the second glitch branch at `Cost.finite 3`).
+3. Non-vacuity guards against empty beliefs, blocked actions on unsolvable `G = ∅`, and partial-domain crash actions:
+   - `.stop` on empty belief `β ≡ Cost.inf` evaluates to `Cost.inf`.
+   - Blocked transition (`τ ≡ Cost.inf`) and blocked observation (`lam ≡ Cost.inf`, `reachable = []`) on unsolvable `G = ∅` BOTH evaluate to `Cost.inf`.
+   - Partial-domain crash action on `{L, R}` (defined `L → won`, undefined on `R`) evaluates to `Cost.inf`.
+4. Two-Curtain strict separation and action-conditioned `.wait` witness:
+   - `twoCurtainOptimalPolicy` solves both `{hiddenLeft, hiddenRight}`, prunes unreachable `.none` after `.peek`, and evaluates to exact cost `Cost.finite 2`.
+   - Non-peeking `.wait` reaches `.none`, prunes `.seeLeft`/`.seeRight`, leaves `{hiddenLeft, hiddenRight}` at rank `0`, and `wait` followed by `twoCurtainOptimalPolicy` evaluates to `Cost.finite 3`.
+   - EVERY open-loop word `γ` (over `{peek, wait, grabLeft, grabRight}`) fails on at least one initial belief state. -/
 theorem active_sensing_two_curtain_separation :
     (∀ {n : Nat} {A O : Type}
       (T : Fin n → A → Fin n) (obs : Fin n → A → O)
-      (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
+      (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost)
       (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O) (r : Nat),
       (∀ o : O, o ∈ allObs) →
       ∀ (π : PolicyTree A O) (β : Fin n → Cost) (s : Fin n),
@@ -300,21 +396,52 @@ theorem active_sensing_two_curtain_separation :
           G (execPolicy T obs π s) = true)) ∧
     (let β1 : Fin 1 → Cost := fun _ => Cost.finite 0
      let τ1 : Fin 1 → Unit → Fin 1 → Cost := fun _ _ _ => Cost.finite 0
-     let lamGlitch : Fin 1 → Bool → Cost := fun _ o => if o then Cost.finite 0 else Cost.finite 2
-     minAnomaly (viterbiUpdate β1 τ1 lamGlitch () false) = Cost.finite 0 ∧
-     minAnomaly (viterbiRaw β1 τ1 lamGlitch () false) = Cost.finite 2 ∧
-     isReachableObs τ1 lamGlitch 1 β1 () false = false) ∧
+     let lamGlitch2 : Fin 1 → Unit → Bool → Cost := fun _ _ o => if o then Cost.finite 0 else Cost.finite 2
+     let lamGlitch1 : Fin 1 → Unit → Bool → Cost := fun _ _ o => if o then Cost.finite 0 else Cost.finite 1
+     let πCum : PolicyTree Unit Bool :=
+       .branch () (fun o1 =>
+         if o1 then .stop
+         else .branch () (fun o2 => if o2 then .stop else .branch () (fun _ => .stop)))
+     minAnomaly (viterbiUpdate β1 τ1 lamGlitch2 () false) = Cost.finite 0 ∧
+     minAnomaly (viterbiRaw β1 τ1 lamGlitch2 () false) = Cost.finite 2 ∧
+     isReachableObs τ1 lamGlitch2 1 β1 () false = false ∧
+     policyEval τ1 lamGlitch1 (fun _ => true) (fun _ => 1) [true, false] 1 πCum β1 = Cost.finite 2 ∧
+     policyEval τ1 lamGlitch1 (fun _ => true) (fun _ => 1) [true, false] 2 πCum β1 = Cost.finite 3) ∧
+    (let βEmpty : Fin 1 → Cost := fun _ => Cost.inf
+     let βSingle : Fin 1 → Cost := fun _ => Cost.finite 0
+     let τId1 : Fin 1 → Unit → Fin 1 → Cost := fun _ _ _ => Cost.finite 0
+     let τBlocked : Fin 1 → Unit → Fin 1 → Cost := fun _ _ _ => Cost.inf
+     let lamOk1 : Fin 1 → Unit → Unit → Cost := fun _ _ _ => Cost.finite 0
+     let lamBlocked : Fin 1 → Unit → Unit → Cost := fun _ _ _ => Cost.inf
+     let βLR : Fin 3 → Cost := fun s => if s.val < 2 then Cost.finite 0 else Cost.inf
+     let τCrashR : Fin 3 → Unit → Fin 3 → Cost :=
+       fun s _ s' => if s.val = 0 && s'.val = 2 then Cost.finite 0 else Cost.inf
+     let lamAll0 : Fin 3 → Unit → Unit → Cost := fun _ _ _ => Cost.finite 0
+     let gWon : Fin 3 → Bool := fun s => s.val == 2
+     policyEval τId1 lamOk1 (fun _ => true) (fun _ => 1) [()] 0 .stop βEmpty = Cost.inf ∧
+     policyEval τBlocked lamOk1 (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Cost.inf ∧
+     policyEval τId1 lamBlocked (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Cost.inf ∧
+     policyEval τCrashR lamAll0 gWon (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βLR = Cost.inf) ∧
     (execPolicy twoCurtainStep twoCurtainObs twoCurtainOptimalPolicy .hiddenLeft = .won ∧
      execPolicy twoCurtainStep twoCurtainObs twoCurtainOptimalPolicy .hiddenRight = .won ∧
      isReachableObs twoCurtainTau twoCurtainLam 0 twoCurtainInitBelief .peek .none = false ∧
      policyEval twoCurtainTau twoCurtainLam twoCurtainGoal (fun _ => 1) allTwoCurtainObs 0
        twoCurtainOptimalPolicy twoCurtainInitBelief = Cost.finite 2 ∧
+     isReachableObs twoCurtainTau twoCurtainLam 0 twoCurtainInitBelief .wait .none = true ∧
+     isReachableObs twoCurtainTau twoCurtainLam 0 twoCurtainInitBelief .wait .seeLeft = false ∧
+     isReachableObs twoCurtainTau twoCurtainLam 0 twoCurtainInitBelief .wait .seeRight = false ∧
+     viterbiUpdate twoCurtainInitBelief twoCurtainTau twoCurtainLam .wait .none ⟨0, by decide⟩ = Cost.finite 0 ∧
+     viterbiUpdate twoCurtainInitBelief twoCurtainTau twoCurtainLam .wait .none ⟨1, by decide⟩ = Cost.finite 0 ∧
+     policyEval twoCurtainTau twoCurtainLam twoCurtainGoal (fun _ => 1) allTwoCurtainObs 0
+       (.branch .wait (fun _ => twoCurtainOptimalPolicy)) twoCurtainInitBelief = Cost.finite 3 ∧
      (∀ γ : List TwoCurtainAction,
        execOpenLoop twoCurtainStep γ .hiddenLeft ≠ .won ∨
        execOpenLoop twoCurtainStep γ .hiddenRight ≠ .won)) := by
   refine ⟨fun T obs τ lam G stepCost allObs r hComp π β s hDisc =>
-      policyEval_sound T obs τ lam G stepCost allObs r hComp π β s hDisc,
-    ⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, ?_⟩
+      policyEval_sound T obs τ lam G stepCost allObs hComp π r β s hDisc,
+    ⟨rfl, rfl, rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, rfl⟩,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro γ
   induction γ with
   | nil =>
@@ -322,6 +449,8 @@ theorem active_sensing_two_curtain_separation :
   | cons a rest ih =>
     cases a with
     | peek =>
+      exact ih
+    | wait =>
       exact ih
     | grabLeft =>
       right
@@ -589,14 +718,238 @@ private theorem argMinFin_eq_finMinInt {n : Nat} (hn : 0 < n) (f : Fin n → Int
   have h2 := finMinInt_le hn f (argMinFin hn f)
   omega
 
+/-- Total integer weight `W = ∑_i w i` of a finite mixed strategy `w : Fin m → Nat`. -/
+def mixedWeightSum {m : Nat} (w : Fin m → Nat) : Nat :=
+  (List.finRange m).foldl (fun acc i => acc + w i) 0
+
+/-- Scaled integer mixed payoff `∑_i (w i : Int) * U i j` against pure counter-action `j`. -/
+def mixedPayoff {m n : Nat} (w : Fin m → Nat) (U : Fin m → Fin n → Int) (j : Fin n) : Int :=
+  (List.finRange m).foldl (fun acc i => acc + (w i : Int) * U i j) 0
+
+/-- Pure-strategy weight vector concentrating total weight `W` on row `i0 : Fin m`. -/
+def pureWeight {m : Nat} (W : Nat) (i0 : Fin m) : Fin m → Nat :=
+  fun i => match i.val == i0.val with
+    | true => W
+    | false => 0
+
+private theorem nodup_map_of_inj {α β : Type} (f : α → β)
+    (hInj : ∀ x y : α, f x = f y → x = y) :
+    ∀ l : List α, l.Nodup → (l.map f).Nodup := by
+  intro l
+  induction l with
+  | nil => intro _; exact List.nodup_nil
+  | cons x xs ih =>
+    intro hNd
+    rcases List.nodup_cons.mp hNd with ⟨hxNot, hNdXs⟩
+    rw [List.map_cons]
+    refine List.nodup_cons.mpr ⟨?_, ih hNdXs⟩
+    intro hIn
+    rcases List.mem_map.mp hIn with ⟨y, hyIn, hyEq⟩
+    have hEq : y = x := hInj y x hyEq
+    exact hxNot (hEq ▸ hyIn)
+
+private theorem finRange_nodup_constructive (m : Nat) : (List.finRange m).Nodup := by
+  induction m with
+  | zero => exact List.nodup_nil
+  | succ k ih =>
+    rw [List.finRange_succ]
+    refine List.nodup_cons.mpr ⟨?_, nodup_map_of_inj Fin.succ (fun _ _ h => Fin.succ_inj.mp h) _ ih⟩
+    intro hIn
+    rcases List.mem_map.mp hIn with ⟨x, _, hxEq⟩
+    have hVal := congrArg Fin.val hxEq
+    exact Nat.succ_ne_zero x.val hVal
+
+private theorem foldl_mixedPayoff_le_bound {m : Nat}
+    (w : Fin m → Nat) (f : Fin m → Int) (B : Int) :
+    ∀ (l : List (Fin m)) (accW : Nat) (accP : Int),
+      accP ≤ (accW : Int) * B →
+      (∀ i, i ∈ l → f i ≤ B) →
+      l.foldl (fun acc i => acc + (w i : Int) * f i) accP ≤
+        ((l.foldl (fun acc i => acc + w i) accW : Nat) : Int) * B := by
+  intro l
+  induction l with
+  | nil => intro _ _ h _; exact h
+  | cons x xs ih =>
+    intro accW accP hAcc hAll
+    dsimp only [List.foldl]
+    apply ih
+    · have hFx : f x ≤ B := hAll x (List.Mem.head xs)
+      have hWxNonNeg : (0 : Int) ≤ (w x : Int) := by omega
+      have hMul : (w x : Int) * f x ≤ (w x : Int) * B :=
+        Int.mul_le_mul_of_nonneg_left hFx hWxNonNeg
+      have hCast : ((accW + w x : Nat) : Int) * B =
+          (accW : Int) * B + (w x : Int) * B := by
+        have hAdd : ((accW + w x : Nat) : Int) = (accW : Int) + (w x : Int) := by omega
+        rw [hAdd, Int.add_mul]
+      rw [hCast]
+      omega
+    · intro i hi
+      exact hAll i (List.Mem.tail x hi)
+
+private theorem foldl_pureWeight_sum_not_mem {m : Nat} (W : Nat) (i0 : Fin m) :
+    ∀ (l : List (Fin m)) (acc : Nat),
+      i0 ∉ l →
+      l.foldl (fun a i => a + pureWeight W i0 i) acc = acc := by
+  intro l
+  induction l with
+  | nil => intro _ _; rfl
+  | cons x xs ih =>
+    intro acc hNotIn
+    change xs.foldl (fun a i => a + pureWeight W i0 i)
+      (acc + match x.val == i0.val with | true => W | false => 0) = acc
+    cases hBeq : (x.val == i0.val) with
+    | true =>
+      have hEq : x = i0 := Fin.ext (Nat.eq_of_beq_eq_true hBeq)
+      exact False.elim (hNotIn (hEq ▸ List.Mem.head xs))
+    | false =>
+      change xs.foldl (fun a i => a + pureWeight W i0 i) (acc + 0) = acc
+      rw [Nat.add_zero]
+      exact ih acc (fun hIn => hNotIn (List.Mem.tail x hIn))
+
+private theorem foldl_pureWeight_sum_mem {m : Nat} (W : Nat) (i0 : Fin m) :
+    ∀ (l : List (Fin m)) (acc : Nat),
+      l.Nodup → i0 ∈ l →
+      l.foldl (fun a i => a + pureWeight W i0 i) acc = acc + W := by
+  intro l
+  induction l with
+  | nil => intro _ _ hIn; cases hIn
+  | cons x xs ih =>
+    intro acc hNd hIn
+    rcases List.nodup_cons.mp hNd with ⟨hxNotIn, hNdXs⟩
+    change xs.foldl (fun a i => a + pureWeight W i0 i)
+      (acc + match x.val == i0.val with | true => W | false => 0) = acc + W
+    cases hBeq : (x.val == i0.val) with
+    | true =>
+      have hEq : x = i0 := Fin.ext (Nat.eq_of_beq_eq_true hBeq)
+      subst hEq
+      exact foldl_pureWeight_sum_not_mem W x xs (acc + W) hxNotIn
+    | false =>
+      change xs.foldl (fun a i => a + pureWeight W i0 i) (acc + 0) = acc + W
+      rw [Nat.add_zero]
+      cases hIn with
+      | head =>
+        have hRefl : (i0.val == i0.val) = true := Nat.beq_refl i0.val
+        rw [hRefl] at hBeq
+        cases hBeq
+      | tail _ hInXs => exact ih acc hNdXs hInXs
+
+private theorem foldl_pureWeight_payoff_not_mem {m n : Nat} (W : Nat) (i0 : Fin m)
+    (U : Fin m → Fin n → Int) (j : Fin n) :
+    ∀ (l : List (Fin m)) (acc : Int),
+      i0 ∉ l →
+      l.foldl (fun a i => a + (pureWeight W i0 i : Int) * U i j) acc = acc := by
+  intro l
+  induction l with
+  | nil => intro _ _; rfl
+  | cons x xs ih =>
+    intro acc hNotIn
+    change xs.foldl (fun a i => a + (pureWeight W i0 i : Int) * U i j)
+      (acc + ((match x.val == i0.val with | true => W | false => 0 : Nat) : Int) * U x j) = acc
+    cases hBeq : (x.val == i0.val) with
+    | true =>
+      have hEq : x = i0 := Fin.ext (Nat.eq_of_beq_eq_true hBeq)
+      exact False.elim (hNotIn (hEq ▸ List.Mem.head xs))
+    | false =>
+      change xs.foldl (fun a i => a + (pureWeight W i0 i : Int) * U i j) (acc + (0 : Int) * U x j) = acc
+      rw [Int.zero_mul, Int.add_zero]
+      exact ih acc (fun hIn => hNotIn (List.Mem.tail x hIn))
+
+private theorem foldl_pureWeight_payoff_mem {m n : Nat} (W : Nat) (i0 : Fin m)
+    (U : Fin m → Fin n → Int) (j : Fin n) :
+    ∀ (l : List (Fin m)) (acc : Int),
+      l.Nodup → i0 ∈ l →
+      l.foldl (fun a i => a + (pureWeight W i0 i : Int) * U i j) acc = acc + (W : Int) * U i0 j := by
+  intro l
+  induction l with
+  | nil => intro _ _ hIn; cases hIn
+  | cons x xs ih =>
+    intro acc hNd hIn
+    rcases List.nodup_cons.mp hNd with ⟨hxNotIn, hNdXs⟩
+    change xs.foldl (fun a i => a + (pureWeight W i0 i : Int) * U i j)
+      (acc + ((match x.val == i0.val with | true => W | false => 0 : Nat) : Int) * U x j) = acc + (W : Int) * U i0 j
+    cases hBeq : (x.val == i0.val) with
+    | true =>
+      have hEq : x = i0 := Fin.ext (Nat.eq_of_beq_eq_true hBeq)
+      subst hEq
+      exact foldl_pureWeight_payoff_not_mem W x U j xs (acc + (W : Int) * U x j) hxNotIn
+    | false =>
+      change xs.foldl (fun a i => a + (pureWeight W i0 i : Int) * U i j) (acc + (0 : Int) * U x j) = acc + (W : Int) * U i0 j
+      rw [Int.zero_mul, Int.add_zero]
+      cases hIn with
+      | head =>
+        have hRefl : (i0.val == i0.val) = true := Nat.beq_refl i0.val
+        rw [hRefl] at hBeq
+        cases hBeq
+      | tail _ hInXs => exact ih acc hNdXs hInXs
+
+private theorem foldMaxInt_attained (acc : Int) (l : List Int) :
+    foldMaxInt acc l = acc ∨ foldMaxInt acc l ∈ l := by
+  induction l generalizing acc with
+  | nil => exact Or.inl rfl
+  | cons x xs ih =>
+    dsimp only [foldMaxInt]
+    split
+    · rcases ih x with hEq | hIn
+      · right
+        rw [hEq]
+        exact List.Mem.head xs
+      · exact Or.inr (List.Mem.tail x hIn)
+    · rcases ih acc with hEq | hIn
+      · exact Or.inl hEq
+      · exact Or.inr (List.Mem.tail x hIn)
+
+private theorem finMaxInt_attained {m : Nat} (hm : 0 < m) (f : Fin m → Int) :
+    ∃ iStar : Fin m, finMaxInt hm f = f iStar := by
+  unfold finMaxInt
+  rcases foldMaxInt_attained (f ⟨0, hm⟩) ((List.finRange m).map f) with hEq | hIn
+  · exact ⟨⟨0, hm⟩, hEq⟩
+  · rcases List.mem_map.mp hIn with ⟨iStar, _, hFi⟩
+    exact ⟨iStar, hFi.symm⟩
+
+private theorem pureWeight_mixedWeightSum {m : Nat} (W : Nat) (i0 : Fin m) :
+    mixedWeightSum (pureWeight W i0) = W := by
+  unfold mixedWeightSum
+  rw [foldl_pureWeight_sum_mem W i0 (List.finRange m) 0 (finRange_nodup_constructive m) (List.mem_finRange i0)]
+  exact Nat.zero_add W
+
+private theorem pureWeight_mixedPayoff {m n : Nat} (W : Nat) (i0 : Fin m)
+    (U : Fin m → Fin n → Int) (j : Fin n) :
+    mixedPayoff (pureWeight W i0) U j = (W : Int) * U i0 j := by
+  unfold mixedPayoff
+  rw [foldl_pureWeight_payoff_mem W i0 U j (List.finRange m) 0 (finRange_nodup_constructive m) (List.mem_finRange i0)]
+  exact Int.zero_add _
+
+private theorem finMinInt_pureWeight {m n : Nat} (hn : 0 < n) (W : Nat) (i0 : Fin m)
+    (U : Fin m → Fin n → Int) :
+    finMinInt hn (mixedPayoff (pureWeight W i0) U) =
+      (W : Int) * finMinInt hn (fun j => U i0 j) := by
+  have hLe1 : finMinInt hn (mixedPayoff (pureWeight W i0) U) ≤ (W : Int) * finMinInt hn (fun j => U i0 j) := by
+    let jMin := argMinFin hn (fun j => U i0 j)
+    have h1 := finMinInt_le hn (mixedPayoff (pureWeight W i0) U) jMin
+    rw [pureWeight_mixedPayoff W i0 U jMin, argMinFin_eq_finMinInt hn (fun j => U i0 j)] at h1
+    exact h1
+  have hLe2 : (W : Int) * finMinInt hn (fun j => U i0 j) ≤ finMinInt hn (mixedPayoff (pureWeight W i0) U) := by
+    apply le_finMinInt hn
+    intro j
+    rw [pureWeight_mixedPayoff W i0 U j]
+    have hNonNeg : (0 : Int) ≤ (W : Int) := by omega
+    exact Int.mul_le_mul_of_nonneg_left (finMinInt_le hn (fun j' => U i0 j') j) hNonNeg
+  omega
+
 /-- General Finite `Fin m × Fin n` Zero-Sum Saddle-Free Minimax Obstruction:
 1. Weak minimax duality: `pureMaximin ≤ pureMinimax` for every finite payoff matrix `U : Fin m → Fin n → Int`.
-2. For EVERY adaptive history-dependent deterministic strategy `π : AdaptiveStrategy (Fin m) (Fin n)` and EVERY horizon `T`, the constructive best-response adversary `adv hist = argMinFin hn (U (π hist))` holds Player 1 to at most `pureMaximin` on EVERY round and at most `T * pureMaximin` cumulatively.
-3. Whenever the game has no pure saddle point (`pureMaximin < pureMinimax`), every adaptive deterministic strategy suffers cumulative shortfall at least `T * (pureMinimax - pureMaximin)` with strict per-round gap `pureMinimax - pureMaximin > 0`.
-4. Whenever an integer mixed weight vector `w : Fin m → Nat` (`W = ∑ w > 0`) guarantees scaled mixed value `V` against every pure counter-action `j`, every adaptive deterministic strategy suffers cumulative scaled shortfall at least `T * (V - W * pureMaximin)`. -/
+2. Pure-to-mixed embedding: there exists a unit-weight mixed strategy `w0 : Fin m → Nat` (`mixedWeightSum w0 = 1`) attaining `pureMaximin` against every pure counter-action `j`.
+3. For EVERY adaptive history-dependent deterministic strategy `π : AdaptiveStrategy (Fin m) (Fin n)` and EVERY horizon `T`, the constructive best-response adversary `adv hist = argMinFin hn (U (π hist))` holds Player 1 to at most `pureMaximin` on EVERY round and at most `T * pureMaximin` cumulatively.
+4. Whenever the game has no pure saddle point (`pureMaximin < pureMinimax`), every adaptive deterministic strategy suffers cumulative shortfall at least `T * (pureMinimax - pureMaximin)` with strict per-round gap `pureMinimax - pureMaximin > 0`.
+5. For EVERY explicit integer mixed-strategy weight vector `w : Fin m → Nat` (`W = mixedWeightSum w > 0`) and guaranteed scaled mixed payoff `V : Int` (`∀ j, V ≤ mixedPayoff w U j`):
+   - `V ≤ (W : Int) * pureMinimax hm hn U` (mixed payoff is bounded above by pure minimax),
+   - `(W : Int) * adaptiveCumulativePayoff U π adv T + (T : Int) * (V - (W : Int) * pureMaximin hm hn U) ≤ (T : Int) * V` (exact scaled cumulative shortfall), and
+   - whenever `V` is security-optimal across weight-`W` strategies (`∀ w', mixedWeightSum w' = W → finMinInt hn (mixedPayoff w' U) ≤ V`), constructively `(W : Int) * pureMaximin hm hn U ≤ V`. -/
 theorem finite_game_saddle_free_minimax_obstruction {m n : Nat} (hm : 0 < m) (hn : 0 < n)
     (U : Fin m → Fin n → Int) :
     pureMaximin hm hn U ≤ pureMinimax hm hn U ∧
+    (∃ w0 : Fin m → Nat, mixedWeightSum w0 = 1 ∧
+      ∀ j : Fin n, pureMaximin hm hn U ≤ mixedPayoff w0 U j) ∧
     (∀ (π : AdaptiveStrategy (Fin m) (Fin n)) (T : Nat),
       let adv : AdaptiveAdversary (Fin m) (Fin n) :=
         fun hist => argMinFin hn (fun j => U (π hist) j)
@@ -609,18 +962,34 @@ theorem finite_game_saddle_free_minimax_obstruction {m n : Nat} (hm : 0 < m) (hn
         0 < gap ∧
         (T : Int) * gap ≤
           (T : Int) * pureMinimax hm hn U - adaptiveCumulativePayoff U π adv T) ∧
-      (∀ (W : Nat) (V : Int),
+      (∀ (w : Fin m → Nat) (V : Int),
+        let W := mixedWeightSum w
         0 < W →
-        (W : Int) * pureMaximin hm hn U ≤ V →
+        (∀ j : Fin n, V ≤ mixedPayoff w U j) →
+        V ≤ (W : Int) * pureMinimax hm hn U ∧
         (W : Int) * adaptiveCumulativePayoff U π adv T +
-          (T : Int) * (V - (W : Int) * pureMaximin hm hn U) ≤ (T : Int) * V)) := by
+          (T : Int) * (V - (W : Int) * pureMaximin hm hn U) ≤ (T : Int) * V ∧
+        ((∀ w' : Fin m → Nat, mixedWeightSum w' = W →
+            finMinInt hn (mixedPayoff w' U) ≤ V) →
+          (W : Int) * pureMaximin hm hn U ≤ V))) := by
   have hWeak : pureMaximin hm hn U ≤ pureMinimax hm hn U := by
     apply le_finMinInt hn
     intro j
     apply finMaxInt_le hm
     intro i
     exact Int.le_trans (finMinInt_le hn (fun j' => U i j') j) (le_finMaxInt hm (fun i' => U i' j) i)
-  refine ⟨hWeak, ?_⟩
+  have hPureEmbed : ∃ w0 : Fin m → Nat, mixedWeightSum w0 = 1 ∧
+      ∀ j : Fin n, pureMaximin hm hn U ≤ mixedPayoff w0 U j := by
+    rcases finMaxInt_attained hm (fun i => finMinInt hn (fun j => U i j)) with ⟨iStar, hEq⟩
+    refine ⟨pureWeight 1 iStar, pureWeight_mixedWeightSum 1 iStar, ?_⟩
+    intro j
+    rw [pureWeight_mixedPayoff 1 iStar U j]
+    have hOne : ((1 : Nat) : Int) * U iStar j = U iStar j := Int.one_mul _
+    rw [hOne]
+    change finMaxInt hm (fun i => finMinInt hn (fun j => U i j)) ≤ U iStar j
+    rw [hEq]
+    exact finMinInt_le hn (fun j' => U iStar j') j
+  refine ⟨hWeak, hPureEmbed, ?_⟩
   intro π T
   dsimp only
   let adv : AdaptiveAdversary (Fin m) (Fin n) := fun hist => argMinFin hn (fun j => U (π hist) j)
@@ -642,28 +1011,58 @@ theorem finite_game_saddle_free_minimax_obstruction {m n : Nat} (hm : 0 < m) (hn
       have hRt := hRound t
       have hCast : ((t + 1 : Nat) : Int) * pureMaximin hm hn U =
           (t : Int) * pureMaximin hm hn U + pureMaximin hm hn U := by
-        have hS : ((t + 1 : Nat) : Int) = (t : Int) + 1 := by omega
-        rw [hS, Int.add_mul, Int.one_mul]
+        rw [Int.natCast_succ, Int.add_mul, Int.one_mul]
       rw [hCast]
-      omega
+      exact Int.add_le_add ih hRt
   refine ⟨hRound, hCum, ?_, ?_⟩
   · intro hStrict
-    refine ⟨by omega, ?_⟩
+    refine ⟨Int.sub_pos.mpr hStrict, ?_⟩
     rw [Int.mul_sub]
     dsimp only [adv] at hCum
-    omega
-  · intro W V _ _
-    have hNonNegW : (0 : Int) ≤ (W : Int) := by omega
-    have hMul := Int.mul_le_mul_of_nonneg_left hCum hNonNegW
-    dsimp only [adv] at hMul
-    have hSub : (T : Int) * (V - (W : Int) * pureMaximin hm hn U) =
-        (T : Int) * V - (T : Int) * ((W : Int) * pureMaximin hm hn U) := Int.mul_sub _ _ _
-    have hComm : (W : Int) * ((T : Int) * pureMaximin hm hn U) =
-        (T : Int) * ((W : Int) * pureMaximin hm hn U) := by
-      rw [← Int.mul_assoc, Int.mul_comm (W : Int) (T : Int), Int.mul_assoc]
-    rw [hComm] at hMul
-    rw [hSub]
-    omega
+    exact Int.sub_le_sub_left hCum ((T : Int) * pureMinimax hm hn U)
+  · intro w V hWPos hMix
+    let W := mixedWeightSum w
+    have hWPosInt : (0 : Int) < (W : Int) := Int.ofNat_lt.mpr hWPos
+    have hUpper : V ≤ (W : Int) * pureMinimax hm hn U := by
+      let jStar := argMinFin hn (fun j => finMaxInt hm (fun i => U i j))
+      have hjStarEq : finMaxInt hm (fun i => U i jStar) = pureMinimax hm hn U :=
+        argMinFin_eq_finMinInt hn (fun j => finMaxInt hm (fun i => U i j))
+      have hRowLe : ∀ i : Fin m, i ∈ List.finRange m → U i jStar ≤ pureMinimax hm hn U := by
+        intro i _
+        rw [← hjStarEq]
+        exact le_finMaxInt hm (fun i' => U i' jStar) i
+      have hMixLe : mixedPayoff w U jStar ≤ (W : Int) * pureMinimax hm hn U := by
+        unfold mixedPayoff
+        have hBase : (0 : Int) ≤ ((0 : Nat) : Int) * pureMinimax hm hn U := by
+          change (0 : Int) ≤ (0 : Int) * pureMinimax hm hn U
+          rw [Int.zero_mul]
+          exact Int.le_refl 0
+        exact foldl_mixedPayoff_le_bound w (fun i => U i jStar) (pureMinimax hm hn U)
+          (List.finRange m) 0 0 hBase hRowLe
+      exact Int.le_trans (hMix jStar) hMixLe
+    have hShortfall :
+        (W : Int) * adaptiveCumulativePayoff U π adv T +
+          (T : Int) * (V - (W : Int) * pureMaximin hm hn U) ≤ (T : Int) * V := by
+      have hNonNegW : (0 : Int) ≤ (W : Int) := Int.le_of_lt hWPosInt
+      have hMul := Int.mul_le_mul_of_nonneg_left hCum hNonNegW
+      have hSub : (T : Int) * (V - (W : Int) * pureMaximin hm hn U) =
+          (T : Int) * V - (T : Int) * ((W : Int) * pureMaximin hm hn U) := Int.mul_sub _ _ _
+      have hComm : (W : Int) * ((T : Int) * pureMaximin hm hn U) =
+          (T : Int) * ((W : Int) * pureMaximin hm hn U) := by
+        rw [← Int.mul_assoc, Int.mul_comm (W : Int) (T : Int), Int.mul_assoc]
+      rw [hComm] at hMul
+      rw [hSub]
+      have hAdd := Int.add_le_add_right hMul ((T : Int) * V - (T : Int) * ((W : Int) * pureMaximin hm hn U))
+      rw [Int.add_comm ((T : Int) * ((W : Int) * pureMaximin hm hn U)), Int.sub_add_cancel] at hAdd
+      exact hAdd
+    refine ⟨hUpper, hShortfall, ?_⟩
+    intro hOpt
+    rcases finMaxInt_attained hm (fun i => finMinInt hn (fun j => U i j)) with ⟨iStar, hEq⟩
+    have hOptPure := hOpt (pureWeight W iStar) (pureWeight_mixedWeightSum W iStar)
+    rw [finMinInt_pureWeight hn W iStar U] at hOptPure
+    change (W : Int) * finMaxInt hm (fun i => finMinInt hn (fun j => U i j)) ≤ V
+    rw [hEq]
+    exact hOptPure
 
 /-!
 ## 3. Absorbing-Top Lexicographic-Pareto Quantale `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}`
@@ -957,25 +1356,419 @@ theorem lex_pareto_quantale_strict_partial_order :
         exact (by decide : ¬ (2 ≤ 1)) h0
 
 /-!
+## 3B. Constructive Pareto-Antichain Quantale `𝒫_↑(Q_viable)` (Exact Upward-Closed Antichain Monoid & Distributivity)
+-/
+
+/-- Computable Boolean order `a ≤ b` on `Cost = ℕ ∪ {∞}`. -/
+def costLeB : Cost → Cost → Bool
+  | .finite a, .finite b => decide (a ≤ b)
+  | .finite _, .inf => true
+  | .inf, .finite _ => false
+  | .inf, .inf => true
+
+private theorem costLeB_iff (a b : Cost) : costLeB a b = true ↔ Cost.le a b := by
+  cases a with
+  | finite x =>
+    cases b with
+    | finite y => exact decide_eq_true_iff
+    | inf => exact ⟨fun _ => trivial, fun _ => rfl⟩
+  | inf =>
+    cases b with
+    | finite _ => exact ⟨fun h => (by cases h), fun h => False.elim h⟩
+    | inf => exact ⟨fun _ => trivial, fun _ => rfl⟩
+
+/-- Computable Boolean partial order `a ≤ b` on `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}`. -/
+def lexParetoLeB {m : Nat} : LexParetoCost m → LexParetoCost m → Bool
+  | _, .top => true
+  | .top, .finite _ _ => false
+  | .finite v1 f1, .finite v2 f2 =>
+    decide (v1 < v2) || (decide (v1 = v2) && (List.finRange m).all (fun i => costLeB (f1 i) (f2 i)))
+
+private theorem lexParetoLeB_iff {m : Nat} (a b : LexParetoCost m) :
+    lexParetoLeB a b = true ↔ lexParetoLe a b := by
+  cases b with
+  | top =>
+    cases a <;> exact ⟨fun _ => trivial, fun _ => rfl⟩
+  | finite v2 f2 =>
+    cases a with
+    | top => exact ⟨fun h => (by cases h), fun h => False.elim h⟩
+    | finite v1 f1 =>
+      unfold lexParetoLeB lexParetoLe
+      rw [Bool.or_eq_true, decide_eq_true_iff, Bool.and_eq_true_iff, decide_eq_true_iff, List.all_eq_true]
+      constructor
+      · intro h
+        rcases h with hLt | ⟨hEq, hAll⟩
+        · exact Or.inl hLt
+        · exact Or.inr ⟨hEq, fun i => (costLeB_iff _ _).mp (hAll i (List.mem_finRange i))⟩
+      · intro h
+        rcases h with hLt | ⟨hEq, hAll⟩
+        · exact Or.inl hLt
+        · exact Or.inr ⟨hEq, fun i _ => (costLeB_iff _ _).mpr (hAll i)⟩
+
+/-- Upward-closure membership `x ∈ ↑U`: some element `u ∈ U` satisfies `u ≤ x` in `Q_viable`. -/
+def inUpwardClosure {m : Nat} (U : List (LexParetoCost m)) (x : LexParetoCost m) : Prop :=
+  ∃ u, u ∈ U ∧ lexParetoLe u x
+
+/-- Minimal duplicate-free Pareto antichain predicate: every pair of distinct list entries is strictly incomparable. -/
+def IsParetoAntichain {m : Nat} : List (LexParetoCost m) → Prop
+  | [] => True
+  | x :: xs => (∀ y, y ∈ xs → ¬ lexParetoLe x y ∧ ¬ lexParetoLe y x) ∧ IsParetoAntichain xs
+
+/-- Incremental minimal-antichain insertion: drops `x` if dominated/duplicated by `acc`,
+    otherwise removes elements of `acc` dominated by `x` and prepends `x`. -/
+def paretoInsert {m : Nat} (x : LexParetoCost m) (acc : List (LexParetoCost m)) : List (LexParetoCost m) :=
+  if acc.any (fun y => lexParetoLeB y x) then
+    acc
+  else
+    x :: acc.filter (fun y => !(lexParetoLeB x y))
+
+/-- Constructive reduction of any finite list of `Q_viable` costs to its minimal Pareto antichain. -/
+def paretoAntichainReduce {m : Nat} : List (LexParetoCost m) → List (LexParetoCost m)
+  | [] => []
+  | x :: xs => paretoInsert x (paretoAntichainReduce xs)
+
+/-- Antichain join (nondeterministic choice / union in `𝒫_↑(Q_viable)`). -/
+def paretoUnion {m : Nat} (A B : List (LexParetoCost m)) : List (LexParetoCost m) :=
+  paretoAntichainReduce (A ++ B)
+
+/-- Antichain monoidal composition (Minkowski sum in `𝒫_↑(Q_viable)`). -/
+def paretoMinkowskiAdd {m : Nat} (A B : List (LexParetoCost m)) : List (LexParetoCost m) :=
+  paretoAntichainReduce (A.flatMap (fun a => B.map (lexParetoAdd a)))
+
+/-- Monoidal identity `{ (0, [0, ..., 0]) }` of `𝒫_↑(Q_viable)`. -/
+def paretoOne (m : Nat) : List (LexParetoCost m) :=
+  [lexParetoZero m]
+
+private theorem isParetoAntichain_filter {m : Nat} (p : LexParetoCost m → Bool) :
+    ∀ l : List (LexParetoCost m), IsParetoAntichain l → IsParetoAntichain (l.filter p)
+  | [], _ => trivial
+  | x :: xs, ⟨hHead, hTail⟩ => by
+    rw [List.filter_cons]
+    cases p x with
+    | false => exact isParetoAntichain_filter p xs hTail
+    | true =>
+      refine ⟨?_, isParetoAntichain_filter p xs hTail⟩
+      intro y hy
+      exact hHead y (List.mem_filter.mp hy).1
+
+private theorem paretoInsert_antichain {m : Nat} (x : LexParetoCost m) (acc : List (LexParetoCost m))
+    (hAcc : IsParetoAntichain acc) :
+    IsParetoAntichain (paretoInsert x acc) := by
+  unfold paretoInsert
+  cases hAny : acc.any (fun y => lexParetoLeB y x) with
+  | true => exact hAcc
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    refine ⟨?_, isParetoAntichain_filter _ acc hAcc⟩
+    intro y hy
+    rcases List.mem_filter.mp hy with ⟨hyAcc, hNotXY⟩
+    constructor
+    · intro hLe
+      have hB : lexParetoLeB x y = true := (lexParetoLeB_iff x y).mpr hLe
+      rw [hB] at hNotXY
+      cases hNotXY
+    · intro hLe
+      have hB : lexParetoLeB y x = true := (lexParetoLeB_iff y x).mpr hLe
+      have hTrue : acc.any (fun z => lexParetoLeB z x) = true :=
+        List.any_eq_true.mpr ⟨y, hyAcc, hB⟩
+      rw [hTrue] at hAny
+      cases hAny
+
+private theorem paretoAntichainReduce_antichain {m : Nat} :
+    ∀ U : List (LexParetoCost m), IsParetoAntichain (paretoAntichainReduce U)
+  | [] => trivial
+  | x :: xs => paretoInsert_antichain x (paretoAntichainReduce xs) (paretoAntichainReduce_antichain xs)
+
+private theorem paretoInsert_upward_iff {m : Nat} (x : LexParetoCost m)
+    (acc : List (LexParetoCost m)) (z : LexParetoCost m) :
+    inUpwardClosure (paretoInsert x acc) z ↔ lexParetoLe x z ∨ inUpwardClosure acc z := by
+  unfold paretoInsert
+  cases hAny : acc.any (fun y => lexParetoLeB y x) with
+  | true =>
+    simp only [↓reduceIte]
+    constructor
+    · intro h; exact Or.inr h
+    · intro h
+      rcases h with hxz | hAcc
+      · rcases List.any_eq_true.mp hAny with ⟨y, hyAcc, hyxB⟩
+        exact ⟨y, hyAcc, lexParetoLe_trans ((lexParetoLeB_iff y x).mp hyxB) hxz⟩
+      · exact hAcc
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    constructor
+    · intro ⟨u, huIn, huz⟩
+      cases huIn with
+      | head => exact Or.inl huz
+      | tail _ huFilt =>
+        exact Or.inr ⟨u, (List.mem_filter.mp huFilt).1, huz⟩
+    · intro h
+      rcases h with hxz | ⟨y, hyAcc, hyz⟩
+      · exact ⟨x, List.Mem.head _, hxz⟩
+      · cases hxy : lexParetoLeB x y with
+        | true =>
+          exact ⟨x, List.Mem.head _, lexParetoLe_trans ((lexParetoLeB_iff x y).mp hxy) hyz⟩
+        | false =>
+          refine ⟨y, List.Mem.tail x (List.mem_filter.mpr ⟨hyAcc, ?_⟩), hyz⟩
+          rw [hxy]
+          rfl
+
+private theorem paretoAntichainReduce_upward_iff {m : Nat}
+    (U : List (LexParetoCost m)) (z : LexParetoCost m) :
+    inUpwardClosure (paretoAntichainReduce U) z ↔ inUpwardClosure U z := by
+  induction U with
+  | nil => exact Iff.rfl
+  | cons x xs ih =>
+    dsimp only [paretoAntichainReduce]
+    rw [paretoInsert_upward_iff, ih]
+    constructor
+    · intro h
+      rcases h with hxz | ⟨u, huXs, huz⟩
+      · exact ⟨x, List.Mem.head xs, hxz⟩
+      · exact ⟨u, List.Mem.tail x huXs, huz⟩
+    · intro ⟨u, huIn, huz⟩
+      cases huIn with
+      | head => exact Or.inl huz
+      | tail _ huXs => exact Or.inr ⟨u, huXs, huz⟩
+
+private theorem paretoAntichainReduce_subset {m : Nat} :
+    ∀ (U : List (LexParetoCost m)) (u : LexParetoCost m), u ∈ paretoAntichainReduce U → u ∈ U
+  | [], _, h => h
+  | x :: xs, u, h => by
+    dsimp only [paretoAntichainReduce, paretoInsert] at h
+    cases hAny : (paretoAntichainReduce xs).any (fun y => lexParetoLeB y x) with
+    | true =>
+      rw [hAny] at h
+      simp only [↓reduceIte] at h
+      exact List.Mem.tail x (paretoAntichainReduce_subset xs u h)
+    | false =>
+      rw [hAny] at h
+      simp only [Bool.false_eq_true, ↓reduceIte] at h
+      cases h with
+      | head => exact List.Mem.head xs
+      | tail _ hFilt =>
+        exact List.Mem.tail x (paretoAntichainReduce_subset xs u (List.mem_filter.mp hFilt).1)
+
+private theorem lexParetoAdd_mono_both {m : Nat} {a1 a2 b1 b2 : LexParetoCost m}
+    (ha : lexParetoLe a1 a2) (hb : lexParetoLe b1 b2) :
+    lexParetoLe (lexParetoAdd a1 b1) (lexParetoAdd a2 b2) := by
+  have h1 := lex_pareto_quantale_strict_partial_order.2.2.2.1 a1 a2 b1 ha
+  have h2 := lex_pareto_quantale_strict_partial_order.2.2.2.1 b1 b2 a2 hb
+  have hComm1 := (lex_pareto_quantale_strict_partial_order.1 a2 b1 b1).2.1
+  have hComm2 := (lex_pareto_quantale_strict_partial_order.1 a2 b2 b2).2.1
+  rw [hComm1] at h1
+  rw [← hComm2] at h2
+  exact lexParetoLe_trans h1 h2
+
+private theorem paretoUnion_upward_iff {m : Nat} (A B : List (LexParetoCost m)) (x : LexParetoCost m) :
+    inUpwardClosure (paretoUnion A B) x ↔ inUpwardClosure A x ∨ inUpwardClosure B x := by
+  unfold paretoUnion
+  rw [paretoAntichainReduce_upward_iff]
+  constructor
+  · intro ⟨u, huAB, hux⟩
+    rcases List.mem_append.mp huAB with huA | huB
+    · exact Or.inl ⟨u, huA, hux⟩
+    · exact Or.inr ⟨u, huB, hux⟩
+  · intro h
+    rcases h with ⟨u, huA, hux⟩ | ⟨u, huB, hux⟩
+    · exact ⟨u, List.mem_append_left B huA, hux⟩
+    · exact ⟨u, List.mem_append_right A huB, hux⟩
+
+private theorem paretoMinkowskiAdd_upward_iff {m : Nat} (A B : List (LexParetoCost m)) (x : LexParetoCost m) :
+    inUpwardClosure (paretoMinkowskiAdd A B) x ↔
+      ∃ a b, a ∈ A ∧ b ∈ B ∧ lexParetoLe (lexParetoAdd a b) x := by
+  unfold paretoMinkowskiAdd
+  rw [paretoAntichainReduce_upward_iff]
+  constructor
+  · intro ⟨u, huIn, hux⟩
+    rcases List.mem_flatMap.mp huIn with ⟨a, haA, huMap⟩
+    rcases List.mem_map.mp huMap with ⟨b, hbB, rfl⟩
+    exact ⟨a, b, haA, hbB, hux⟩
+  · intro ⟨a, b, haA, hbB, habx⟩
+    refine ⟨lexParetoAdd a b, ?_, habx⟩
+    exact List.mem_flatMap.mpr ⟨a, haA, List.mem_map.mpr ⟨b, hbB, rfl⟩⟩
+
+private theorem paretoMinkowskiAdd_upward_lift {m : Nat} (A B : List (LexParetoCost m)) (x : LexParetoCost m) :
+    inUpwardClosure (paretoMinkowskiAdd A B) x ↔
+      ∃ a b, inUpwardClosure A a ∧ inUpwardClosure B b ∧ lexParetoLe (lexParetoAdd a b) x := by
+  rw [paretoMinkowskiAdd_upward_iff]
+  constructor
+  · intro ⟨a, b, haA, hbB, habx⟩
+    exact ⟨a, b, ⟨a, haA, lexParetoLe_refl a⟩, ⟨b, hbB, lexParetoLe_refl b⟩, habx⟩
+  · intro ⟨a, b, ⟨ua, huaA, huaLe⟩, ⟨ub, hubB, hubLe⟩, habx⟩
+    exact ⟨ua, ub, huaA, hubB, lexParetoLe_trans (lexParetoAdd_mono_both huaLe hubLe) habx⟩
+
+/-- Constructive Pareto-Antichain Quantale `𝒫_↑(Q_viable)` Soundness Theorem:
+1. Minimal antichain reduction: `paretoAntichainReduce U` is always a pairwise-incomparable minimal `IsParetoAntichain` generating the exact same upward closure (`inUpwardClosure (paretoAntichainReduce U) x ↔ inUpwardClosure U x`).
+2. Commutative monoid on upward closures: `paretoMinkowskiAdd` is associative and commutative with left/right unit `paretoOne m = [lexParetoZero m]` and empty-set absorption `[]`.
+3. Exact quantale distributivity over `paretoUnion` (both left and right):
+   `inUpwardClosure (paretoMinkowskiAdd (paretoUnion A B) C) x ↔ inUpwardClosure (paretoUnion (paretoMinkowskiAdd A C) (paretoMinkowskiAdd B C)) x`
+   and `inUpwardClosure (paretoMinkowskiAdd C (paretoUnion A B)) x ↔ inUpwardClosure (paretoUnion (paretoMinkowskiAdd C A) (paretoMinkowskiAdd C B)) x`.
+4. Explicit 2-element incomparable antichain witness `{(0, (1, 10)), (0, (10, 1))}`: stays exact size `2` under `paretoAntichainReduce`, satisfies `IsParetoAntichain`, and excludes the unrealizable utopia `(0, (1, 1))` (whereas pointwise `lexParetoInf` collapses the pair to `(0, (1, 1))`). -/
+theorem pareto_antichain_quantale_soundness :
+    (∀ {m : Nat} (U : List (LexParetoCost m)),
+      IsParetoAntichain (paretoAntichainReduce U) ∧
+      (∀ x : LexParetoCost m, inUpwardClosure (paretoAntichainReduce U) x ↔ inUpwardClosure U x)) ∧
+    (∀ {m : Nat} (A B C : List (LexParetoCost m)) (x : LexParetoCost m),
+      (inUpwardClosure (paretoMinkowskiAdd (paretoMinkowskiAdd A B) C) x ↔
+        inUpwardClosure (paretoMinkowskiAdd A (paretoMinkowskiAdd B C)) x) ∧
+      (inUpwardClosure (paretoMinkowskiAdd A B) x ↔
+        inUpwardClosure (paretoMinkowskiAdd B A) x) ∧
+      (inUpwardClosure (paretoMinkowskiAdd (paretoOne m) A) x ↔ inUpwardClosure A x) ∧
+      (inUpwardClosure (paretoMinkowskiAdd A (paretoOne m)) x ↔ inUpwardClosure A x) ∧
+      (inUpwardClosure (paretoMinkowskiAdd [] A) x ↔ False) ∧
+      (inUpwardClosure (paretoMinkowskiAdd A []) x ↔ False)) ∧
+    (∀ {m : Nat} (A B C : List (LexParetoCost m)) (x : LexParetoCost m),
+      (inUpwardClosure (paretoMinkowskiAdd (paretoUnion A B) C) x ↔
+        inUpwardClosure (paretoUnion (paretoMinkowskiAdd A C) (paretoMinkowskiAdd B C)) x) ∧
+      (inUpwardClosure (paretoMinkowskiAdd C (paretoUnion A B)) x ↔
+        inUpwardClosure (paretoUnion (paretoMinkowskiAdd C A) (paretoMinkowskiAdd C B)) x)) ∧
+    (let p1 : LexParetoCost 2 := .finite 0 (fun i => if i.val = 0 then Cost.finite 1 else Cost.finite 10)
+     let p2 : LexParetoCost 2 := .finite 0 (fun i => if i.val = 0 then Cost.finite 10 else Cost.finite 1)
+     let utopia : LexParetoCost 2 := .finite 0 (fun _ => Cost.finite 1)
+     let reduced := paretoAntichainReduce [p1, p2]
+     reduced.length = 2 ∧
+     IsParetoAntichain reduced ∧
+     ¬ inUpwardClosure [p1, p2] utopia ∧
+     ¬ inUpwardClosure reduced utopia ∧
+     lexParetoInf p1 p2 = utopia) := by
+  refine ⟨fun U => ⟨paretoAntichainReduce_antichain U, paretoAntichainReduce_upward_iff U⟩, ?_, ?_, ?_⟩
+  · intro m A B C x
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [paretoMinkowskiAdd_upward_iff, paretoMinkowskiAdd_upward_iff]
+      constructor
+      · intro ⟨u, c, huAB, hcC, hucx⟩
+        rcases (paretoMinkowskiAdd_upward_iff A B u).mp ⟨u, huAB, lexParetoLe_refl u⟩ with ⟨a, b, haA, hbB, habu⟩
+        have habcx : lexParetoLe (lexParetoAdd a (lexParetoAdd b c)) x := by
+          rw [← (lex_pareto_quantale_strict_partial_order.1 a b c).1]
+          exact lexParetoLe_trans (lexParetoAdd_mono_both habu (lexParetoLe_refl c)) hucx
+        rcases (paretoMinkowskiAdd_upward_iff B C (lexParetoAdd b c)).mpr ⟨b, c, hbB, hcC, lexParetoLe_refl _⟩ with ⟨w, hwBC, hwb⟩
+        exact ⟨a, w, haA, hwBC, lexParetoLe_trans (lexParetoAdd_mono_both (lexParetoLe_refl a) hwb) habcx⟩
+      · intro ⟨a, w, haA, hwBC, hawx⟩
+        rcases (paretoMinkowskiAdd_upward_iff B C w).mp ⟨w, hwBC, lexParetoLe_refl w⟩ with ⟨b, c, hbB, hcC, hbcw⟩
+        have habcx : lexParetoLe (lexParetoAdd (lexParetoAdd a b) c) x := by
+          rw [(lex_pareto_quantale_strict_partial_order.1 a b c).1]
+          exact lexParetoLe_trans (lexParetoAdd_mono_both (lexParetoLe_refl a) hbcw) hawx
+        rcases (paretoMinkowskiAdd_upward_iff A B (lexParetoAdd a b)).mpr ⟨a, b, haA, hbB, lexParetoLe_refl _⟩ with ⟨u, huAB, hua⟩
+        exact ⟨u, c, huAB, hcC, lexParetoLe_trans (lexParetoAdd_mono_both hua (lexParetoLe_refl c)) habcx⟩
+    · rw [paretoMinkowskiAdd_upward_iff, paretoMinkowskiAdd_upward_iff]
+      constructor
+      · intro ⟨a, b, haA, hbB, habx⟩
+        exact ⟨b, a, hbB, haA, (lex_pareto_quantale_strict_partial_order.1 a b a).2.1 ▸ habx⟩
+      · intro ⟨b, a, hbB, haA, hbax⟩
+        exact ⟨a, b, haA, hbB, (lex_pareto_quantale_strict_partial_order.1 b a b).2.1 ▸ hbax⟩
+    · rw [paretoMinkowskiAdd_upward_iff]
+      constructor
+      · intro ⟨a, b, ha1, hbA, habx⟩
+        cases ha1 with
+        | head =>
+          rw [(lex_pareto_quantale_strict_partial_order.1 b b b).2.2.1] at habx
+          exact ⟨b, hbA, habx⟩
+        | tail _ hNil => cases hNil
+      · intro ⟨b, hbA, hbx⟩
+        refine ⟨lexParetoZero m, b, List.Mem.head [], hbA, ?_⟩
+        rw [(lex_pareto_quantale_strict_partial_order.1 b b b).2.2.1]
+        exact hbx
+    · rw [paretoMinkowskiAdd_upward_iff]
+      constructor
+      · intro ⟨a, b, haA, hb1, habx⟩
+        cases hb1 with
+        | head =>
+          rw [(lex_pareto_quantale_strict_partial_order.1 a a a).2.2.2.1] at habx
+          exact ⟨a, haA, habx⟩
+        | tail _ hNil => cases hNil
+      · intro ⟨a, haA, hax⟩
+        refine ⟨a, lexParetoZero m, haA, List.Mem.head [], ?_⟩
+        rw [(lex_pareto_quantale_strict_partial_order.1 a a a).2.2.2.1]
+        exact hax
+    · rw [paretoMinkowskiAdd_upward_iff]
+      exact ⟨fun ⟨_, _, ha, _, _⟩ => (by cases ha), fun h => False.elim h⟩
+    · rw [paretoMinkowskiAdd_upward_iff]
+      exact ⟨fun ⟨_, _, _, hb, _⟩ => (by cases hb), fun h => False.elim h⟩
+  · intro m A B C x
+    have hLeftDist : ∀ (X Y Z : List (LexParetoCost m)),
+        inUpwardClosure (paretoMinkowskiAdd (paretoUnion X Y) Z) x ↔
+          inUpwardClosure (paretoUnion (paretoMinkowskiAdd X Z) (paretoMinkowskiAdd Y Z)) x := by
+      intro X Y Z
+      rw [paretoMinkowskiAdd_upward_iff, paretoUnion_upward_iff,
+          paretoMinkowskiAdd_upward_iff, paretoMinkowskiAdd_upward_iff]
+      constructor
+      · intro ⟨u, z, huU, hzZ, huzx⟩
+        have huApp := paretoAntichainReduce_subset (X ++ Y) u huU
+        rcases List.mem_append.mp huApp with huX | huY
+        · exact Or.inl ⟨u, z, huX, hzZ, huzx⟩
+        · exact Or.inr ⟨u, z, huY, hzZ, huzx⟩
+      · intro h
+        rcases h with ⟨u, z, huX, hzZ, huzx⟩ | ⟨u, z, huY, hzZ, huzx⟩
+        · rcases (paretoUnion_upward_iff X Y u).mpr (Or.inl ⟨u, huX, lexParetoLe_refl u⟩) with ⟨v, hvU, hvu⟩
+          exact ⟨v, z, hvU, hzZ, lexParetoLe_trans (lexParetoAdd_mono_both hvu (lexParetoLe_refl z)) huzx⟩
+        · rcases (paretoUnion_upward_iff X Y u).mpr (Or.inr ⟨u, huY, lexParetoLe_refl u⟩) with ⟨v, hvU, hvu⟩
+          exact ⟨v, z, hvU, hzZ, lexParetoLe_trans (lexParetoAdd_mono_both hvu (lexParetoLe_refl z)) huzx⟩
+    refine ⟨hLeftDist A B C, ?_⟩
+    have hComm : ∀ (X Y : List (LexParetoCost m)),
+        inUpwardClosure (paretoMinkowskiAdd X Y) x ↔ inUpwardClosure (paretoMinkowskiAdd Y X) x := by
+      intro X Y
+      rw [paretoMinkowskiAdd_upward_iff, paretoMinkowskiAdd_upward_iff]
+      constructor
+      · intro ⟨a, b, ha, hb, hle⟩
+        exact ⟨b, a, hb, ha, (lex_pareto_quantale_strict_partial_order.1 a b a).2.1 ▸ hle⟩
+      · intro ⟨b, a, hb, ha, hle⟩
+        exact ⟨a, b, ha, hb, (lex_pareto_quantale_strict_partial_order.1 b a b).2.1 ▸ hle⟩
+    rw [hComm C (paretoUnion A B), hLeftDist A B C, paretoUnion_upward_iff, paretoUnion_upward_iff,
+        hComm A C, hComm B C]
+  · dsimp only
+    let p1 : LexParetoCost 2 := .finite 0 (fun i => if i.val = 0 then Cost.finite 1 else Cost.finite 10)
+    let p2 : LexParetoCost 2 := .finite 0 (fun i => if i.val = 0 then Cost.finite 10 else Cost.finite 1)
+    let utopia : LexParetoCost 2 := .finite 0 (fun _ => Cost.finite 1)
+    have hNotIn : ¬ inUpwardClosure [p1, p2] utopia := by
+      intro ⟨u, huIn, huLe⟩
+      cases huIn with
+      | head =>
+        rcases huLe with hLt | ⟨_, hObj⟩
+        · exact Nat.lt_irrefl 0 hLt
+        · exact (by decide : ¬ (10 ≤ 1)) (hObj ⟨1, by decide⟩)
+      | tail _ hTail =>
+        cases hTail with
+        | head =>
+          rcases huLe with hLt | ⟨_, hObj⟩
+          · exact Nat.lt_irrefl 0 hLt
+          · exact (by decide : ¬ (10 ≤ 1)) (hObj ⟨0, by decide⟩)
+        | tail _ hNil => cases hNil
+    have hInfEq : lexParetoInf p1 p2 = utopia := by
+      dsimp only [lexParetoInf, p1, p2, utopia]
+      simp only [Nat.lt_irrefl, ↓reduceIte]
+      congr 1
+      funext i
+      match i with
+      | ⟨0, _⟩ => rfl
+      | ⟨1, _⟩ => rfl
+    exact ⟨rfl, paretoAntichainReduce_antichain [p1, p2], hNotIn,
+      fun h => hNotIn ((paretoAntichainReduce_upward_iff [p1, p2] utopia).mp h), hInfEq⟩
+
+/-!
 ## 4. Constructive `Win(G_viable)` Greatest Fixed Point Soundness Over Finite `Fin n`
 -/
 
 /-- Computable monotone viability operator `viabilityStep X s`: `s` stays viable iff `G_viable s = true`
-    and there exists an action `a : Fin k` whose every `r`-plausible successor (`τ s a s' ≤ r`) lies in `X`. -/
+    and there exists an action `a : Fin k` with AT LEAST ONE `≤ r`-plausible continuation
+    (`∃ s', τ s a s' ≤ r`) and whose every `r`-plausible successor (`τ s a s' ≤ r`) lies in `X`. -/
 def viabilityStep {n k : Nat}
     (τ : Fin n → Fin k → Fin n → Cost) (G_viable : Fin n → Bool) (r : Nat)
     (X : Fin n → Bool) (s : Fin n) : Bool :=
   G_viable s &&
     (List.finRange k).any (fun a =>
+      (List.finRange n).any (fun s' => costLeNat (τ s a s') r) &&
       (List.finRange n).all (fun s' =>
         !costLeNat (τ s a s') r || X s'))
 
-/-- Propositional specification of the monotone viability operator for arbitrary `X : Fin n → Prop`. -/
+/-- Propositional specification of the monotone viability operator for arbitrary `X : Fin n → Prop`
+    (requiring a non-empty `≤ r`-plausible continuation witness so blocked actions never vacuously keep doomed states viable). -/
 def viabilityStepProp {n k : Nat}
     (τ : Fin n → Fin k → Fin n → Cost) (G_viable : Fin n → Bool) (r : Nat)
     (X : Fin n → Prop) (s : Fin n) : Prop :=
   G_viable s = true ∧
-    ∃ a : Fin k, ∀ s' : Fin n, Cost.le (τ s a s') (Cost.finite r) → X s'
+    ∃ a : Fin k,
+      (∃ s' : Fin n, Cost.le (τ s a s') (Cost.finite r)) ∧
+      (∀ s' : Fin n, Cost.le (τ s a s') (Cost.finite r) → X s')
 
 /-- `j`-step coinductive iteration of `viabilityStep` starting from `allTrue := fun _ => true`. -/
 def viabilityIter {n k : Nat}
@@ -998,30 +1791,33 @@ private theorem viabilityStep_iff_prop {n k : Nat}
   unfold viabilityStep viabilityStepProp
   rw [Bool.and_eq_true_iff, List.any_eq_true]
   constructor
-  · intro ⟨hG, a, _, hAll⟩
-    refine ⟨hG, a, ?_⟩
+  · intro ⟨hG, a, _, hPair⟩
+    rcases Bool.and_eq_true_iff.mp hPair with ⟨hAny, hAll⟩
+    rcases List.any_eq_true.mp hAny with ⟨s0, _, hC0⟩
+    refine ⟨hG, a, ⟨s0, (costLeNat_iff _ r).mp hC0⟩, ?_⟩
     intro s' hLe
     have hS := List.all_eq_true.mp hAll s' (List.mem_finRange s')
     have hC : costLeNat (τ s a s') r = true := (costLeNat_iff _ r).mpr hLe
     rw [hC] at hS
     exact hS
-  · intro ⟨hG, a, hSafe⟩
-    refine ⟨hG, a, List.mem_finRange a, List.all_eq_true.mpr ?_⟩
-    intro s' _
-    cases hC : costLeNat (τ s a s') r with
-    | false => rfl
-    | true =>
-      have hX := hSafe s' ((costLeNat_iff _ r).mp hC)
-      rw [hX]
-      rfl
+  · intro ⟨hG, a, ⟨s0, hEx⟩, hSafe⟩
+    refine ⟨hG, a, List.mem_finRange a, Bool.and_eq_true_iff.mpr ⟨?_, List.all_eq_true.mpr ?_⟩⟩
+    · exact List.any_eq_true.mpr ⟨s0, List.mem_finRange s0, (costLeNat_iff _ r).mpr hEx⟩
+    · intro s' _
+      cases hC : costLeNat (τ s a s') r with
+      | false => rfl
+      | true =>
+        have hX := hSafe s' ((costLeNat_iff _ r).mp hC)
+        rw [hX]
+        rfl
 
 private theorem viabilityStep_mono {n k : Nat}
     (τ : Fin n → Fin k → Fin n → Cost) (G_viable : Fin n → Bool) (r : Nat)
     {X Y : Fin n → Bool} (hXY : ∀ s : Fin n, X s = true → Y s = true) :
     ∀ s : Fin n, viabilityStep τ G_viable r X s = true → viabilityStep τ G_viable r Y s = true := by
   intro s hX
-  rcases (viabilityStep_iff_prop τ G_viable r X s).mp hX with ⟨hG, a, hSafe⟩
-  exact (viabilityStep_iff_prop τ G_viable r Y s).mpr ⟨hG, a, fun s' hLe => hXY s' (hSafe s' hLe)⟩
+  rcases (viabilityStep_iff_prop τ G_viable r X s).mp hX with ⟨hG, a, hEx, hSafe⟩
+  exact (viabilityStep_iff_prop τ G_viable r Y s).mpr ⟨hG, a, hEx, fun s' hLe => hXY s' (hSafe s' hLe)⟩
 
 private theorem viabilityIter_antitone {n k : Nat}
     (τ : Fin n → Fin k → Fin n → Cost) (G_viable : Fin n → Bool) (r : Nat) :
@@ -1123,84 +1919,107 @@ private theorem viability_step_or_fix {n k : Nat}
         rw [hPrev, hNext] at hF
         exact False.elim (hF rfl)
 
+/-- Doomed-state blocked-action witness transition table (`τ 0 0 1 = 0`, `τ 0 1 _ = ∞`, all other transitions `∞`). -/
+def doomedBlockedTau (s : Fin 2) (a : Fin 2) (s' : Fin 2) : Cost :=
+  match s.val, a.val, s'.val with
+  | 0, 0, 1 => Cost.finite 0
+  | _, _, _ => Cost.inf
+
+/-- Doomed-state blocked-action witness viability predicate (`G_viable 0 = true`, `G_viable 1 = false`). -/
+def doomedBlockedGoal (s : Fin 2) : Bool :=
+  s.val == 0
+
 /-- Constructive `Win(G_viable)` Greatest Fixed Point Soundness Theorem over Finite `Fin n`:
-1. Exact fixed point: `viabilityStep τ G_viable r (winViable τ G_viable r) = winViable τ G_viable r`, so `s ∈ Win(G_viable)` iff `G_viable s = true` and some action `a` keeps every `r`-plausible successor inside `Win(G_viable)`.
+1. Exact fixed point: `viabilityStep τ G_viable r (winViable τ G_viable r) = winViable τ G_viable r`, so `s ∈ Win(G_viable)` iff `G_viable s = true` and some action `a` has a non-empty `≤ r`-plausible continuation whose every `r`-plausible successor stays inside `Win(G_viable)`.
 2. Greatest fixed point (coinduction over arbitrary `X : Fin n → Prop`): every post-fixed point `X` (`∀ s, X s → viabilityStepProp ... X s`) is contained in `winViable` (`∀ s, X s → winViable ... s = true`).
-3. Boolean post-fixed point corollary: for every `X : Fin n → Bool`, `(∀ s, X s = true → viabilityStep ... X s = true) → ∀ s, X s = true → winViable ... s = true`. -/
-theorem viability_gfp_soundness {n k : Nat}
-    (τ : Fin n → Fin k → Fin n → Cost) (G_viable : Fin n → Bool) (r : Nat) :
-    viabilityStep τ G_viable r (winViable τ G_viable r) = winViable τ G_viable r ∧
-    (∀ s : Fin n,
-      winViable τ G_viable r s = true ↔
-        viabilityStepProp τ G_viable r (fun u => winViable τ G_viable r u = true) s) ∧
-    (∀ X : Fin n → Prop,
-      (∀ s : Fin n, X s → viabilityStepProp τ G_viable r X s) →
-      ∀ s : Fin n, X s → winViable τ G_viable r s = true) ∧
-    (∀ X : Fin n → Bool,
-      (∀ s : Fin n, X s = true → viabilityStep τ G_viable r X s = true) →
-      ∀ s : Fin n, X s = true → winViable τ G_viable r s = true) := by
-  have hCount0 : ((List.finRange n).filter (viabilityIter τ G_viable r 0)).length = n := by
-    have hAllTrue : ∀ l : List (Fin n), (l.filter (fun _ => true)).length = l.length := by
-      intro l
-      induction l with
-      | nil => rfl
-      | cons x xs ih =>
-        show (x :: xs.filter (fun _ => true)).length = xs.length + 1
-        exact congrArg Nat.succ ih
-    dsimp only [viabilityIter]
-    rw [hAllTrue (List.finRange n), List.length_finRange]
-  have hChain : ∀ j : Nat,
-      (∀ s : Fin n, viabilityIter τ G_viable r (j + 1) s = viabilityIter τ G_viable r j s) ∨
-      ((List.finRange n).filter (viabilityIter τ G_viable r (j + 1))).length + (j + 1) ≤ n := by
-    intro j
-    induction j with
-    | zero =>
-      rcases viability_step_or_fix τ G_viable r 0 with hFix | ⟨s, h1, h2⟩
-      · exact Or.inl hFix
-      · right
-        have hLt := viability_count_lt (List.finRange n)
-          (viabilityIter τ G_viable r 0) (viabilityIter τ G_viable r 1)
-          (fun x _ => viabilityIter_antitone τ G_viable r 0 x) s (List.mem_finRange s) h1 h2
-        rw [hCount0] at hLt
-        exact hLt
-    | succ m ih =>
-      rcases ih with hFixM | hDropM
-      · left
-        intro s
-        have h1 := viabilityIter_stable_after_fix τ G_viable r m hFixM 2 s
-        have h2 := viabilityIter_stable_after_fix τ G_viable r m hFixM 1 s
-        exact h1.trans h2.symm
-      · rcases viability_step_or_fix τ G_viable r (m + 1) with hFix | ⟨s, h1, h2⟩
+3. Boolean post-fixed point corollary: for every `X : Fin n → Bool`, `(∀ s, X s = true → viabilityStep ... X s = true) → ∀ s, X s = true → winViable ... s = true`.
+4. Doomed-state blocked-action non-vacuity witness: on `doomedBlockedTau` (`τ 0 0 1 = 0`, `τ 0 1 _ = ∞`, `G_viable 0 = true`, `G_viable 1 = false`), blocked action `1` cannot vacuously sustain state `0`, so `winViable doomedBlockedTau doomedBlockedGoal 0 ⟨0, _⟩ = false`. -/
+theorem viability_gfp_soundness :
+    (∀ {n k : Nat} (τ : Fin n → Fin k → Fin n → Cost) (G_viable : Fin n → Bool) (r : Nat),
+      viabilityStep τ G_viable r (winViable τ G_viable r) = winViable τ G_viable r ∧
+      (∀ s : Fin n,
+        winViable τ G_viable r s = true ↔
+          viabilityStepProp τ G_viable r (fun u => winViable τ G_viable r u = true) s) ∧
+      (∀ X : Fin n → Prop,
+        (∀ s : Fin n, X s → viabilityStepProp τ G_viable r X s) →
+        ∀ s : Fin n, X s → winViable τ G_viable r s = true) ∧
+      (∀ X : Fin n → Bool,
+        (∀ s : Fin n, X s = true → viabilityStep τ G_viable r X s = true) →
+        ∀ s : Fin n, X s = true → winViable τ G_viable r s = true)) ∧
+    (doomedBlockedTau ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ = Cost.finite 0 ∧
+     (∀ s' : Fin 2, doomedBlockedTau ⟨0, by decide⟩ ⟨1, by decide⟩ s' = Cost.inf) ∧
+     doomedBlockedGoal ⟨0, by decide⟩ = true ∧
+     doomedBlockedGoal ⟨1, by decide⟩ = false ∧
+     winViable doomedBlockedTau doomedBlockedGoal 0 ⟨0, by decide⟩ = false) := by
+  constructor
+  · intro n k τ G_viable r
+    have hCount0 : ((List.finRange n).filter (viabilityIter τ G_viable r 0)).length = n := by
+      have hAllTrue : ∀ l : List (Fin n), (l.filter (fun _ => true)).length = l.length := by
+        intro l
+        induction l with
+        | nil => rfl
+        | cons x xs ih =>
+          show (x :: xs.filter (fun _ => true)).length = xs.length + 1
+          exact congrArg Nat.succ ih
+      dsimp only [viabilityIter]
+      rw [hAllTrue (List.finRange n), List.length_finRange]
+    have hChain : ∀ j : Nat,
+        (∀ s : Fin n, viabilityIter τ G_viable r (j + 1) s = viabilityIter τ G_viable r j s) ∨
+        ((List.finRange n).filter (viabilityIter τ G_viable r (j + 1))).length + (j + 1) ≤ n := by
+      intro j
+      induction j with
+      | zero =>
+        rcases viability_step_or_fix τ G_viable r 0 with hFix | ⟨s, h1, h2⟩
         · exact Or.inl hFix
         · right
           have hLt := viability_count_lt (List.finRange n)
-            (viabilityIter τ G_viable r (m + 1)) (viabilityIter τ G_viable r (m + 2))
-            (fun x _ => viabilityIter_antitone τ G_viable r (m + 1) x) s (List.mem_finRange s) h1 h2
-          show ((List.finRange n).filter (viabilityIter τ G_viable r (m + 2))).length + (m + 2) ≤ n
-          omega
-  have hFixN : ∀ s : Fin n, viabilityIter τ G_viable r (n + 1) s = viabilityIter τ G_viable r n s := by
-    rcases hChain n with hFix | hImpossible
-    · exact hFix
-    · omega
-  have hFixEq : viabilityStep τ G_viable r (winViable τ G_viable r) = winViable τ G_viable r :=
-    funext hFixN
-  have hGfpProp : ∀ X : Fin n → Prop,
-      (∀ s : Fin n, X s → viabilityStepProp τ G_viable r X s) →
-      ∀ (j : Nat) (s : Fin n), X s → viabilityIter τ G_viable r j s = true := by
-    intro X hPost j
-    induction j with
-    | zero => intro _ _; rfl
-    | succ m ih =>
-      intro s hXs
-      rcases hPost s hXs with ⟨hG, a, hSafe⟩
-      exact (viabilityStep_iff_prop τ G_viable r (viabilityIter τ G_viable r m) s).mpr
-        ⟨hG, a, fun s' hLe => ih s' (hSafe s' hLe)⟩
-  refine ⟨hFixEq, ?_, fun X hPost s hXs => hGfpProp X hPost n s hXs, ?_⟩
-  · intro s
-    rw [← viabilityStep_iff_prop τ G_viable r (winViable τ G_viable r) s, hFixEq]
-  · intro X hPost s hXs
-    exact hGfpProp (fun u => X u = true)
-      (fun u hXu => (viabilityStep_iff_prop τ G_viable r X u).mp (hPost u hXu)) n s hXs
+            (viabilityIter τ G_viable r 0) (viabilityIter τ G_viable r 1)
+            (fun x _ => viabilityIter_antitone τ G_viable r 0 x) s (List.mem_finRange s) h1 h2
+          rw [hCount0] at hLt
+          exact hLt
+      | succ m ih =>
+        rcases ih with hFixM | hDropM
+        · left
+          intro s
+          have h1 := viabilityIter_stable_after_fix τ G_viable r m hFixM 2 s
+          have h2 := viabilityIter_stable_after_fix τ G_viable r m hFixM 1 s
+          exact h1.trans h2.symm
+        · rcases viability_step_or_fix τ G_viable r (m + 1) with hFix | ⟨s, h1, h2⟩
+          · exact Or.inl hFix
+          · right
+            have hLt := viability_count_lt (List.finRange n)
+              (viabilityIter τ G_viable r (m + 1)) (viabilityIter τ G_viable r (m + 2))
+              (fun x _ => viabilityIter_antitone τ G_viable r (m + 1) x) s (List.mem_finRange s) h1 h2
+            show ((List.finRange n).filter (viabilityIter τ G_viable r (m + 2))).length + (m + 2) ≤ n
+            omega
+    have hFixN : ∀ s : Fin n, viabilityIter τ G_viable r (n + 1) s = viabilityIter τ G_viable r n s := by
+      rcases hChain n with hFix | hImpossible
+      · exact hFix
+      · omega
+    have hFixEq : viabilityStep τ G_viable r (winViable τ G_viable r) = winViable τ G_viable r :=
+      funext hFixN
+    have hGfpProp : ∀ X : Fin n → Prop,
+        (∀ s : Fin n, X s → viabilityStepProp τ G_viable r X s) →
+        ∀ (j : Nat) (s : Fin n), X s → viabilityIter τ G_viable r j s = true := by
+      intro X hPost j
+      induction j with
+      | zero => intro _ _; rfl
+      | succ m ih =>
+        intro s hXs
+        rcases hPost s hXs with ⟨hG, a, hEx, hSafe⟩
+        exact (viabilityStep_iff_prop τ G_viable r (viabilityIter τ G_viable r m) s).mpr
+          ⟨hG, a, hEx, fun s' hLe => ih s' (hSafe s' hLe)⟩
+    refine ⟨hFixEq, ?_, fun X hPost s hXs => hGfpProp X hPost n s hXs, ?_⟩
+    · intro s
+      rw [← viabilityStep_iff_prop τ G_viable r (winViable τ G_viable r) s, hFixEq]
+    · intro X hPost s hXs
+      exact hGfpProp (fun u => X u = true)
+        (fun u hXu => (viabilityStep_iff_prop τ G_viable r X u).mp (hPost u hXu)) n s hXs
+  · refine ⟨rfl, ?_, rfl, rfl, rfl⟩
+    intro s'
+    match s' with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => rfl
 
 /-!
 ## 5. Bitmask Pareto Frontier Dominance, Specialist Survival, and Arbitrary-Decoy Separation

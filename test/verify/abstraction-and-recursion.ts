@@ -63,6 +63,7 @@ import {
 import {
   DEFAULT_BENCHMARK_BUDGET,
   assertTrainEvalDisjoint,
+  createEquationalRewriteTask,
   generateTrainEvalBenchmarkSplit,
   runAblationBenchmarks,
 } from '../../code/recurse/benchmarks'
@@ -506,13 +507,26 @@ function main(): void {
   const mdl = verifyKraftSkiRentalCompressionAndHonestShortcuts()
   verifyHardenedKernelIsolationAndDetectors()
 
-  // Verify strict F_train ∩ F_eval = ∅ disjointness gate (including negative-control overlap trap!)
+  // Verify strict F_train ∩ F_eval = ∅ disjointness gate (including negative-control overlap traps!)
   const split = generateTrainEvalBenchmarkSplit(20261208n)
   assertTrainEvalDisjoint(split.trainTasks, split.evalTasks)
   assert.throws(
     () => assertTrainEvalDisjoint(split.trainTasks, [...split.evalTasks, split.trainTasks[0]!]),
     /VIOLATION/i,
     'assertTrainEvalDisjoint must fail closed when a train task is copied into eval',
+  )
+  // Negative control: alpha-renamed train expression add(var('z'), 0n) MUST collide with add(var('x'), 0n) and fail closed!
+  const alphaOverlapEvalTask = createEquationalRewriteTask(
+    'evil_alpha_renamed_add0',
+    exprApply('add', [exprVar('z'), exprConst(0n)]),
+    1n,
+    1n,
+    false,
+  )
+  assert.throws(
+    () => assertTrainEvalDisjoint(split.trainTasks, [...split.evalTasks, alphaOverlapEvalTask]),
+    /STRUCTURAL VIOLATION/i,
+    'assertTrainEvalDisjoint must fail closed when an alpha-renamed train expression add(var("z"), 0n) appears in eval',
   )
 
   // Unified Domain-Agnostic Benchmark across all 5 opaque families (strict F_train / F_eval split!)

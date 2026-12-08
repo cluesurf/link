@@ -2329,7 +2329,7 @@ pub fn mine_macros_from_traces(
             if trace.len() < n {
                 continue;
             }
-            // Non-overlapping greedy scan from each offset to avoid double-counting overlapping motifs
+            // Sliding-window motif scan across every offset in the trace
             let mut i = 0usize;
             while i + n <= trace.len() {
                 let gram = trace[i..i + n].to_vec();
