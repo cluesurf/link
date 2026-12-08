@@ -1,0 +1,8 @@
+[package]
+name = "cluesurf-link"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Deterministic Rust primitives for Link: problem-space search, order-3 reversible ternary associative embeddings, and CEGAR abstraction splitting"
+
+[dependencies]

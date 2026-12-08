@@ -1,0 +1,61 @@
+{
+  "name": "@cluesurf/link",
+  "version": "0.1.0",
+  "description": "A general formal model of intelligence defined as problem-solving capability",
+  "license": "MIT",
+  "repository": "github:cluesurf/link",
+  "keywords": [
+    "intelligence",
+    "problem-solving",
+    "associative-memory",
+    "cegar",
+    "formal-verification",
+    "lean-4",
+    "research"
+  ],
+  "main": "./host/code/index.js",
+  "types": "./host/code/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./host/code/index.d.ts",
+      "import": "./host/code/index.js"
+    },
+    "./problem-space": {
+      "types": "./host/code/base/problem-space.d.ts",
+      "import": "./host/code/base/problem-space.js"
+    },
+    "./associative-memory": {
+      "types": "./host/code/base/associative-memory.d.ts",
+      "import": "./host/code/base/associative-memory.js"
+    },
+    "./autonomous-representation": {
+      "types": "./host/code/base/autonomous-representation.d.ts",
+      "import": "./host/code/base/autonomous-representation.js"
+    }
+  },
+  "files": [
+    "host/code/**/*.js",
+    "host/code/**/*.d.ts",
+    "readme.md",
+    "CHANGELOG.md",
+    "CITATION.cff",
+    "LICENSE"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json --resolve-full-paths",
+    "check": "tsc --noEmit -p tsconfig.check.json",
+    "verify": "tsx --no-warnings=ExperimentalWarning task/check-verify.ts",
+    "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
+    "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",
+    "check:lean": "lake --dir code/proof build",
+    "check:rust": "cargo test --manifest-path code/rust/Cargo.toml",
+    "test": "pnpm check && pnpm check:layers && pnpm check:model-table && pnpm verify"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "tsc-alias": "^1.8.15",
+    "tsx": "^4.22.4",
+    "typescript": "^5.8.3"
+  }
+}

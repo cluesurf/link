@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "Link (@cluesurf/link)"
+message: "If you use this software, formal proof suite, or verification data, please cite it using the metadata below."
+type: software
+version: "0.1.0"
+date-released: "2026-12-07"
+license: MIT
+repository-code: "https://github.com/cluesurf/link"
+url: "https://clue.surf/link"
+authors:
+  - family-names: Pollard
+    given-names: Lance
+    affiliation: ClueSurf
+    orcid: "https://orcid.org/0009-0001-0236-9157"
+keywords:
+  - general intelligence
+  - problem solving
+  - associative memory
+  - counterexample-guided abstraction refinement
+  - lean 4
+  - formal verification

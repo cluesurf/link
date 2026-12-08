@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "package_name": "@cluesurf/link",
+  "models": [
+    {
+      "id": "problem_space_ontology",
+      "name": "Problem Space Ontology and Three Distances",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.ProblemSpace",
+      "lean_theorems": [
+        "Link.path_append_length",
+        "Link.path_append_assoc",
+        "Link.path_triangle_inequality",
+        "Link.admissible_heuristic_lower_bound",
+        "Link.three_distance_strict_separation"
+      ],
+      "verify_suite": "test/verify/problem-space-three-distances.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "reversible_ternary_associative",
+      "name": "Universal Associative Operator and Order-3 Reversible Embedding",
+      "group": "associative-memory",
+      "verdict": "proved",
+      "lean_module": "Link.ReversibleAssociative",
+      "lean_theorems": [
+        "Link.reversibleEmbed_left_inverse",
+        "Link.reversibleEmbed_right_inverse",
+        "Link.reversibleEmbed_order_three",
+        "Link.reversibleEmbed_bijective_for_noninjective_R",
+        "Link.fixedLaw_tripartite_bijective",
+        "Link.fixedLaw_tripartite_realizes_distinct_behaviors",
+        "Link.deterministic_global_partial_observation_branching"
+      ],
+      "verify_suite": "test/verify/reversible-ternary-associative.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "cegar_refinement_and_merge",
+      "name": "Failure-Driven CEGAR Split and Behavioral-Equivalence Merge",
+      "group": "representation",
+      "verdict": "proved",
+      "lean_module": "Link.CegarRefinement",
+      "lean_theorems": [
+        "Link.classCount_le_card",
+        "Link.splitMap_strictly_refines",
+        "Link.cegar_split_terminates",
+        "Link.behavioral_merge_preserves_transitions"
+      ],
+      "verify_suite": "test/verify/cegar-autonomous-solver.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "macro_composition_and_transfer",
+      "name": "Macro-Edge Crystallization and Equivariant Transfer",
+      "group": "representation",
+      "verdict": "proved",
+      "lean_module": "Link.MacroComposition",
+      "lean_theorems": [
+        "Link.macro_edge_preserves_reachability",
+        "Link.macro_edge_depth_compression",
+        "Link.equivariant_analogy_transfers_paths",
+        "Link.orthogonal_triad_independence"
+      ],
+      "verify_suite": "test/verify/cegar-autonomous-solver.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "lawvere_quasimetric",
+      "name": "Lawvere Extended Directed Quasimetrics and Lipschitz Functors",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.LawvereQuasimetric",
+      "lean_theorems": [
+        "Link.lawvere_monus_adjunction",
+        "Link.lawvere_yoneda_lower_bound",
+        "Link.lawvere_yoneda_exact_attainment",
+        "Link.additive_potential_quasimetric",
+        "Link.additive_potential_strict_asymmetry",
+        "Link.lipschitz_functor_admissible_and_unreachability"
+      ],
+      "verify_suite": "test/verify/problem-space-three-distances.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "recursive_kernel",
+      "name": "Protected Recursive Kernel and Delta-Commuting Rollouts",
+      "group": "representation",
+      "verdict": "proved",
+      "lean_module": "Link.RecursiveKernel",
+      "lean_theorems": [
+        "Link.bicost_macro_preserves_exec_reduces_dl",
+        "Link.commuting_abstraction_preserves_rollout",
+        "Link.delta_commuting_rollout_linear_bound",
+        "Link.delta_commuting_rollout_geometric_bound",
+        "Link.protected_kernel_promotion_monotone",
+        "Link.unprotected_verifier_goodhart_collapse"
+      ],
+      "verify_suite": "test/verify/cegar-autonomous-solver.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    }
+  ]
+}
