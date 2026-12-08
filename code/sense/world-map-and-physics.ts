@@ -2069,6 +2069,65 @@ function matchesBoundaryRule(
   }
 }
 
+function bigintLog2Ceil(n: bigint): bigint {
+  if (n <= 1n) {
+    return 0n
+  }
+  let v = n - 1n
+  let bits = 0n
+  while (v > 0n) {
+    v >>= 1n
+    bits += 1n
+  }
+  return bits
+}
+
+/**
+ * Exact prefix-free two-part bit length for encoding which `'regime_eq'` rule (or fallback mode `0`)
+ * fires along a trajectory's transitions, taking the shorter of sparse burst run-length coding
+ * and direct per-step active-mode coding. Returns `0n` when no `'regime_eq'` rules are used.
+ */
+function computeRegimeSelectorBits(
+  modes: readonly number[],
+  regimeRuleCount: number,
+): bigint {
+  if (regimeRuleCount <= 0 || modes.length === 0) {
+    return 0n
+  }
+  const ruleIdBits = bigintLog2Ceil(BigInt(regimeRuleCount))
+  let rleRuns = 0n
+  let rleBodyBits = 0n
+  let prevEnd = 0
+  let i = 0
+  const distinctModes = new Set<number>()
+  while (i < modes.length) {
+    const m = modes[i]!
+    distinctModes.add(m)
+    if (m === 0) {
+      i += 1
+      continue
+    }
+    const start = i
+    while (i < modes.length && modes[i] === m) {
+      i += 1
+    }
+    const runLen = i - start
+    rleRuns += 1n
+    rleBodyBits +=
+      eliasGammaNonNegBits(BigInt(start - prevEnd)) +
+      eliasGammaNonNegBits(BigInt(runLen)) +
+      ruleIdBits
+    prevEnd = i
+  }
+  const rleTotalBits = 1n + eliasGammaNonNegBits(rleRuns) + rleBodyBits
+  const activeModeCount = BigInt(distinctModes.size)
+  const directTotalBits =
+    1n +
+    eliasGammaNonNegBits(activeModeCount) +
+    BigInt(modes.length) * bigintLog2Ceil(activeModeCount)
+  return rleTotalBits < directTotalBits ? rleTotalBits : directTotalBits
+}
+
 /**
  * Pure-discrete hybrid dynamical law discoverer operating on arbitrary integer trajectory streams.
  *
@@ -2299,59 +2358,100 @@ export class HybridPhysicsDiscoverer {
     }
 
     // 2. Detect hard domain clamping bounds if smooth transitions overshoot min/max and land exactly on bound
-    let clampMin: bigint | null = null
-    let clampMax: bigint | null = null
-
-    if (globalMinVal !== null) {
-      let minOvershootTotal = 0
-      let minOvershootClamped = 0
-      for (let i = 0; i < samples.length; i += 1) {
-        const s = samples[i]!
-        if (s.xCurr > globalMinVal && s.xCurr + s.vIn + smoothSecondDiff < globalMinVal) {
-          minOvershootTotal += 1
-          if (s.xNext === globalMinVal) {
-            minOvershootClamped += 1
+    const computePoolExtrema = (
+      pool: readonly ChannelTransitionSample[],
+    ): { readonly minVal: bigint | null; readonly maxVal: bigint | null } => {
+      if (pool === samples) {
+        return { minVal: globalMinVal, maxVal: globalMaxVal }
+      }
+      let minVal: bigint | null = null
+      let maxVal: bigint | null = null
+      for (let i = 0; i < pool.length; i += 1) {
+        const s = pool[i]!
+        const vals: readonly bigint[] = [s.xCurr - s.vIn, s.xCurr, s.xNext]
+        for (let j = 0; j < vals.length; j += 1) {
+          const v = vals[j]!
+          if (minVal === null || v < minVal) {
+            minVal = v
+          }
+          if (maxVal === null || v > maxVal) {
+            maxVal = v
           }
         }
       }
-      if (minOvershootTotal > 0 && minOvershootTotal === minOvershootClamped) {
-        clampMin = globalMinVal
-      }
+      return { minVal, maxVal }
     }
 
-    if (globalMaxVal !== null) {
-      let maxOvershootTotal = 0
-      let maxOvershootClamped = 0
-      for (let i = 0; i < samples.length; i += 1) {
-        const s = samples[i]!
-        if (s.xCurr < globalMaxVal && s.xCurr + s.vIn + smoothSecondDiff > globalMaxVal) {
-          maxOvershootTotal += 1
-          if (s.xNext === globalMaxVal) {
-            maxOvershootClamped += 1
+    const detectClampsForPool = (
+      pool: readonly ChannelTransitionSample[],
+      minVal: bigint | null,
+      maxVal: bigint | null,
+    ): { readonly clampMin: bigint | null; readonly clampMax: bigint | null } => {
+      let cMin: bigint | null = null
+      let cMax: bigint | null = null
+      if (minVal !== null) {
+        let minOvershootTotal = 0
+        let minOvershootClamped = 0
+        for (let i = 0; i < pool.length; i += 1) {
+          const s = pool[i]!
+          if (s.xCurr > minVal && s.xCurr + s.vIn + smoothSecondDiff < minVal) {
+            minOvershootTotal += 1
+            if (s.xNext === minVal) {
+              minOvershootClamped += 1
+            }
           }
         }
+        if (minOvershootTotal > 0 && minOvershootTotal === minOvershootClamped) {
+          cMin = minVal
+        }
       }
-      if (maxOvershootTotal > 0 && maxOvershootTotal === maxOvershootClamped) {
-        clampMax = globalMaxVal
+      if (maxVal !== null) {
+        let maxOvershootTotal = 0
+        let maxOvershootClamped = 0
+        for (let i = 0; i < pool.length; i += 1) {
+          const s = pool[i]!
+          if (s.xCurr < maxVal && s.xCurr + s.vIn + smoothSecondDiff > maxVal) {
+            maxOvershootTotal += 1
+            if (s.xNext === maxVal) {
+              maxOvershootClamped += 1
+            }
+          }
+        }
+        if (maxOvershootTotal > 0 && maxOvershootTotal === maxOvershootClamped) {
+          cMax = maxVal
+        }
       }
+      return { clampMin: cMin, clampMax: cMax }
     }
+
+    const collectAnomalies = (
+      pool: readonly ChannelTransitionSample[],
+      cMin: bigint | null,
+      cMax: bigint | null,
+    ): ChannelTransitionSample[] => {
+      const out: ChannelTransitionSample[] = []
+      for (let i = 0; i < pool.length; i += 1) {
+        const s = pool[i]!
+        let predNext = s.xCurr + s.vIn + smoothSecondDiff
+        if (cMin !== null && predNext < cMin) {
+          predNext = cMin
+        }
+        if (cMax !== null && predNext > cMax) {
+          predNext = cMax
+        }
+        if (predNext !== s.xNext) {
+          out.push(s)
+        }
+      }
+      return out
+    }
+
+    const baseClamps = detectClampsForPool(samples, globalMinVal, globalMaxVal)
+    const baseClampMin = baseClamps.clampMin
+    const baseClampMax = baseClamps.clampMax
 
     // 3. Collect all anomalous transitions not already explained by smooth mode + clamping
-    const anomalies: ChannelTransitionSample[] = []
-
-    for (let i = 0; i < samples.length; i += 1) {
-      const s = samples[i]!
-      let predNext = s.xCurr + s.vIn + smoothSecondDiff
-      if (clampMin !== null && predNext < clampMin) {
-        predNext = clampMin
-      }
-      if (clampMax !== null && predNext > clampMax) {
-        predNext = clampMax
-      }
-      if (predNext !== s.xNext) {
-        anomalies.push(s)
-      }
-    }
+    const anomalies = collectAnomalies(samples, baseClampMin, baseClampMax)
 
     // 4. Fit candidate switching rules: coordinate-guarded boundaries and (when `regimeObservables`
     // is present) regime-guarded `'regime_eq'` laws, then select the best MDL-pruned rule set.
@@ -2397,6 +2497,8 @@ export class HybridPhysicsDiscoverer {
     const fitCoordRulesForAnomalies = (
       targetAnomalies: readonly ChannelTransitionSample[],
       samplePool: readonly ChannelTransitionSample[],
+      cMin: bigint | null,
+      cMax: bigint | null,
     ): DiscoveredBoundaryRule[] => {
       const anomaliesByCoord = new Map<bigint, ChannelTransitionSample[]>()
       for (let i = 0; i < targetAnomalies.length; i += 1) {
@@ -2409,34 +2511,29 @@ export class HybridPhysicsDiscoverer {
         }
       }
 
-      let poolMinVal = globalMinVal
-      let poolMaxVal = globalMaxVal
-      if (samplePool !== samples) {
-        poolMinVal = null
-        poolMaxVal = null
-        for (let i = 0; i < samplePool.length; i += 1) {
-          const s = samplePool[i]!
-          const vals: readonly bigint[] = [s.xCurr - s.vIn, s.xCurr, s.xNext]
-          for (let j = 0; j < vals.length; j += 1) {
-            const v = vals[j]!
-            if (poolMinVal === null || v < poolMinVal) {
-              poolMinVal = v
-            }
-            if (poolMaxVal === null || v > poolMaxVal) {
-              poolMaxVal = v
-            }
-          }
-        }
-      }
+      const extrema = computePoolExtrema(samplePool)
+      const poolMinVal = extrema.minVal
+      const poolMaxVal = extrema.maxVal
 
       const sortedAnomalyCoords = [...anomaliesByCoord.keys()].sort(compareBigInt)
-      let singletonCoordCount = 0
-      for (const group of anomaliesByCoord.values()) {
-        if (group.length === 1) {
-          singletonCoordCount += 1
+      // Count only interior singleton coordinates (exempting global domain extrema that generalize
+      // to `at_or_below` / `at_or_above`) so two-wall single-hit trajectories recover both boundaries
+      // while multi-point interior lookup memorizers remain strictly rejected.
+      let interiorSingletonCoordCount = 0
+      for (const [bCoord, group] of anomaliesByCoord.entries()) {
+        if (group.length !== 1) {
+          continue
+        }
+        const dir = inferVelocityDirection(group)
+        const isGlobalLowWall =
+          poolMinVal !== null && bCoord === poolMinVal && (dir === 'negative' || dir === 'non_positive')
+        const isGlobalHighWall =
+          poolMaxVal !== null && bCoord === poolMaxVal && (dir === 'positive' || dir === 'non_negative')
+        if (!isGlobalLowWall && !isGlobalHighWall) {
+          interiorSingletonCoordCount += 1
         }
       }
-      const rejectSingletonCoordRules = singletonCoordCount >= 2
+      const rejectSingletonCoordRules = interiorSingletonCoordCount >= 2
       const rules: DiscoveredBoundaryRule[] = []
 
       for (let i = 0; i < sortedAnomalyCoords.length; i += 1) {
@@ -2476,7 +2573,7 @@ export class HybridPhysicsDiscoverer {
               fitted.guardKind === 'at_or_below' &&
               fitted.velocityDirection === 'negative' &&
               smoothSecondDiff < 0n &&
-              clampMin === null &&
+              cMin === null &&
               fitted.bias === 0n &&
               samplePool.every(s => !(s.xCurr <= bCoord && s.vIn === 0n && s.vOut !== 0n))
             ) {
@@ -2485,7 +2582,7 @@ export class HybridPhysicsDiscoverer {
               fitted.guardKind === 'at_or_above' &&
               fitted.velocityDirection === 'positive' &&
               smoothSecondDiff > 0n &&
-              clampMax === null &&
+              cMax === null &&
               fitted.bias === 0n &&
               samplePool.every(s => !(s.xCurr >= bCoord && s.vIn === 0n && s.vOut !== 0n))
             ) {
@@ -2527,6 +2624,12 @@ export class HybridPhysicsDiscoverer {
       return rules
     }
 
+    // Constant `'regime_eq'` rules (1 parameter: `bias`) require `supportCount >= 2n`;
+    // 2-parameter affine `'regime_eq'` rules (`scaleNum !== 0n`) strictly require `supportCount >= 3n`
+    // so zero-DOF 2-point affine interpolation is never admitted.
+    const meetsRegimeDofSupport = (rule: DiscoveredBoundaryRule): boolean =>
+      rule.scaleNum === 0n ? rule.supportCount >= 2n : rule.supportCount >= 3n
+
     const fitRegimeRulesForAnomalies = (
       targetAnomalies: readonly ChannelTransitionSample[],
     ): DiscoveredBoundaryRule[] => {
@@ -2545,7 +2648,7 @@ export class HybridPhysicsDiscoverer {
       }
 
       const sortedAnomalyRegimes = [...anomaliesByRegime.keys()].sort(compareBigInt)
-      const rules: DiscoveredBoundaryRule[] = []
+      let rules: DiscoveredBoundaryRule[] = []
 
       for (let i = 0; i < sortedAnomalyRegimes.length; i += 1) {
         const rVal = sortedAnomalyRegimes[i]!
@@ -2558,17 +2661,23 @@ export class HybridPhysicsDiscoverer {
 
         // Prefer universal `'any'` regime law when consistent across all samples in regime `rVal`
         let fitted = this.fitExactSwitchingRule(regimeAllSamples, 'regime_eq', rVal, 'any')
+        if (fitted !== null && !meetsRegimeDofSupport(fitted)) {
+          fitted = null
+        }
         if (fitted === null) {
           const direction = inferVelocityDirection(group)
           if (direction !== 'any') {
             const dirSamples = regimeAllSamples.filter(s => matchesVelocityDirection(s.vIn, direction))
             if (dirSamples.length >= 2) {
-              fitted = this.fitExactSwitchingRule(dirSamples, 'regime_eq', rVal, direction)
+              const dirCand = this.fitExactSwitchingRule(dirSamples, 'regime_eq', rVal, direction)
+              if (dirCand !== null && meetsRegimeDofSupport(dirCand)) {
+                fitted = dirCand
+              }
             }
           }
         }
 
-        if (fitted !== null && fitted.supportCount >= 2n) {
+        if (fitted !== null) {
           rules.push(fitted)
         } else {
           const signSpecs: readonly {
@@ -2589,22 +2698,33 @@ export class HybridPhysicsDiscoverer {
               continue
             }
             const rSign = this.fitExactSwitchingRule(signSamples, 'regime_eq', rVal, spec.dir)
-            if (rSign !== null && rSign.supportCount >= 2n) {
+            if (rSign !== null && meetsRegimeDofSupport(rSign)) {
               rules.push(rSign)
             }
           }
         }
       }
 
+      // Anti-fragmentation replication gate: when anomalies split across >= 3 distinct `'regime_eq'`
+      // rules, require >= 3 witnesses per rule so fragmented 2-tick regime lookup tables cannot
+      // pass as generalizable laws.
+      if (rules.length >= 3) {
+        rules = rules.filter(r => r.supportCount >= 3n)
+      }
+
       rules.sort(compareBoundaryRuleSpecificity)
       return rules
     }
 
-    const computeChannelLawBits = (rules: readonly DiscoveredBoundaryRule[]): bigint => {
+    const computeChannelLawBits = (
+      rules: readonly DiscoveredBoundaryRule[],
+      cMin: bigint | null,
+      cMax: bigint | null,
+    ): bigint => {
       let bits =
         eliasGammaSignedBits(smoothSecondDiff) +
-        (clampMin === null ? 1n : 1n + eliasGammaSignedBits(clampMin)) +
-        (clampMax === null ? 1n : 1n + eliasGammaSignedBits(clampMax)) +
+        (cMin === null ? 1n : 1n + eliasGammaSignedBits(cMin)) +
+        (cMax === null ? 1n : 1n + eliasGammaSignedBits(cMax)) +
         eliasGammaNonNegBits(BigInt(rules.length))
       for (let i = 0; i < rules.length; i += 1) {
         bits += rules[i]!.descriptionBits
@@ -2614,13 +2734,15 @@ export class HybridPhysicsDiscoverer {
 
     const evaluateChannelMdl = (
       rules: readonly DiscoveredBoundaryRule[],
+      cMin: bigint | null,
+      cMax: bigint | null,
     ): { readonly encodedBits: bigint; readonly openLoopError: bigint } => {
       const tempLaw: DiscoveredChannelHybridLaw = Object.freeze({
         channelIndex,
         smoothSecondDiff,
         smoothSupportCount,
-        clampMin,
-        clampMax,
+        clampMin: cMin,
+        clampMax: cMax,
         boundaryRules: Object.freeze([...rules]),
         trainingResidualL1: 0n,
         lawDescriptionBits: 0n,
@@ -2628,7 +2750,8 @@ export class HybridPhysicsDiscoverer {
         lawCompressed: false,
         generalizable: false,
       })
-      let encodedBits = computeChannelLawBits(rules)
+      const regimeRules = rules.filter(r => r.guardKind === 'regime_eq')
+      let encodedBits = computeChannelLawBits(rules, cMin, cMax)
       let openLoopError = 0n
       for (let sIdx = 0; sIdx < streams.length; sIdx += 1) {
         const st = streams[sIdx]!
@@ -2648,11 +2771,23 @@ export class HybridPhysicsDiscoverer {
         let streamErrCount = 0n
         let streamResBits = 0n
         let lastErrStep = 0
+        const regimeModes: number[] = []
         for (let t = 1; t + 1 < len; t += 1) {
           const prevP = predicted[t - 1]!
           const currP = predicted[t]!
+          const vIn = currP - prevP
           const regime = st.regimeObservables !== undefined ? (st.regimeObservables[t] ?? null) : null
-          const step = this.stepChannelPrediction(tempLaw, currP, currP - prevP, regime)
+          if (regimeRules.length > 0) {
+            let matchedRegimeMode = 0
+            for (let rIdx = 0; rIdx < regimeRules.length; rIdx += 1) {
+              if (matchesBoundaryRule(regimeRules[rIdx]!, currP, vIn, regime)) {
+                matchedRegimeMode = rIdx + 1
+                break
+              }
+            }
+            regimeModes.push(matchedRegimeMode)
+          }
+          const step = this.stepChannelPrediction(tempLaw, currP, vIn, regime)
           predicted.push(step.xNext)
           const actualNext = st.states[t + 1]![channelIndex] ?? 0n
           const err = actualNext - step.xNext
@@ -2667,7 +2802,8 @@ export class HybridPhysicsDiscoverer {
         openLoopError += streamErr
         const sparseResTotal =
           streamErr === 0n ? 1n : 1n + eliasGammaNonNegBits(streamErrCount) + streamResBits
-        encodedBits += initBits + sparseResTotal
+        const regimeSideBits = computeRegimeSelectorBits(regimeModes, regimeRules.length)
+        encodedBits += initBits + sparseResTotal + regimeSideBits
       }
       return { encodedBits, openLoopError }
     }
@@ -2678,12 +2814,14 @@ export class HybridPhysicsDiscoverer {
 
     const pickBestRuleIndexToDrop = (
       rules: readonly DiscoveredBoundaryRule[],
+      cMin: bigint | null,
+      cMax: bigint | null,
     ): { readonly dropIdx: number; readonly afterBits: bigint } => {
       let bestDropIdx = 0
       let bestAfterBits: bigint | null = null
       for (let rIdx = 0; rIdx < rules.length; rIdx += 1) {
         const without = rules.filter((_, idx) => idx !== rIdx)
-        const evalWithout = evaluateChannelMdl(without)
+        const evalWithout = evaluateChannelMdl(without, cMin, cMax)
         if (
           bestAfterBits === null ||
           evalWithout.encodedBits < bestAfterBits ||
@@ -2700,20 +2838,26 @@ export class HybridPhysicsDiscoverer {
       return { dropIdx: bestDropIdx, afterBits: bestAfterBits ?? 0n }
     }
 
+    interface PrunedChannelCandidate {
+      readonly rules: DiscoveredBoundaryRule[]
+      readonly clampMin: bigint | null
+      readonly clampMax: bigint | null
+      readonly evalRes: { readonly encodedBits: bigint; readonly openLoopError: bigint }
+    }
+
     const pruneCandidateRulesByMdl = (
       rawRules: readonly DiscoveredBoundaryRule[],
-    ): {
-      readonly rules: DiscoveredBoundaryRule[]
-      readonly evalRes: { readonly encodedBits: bigint; readonly openLoopError: bigint }
-    } => {
+      cMin: bigint | null,
+      cMax: bigint | null,
+    ): PrunedChannelCandidate => {
       let pruned: DiscoveredBoundaryRule[] = [...rawRules]
       while (pruned.length > maxAllowedRules) {
-        const { dropIdx } = pickBestRuleIndexToDrop(pruned)
+        const { dropIdx } = pickBestRuleIndexToDrop(pruned, cMin, cMax)
         pruned = pruned.filter((_, idx) => idx !== dropIdx)
       }
       while (pruned.length > 0) {
-        const currentEval = evaluateChannelMdl(pruned)
-        const { dropIdx, afterBits } = pickBestRuleIndexToDrop(pruned)
+        const currentEval = evaluateChannelMdl(pruned, cMin, cMax)
+        const { dropIdx, afterBits } = pickBestRuleIndexToDrop(pruned, cMin, cMax)
         if (afterBits <= currentEval.encodedBits) {
           pruned = pruned.filter((_, idx) => idx !== dropIdx)
         } else {
@@ -2721,18 +2865,22 @@ export class HybridPhysicsDiscoverer {
         }
       }
       if (pruned.length > 0) {
-        const keptEval = evaluateChannelMdl(pruned)
-        const emptyEval = evaluateChannelMdl([])
+        const keptEval = evaluateChannelMdl(pruned, cMin, cMax)
+        const emptyEval = evaluateChannelMdl([], cMin, cMax)
         if (keptEval.encodedBits >= emptyEval.encodedBits) {
           pruned = []
         }
       }
       pruned.sort(compareBoundaryRuleSpecificity)
-      return { rules: pruned, evalRes: evaluateChannelMdl(pruned) }
+      return { rules: pruned, clampMin: cMin, clampMax: cMax, evalRes: evaluateChannelMdl(pruned, cMin, cMax) }
     }
 
-    const coordCandidateRules = fitCoordRulesForAnomalies(anomalies, samples)
-    let chosen = pruneCandidateRulesByMdl(coordCandidateRules)
+    const coordCandidateRules = fitCoordRulesForAnomalies(anomalies, samples, baseClampMin, baseClampMax)
+    let chosen: PrunedChannelCandidate = pruneCandidateRulesByMdl(
+      coordCandidateRules,
+      baseClampMin,
+      baseClampMax,
+    )
 
     const distinctRegimes = new Set<bigint>()
     for (let i = 0; i < samples.length; i += 1) {
@@ -2745,39 +2893,71 @@ export class HybridPhysicsDiscoverer {
     if (hasRegimes && anomalies.length > 0) {
       const regimeCandidateRules = fitRegimeRulesForAnomalies(anomalies)
       if (regimeCandidateRules.length > 0) {
-        const candidateSets: DiscoveredBoundaryRule[][] = [regimeCandidateRules]
-        const regimePreviewLaw: DiscoveredChannelHybridLaw = Object.freeze({
-          channelIndex,
-          smoothSecondDiff,
-          smoothSupportCount,
-          clampMin,
-          clampMax,
-          boundaryRules: Object.freeze([...regimeCandidateRules]),
-          trainingResidualL1: 0n,
-          lawDescriptionBits: 0n,
-          exactFit: false,
-          lawCompressed: false,
-          generalizable: false,
-        })
-        const residualAnomalies = anomalies.filter(
-          s => this.stepChannelPrediction(regimePreviewLaw, s.xCurr, s.vIn, s.regime).xNext !== s.xNext,
+        // Exclude samples already intercepted by higher-precedence `'regime_eq'` rules when detecting
+        // residual hard clamping bounds and fitting residual coordinate guards so an overriding regime
+        // transition on an impending boundary overshoot never nullifies clamping on the base regime.
+        const residualSamplePool = samples.filter(
+          s => !regimeCandidateRules.some(r => matchesBoundaryRule(r, s.xCurr, s.vIn, s.regime)),
         )
-        if (residualAnomalies.length > 0) {
-          // Exclude samples already intercepted by higher-precedence `'regime_eq'` rules when fitting
-          // residual coordinate guards so regime transitions never collide with boundary coordinates.
-          const residualSamplePool = samples.filter(
-            s => !regimeCandidateRules.some(r => matchesBoundaryRule(r, s.xCurr, s.vIn, s.regime)),
+        const residualExtrema = computePoolExtrema(residualSamplePool)
+        const residualClamps = detectClampsForPool(
+          residualSamplePool,
+          residualExtrema.minVal,
+          residualExtrema.maxVal,
+        )
+        const clampOptions: { readonly cMin: bigint | null; readonly cMax: bigint | null }[] = [
+          { cMin: baseClampMin, cMax: baseClampMax },
+        ]
+        if (
+          residualClamps.clampMin !== baseClampMin ||
+          residualClamps.clampMax !== baseClampMax
+        ) {
+          clampOptions.push({ cMin: residualClamps.clampMin, cMax: residualClamps.clampMax })
+        }
+
+        const candidateConfigs: {
+          readonly rules: readonly DiscoveredBoundaryRule[]
+          readonly cMin: bigint | null
+          readonly cMax: bigint | null
+        }[] = []
+
+        for (let clIdx = 0; clIdx < clampOptions.length; clIdx += 1) {
+          const { cMin, cMax } = clampOptions[clIdx]!
+          candidateConfigs.push({ rules: regimeCandidateRules, cMin, cMax })
+          const regimePreviewLaw: DiscoveredChannelHybridLaw = Object.freeze({
+            channelIndex,
+            smoothSecondDiff,
+            smoothSupportCount,
+            clampMin: cMin,
+            clampMax: cMax,
+            boundaryRules: Object.freeze([...regimeCandidateRules]),
+            trainingResidualL1: 0n,
+            lawDescriptionBits: 0n,
+            exactFit: false,
+            lawCompressed: false,
+            generalizable: false,
+          })
+          const residualAnomalies = samples.filter(
+            s => this.stepChannelPrediction(regimePreviewLaw, s.xCurr, s.vIn, s.regime).xNext !== s.xNext,
           )
-          const residualCoordRules = fitCoordRulesForAnomalies(residualAnomalies, residualSamplePool)
-          if (residualCoordRules.length > 0) {
-            const combined = [...regimeCandidateRules, ...residualCoordRules]
-            combined.sort(compareBoundaryRuleSpecificity)
-            candidateSets.push(combined)
+          if (residualAnomalies.length > 0) {
+            const residualCoordRules = fitCoordRulesForAnomalies(
+              residualAnomalies,
+              residualSamplePool,
+              cMin,
+              cMax,
+            )
+            if (residualCoordRules.length > 0) {
+              const combined = [...regimeCandidateRules, ...residualCoordRules]
+              combined.sort(compareBoundaryRuleSpecificity)
+              candidateConfigs.push({ rules: combined, cMin, cMax })
+            }
           }
         }
 
-        for (let cIdx = 0; cIdx < candidateSets.length; cIdx += 1) {
-          const alt = pruneCandidateRulesByMdl(candidateSets[cIdx]!)
+        for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx += 1) {
+          const cfg = candidateConfigs[cIdx]!
+          const alt = pruneCandidateRulesByMdl(cfg.rules, cfg.cMin, cfg.cMax)
           const altStrictlyBetter =
             alt.evalRes.openLoopError < chosen.evalRes.openLoopError ||
             (alt.evalRes.openLoopError === chosen.evalRes.openLoopError &&
@@ -2793,6 +2973,8 @@ export class HybridPhysicsDiscoverer {
     }
 
     const activeRules = chosen.rules
+    const activeClampMin = chosen.clampMin
+    const activeClampMax = chosen.clampMax
 
     // 6. Compute exact training residual, open-loop MDL compression, and generalizability certificate
     const finalEval = chosen.evalRes
@@ -2805,13 +2987,13 @@ export class HybridPhysicsDiscoverer {
       }
     }
 
-    const lawBits = computeChannelLawBits(activeRules)
+    const lawBits = computeChannelLawBits(activeRules, activeClampMin, activeClampMax)
     const provisionalLaw: DiscoveredChannelHybridLaw = Object.freeze({
       channelIndex,
       smoothSecondDiff,
       smoothSupportCount,
-      clampMin,
-      clampMax,
+      clampMin: activeClampMin,
+      clampMax: activeClampMax,
       boundaryRules: Object.freeze(activeRules),
       trainingResidualL1: 0n,
       lawDescriptionBits: lawBits,
@@ -2827,14 +3009,16 @@ export class HybridPhysicsDiscoverer {
       trainingResidualL1 += bigintAbs(pred.xNext - s.xNext)
     }
 
-    const hasSingletonRegimeRule = activeRules.some(
-      r => r.guardKind === 'regime_eq' && r.supportCount < 2n,
-    )
+    const activeRegimeRules = activeRules.filter(r => r.guardKind === 'regime_eq')
+    const hasUnderSupportedRegimeRule =
+      activeRegimeRules.some(r => !meetsRegimeDofSupport(r)) ||
+      (activeRegimeRules.length >= 3 && activeRegimeRules.some(r => r.supportCount < 3n))
     const exactFit = trainingResidualL1 === 0n && finalEval.openLoopError === 0n
-    const lawCompressed = exactFit && finalEval.encodedBits < channelRawBits
+    const lawCompressed =
+      exactFit && !hasUnderSupportedRegimeRule && finalEval.encodedBits < channelRawBits
     const generalizable =
       exactFit &&
-      !hasSingletonRegimeRule &&
+      !hasUnderSupportedRegimeRule &&
       (activeRules.length === 0 ||
         (activeRules.length * 2 <= samples.length && finalEval.encodedBits < channelRawBits))
 
@@ -2920,8 +3104,12 @@ export class HybridPhysicsDiscoverer {
         ? makeRatio(totalRawBits, totalSeedAndResidualBits)
         : ZERO_RATIO
     const allChannelsExact = channelLaws.every(c => c.exactFit)
+    const allChannelsCompressed = channelLaws.every(c => c.lawCompressed)
     const lawCompressed =
-      allChannelsExact && totalReplayErr === 0n && totalSeedAndResidualBits < totalRawBits
+      allChannelsExact &&
+      allChannelsCompressed &&
+      totalReplayErr === 0n &&
+      totalSeedAndResidualBits < totalRawBits
     const generalizable = lawCompressed && channelLaws.every(c => c.generalizable)
 
     return Object.freeze({
@@ -2982,6 +3170,12 @@ export class HybridPhysicsDiscoverer {
     }
 
     const channelErrors = new Array<bigint>(dim).fill(0n)
+    const channelRegimeRules: (readonly DiscoveredBoundaryRule[])[] = []
+    const channelRegimeModes: number[][] = []
+    for (let k = 0; k < dim; k += 1) {
+      channelRegimeRules.push(law.channelLaws[k]!.boundaryRules.filter(r => r.guardKind === 'regime_eq'))
+      channelRegimeModes.push([])
+    }
     let residualCount = 0n
     let residualBits = 0n
     let lastResidualSlot = 0
@@ -2997,6 +3191,17 @@ export class HybridPhysicsDiscoverer {
       for (let k = 0; k < dim; k += 1) {
         const chLaw = law.channelLaws[k]!
         const vIn = currPred[k]! - prevPred[k]!
+        const chRegRules = channelRegimeRules[k]!
+        if (chRegRules.length > 0) {
+          let matchedRegimeMode = 0
+          for (let rIdx = 0; rIdx < chRegRules.length; rIdx += 1) {
+            if (matchesBoundaryRule(chRegRules[rIdx]!, currPred[k]!, vIn, regime)) {
+              matchedRegimeMode = rIdx + 1
+              break
+            }
+          }
+          channelRegimeModes[k]!.push(matchedRegimeMode)
+        }
         const step = this.stepChannelPrediction(chLaw, currPred[k]!, vIn, regime)
         nextPred[k] = step.xNext
         const err = actualNext[k]! - step.xNext
@@ -3018,12 +3223,18 @@ export class HybridPhysicsDiscoverer {
     }
 
     let lawOnlyBits = eliasGammaNonNegBits(BigInt(dim))
+    let totalRegimeSideBits = 0n
     for (let k = 0; k < dim; k += 1) {
       lawOnlyBits += law.channelLaws[k]!.lawDescriptionBits
+      totalRegimeSideBits += computeRegimeSelectorBits(
+        channelRegimeModes[k]!,
+        channelRegimeRules[k]!.length,
+      )
     }
     const encodedWithLawBits =
       lawOnlyBits +
       initBits +
+      totalRegimeSideBits +
       (replayError === 0n ? 1n : 1n + eliasGammaNonNegBits(residualCount) + residualBits)
     const mdlCompressionRatio =
       encodedWithLawBits > 0n ? makeRatio(rawTrajectoryBits, encodedWithLawBits) : ZERO_RATIO
