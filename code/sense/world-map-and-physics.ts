@@ -2026,6 +2026,11 @@ function compareBoundaryRuleSpecificity(
   a: DiscoveredBoundaryRule,
   b: DiscoveredBoundaryRule,
 ): number {
+  const aIsRegime = a.guardKind === 'regime_eq'
+  const bIsRegime = b.guardKind === 'regime_eq'
+  if (aIsRegime !== bIsRegime) {
+    return aIsRegime ? -1 : 1
+  }
   const dirA = velocityDirectionSpecificityRank(a.velocityDirection)
   const dirB = velocityDirectionSpecificityRank(b.velocityDirection)
   if (dirA !== dirB) {
@@ -2391,6 +2396,7 @@ export class HybridPhysicsDiscoverer {
 
     const fitCoordRulesForAnomalies = (
       targetAnomalies: readonly ChannelTransitionSample[],
+      samplePool: readonly ChannelTransitionSample[],
     ): DiscoveredBoundaryRule[] => {
       const anomaliesByCoord = new Map<bigint, ChannelTransitionSample[]>()
       for (let i = 0; i < targetAnomalies.length; i += 1) {
@@ -2403,7 +2409,34 @@ export class HybridPhysicsDiscoverer {
         }
       }
 
+      let poolMinVal = globalMinVal
+      let poolMaxVal = globalMaxVal
+      if (samplePool !== samples) {
+        poolMinVal = null
+        poolMaxVal = null
+        for (let i = 0; i < samplePool.length; i += 1) {
+          const s = samplePool[i]!
+          const vals: readonly bigint[] = [s.xCurr - s.vIn, s.xCurr, s.xNext]
+          for (let j = 0; j < vals.length; j += 1) {
+            const v = vals[j]!
+            if (poolMinVal === null || v < poolMinVal) {
+              poolMinVal = v
+            }
+            if (poolMaxVal === null || v > poolMaxVal) {
+              poolMaxVal = v
+            }
+          }
+        }
+      }
+
       const sortedAnomalyCoords = [...anomaliesByCoord.keys()].sort(compareBigInt)
+      let singletonCoordCount = 0
+      for (const group of anomaliesByCoord.values()) {
+        if (group.length === 1) {
+          singletonCoordCount += 1
+        }
+      }
+      const rejectSingletonCoordRules = singletonCoordCount >= 2
       const rules: DiscoveredBoundaryRule[] = []
 
       for (let i = 0; i < sortedAnomalyCoords.length; i += 1) {
@@ -2412,8 +2445,8 @@ export class HybridPhysicsDiscoverer {
         const direction = inferVelocityDirection(group)
 
         // Generalize exact boundary point into `at_or_below` / `at_or_above` when consistent with all covered samples
-        const isGlobalLow = globalMinVal !== null && bCoord === globalMinVal
-        const isGlobalHigh = globalMaxVal !== null && bCoord === globalMaxVal
+        const isGlobalLow = poolMinVal !== null && bCoord === poolMinVal
+        const isGlobalHigh = poolMaxVal !== null && bCoord === poolMaxVal
         const guardCandidates: BoundaryGuardKind[] = []
 
         if (isGlobalLow && (direction === 'negative' || direction === 'non_positive')) {
@@ -2429,22 +2462,23 @@ export class HybridPhysicsDiscoverer {
           const guardKind = guardCandidates[gIdx]!
           const coveredSamples =
             guardKind === 'at_or_below'
-              ? samples.filter(s => s.xCurr <= bCoord && matchesVelocityDirection(s.vIn, direction))
+              ? samplePool.filter(s => s.xCurr <= bCoord && matchesVelocityDirection(s.vIn, direction))
               : guardKind === 'at_or_above'
-                ? samples.filter(s => s.xCurr >= bCoord && matchesVelocityDirection(s.vIn, direction))
-                : samples.filter(s => s.xCurr === bCoord && matchesVelocityDirection(s.vIn, direction))
-          fitted = this.fitExactSwitchingRule(coveredSamples, guardKind, bCoord, direction)
-          if (fitted !== null) {
+                ? samplePool.filter(s => s.xCurr >= bCoord && matchesVelocityDirection(s.vIn, direction))
+                : samplePool.filter(s => s.xCurr === bCoord && matchesVelocityDirection(s.vIn, direction))
+          const candidate = this.fitExactSwitchingRule(coveredSamples, guardKind, bCoord, direction)
+          if (candidate !== null && (!rejectSingletonCoordRules || group.length >= 2 || candidate.supportCount >= 2n)) {
+            fitted = candidate
             // If smooth acceleration pushes a zero-velocity resting state past an unclamped global boundary,
             // and the fitted rule preserves equilibrium (`bias === 0n` => `vOut(0) === 0n`) without contradicting
-            // any training sample at `vIn === 0n`, extend strict sign guard to include `vIn === 0n`.
+            // any training sample in `samplePool` at `vIn === 0n`, extend strict sign guard to include `vIn === 0n`.
             if (
               fitted.guardKind === 'at_or_below' &&
               fitted.velocityDirection === 'negative' &&
               smoothSecondDiff < 0n &&
               clampMin === null &&
               fitted.bias === 0n &&
-              samples.every(s => !(s.xCurr <= bCoord && s.vIn === 0n && s.vOut !== 0n))
+              samplePool.every(s => !(s.xCurr <= bCoord && s.vIn === 0n && s.vOut !== 0n))
             ) {
               fitted = Object.freeze({ ...fitted, velocityDirection: 'non_positive' })
             } else if (
@@ -2453,7 +2487,7 @@ export class HybridPhysicsDiscoverer {
               smoothSecondDiff > 0n &&
               clampMax === null &&
               fitted.bias === 0n &&
-              samples.every(s => !(s.xCurr >= bCoord && s.vIn === 0n && s.vOut !== 0n))
+              samplePool.every(s => !(s.xCurr >= bCoord && s.vIn === 0n && s.vOut !== 0n))
             ) {
               fitted = Object.freeze({ ...fitted, velocityDirection: 'non_negative' })
             }
@@ -2476,11 +2510,11 @@ export class HybridPhysicsDiscoverer {
             if (!spec.hasAnom) {
               continue
             }
-            const coveredSignSamples = samples.filter(
+            const coveredSignSamples = samplePool.filter(
               s => s.xCurr === bCoord && matchesVelocityDirection(s.vIn, spec.dir),
             )
             const rSign = this.fitExactSwitchingRule(coveredSignSamples, 'exact_value', bCoord, spec.dir)
-            if (rSign !== null) {
+            if (rSign !== null && (!rejectSingletonCoordRules || group.length >= 2 || rSign.supportCount >= 2n)) {
               rules.push(rSign)
             }
           }
@@ -2517,6 +2551,10 @@ export class HybridPhysicsDiscoverer {
         const rVal = sortedAnomalyRegimes[i]!
         const group = anomaliesByRegime.get(rVal)!
         const regimeAllSamples = samples.filter(s => s.regime === rVal)
+        // Require repeated support (`supportCount >= 2n`) so 1-tick unique regime IDs cannot memorize arbitrary jumps.
+        if (regimeAllSamples.length < 2) {
+          continue
+        }
 
         // Prefer universal `'any'` regime law when consistent across all samples in regime `rVal`
         let fitted = this.fitExactSwitchingRule(regimeAllSamples, 'regime_eq', rVal, 'any')
@@ -2524,11 +2562,13 @@ export class HybridPhysicsDiscoverer {
           const direction = inferVelocityDirection(group)
           if (direction !== 'any') {
             const dirSamples = regimeAllSamples.filter(s => matchesVelocityDirection(s.vIn, direction))
-            fitted = this.fitExactSwitchingRule(dirSamples, 'regime_eq', rVal, direction)
+            if (dirSamples.length >= 2) {
+              fitted = this.fitExactSwitchingRule(dirSamples, 'regime_eq', rVal, direction)
+            }
           }
         }
 
-        if (fitted !== null) {
+        if (fitted !== null && fitted.supportCount >= 2n) {
           rules.push(fitted)
         } else {
           const signSpecs: readonly {
@@ -2545,8 +2585,11 @@ export class HybridPhysicsDiscoverer {
               continue
             }
             const signSamples = regimeAllSamples.filter(s => matchesVelocityDirection(s.vIn, spec.dir))
+            if (signSamples.length < 2) {
+              continue
+            }
             const rSign = this.fitExactSwitchingRule(signSamples, 'regime_eq', rVal, spec.dir)
-            if (rSign !== null) {
+            if (rSign !== null && rSign.supportCount >= 2n) {
               rules.push(rSign)
             }
           }
@@ -2688,10 +2731,17 @@ export class HybridPhysicsDiscoverer {
       return { rules: pruned, evalRes: evaluateChannelMdl(pruned) }
     }
 
-    const coordCandidateRules = fitCoordRulesForAnomalies(anomalies)
+    const coordCandidateRules = fitCoordRulesForAnomalies(anomalies, samples)
     let chosen = pruneCandidateRulesByMdl(coordCandidateRules)
 
-    const hasRegimes = samples.some(s => s.regime !== null)
+    const distinctRegimes = new Set<bigint>()
+    for (let i = 0; i < samples.length; i += 1) {
+      const r = samples[i]!.regime
+      if (r !== null) {
+        distinctRegimes.add(r)
+      }
+    }
+    const hasRegimes = distinctRegimes.size >= 2
     if (hasRegimes && anomalies.length > 0) {
       const regimeCandidateRules = fitRegimeRulesForAnomalies(anomalies)
       if (regimeCandidateRules.length > 0) {
@@ -2713,7 +2763,12 @@ export class HybridPhysicsDiscoverer {
           s => this.stepChannelPrediction(regimePreviewLaw, s.xCurr, s.vIn, s.regime).xNext !== s.xNext,
         )
         if (residualAnomalies.length > 0) {
-          const residualCoordRules = fitCoordRulesForAnomalies(residualAnomalies)
+          // Exclude samples already intercepted by higher-precedence `'regime_eq'` rules when fitting
+          // residual coordinate guards so regime transitions never collide with boundary coordinates.
+          const residualSamplePool = samples.filter(
+            s => !regimeCandidateRules.some(r => matchesBoundaryRule(r, s.xCurr, s.vIn, s.regime)),
+          )
+          const residualCoordRules = fitCoordRulesForAnomalies(residualAnomalies, residualSamplePool)
           if (residualCoordRules.length > 0) {
             const combined = [...regimeCandidateRules, ...residualCoordRules]
             combined.sort(compareBoundaryRuleSpecificity)
@@ -2772,10 +2827,14 @@ export class HybridPhysicsDiscoverer {
       trainingResidualL1 += bigintAbs(pred.xNext - s.xNext)
     }
 
+    const hasSingletonRegimeRule = activeRules.some(
+      r => r.guardKind === 'regime_eq' && r.supportCount < 2n,
+    )
     const exactFit = trainingResidualL1 === 0n && finalEval.openLoopError === 0n
     const lawCompressed = exactFit && finalEval.encodedBits < channelRawBits
     const generalizable =
       exactFit &&
+      !hasSingletonRegimeRule &&
       (activeRules.length === 0 ||
         (activeRules.length * 2 <= samples.length && finalEval.encodedBits < channelRawBits))
 

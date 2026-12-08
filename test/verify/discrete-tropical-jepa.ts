@@ -1041,6 +1041,152 @@ function checkLazyUnpackXorUnsolvableNegativeLargeAndIncremental(): void {
     const [a, b] = testPairs[k]!
     assert.equal(bBinXor.predictOutcome(mkBinXor(200 + k, a, b), '1:1'), (a ^ b) === 0n ? 10n : 20n)
   }
+
+  // 8. Multi-valued (3-/4-valued) 10x10 XOR recovery + pure unsolvable 10x10 noise anti-overfit (20/20 streams)
+  const mixDiscrete = (seed: bigint, t: bigint, idx: bigint, mod: bigint): bigint => {
+    let x =
+      (t * 6364136223846793005n +
+        idx * 1442695040888963407n +
+        seed * 2685821657736338717n) &
+      ((1n << 62n) - 1n)
+    x = ((x ^ (x >> 17n)) * 2246822519n) & ((1n << 62n) - 1n)
+    x = x ^ (x >> 13n)
+    return x % mod
+  }
+
+  const multiXorPairs: readonly (readonly [bigint, bigint])[] = [
+    ...binXorPairs,
+    [1n, 0n], [0n, 1n], [1n, 1n], [0n, 0n],
+  ]
+  for (const card of [3n, 4n] as const) {
+    const bCardXor = new JepaLazyUnpackBridge({
+      coarseEncoderConfig: {
+        liftingLevels: 2,
+        quantizationStep: 128n,
+        includeCoarseAmplitude: true,
+        includeCensusFeatures: false,
+      },
+      windowTicks: 1n,
+      maxRingWindows: 32,
+      maxRingEvents: 8192,
+    })
+    const mkCardXor = (t: number, a: bigint, b: bigint): DiscretePatchFrame => {
+      const vals = new Array<bigint>(100)
+      for (let i = 0; i < 100; i += 1) {
+        vals[i] = mixDiscrete(card * 100n, BigInt(t), BigInt(i), card) - (card >> 1n)
+      }
+      vals[87] = a * 2n
+      vals[99] = b * 2n
+      return makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n)
+    }
+    for (let t = 0; t < multiXorPairs.length; t += 1) {
+      const [a, b] = multiXorPairs[t]!
+      bCardXor.observeStep(mkCardXor(t, a, b), (a ^ b) === 0n ? 10n : 20n, '1:1')
+    }
+    assert.equal(bCardXor.getStats().unpackCount, 1n)
+    assert.equal(bCardXor.getStats().postSplitContradictions, 0n)
+    assert.deepEqual(
+      bCardXor.unpackedCoordinates.map(u => u.featureId).sort(),
+      ['raw_coord:7:8,7', 'raw_coord:7:9,9'],
+    )
+    for (let k = 0; k < testPairs.length; k += 1) {
+      const [a, b] = testPairs[k]!
+      assert.equal(bCardXor.predictOutcome(mkCardXor(300 + k, a, b), '1:1'), (a ^ b) === 0n ? 10n : 20n)
+    }
+  }
+
+  for (const card of [2n, 3n, 4n] as const) {
+    for (let seed = 1; seed <= 5; seed += 1) {
+      const bNoise = new JepaLazyUnpackBridge({
+        coarseEncoderConfig: {
+          liftingLevels: 2,
+          quantizationStep: 128n,
+          includeCoarseAmplitude: true,
+          includeCensusFeatures: false,
+        },
+        windowTicks: 1n,
+        maxRingWindows: 24,
+        maxRingEvents: 8192,
+      })
+      for (let t = 0; t < 32; t += 1) {
+        const vals = new Array<bigint>(100)
+        for (let i = 0; i < 100; i += 1) {
+          vals[i] =
+            mixDiscrete(BigInt(seed) * 997n + card * 31n, BigInt(t), BigInt(i), card) -
+            (card >> 1n)
+        }
+        const out =
+          mixDiscrete(BigInt(seed) * 7919n + 123n, BigInt(t), 9999n, 2n) === 0n ? 10n : 20n
+        bNoise.observeStep(makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n), out, '1:1')
+      }
+      assert.equal(
+        bNoise.getStats().unpackCount,
+        0n,
+        `Pure unsolvable ${card.toString()}-valued noise (seed=${String(seed)}) must produce 0n false unpacks`,
+      )
+      assert.equal(bNoise.unpackedCoordinates.length, 0)
+    }
+  }
+
+  for (let seed = 1; seed <= 5; seed += 1) {
+    const bTexNoise = new JepaLazyUnpackBridge({
+      coarseEncoderConfig: {
+        liftingLevels: 2,
+        quantizationStep: 128n,
+        includeCoarseAmplitude: true,
+        includeCensusFeatures: false,
+      },
+      windowTicks: 1n,
+      maxRingWindows: 24,
+      maxRingEvents: 8192,
+    })
+    for (let t = 0; t < 32; t += 1) {
+      const vals = new Array<bigint>(100)
+      for (let i = 0; i < 100; i += 1) {
+        const pair = BigInt(i >> 1)
+        const pol = (i & 1) === 0 ? 1n : -1n
+        vals[i] = (mixDiscrete(BigInt(seed) * 997n, BigInt(t), pair, 48n) + 1n) * pol
+      }
+      const out =
+        mixDiscrete(BigInt(seed) * 7919n + 55n, BigInt(t), 9999n, 2n) === 0n ? 10n : 20n
+      bTexNoise.observeStep(makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n), out, '1:1')
+    }
+    assert.equal(
+      bTexNoise.getStats().unpackCount,
+      0n,
+      `Pure unsolvable 48-valued texture noise (seed=${String(seed)}) must produce 0n false unpacks`,
+    )
+    assert.equal(bTexNoise.unpackedCoordinates.length, 0)
+  }
+
+  // 9. Exact upper-bound guard in evaluateFeatureOnGrid (coord === shape[ax] MUST throw RangeError)
+  const bBound = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 16,
+    maxRingEvents: 1024,
+  })
+  for (let t = 0; t < 8; t += 1) {
+    const vals = new Array<bigint>(16).fill(0n)
+    const lv = t >= 4 && t % 2 === 0 ? 2n : 0n
+    vals[15] = lv // coord [3n, 3n] on [4n, 4n]
+    bBound.observeStep(makeSimpleFrame(BigInt(t), 1n, [4n, 4n], vals, 1n), lv === 0n ? 10n : 20n, '1:1')
+  }
+  assert.deepEqual(bBound.unpackedCoordinates.map(u => u.featureId), ['raw_coord:1:3,3'])
+  assert.throws(
+    () =>
+      bBound.predictOutcome(
+        makeSimpleFrame(99n, 1n, [3n, 3n], new Array<bigint>(9).fill(0n), 1n),
+        '1:1',
+      ),
+    RangeError,
+    'Evaluating feature coord === shape[ax] on smaller grid must throw RangeError',
+  )
 }
 
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {

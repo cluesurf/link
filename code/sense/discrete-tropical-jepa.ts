@@ -3129,7 +3129,12 @@ interface CandidateCoordinateScore {
   readonly pairContradictions: bigint
   readonly intraOutcomeSpread: bigint
   readonly distinctValueCount: number
+  readonly distinctOutcomeCount: number
+  readonly minBucketCount: bigint
+  readonly rawMiScaled: bigint
+  readonly tableOverheadScaled: bigint
   readonly mdlGainScaled: bigint
+  readonly rissanenMdlGainScaled: bigint
   readonly liftedDetailDelta: bigint
   readonly standalonePairContradictions: bigint
   readonly standaloneIntraOutcomeSpread: bigint
@@ -3140,6 +3145,10 @@ interface FeatureDiscriminationScore {
   readonly pairContradictions: bigint
   readonly intraOutcomeSpread: bigint
   readonly distinctValueCount: number
+  readonly distinctOutcomeCount: number
+  readonly minBucketCount: bigint
+  readonly rawMiScaled: bigint
+  readonly tableOverheadScaled: bigint
   readonly mdlGainScaled: bigint
 }
 
@@ -3153,6 +3162,10 @@ function scoreFeatureKeyDiscrimination(
       pairContradictions: 0n,
       intraOutcomeSpread: 0n,
       distinctValueCount: samples.length,
+      distinctOutcomeCount: samples.length,
+      minBucketCount: n,
+      rawMiScaled: 0n,
+      tableOverheadScaled: 0n,
       mdlGainScaled: 0n,
     }
   }
@@ -3189,7 +3202,11 @@ function scoreFeatureKeyDiscrimination(
   }
 
   let conditionalEntropyScaled = 0n
+  let minBucketCount = n
   for (const [val, nv] of valueCounts.entries()) {
+    if (nv < minBucketCount) {
+      minBucketCount = nv
+    }
     conditionalEntropyScaled += nv * exactLog2Scaled(nv, scaleBits)
     let pairs = (nv * (nv - 1n)) >> 1n
     const byOut = jointByValue.get(val)!
@@ -3227,6 +3244,10 @@ function scoreFeatureKeyDiscrimination(
     pairContradictions,
     intraOutcomeSpread,
     distinctValueCount: valueCounts.size,
+    distinctOutcomeCount: outcomeCounts.size,
+    minBucketCount: valueCounts.size > 0 ? minBucketCount : 0n,
+    rawMiScaled,
+    tableOverheadScaled: tableOverhead,
     mdlGainScaled,
   }
 }
@@ -3299,7 +3320,7 @@ function reconstructChannelGridsFromWindow(
         inBounds = false
         break
       }
-      const cNum = boundedNonNegBigIntToInt(cBig, shape[ax]!, `ev.coords[${String(ax)}]`)
+      const cNum = boundedNonNegBigIntToInt(cBig, shape[ax]! - 1n, `ev.coords[${String(ax)}]`)
       flatIdx += cNum * strides[ax]!
     }
     if (!inBounds) {
@@ -3642,6 +3663,7 @@ export class JepaLazyUnpackBridge {
   private readonly refinedKeyBuckets = new Map<string, Set<string>>()
   private readonly bucketRefinedKeys = new Map<string, Set<string>>()
   private readonly bucketPredictorKeys = new Map<string, Set<string>>()
+  private readonly bucketPendingUnpack = new Set<string>()
   private nextRefinedCodeId = 0n
   private readonly predictorTable = new Map<string, bigint>()
 
@@ -3703,7 +3725,7 @@ export class JepaLazyUnpackBridge {
     for (let ax = 0; ax < numShape.length; ax += 1) {
       const cNum = boundedNonNegBigIntToInt(
         feature.coords[ax]!,
-        shape[ax]!,
+        shape[ax]! - 1n,
         `feature.coords[${String(ax)}]`,
       )
       flatIdx += cNum * strides[ax]!
@@ -3911,6 +3933,15 @@ export class JepaLazyUnpackBridge {
       return null
     }
 
+    const rissanenNetMdl = (s: FeatureDiscriminationScore, sampleCount: number): bigint => {
+      if (s.distinctValueCount >= sampleCount) {
+        return 0n
+      }
+      const rissanenOverhead = (s.tableOverheadScaled * 3n) >> 1n
+      return s.rawMiScaled > rissanenOverhead ? s.rawMiScaled - rissanenOverhead : 0n
+    }
+    const baselineRissanenMdl = rissanenNetMdl(baselineScore, matching.length)
+
     const existingKeys = matching.map(item => item.existingKey)
     const outcomes = matching.map(item => item.meta.outcome)
     const channelIds = [...channelIdSet].sort(compareBigInt)
@@ -3981,6 +4012,25 @@ export class JepaLazyUnpackBridge {
         standaloneScored.intraOutcomeSpread <= condScored.intraOutcomeSpread
 
       const active = useStandalone ? standaloneScored : condScored
+      // When extending an already-unpacked bucket, score strictly the INCREMENTAL MDL gain over
+      // `existingKey` so prior unpacked features can never donate their bits to ratify noise.
+      const condIncrementalMdl =
+        bucketFeats.length === 0
+          ? condScored.mdlGainScaled
+          : condScored.mdlGainScaled > baselineScore.mdlGainScaled
+            ? condScored.mdlGainScaled - baselineScore.mdlGainScaled
+            : 0n
+      const condRawRissanen = rissanenNetMdl(condScored, matching.length)
+      const condIncrementalRissanen =
+        bucketFeats.length === 0
+          ? condRawRissanen
+          : condRawRissanen > baselineRissanenMdl
+            ? condRawRissanen - baselineRissanenMdl
+            : 0n
+      const standaloneRissanen = rissanenNetMdl(standaloneScored, matching.length)
+      const effectiveMdlGain = useStandalone ? standaloneScored.mdlGainScaled : condIncrementalMdl
+      const effectiveRissanenMdl = useStandalone ? standaloneRissanen : condIncrementalRissanen
+
       return Object.freeze({
         featureKind: mode,
         channelId,
@@ -3989,7 +4039,12 @@ export class JepaLazyUnpackBridge {
         pairContradictions: active.pairContradictions,
         intraOutcomeSpread: active.intraOutcomeSpread,
         distinctValueCount: active.distinctValueCount,
-        mdlGainScaled: active.mdlGainScaled,
+        distinctOutcomeCount: active.distinctOutcomeCount,
+        minBucketCount: active.minBucketCount,
+        rawMiScaled: active.rawMiScaled,
+        tableOverheadScaled: active.tableOverheadScaled,
+        mdlGainScaled: effectiveMdlGain,
+        rissanenMdlGainScaled: effectiveRissanenMdl,
         liftedDetailDelta,
         standalonePairContradictions: standaloneScored.pairContradictions,
         standaloneIntraOutcomeSpread: standaloneScored.intraOutcomeSpread,
@@ -4139,24 +4194,31 @@ export class JepaLazyUnpackBridge {
             } else {
               liftedLowCardCount += 1
             }
-            const featureId = `${mode}:${channelId.toString()}:${serializeBigIntTuple(cand.coords)}`
-            const entry: PairPoolCandidate = {
-              channelId,
-              mode,
-              flat,
-              coords: cand.coords,
-              featureId,
-              valuesByWindow: vals,
-              valueIds: valIds,
-              distinctCount: nextValId,
-              intraSpread: cand.standaloneIntraOutcomeSpread,
-              pairContras: cand.standalonePairContradictions,
-              liftedDetailDelta: cand.liftedDetailDelta,
-            }
-            if (mode === 'raw_coord') {
-              rawPairPool.push(entry)
-            } else {
-              liftedPairPool.push(entry)
+            // Only coordinates with `2 * distinctValues <= matching.length` can participate in a
+            // replicated `k = 2` joint pair (`minBucketCount >= 2n`); excluding near-singleton
+            // high-cardinality noise prevents phantom inflation of the pair search space.
+            const eligibleForPairPool =
+              matching.length >= 4 ? nextValId * 2 <= matching.length : true
+            if (eligibleForPairPool) {
+              const featureId = `${mode}:${channelId.toString()}:${serializeBigIntTuple(cand.coords)}`
+              const entry: PairPoolCandidate = {
+                channelId,
+                mode,
+                flat,
+                coords: cand.coords,
+                featureId,
+                valuesByWindow: vals,
+                valueIds: valIds,
+                distinctCount: nextValId,
+                intraSpread: cand.standaloneIntraOutcomeSpread,
+                pairContras: cand.standalonePairContradictions,
+                liftedDetailDelta: cand.liftedDetailDelta,
+              }
+              if (mode === 'raw_coord') {
+                rawPairPool.push(entry)
+              } else {
+                liftedPairPool.push(entry)
+              }
             }
           }
         }
@@ -4196,18 +4258,22 @@ export class JepaLazyUnpackBridge {
       }
     }
 
-    // Multiple-testing & uniqueness gate on single-coordinate k = 1 unpack so dense binary-noise
-    // lattices cannot prematurely unpack a lucky single noise coordinate before k = 2 XOR settles.
+    // Multiple-testing & uniqueness gate on single-coordinate k = 1 unpack so dense low-cardinality
+    // noise lattices cannot prematurely unpack a lucky single noise coordinate or snowball spurious features.
     const singleLowCardCountFor = (mode: UnpackedFeatureKind): number =>
       mode === 'raw_coord' ? rawLowCardCount : liftedLowCardCount
     const singleSearchPenaltyFor = (mode: UnpackedFeatureKind): bigint => {
       const cnt = singleLowCardCountFor(mode)
       return cnt > 1 ? exactLog2Scaled(BigInt(cnt), this.scaleBits) : 0n
     }
+    const windowSeqPenaltyScaled =
+      matching.length > 1 ? exactLog2Scaled(BigInt(matching.length), this.scaleBits) : 0n
+    let stage2ZeroContraRejected = false
 
     if (globalBestSpec !== null && globalBestScore !== null && globalBestScore.pairContradictions === 0n) {
       const modeLowCard = singleLowCardCountFor(globalBestScore.featureKind)
       const singleSearchPenalty = singleSearchPenaltyFor(globalBestScore.featureKind)
+      const singleSeqPenalty = singleSearchPenalty + windowSeqPenaltyScaled
       let topSingleZeroTieCount = 0
       for (let i = 0; i < allZeroContraSingles.length; i += 1) {
         const s = allZeroContraSingles[i]!
@@ -4223,7 +4289,8 @@ export class JepaLazyUnpackBridge {
       const passesSingleGate =
         globalBestFromFastHalving ||
         (modeLowCard >= 8
-          ? globalBestScore.mdlGainScaled >= singleSearchPenalty
+          ? globalBestScore.minBucketCount >= 2n &&
+            globalBestScore.rissanenMdlGainScaled >= singleSeqPenalty
           : topSingleZeroTieCount <= 1 || globalBestScore.mdlGainScaled >= singleSearchPenalty)
 
       if (passesSingleGate) {
@@ -4237,6 +4304,7 @@ export class JepaLazyUnpackBridge {
           replaceExisting,
         }
       }
+      stage2ZeroContraRejected = true
     }
 
     // Stage 3: Fast two-pass pairwise (k = 2) joint lever search (isolates 2-cell XOR buried in
@@ -4366,15 +4434,25 @@ export class JepaLazyUnpackBridge {
       }
 
       const poolLen = boundedPairPool.length
+      const numRawPairsEvaluated =
+        maxRawPairCandidates >= 2
+          ? (BigInt(maxRawPairCandidates) * BigInt(maxRawPairCandidates - 1)) >> 1n
+          : 0n
+      const rawPairSearchPenaltyScaled =
+        numRawPairsEvaluated > 1n ? exactLog2Scaled(numRawPairsEvaluated, this.scaleBits) : 0n
       const numPairsEvaluated = (BigInt(poolLen) * BigInt(poolLen - 1)) >> 1n
       const pairSearchPenaltyScaled =
         numPairsEvaluated > 1n ? exactLog2Scaled(numPairsEvaluated, this.scaleBits) : 0n
+      const pairPenaltyForRawCount = (rawCount: number): bigint =>
+        rawCount === 2 ? rawPairSearchPenaltyScaled : pairSearchPenaltyScaled
 
       interface ScoredPairChoice {
         readonly idxA: number
         readonly idxB: number
         readonly score: FeatureDiscriminationScore
         readonly standaloneScore: FeatureDiscriminationScore
+        readonly effectiveMdlGain: bigint
+        readonly effectiveRissanenGain: bigint
         readonly rawCount: number
       }
 
@@ -4400,12 +4478,24 @@ export class JepaLazyUnpackBridge {
         const condScored = !hasExisting
           ? standaloneScored
           : scoreFeatureKeyDiscrimination(condSamples, this.scaleBits)
-        const activeScored =
+        const useStandalonePair =
           hasExisting &&
           standaloneScored.pairContradictions === 0n &&
           standaloneScored.mdlGainScaled > 0n
-            ? standaloneScored
-            : condScored
+        const activeScored = useStandalonePair ? standaloneScored : condScored
+        const effectiveMdlGain =
+          useStandalonePair || !hasExisting
+            ? activeScored.mdlGainScaled
+            : activeScored.mdlGainScaled > baselineScore.mdlGainScaled
+              ? activeScored.mdlGainScaled - baselineScore.mdlGainScaled
+              : 0n
+        const activeRissanen = rissanenNetMdl(activeScored, mLen)
+        const effectiveRissanenGain =
+          useStandalonePair || !hasExisting
+            ? activeRissanen
+            : activeRissanen > baselineRissanenMdl
+              ? activeRissanen - baselineRissanenMdl
+              : 0n
 
         const rawCount =
           (ca.mode === 'raw_coord' ? 1 : 0) + (cb.mode === 'raw_coord' ? 1 : 0)
@@ -4414,7 +4504,7 @@ export class JepaLazyUnpackBridge {
 
         if (
           activeScored.pairContradictions >= currentContradictions ||
-          activeScored.mdlGainScaled < effectiveFloor
+          effectiveMdlGain < effectiveFloor
         ) {
           return null
         }
@@ -4424,6 +4514,8 @@ export class JepaLazyUnpackBridge {
           idxB: b,
           score: activeScored,
           standaloneScore: standaloneScored,
+          effectiveMdlGain,
+          effectiveRissanenGain,
           rawCount,
         }
       }
@@ -4433,7 +4525,7 @@ export class JepaLazyUnpackBridge {
         if (cCmp !== 0) {
           return cCmp
         }
-        const mCmp = compareBigInt(b.score.mdlGainScaled, a.score.mdlGainScaled)
+        const mCmp = compareBigInt(b.effectiveMdlGain, a.effectiveMdlGain)
         if (mCmp !== 0) {
           return mCmp
         }
@@ -4450,9 +4542,11 @@ export class JepaLazyUnpackBridge {
         return 0
       }
 
-      // Pass 1: Exhaustive fast O(M) zero-contradiction scan across the full bounded pair pool
+      // Pass 1: Exhaustive fast O(M) zero-contradiction scan across the full bounded pair pool.
+      // Every pair candidate must strictly survive multiple-testing MDL significance (no unique-tie bypass).
       let bestPair: ScoredPairChoice | null = null
       let bestZeroContraTieCount = 0
+      let totalZeroContraPairs = 0
 
       for (let a = 0; a < poolLen; a += 1) {
         const ca = boundedPairPool[a]!
@@ -4468,6 +4562,10 @@ export class JepaLazyUnpackBridge {
           }
           const scored = scorePairFull(a, b, 0n)
           if (scored === null || scored.score.pairContradictions !== 0n) {
+            continue
+          }
+          totalZeroContraPairs += 1
+          if (poolLen >= 8 && scored.score.minBucketCount < 2n) {
             continue
           }
           if (bestPair === null) {
@@ -4486,17 +4584,49 @@ export class JepaLazyUnpackBridge {
       }
 
       if (bestPair !== null) {
-        // Require either a unique 0n-contradiction pair survivor or full multiple-testing MDL significance.
-        if (
-          bestZeroContraTieCount > 1 &&
-          bestPair.score.mdlGainScaled < pairSearchPenaltyScaled
-        ) {
+        const effectiveSearchPenalty = pairPenaltyForRawCount(bestPair.rawCount)
+        const log2Outcomes =
+          bestPair.score.distinctOutcomeCount > 1
+            ? exactLog2Scaled(BigInt(bestPair.score.distinctOutcomeCount), this.scaleBits)
+            : 0n
+        const balancedConfirmBits =
+          bestPair.score.minBucketCount > 1n
+            ? BigInt(bestPair.score.distinctValueCount) *
+              (bestPair.score.minBucketCount - 1n) *
+              log2Outcomes
+            : 0n
+        let passesPairGate = false
+        if (poolLen >= 8) {
+          // Strict multiple-testing gate on multi-candidate search spaces:
+          // (1) every truth-table cell observed >= 2 times, (2) strictly beats log2(numPairs), AND
+          // (3) either beats sequential Rissanen complexity margin (+2.5 / +1.0 bits) or every cell
+          //     is uniformly confirmed enough that worst-case balanced confirmation beats log2(numPairs).
+          const passesSequentialRissanen =
+            bestPair.effectiveMdlGain >= effectiveSearchPenalty + ((scaleUnit * 5n) >> 1n) &&
+            bestPair.effectiveRissanenGain > effectiveSearchPenalty
+          const passesBalancedSupport = balancedConfirmBits > effectiveSearchPenalty
+          passesPairGate =
+            bestPair.score.minBucketCount >= 2n &&
+            bestPair.effectiveMdlGain > effectiveSearchPenalty &&
+            (passesSequentialRissanen || passesBalancedSupport)
+        } else {
+          passesPairGate =
+            bestPair.score.minBucketCount >= 2n &&
+            bestPair.effectiveMdlGain > effectiveSearchPenalty &&
+            bestZeroContraTieCount <= 1
+        }
+        if (!passesPairGate) {
           zeroContraPairCandidatesAmbiguous = true
           bestPair = null
         }
+      } else if (totalZeroContraPairs > 0) {
+        // Under-replicated singleton 0n-contradiction noise pairs exist: fail closed without Pass 2 fallback.
+        zeroContraPairCandidatesAmbiguous = true
       } else {
-        // Pass 2: Partial contradiction-reduction fallback over top 24 candidates, gated by pair search MDL
+        // Pass 2: Partial contradiction-reduction fallback over top 24 candidates, strictly gated by
+        // multiple-testing Rissanen MDL significance and per-bucket replication.
         const partialLimit = poolLen < 24 ? poolLen : 24
+        const partialMdlFloor = pairSearchPenaltyScaled + (scaleUnit << 1n)
         for (let a = 0; a < partialLimit; a += 1) {
           const ca = boundedPairPool[a]!
           for (let b = a + 1; b < partialLimit; b += 1) {
@@ -4504,8 +4634,15 @@ export class JepaLazyUnpackBridge {
             if (ca.featureId === cb.featureId) {
               continue
             }
-            const scored = scorePairFull(a, b, pairSearchPenaltyScaled)
+            const scored = scorePairFull(a, b, partialMdlFloor)
             if (scored === null) {
+              continue
+            }
+            if (
+              poolLen >= 8 &&
+              (scored.score.minBucketCount < 2n ||
+                scored.effectiveRissanenGain < pairSearchPenaltyScaled + scaleUnit)
+            ) {
               continue
             }
             if (bestPair === null || comparePairQuality(scored, bestPair) < 0) {
@@ -4519,9 +4656,7 @@ export class JepaLazyUnpackBridge {
         bestPair !== null &&
         (globalBestScore === null ||
           bestPair.score.pairContradictions < globalBestScore.pairContradictions ||
-          (bestPair.score.pairContradictions === 0n &&
-            singleLowCardCountFor(globalBestScore.featureKind) >= 8 &&
-            globalBestScore.mdlGainScaled < singleSearchPenaltyFor(globalBestScore.featureKind)))
+          (bestPair.score.pairContradictions === 0n && stage2ZeroContraRejected))
       ) {
         const ca = boundedPairPool[bestPair.idxA]!
         const cb = boundedPairPool[bestPair.idxB]!
@@ -4538,7 +4673,7 @@ export class JepaLazyUnpackBridge {
           refinementTrace: traceA,
           contradictionFreeOnWindow: bestPair.score.pairContradictions === 0n,
           intraOutcomeSpread: bestPair.score.intraOutcomeSpread,
-          mdlGainScaled: bestPair.score.mdlGainScaled,
+          mdlGainScaled: bestPair.effectiveMdlGain,
           liftedDetailDelta: ca.liftedDetailDelta,
         })
         const specB: UnpackedFeatureSpec = Object.freeze({
@@ -4552,7 +4687,7 @@ export class JepaLazyUnpackBridge {
           refinementTrace: traceB,
           contradictionFreeOnWindow: bestPair.score.pairContradictions === 0n,
           intraOutcomeSpread: bestPair.score.intraOutcomeSpread,
-          mdlGainScaled: bestPair.score.mdlGainScaled,
+          mdlGainScaled: bestPair.effectiveMdlGain,
           liftedDetailDelta: cb.liftedDetailDelta,
         })
         const replaceExisting =
@@ -4572,8 +4707,15 @@ export class JepaLazyUnpackBridge {
       globalBestScore !== null &&
       globalBestScore.pairContradictions > 0n
     ) {
+      const modeLowCard = singleLowCardCountFor(globalBestScore.featureKind)
       const singleSearchPenalty = singleSearchPenaltyFor(globalBestScore.featureKind)
-      if (globalBestScore.mdlGainScaled >= singleSearchPenalty) {
+      const singleSeqPenalty = singleSearchPenalty + windowSeqPenaltyScaled
+      const passesPartialSingle =
+        modeLowCard >= 8
+          ? globalBestScore.minBucketCount >= 2n &&
+            globalBestScore.rissanenMdlGainScaled >= singleSeqPenalty
+          : globalBestScore.mdlGainScaled >= singleSearchPenalty
+      if (passesPartialSingle) {
         return {
           features: Object.freeze([globalBestSpec]),
           replaceExisting: false,
@@ -4700,6 +4842,10 @@ export class JepaLazyUnpackBridge {
       if (hadPriorSplit) {
         this.postSplitContradictions += 1n
       }
+    }
+
+    const shouldAttemptUnpack = contradictionDetected || this.bucketPendingUnpack.has(bKey)
+    if (shouldAttemptUnpack) {
       const discovered = this.lazyUnpackFromRingBuffer(coarseCode, actionKey, frame.shape)
       if (discovered !== null && discovered.features.length > 0) {
         let bucketList = this.bucketUnpackedFeatures.get(bKey)
@@ -4727,17 +4873,22 @@ export class JepaLazyUnpackBridge {
           newlyUnpackedFeature = added[0]!
           newlyUnpackedFeatures = Object.freeze(added)
           refinementStepsUsed = added[0]!.refinementSteps
+          if (added.every(f => f.contradictionFreeOnWindow)) {
+            this.bucketPendingUnpack.delete(bKey)
+          }
 
           // Rebuild compact refined quotient table strictly for this bucket over retained ring windows
           this.rebuildRefinedPredictorForBucket(coarseCode, actionKey)
           const postBucketFeats = this.getBucketFeatures(coarseCode, actionKey)
           const postFeatureVals = this.extractFeatureValuesFromFrame(frame, postBucketFeats)
           refinedCode = this.assignRefinedCode(coarseCode, actionKey, postFeatureVals)
-        } else {
+        } else if (contradictionDetected) {
           unsolvableContradiction = true
+          this.bucketPendingUnpack.add(bKey)
         }
-      } else {
+      } else if (contradictionDetected) {
         unsolvableContradiction = true
+        this.bucketPendingUnpack.add(bKey)
       }
     }
 

@@ -1038,6 +1038,140 @@ function checkAdversarialHybridPhysicsDirectionsRestingAndAntiMemorization(): vo
   ])
   assert.equal(cubicFakeRegLaw.lawCompressed, false)
   assert.equal(cubicFakeRegLaw.generalizable, false)
+
+  // 6. Constant single-value regimeObservables [0n, 0n, ...] MUST never replace a true coordinate rule
+  const trapStates: readonly (readonly bigint[])[] = [
+    [970n], [990n], [1000n], [1000n], [950n], [890n], [820n], [740n],
+  ]
+  const constRegimes: readonly bigint[] = Array.from({ length: trapStates.length }, () => 0n)
+  const trapLaw = disc.discover([
+    { streamId: 'trap_const_reg_1', states: trapStates, regimeObservables: constRegimes },
+    { streamId: 'trap_const_reg_2', states: trapStates, regimeObservables: constRegimes },
+  ])
+  assert.equal(trapLaw.trainingReplayError, 0n)
+  assert.equal(
+    trapLaw.channelLaws[0]!.boundaryRules.every(r => r.guardKind !== 'regime_eq'),
+    true,
+    'Constant single-value regimeObservables must never emit regime_eq rules',
+  )
+  const trapHo = disc.replayTrajectory(trapLaw, {
+    streamId: 'trap_ho',
+    states: [[500n], [500n], [490n], [470n], [440n]],
+    regimeObservables: [0n, 0n, 0n, 0n, 0n],
+  })
+  assert.equal(trapHo.replayError, 0n)
+
+  // 7. 1-tick unique regime IDs memorizing 7 arbitrary jumps MUST be rejected (supportCount >= 2n)
+  const mixedStates: (readonly bigint[])[] = [[0n], [100n]]
+  const mixedRegimes: bigint[] = [0n]
+  const arbitraryJumps = new Map<number, bigint>([
+    [2, 4123n],
+    [5, -6789n],
+    [8, 9101n],
+    [11, -5432n],
+    [14, 7777n],
+    [17, -8123n],
+    [19, 6543n],
+  ])
+  let nextUniqueRegime = 1n
+  for (let t = 1; t < 21; t += 1) {
+    const xCurr = mixedStates[t]![0]!
+    const vIn = xCurr - mixedStates[t - 1]![0]!
+    const jumpVal = arbitraryJumps.get(t)
+    if (jumpVal !== undefined) {
+      mixedRegimes.push(nextUniqueRegime)
+      nextUniqueRegime += 1n
+      mixedStates.push([xCurr + jumpVal])
+    } else {
+      mixedRegimes.push(0n)
+      mixedStates.push([xCurr + vIn])
+    }
+  }
+  mixedRegimes.push(0n)
+  const mixedLaw = disc.discover([
+    { streamId: 'unique_1tick_regime_jumps', states: mixedStates, regimeObservables: mixedRegimes },
+  ])
+  assert.equal(mixedLaw.channelLaws[0]!.boundaryRules.length, 0)
+  assert.equal(mixedLaw.channelLaws[0]!.exactFit, false)
+  assert.equal(mixedLaw.lawCompressed, false)
+  assert.equal(mixedLaw.generalizable, false)
+
+  // 8. Combined coordinate boundary + regime_eq (with spatial overlap AND held-out floor-override precedence)
+  const comboStates: (readonly bigint[])[] = [[16n], [16n]]
+  const comboRegimes: bigint[] = [0n]
+  for (let t = 1; t < 24; t += 1) {
+    const r = (t >= 11 && t <= 14) || (t >= 20 && t <= 22) ? 1n : 0n
+    comboRegimes.push(r)
+    const xCurr = comboStates[t]![0]!
+    const vIn = xCurr - comboStates[t - 1]![0]!
+    const vOut =
+      r === 1n
+        ? 3n
+        : xCurr <= 0n && vIn <= 0n
+          ? vIn < 0n
+            ? (-vIn) / 2n
+            : 0n
+          : vIn - 2n
+    let xNext = xCurr + vOut
+    if (r === 0n && xNext < 0n) {
+      xNext = 0n
+    }
+    comboStates.push([xNext])
+  }
+  comboRegimes.push(0n)
+  const comboLaw = disc.discover([
+    { streamId: 'combo_overlap', states: comboStates, regimeObservables: comboRegimes },
+  ])
+  assert.equal(comboLaw.trainingReplayError, 0n)
+  assert.equal(comboLaw.lawCompressed, true)
+  assert.equal(comboLaw.generalizable, true)
+  assert.equal(comboLaw.channelLaws[0]!.boundaryRules[0]!.guardKind, 'regime_eq')
+  assert.equal(comboLaw.channelLaws[0]!.boundaryRules[1]!.guardKind, 'at_or_below')
+
+  // Held-out where regime 1 overrides floor bounce right at x = 0, vIn = -4
+  const comboHo = disc.replayTrajectory(comboLaw, {
+    streamId: 'combo_ho_override',
+    states: [[4n], [0n], [3n], [6n], [7n], [6n]],
+    regimeObservables: [0n, 1n, 1n, 0n, 0n, 0n],
+  })
+  assert.equal(comboHo.replayError, 0n)
+
+  // Disjoint train (regime 1 never hits x = 0 in train) -> regime_eq still precedes at_or_below at held-out x = 0
+  const disjStates: (readonly bigint[])[] = [[20n], [18n]]
+  const disjRegimes: bigint[] = [0n]
+  for (let t = 1; t < 26; t += 1) {
+    const xCurr = disjStates[t]![0]!
+    const vIn = xCurr - disjStates[t - 1]![0]!
+    const rawR = (t >= 11 && t <= 14) || (t >= 22 && t <= 24) ? 1n : 0n
+    const effR = xCurr > 0n ? rawR : 0n
+    disjRegimes.push(effR)
+    const vOut =
+      effR === 1n
+        ? 4n
+        : xCurr <= 0n && vIn <= 0n
+          ? vIn < 0n
+            ? (-vIn) / 2n
+            : 0n
+          : vIn - 2n
+    let xNext = xCurr + vOut
+    if (effR === 0n && xNext < 0n) {
+      xNext = 0n
+    }
+    disjStates.push([xNext])
+  }
+  disjRegimes.push(0n)
+  const disjLaw = disc.discover([
+    { streamId: 'combo_disjoint', states: disjStates, regimeObservables: disjRegimes },
+  ])
+  assert.equal(disjLaw.trainingReplayError, 0n)
+  assert.equal(disjLaw.lawCompressed, true)
+  assert.equal(disjLaw.channelLaws[0]!.boundaryRules[0]!.guardKind, 'regime_eq')
+  const disjHo = disc.replayTrajectory(disjLaw, {
+    streamId: 'combo_disjoint_ho_shadow',
+    states: [[4n], [0n], [4n], [8n], [10n]],
+    regimeObservables: [0n, 1n, 1n, 0n, 0n],
+  })
+  assert.equal(disjHo.replayError, 0n)
 }
 
 function checkAdversarialWorldMapConstructorValidation(): void {
