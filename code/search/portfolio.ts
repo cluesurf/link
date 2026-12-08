@@ -6,9 +6,9 @@
  * and ExactRatio SolverScheduler using integer UCB exploration.
  *
  * Strictly discrete and 100% deterministic:
- * - Zero floating-point numbers, zero Math.* transcendentals.
- * - Zero random numbers and zero PRNGs.
- * - Zero wall-clock performance.now() gating.
+ * - Zero floating-point numbers and zero transcendental functions.
+ * - Zero random numbers or stochastic generators.
+ * - Zero wall-clock timing gates.
  */
 
 import {
@@ -2236,7 +2236,7 @@ export function solveLevinEnumeration<S, A>(
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Discrete ExactRatio SolverScheduler (Zero Math.exp / Math.sqrt / Math.log)
+// Pure-Discrete ExactRatio SolverScheduler (Exact Rational + Integer UCB)
 // ---------------------------------------------------------------------------
 
 interface MutableSolverAccumulator {
@@ -2384,7 +2384,7 @@ export class SolverScheduler {
 
   /**
    * Computes exact rational empirical distribution q(solver | featureKey) summing to 1/1
-   * via Empirical Bayes shrinkage + cubic rational concentration (zero Math.exp).
+   * via Empirical Bayes shrinkage + cubic rational concentration (zero transcendentals).
    */
   getDistribution(
     featureKey: string,

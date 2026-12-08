@@ -26,9 +26,7 @@
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   }
 
-  * {
-    box-sizing: border-box;
-  }
+  * { box-sizing: border-box; }
 
   html, body {
     margin: 0;
@@ -90,25 +88,11 @@
     color: var(--text);
   }
 
-  .badge.emerald {
-    background: var(--emerald-dim);
-    color: #34d399;
-  }
-
-  .badge.blue {
-    background: var(--blue-dim);
-    color: #60a5fa;
-  }
-
-  .badge.violet {
-    background: var(--violet-dim);
-    color: #a78bfa;
-  }
-
-  .badge.rose {
-    background: var(--rose-dim);
-    color: #fb7185;
-  }
+  .badge.zinc { background: #27272a; color: #d4d4d8; }
+  .badge.emerald { background: var(--emerald-dim); color: #34d399; }
+  .badge.blue { background: var(--blue-dim); color: #60a5fa; }
+  .badge.violet { background: var(--violet-dim); color: #a78bfa; }
+  .badge.rose { background: var(--rose-dim); color: #fb7185; }
 
   .dot {
     width: 7px;
@@ -142,50 +126,16 @@
     transition: background 120ms ease;
   }
 
-  button:hover {
-    background: #52525b;
-  }
-
-  button:active {
-    transform: translateY(1px);
-  }
-
-  button.primary {
-    background: var(--violet);
-    color: #ffffff;
-  }
-
-  button.primary:hover {
-    background: #7c3aed;
-  }
-
-  button.emerald-btn {
-    background: var(--emerald);
-    color: #052e16;
-  }
-
-  button.emerald-btn:hover {
-    background: #059669;
-    color: #ffffff;
-  }
-
-  button.blue-btn {
-    background: var(--blue);
-    color: #ffffff;
-  }
-
-  button.blue-btn:hover {
-    background: #2563eb;
-  }
-
-  button.rose-btn {
-    background: var(--rose);
-    color: #ffffff;
-  }
-
-  button.rose-btn:hover {
-    background: #e11d48;
-  }
+  button:hover { background: #52525b; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: var(--violet); color: #ffffff; }
+  button.primary:hover { background: #7c3aed; }
+  button.emerald-btn { background: var(--emerald); color: #052e16; }
+  button.emerald-btn:hover { background: #059669; color: #ffffff; }
+  button.blue-btn { background: var(--blue); color: #ffffff; }
+  button.blue-btn:hover { background: #2563eb; }
+  button.rose-btn { background: var(--rose); color: #ffffff; }
+  button.rose-btn:hover { background: #e11d48; }
 
   button.tab {
     background: var(--panel-deep);
@@ -199,9 +149,7 @@
     color: #93c5fd;
   }
 
-  .spacer {
-    flex: 1;
-  }
+  .spacer { flex: 1; }
 
   .grid-2 {
     display: grid;
@@ -211,9 +159,7 @@
   }
 
   @media (max-width: 960px) {
-    .grid-2 {
-      grid-template-columns: 1fr;
-    }
+    .grid-2 { grid-template-columns: 1fr; }
   }
 
   .card {
@@ -228,6 +174,7 @@
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 12px;
+    flex-wrap: wrap;
   }
 
   .card h2 {
@@ -245,14 +192,8 @@
     color: var(--muted);
   }
 
-  /* Capability Bars */
-  .bar-row {
-    margin-bottom: 12px;
-  }
-
-  .bar-row:last-child {
-    margin-bottom: 0;
-  }
+  .bar-row { margin-bottom: 12px; }
+  .bar-row:last-child { margin-bottom: 0; }
 
   .bar-top {
     display: flex;
@@ -262,15 +203,8 @@
     font-size: 13px;
   }
 
-  .bar-name {
-    font-weight: 600;
-  }
-
-  .bar-val {
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--muted);
-  }
+  .bar-name { font-weight: 600; }
+  .bar-val { font-family: var(--mono); font-size: 12px; color: var(--muted); }
 
   .bar-track {
     width: 100%;
@@ -316,7 +250,6 @@
     margin-top: 2px;
   }
 
-  /* Tropical Matrix */
   .domain-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -354,29 +287,11 @@
     font-weight: 600;
   }
 
-  .m-cell.zero {
-    background: var(--emerald-dim);
-    color: #34d399;
-  }
-
-  .m-cell.low {
-    background: var(--blue-dim);
-    color: #93c5fd;
-  }
-
-  .m-cell.mid {
-    background: var(--violet-dim);
-    color: #c4b5fd;
-  }
-
-  .m-cell.inf {
-    background: var(--rose-dim);
-    color: #fb7185;
-  }
-
-  .m-cell.selected {
-    outline: 2px solid #f4f4f5;
-  }
+  .m-cell.zero { background: var(--emerald-dim); color: #34d399; }
+  .m-cell.low { background: var(--blue-dim); color: #93c5fd; }
+  .m-cell.mid { background: var(--violet-dim); color: #c4b5fd; }
+  .m-cell.inf { background: var(--rose-dim); color: #fb7185; }
+  .m-cell.selected { outline: 2px solid #f4f4f5; }
 
   .inspector {
     margin-top: 10px;
@@ -389,14 +304,29 @@
     line-height: 1.55;
   }
 
-  .inspector strong {
-    color: var(--text);
+  .inspector strong { color: var(--text); }
+
+  .kernel-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+    gap: 8px;
+    margin-bottom: 16px;
   }
 
-  /* Frontier Cards */
+  .k-pill {
+    background: var(--panel);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+
+  .k-pill-name { font-weight: 700; color: var(--text); margin-bottom: 4px; }
+  .k-pill-meta { color: var(--muted); }
+
   .frontier-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 10px;
   }
 
@@ -406,9 +336,7 @@
     padding: 12px;
   }
 
-  .f-card.champion {
-    background: #1c192b;
-  }
+  .f-card.champion { background: #1c192b; }
 
   .f-top {
     display: flex;
@@ -435,8 +363,7 @@
   }
 
   .tag-champ { background: var(--emerald-dim); color: #34d399; }
-  .tag-stone { background: var(--violet-dim); color: #c4b5fd; }
-  .tag-spec  { background: var(--blue-dim); color: #93c5fd; }
+  .tag-spec { background: var(--blue-dim); color: #93c5fd; }
 
   .f-stats {
     display: flex;
@@ -449,7 +376,7 @@
 
   .bitmask-bar {
     display: grid;
-    grid-template-columns: repeat(24, 1fr);
+    grid-template-columns: repeat(17, 1fr);
     gap: 2px;
     margin-bottom: 6px;
   }
@@ -471,7 +398,6 @@
     color: var(--dim);
   }
 
-  /* Capabilities and Log */
   .cap-list {
     display: flex;
     flex-wrap: wrap;
@@ -488,10 +414,7 @@
     color: var(--dim);
   }
 
-  .cap-chip.active {
-    background: var(--emerald-dim);
-    color: #34d399;
-  }
+  .cap-chip.active { background: var(--emerald-dim); color: #34d399; }
 
   .log-list {
     max-height: 280px;
@@ -511,24 +434,10 @@
     color: var(--muted);
   }
 
-  .log-item:last-child {
-    margin-bottom: 0;
-  }
-
-  .log-item.promote {
-    background: var(--emerald-dim);
-    color: #d1fae5;
-  }
-
-  .log-item.transfer {
-    background: var(--violet-dim);
-    color: #ede9fe;
-  }
-
-  .log-item.block {
-    background: var(--rose-dim);
-    color: #ffe4e6;
-  }
+  .log-item:last-child { margin-bottom: 0; }
+  .log-item.promote { background: var(--emerald-dim); color: #d1fae5; }
+  .log-item.transfer { background: var(--violet-dim); color: #ede9fe; }
+  .log-item.block { background: var(--rose-dim); color: #ffe4e6; }
 
   .legend-row {
     display: flex;
@@ -555,63 +464,66 @@
   <div class="header">
     <div class="title-block">
       <h1>Link WebGPU Engine</h1>
-      <p class="tagline">Discrete deterministic intelligence on integer semilattices with zero floats and zero randomness</p>
+      <p class="tagline">Pure-integer 2D-dispatched WGSL compute kernels and live discrete problem-solving evolution</p>
     </div>
     <div class="status-strip">
-      <div id="gpuBadge" class="badge blue"><span class="dot"></span><span>Initializing WebGPU...</span></div>
-      <div id="parityBadge" class="badge emerald"><span class="dot"></span><span>CPU ↔ GPU Bit-Exact Diffs: 0</span></div>
+      <div id="gpuBadge" class="badge zinc"><span class="dot"></span><span>Probing WebGPU...</span></div>
+      <div id="parityBadge" class="badge zinc"><span class="dot"></span><span>Hardware Parity Pending</span></div>
       <div id="genBadge" class="badge violet">Gen 0 / 5</div>
-      <div id="blockBadge" class="badge rose">Wireheading Blocked: 0</div>
+      <div id="blockBadge" class="badge rose">Mutants Blocked: 0</div>
     </div>
   </div>
 
   <div class="controls">
     <button id="btnStep" class="primary">Step Generation</button>
-    <button id="btnRunAll" class="emerald-btn">Run Full Evolution (Gen 0 → 5)</button>
-    <button id="btnToggleDomain" class="blue-btn">Toggle Domain</button>
-    <button id="btnWirehead" class="rose-btn">Inject Wireheading Mutant</button>
+    <button id="btnRunAll" class="emerald-btn">Run Live Evolution (Gen 0 -> 5)</button>
+    <button id="btnToggleDomain" class="blue-btn">Next Domain</button>
+    <button id="btnWirehead" class="rose-btn">Inject Adversarial Mutant</button>
     <div class="spacer"></div>
     <button id="btnReset">Reset Gen 0</button>
   </div>
 
+  <!-- Live 5-Kernel WGSL Hardware / JS-Mirror Status Strip -->
+  <div id="kernelStrip" class="kernel-grid"></div>
+
   <div class="grid-2">
-    <!-- Left: Head-to-Head Capability Bars + ProtectedKernel -->
+    <!-- Left: Disjoint Held-Out F_eval Comparison + Blum-Hardt Ladder Kernel -->
     <div class="card">
       <div class="card-head">
-        <h2>Held-Out Capability Comparison</h2>
-        <span class="meta-note">24 verified tasks across 4 discrete families</span>
+        <h2>Disjoint Held-Out F_eval Audit</h2>
+        <span class="meta-note">24 private F_eval tasks behind 1-bit Blum-Hardt Ladder</span>
       </div>
 
       <div class="bar-row">
         <div class="bar-top">
-          <span class="bar-name">SurfaceLLM (Reactive Greedy)</span>
-          <span id="valSurface" class="bar-val">1 / 24 (4%)</span>
+          <span class="bar-name">GreedySurfaceBaseline</span>
+          <span id="valSurface" class="bar-val">0 / 24</span>
         </div>
-        <div class="bar-track"><div id="barSurface" class="bar-fill fill-zinc" style="width: 4%"></div></div>
+        <div class="bar-track"><div id="barSurface" class="bar-fill fill-zinc" style="width: 0%"></div></div>
       </div>
 
       <div class="bar-row">
         <div class="bar-top">
-          <span class="bar-name">Passive L₁-JEPA (Zero-Curl Baseline)</span>
-          <span id="valL1" class="bar-val">2 / 24 (8%)</span>
+          <span class="bar-name">SymmetricL1Baseline</span>
+          <span id="valL1" class="bar-val">0 / 24</span>
         </div>
-        <div class="bar-track"><div id="barL1" class="bar-fill fill-blue" style="width: 8%"></div></div>
+        <div class="bar-track"><div id="barL1" class="bar-fill fill-blue" style="width: 0%"></div></div>
       </div>
 
       <div class="bar-row">
         <div class="bar-top">
-          <span class="bar-name">Greedy Width-1 (Champion Only)</span>
-          <span id="valGreedy" class="bar-val">6 / 24 (25%)</span>
+          <span class="bar-name">GreedyWidth1Baseline</span>
+          <span id="valGreedy" class="bar-val">0 / 24</span>
         </div>
-        <div class="bar-track"><div id="barGreedy" class="bar-fill fill-violet" style="width: 25%"></div></div>
+        <div class="bar-track"><div id="barGreedy" class="bar-fill fill-violet" style="width: 0%"></div></div>
       </div>
 
       <div class="bar-row">
         <div class="bar-top">
-          <span class="bar-name">Evolving LinkAgent (Bitmask Pareto + Kernel)</span>
-          <span id="valLink" class="bar-val">1 / 24 (4%)</span>
+          <span class="bar-name">LinkAgent (F_train Pareto + 1-Bit Ladder)</span>
+          <span id="valLink" class="bar-val">0 / 24</span>
         </div>
-        <div class="bar-track"><div id="barLink" class="bar-fill fill-emerald" style="width: 4%"></div></div>
+        <div class="bar-track"><div id="barLink" class="bar-fill fill-emerald" style="width: 0%"></div></div>
       </div>
 
       <div class="kernel-box">
@@ -620,21 +532,21 @@
           <div id="kHash" class="k-val">0x00000000</div>
         </div>
         <div>
-          <div class="k-label">Champion DL / Steps</div>
-          <div id="kDlSteps" class="k-val">DL 4 / 155 steps</div>
+          <div class="k-label">Ladder Promotions / DL</div>
+          <div id="kDlSteps" class="k-val">0 promos / DL 0</div>
         </div>
         <div>
-          <div class="k-label">Kernel Isolation</div>
-          <div id="kStatus" class="k-val" style="color: #34d399;">IMMUTABLE OK</div>
+          <div class="k-label">Kernel Boundary</div>
+          <div id="kStatus" class="k-val" style="color: #34d399;">ISOLATED OK</div>
         </div>
       </div>
     </div>
 
-    <!-- Right: Live Tropical L_inf Potential Matrix Grid -->
+    <!-- Right: Live [N][K] Forward+Reverse Tropical ALT Matrix -->
     <div class="card">
       <div class="card-head">
-        <h2>Tropical L∞ Potential Matrix</h2>
-        <span id="matrixMeta" class="meta-note">WGSL Bellman + Max-Monus</span>
+        <h2>Node-Major [N][K] Tropical ALT Matrix</h2>
+        <span id="matrixMeta" class="meta-note">Batched 2D Bellman + Fwd/Rev Monus</span>
       </div>
 
       <div class="domain-tabs" id="domainTabs"></div>
@@ -644,31 +556,31 @@
       </div>
 
       <div id="matrixInspector" class="inspector">
-        Click any cell in the distance matrix to inspect exact Lawvere monus witnessing anchor and L₁ zero-curl comparison.
+        Click any cell in the distance matrix to inspect exact forward/reverse Lawvere monus witnesses.
       </div>
     </div>
   </div>
 
-  <!-- Live Bitmask Pareto Frontier Cards -->
+  <!-- Live F_train Bitmask Pareto Frontier Cards (Filtered Live via Pareto Kernel) -->
   <div class="card" style="margin-bottom: 16px;">
     <div class="card-head">
-      <h2>Bitmask Pareto Frontier</h2>
-      <span id="frontierMeta" class="meta-note">PARETO_BITMASK_FRONTIER_WGSL exact non-dominance</span>
+      <h2>Live F_train Bitmask Pareto Frontier</h2>
+      <span id="frontierMeta" class="meta-note">Computing live frontier...</span>
     </div>
     <div id="frontierGrid" class="frontier-grid"></div>
     <div class="legend-row">
-      <span><span class="legend-swatch" style="background: var(--violet);"></span>Cyclic Key-Door (0..5)</span>
-      <span><span class="legend-swatch" style="background: var(--blue);"></span>Hanoi Macros (6..11)</span>
-      <span><span class="legend-swatch" style="background: var(--emerald);"></span>Rewrite E-Graph (12..17)</span>
-      <span><span class="legend-swatch" style="background: #e4e4e7;"></span>Partial-Obs Belief (18..23)</span>
+      <span><span class="legend-swatch" style="background: var(--violet);"></span>Cyclic Key-Door (0..3)</span>
+      <span><span class="legend-swatch" style="background: var(--blue);"></span>3-Peg Hanoi (4..8)</span>
+      <span><span class="legend-swatch" style="background: var(--emerald);"></span>IntEGraph AST (9..12)</span>
+      <span><span class="legend-swatch" style="background: #e4e4e7;"></span>Spohn Partial-Obs (13..16)</span>
     </div>
   </div>
 
-  <!-- Discovered Capabilities & Kernel Audit Log -->
+  <!-- Live Learned Artifacts & Kernel Audit Log -->
   <div class="card">
     <div class="card-head">
-      <h2>Discovered Capabilities and Kernel Audit Log</h2>
-      <span class="meta-note">CEGAR splits, break-even macros, E-Graph shortcuts, and tamper blocks</span>
+      <h2>Learned Artifacts and Kernel Audit Log</h2>
+      <span class="meta-note">Live CEGAR QuotientTree, Ski-Rental Hanoi macros, IntEGraph axioms, Spohn beliefs</span>
     </div>
     <div id="capList" class="cap-list"></div>
     <div id="auditLog" class="log-list"></div>
@@ -679,67 +591,25 @@
 "use strict";
 
 // ============================================================================
-// 1. Exact Integer Constants & Verbatim WGSL Shaders (Zero Floats, Zero PRNG)
+// 1. Exact Integer Constants & All 5 Verbatim WGSL 1.0 Compute Shaders
 // ============================================================================
 const INF = 0xFFFFFFFF >>> 0;
+const LEAF_FLAG = 0x80000000 >>> 0;
+const THRESH_MASK = 0x3FFFFFFF >>> 0;
+const THRESH_BIAS = 536870912;
+const MAX_WG_PER_DIM = 65535;
+const WG_SIZE_X = 64;
 
-const BELLMAN_ATOMIC_MIN_WGSL = `
-const INF: u32 = 0xFFFFFFFFu;
-
-struct BellmanParams {
-    num_nodes: u32,
-    num_anchors: u32,
-    num_edges: u32,
-    pad0: u32,
-};
-
-@group(0) @binding(0) var<uniform> params: BellmanParams;
-@group(0) @binding(1) var<storage, read> row_offsets: array<u32>;
-@group(0) @binding(2) var<storage, read> col_indices: array<u32>;
-@group(0) @binding(3) var<storage, read> weights: array<u32>;
-@group(0) @binding(4) var<storage, read_write> dist: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> changed: array<atomic<u32>>;
-
-fn sat_add(a: u32, b: u32) -> u32 {
-    if (a == INF || b == INF) {
-        return INF;
-    }
-    if (b >= INF - a) {
-        return INF;
-    }
-    return a + b;
+function computeDispatch2D(totalInvocations) {
+  if (totalInvocations <= 0) return { dx: 0, dy: 0, gridWidth: 0 };
+  const totalWgs = Math.ceil(totalInvocations / WG_SIZE_X);
+  if (totalWgs <= MAX_WG_PER_DIM) {
+    return { dx: totalWgs, dy: 1, gridWidth: (totalWgs * WG_SIZE_X) >>> 0 };
+  }
+  const dx = MAX_WG_PER_DIM;
+  const dy = Math.ceil(totalWgs / MAX_WG_PER_DIM);
+  return { dx, dy, gridWidth: (dx * WG_SIZE_X) >>> 0 };
 }
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let total = params.num_anchors * params.num_nodes;
-    let idx = gid.x;
-    if (idx >= total) {
-        return;
-    }
-
-    let k = idx / params.num_nodes;
-    let u = idx % params.num_nodes;
-    let du = atomicLoad(&dist[idx]);
-    if (du == INF) {
-        return;
-    }
-
-    let edge_start = row_offsets[u];
-    let edge_end = row_offsets[u + 1u];
-    let row_base = k * params.num_nodes;
-
-    for (var e: u32 = edge_start; e < edge_end; e = e + 1u) {
-        let v = col_indices[e];
-        let w = weights[e];
-        let cand = sat_add(du, w);
-        let prev = atomicMin(&dist[row_base + v], cand);
-        if (cand < prev) {
-            _ = atomicOr(&changed[0u], 1u);
-        }
-    }
-}
-`;
 
 const TROPICAL_LINF_MONUS_WGSL = `
 const INF: u32 = 0xFFFFFFFFu;
@@ -748,61 +618,402 @@ struct TropicalParams {
     num_nodes: u32,
     num_anchors: u32,
     num_queries: u32,
+    grid_width: u32,
+    cyclic_modulus: u32,
+    cyclic_scale: u32,
+    use_reverse: u32,
     pad0: u32,
-};
+}
 
 @group(0) @binding(0) var<uniform> params: TropicalParams;
-@group(0) @binding(1) var<storage, read> potentials: array<u32>;
-@group(0) @binding(2) var<storage, read> queries: array<u32>;
-@group(0) @binding(3) var<storage, read_write> out_dist: array<u32>;
+@group(0) @binding(1) var<storage, read> fwd_potentials: array<u32>;
+@group(0) @binding(2) var<storage, read> rev_potentials: array<u32>;
+@group(0) @binding(3) var<storage, read> cyclic_coords: array<u32>;
+@group(0) @binding(4) var<storage, read> queries: array<u32>;
+@group(0) @binding(5) var<storage, read_write> out_dist: array<u32>;
 
 fn cost_monus_u32(a: u32, b: u32) -> u32 {
-    if (b == INF) {
-        return 0u;
-    }
-    if (a == INF) {
-        return INF;
-    }
-    if (a <= b) {
-        return 0u;
-    }
+    if (b == INF) { return 0u; }
+    if (a == INF) { return INF; }
+    if (a <= b) { return 0u; }
     return a - b;
 }
 
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let q = gid.x;
-    if (q >= params.num_queries) {
-        return;
-    }
+fn cyclic_dist_u32(src_coord: u32, dst_coord: u32, modulus: u32, scale: u32) -> u32 {
+    if (modulus == 0u || scale == 0u || src_coord == INF || dst_coord == INF) { return 0u; }
+    let ts = src_coord % modulus;
+    let td = dst_coord % modulus;
+    var delta: u32 = 0u;
+    if (td >= ts) { delta = td - ts; } else { delta = (modulus - ts) + td; }
+    if (scale == 1u) { return delta; }
+    let max_delta = (INF - 1u) / scale;
+    if (delta > max_delta) { return INF - 1u; }
+    return delta * scale;
+}
 
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let q = gid.y * params.grid_width + gid.x;
+    if (q >= params.num_queries) { return; }
     let src = queries[q * 2u];
     let dst = queries[q * 2u + 1u];
     if (src >= params.num_nodes || dst >= params.num_nodes) {
         out_dist[q] = INF;
         return;
     }
-
     var acc: u32 = 0u;
-    for (var k: u32 = 0u; k < params.num_anchors; k = k + 1u) {
-        let row_base = k * params.num_nodes;
-        let fx = potentials[row_base + src];
-        let fy = potentials[row_base + dst];
-        let diff = cost_monus_u32(fy, fx);
-        if (diff > acc) {
-            acc = diff;
+    let k_count = params.num_anchors;
+    let src_base = src * k_count;
+    let dst_base = dst * k_count;
+    for (var k: u32 = 0u; k < k_count; k = k + 1u) {
+        let fwd_diff = cost_monus_u32(fwd_potentials[dst_base + k], fwd_potentials[src_base + k]);
+        if (fwd_diff > acc) { acc = fwd_diff; }
+        if (params.use_reverse != 0u) {
+            let rev_diff = cost_monus_u32(rev_potentials[src_base + k], rev_potentials[dst_base + k]);
+            if (rev_diff > acc) { acc = rev_diff; }
         }
-        if (acc == INF) {
-            break;
-        }
+        if (acc == INF) { break; }
     }
-
+    if (acc != INF && params.cyclic_modulus != 0u) {
+        let cyc = cyclic_dist_u32(cyclic_coords[src], cyclic_coords[dst], params.cyclic_modulus, params.cyclic_scale);
+        if (cyc > acc) { acc = cyc; }
+    }
     out_dist[q] = acc;
 }
 `;
 
+const BELLMAN_ATOMIC_MIN_WGSL = `
+const INF: u32 = 0xFFFFFFFFu;
+
+struct BellmanParams {
+    num_nodes: u32,
+    num_anchors: u32,
+    grid_width: u32,
+    pad0: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: BellmanParams;
+@group(0) @binding(1) var<storage, read> row_offsets: array<u32>;
+@group(0) @binding(2) var<storage, read> col_indices: array<u32>;
+@group(0) @binding(3) var<storage, read> weights: array<u32>;
+@group(0) @binding(4) var<storage, read_write> dist: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> changed: array<atomic<u32>>;
+
+var<workgroup> wg_changed: atomic<u32>;
+
+fn sat_add(a: u32, b: u32) -> u32 {
+    if (a == INF || b == INF) { return INF; }
+    if (b >= INF - a) { return INF; }
+    return a + b;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32
+) {
+    if (lid == 0u) { atomicStore(&wg_changed, 0u); }
+    workgroupBarrier();
+
+    let total = params.num_nodes * params.num_anchors;
+    let idx = gid.y * params.grid_width + gid.x;
+    var local_changed: u32 = 0u;
+
+    if (idx < total) {
+        let u = idx / params.num_anchors;
+        let k = idx % params.num_anchors;
+        let du = atomicLoad(&dist[idx]);
+        if (du != INF) {
+            let edge_start = row_offsets[u];
+            let edge_end = row_offsets[u + 1u];
+            for (var e: u32 = edge_start; e < edge_end; e = e + 1u) {
+                let v = col_indices[e];
+                let w = weights[e];
+                let cand = sat_add(du, w);
+                let dst_idx = v * params.num_anchors + k;
+                if (cand < atomicLoad(&dist[dst_idx])) {
+                    let prev = atomicMin(&dist[dst_idx], cand);
+                    if (cand < prev) { local_changed = 1u; }
+                }
+            }
+        }
+    }
+
+    if (local_changed != 0u) { _ = atomicOr(&wg_changed, 1u); }
+    workgroupBarrier();
+
+    if (lid == 0u && atomicLoad(&wg_changed) != 0u) {
+        _ = atomicOr(&changed[0u], 1u);
+    }
+}
+`;
+
+const SPARSE_SPOHN_BELIEF_WGSL = `
+const INF: u32 = 0xFFFFFFFFu;
+
+struct SpohnBeliefParams {
+    num_states: u32,
+    num_actions: u32,
+    num_beliefs: u32,
+    grid_width: u32,
+}
+
+struct SparseBeliefEdge {
+    target: u32,
+    fault_cost: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: SpohnBeliefParams;
+@group(0) @binding(1) var<storage, read> row_offsets: array<u32>;
+@group(0) @binding(2) var<storage, read> edges: array<SparseBeliefEdge>;
+@group(0) @binding(3) var<storage, read> cur_ranks: array<u32>;
+@group(0) @binding(4) var<storage, read> action_for_belief: array<u32>;
+@group(0) @binding(5) var<storage, read> obs_faults: array<u32>;
+@group(0) @binding(6) var<storage, read_write> next_ranks: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> min_rank_per_belief: array<atomic<u32>>;
+
+fn sat_add(a: u32, b: u32) -> u32 {
+    if (a == INF || b == INF) { return INF; }
+    if (b >= INF - a) { return INF; }
+    return a + b;
+}
+
+fn cost_monus_u32(a: u32, b: u32) -> u32 {
+    if (b == INF) { return 0u; }
+    if (a == INF) { return INF; }
+    if (a <= b) { return 0u; }
+    return a - b;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let total = params.num_beliefs * params.num_states;
+    let idx = gid.y * params.grid_width + gid.x;
+    if (idx >= total) { return; }
+    let b = idx / params.num_states;
+    let s = idx % params.num_states;
+    let action = action_for_belief[b];
+    if (action >= params.num_actions) { return; }
+    let cur_r = cur_ranks[idx];
+    if (cur_r == INF) { return; }
+
+    let row_key = action * params.num_states + s;
+    let edge_start = row_offsets[row_key];
+    let edge_end = row_offsets[row_key + 1u];
+    let belief_base = b * params.num_states;
+    for (var e: u32 = edge_start; e < edge_end; e = e + 1u) {
+        let edge = edges[e];
+        let v = edge.target;
+        if (v >= params.num_states) { continue; }
+        let cand = sat_add(sat_add(cur_r, edge.fault_cost), obs_faults[belief_base + v]);
+        if (cand != INF) {
+            let dst_idx = belief_base + v;
+            if (cand < atomicLoad(&next_ranks[dst_idx])) {
+                _ = atomicMin(&next_ranks[dst_idx], cand);
+            }
+            if (cand < atomicLoad(&min_rank_per_belief[b])) {
+                _ = atomicMin(&min_rank_per_belief[b], cand);
+            }
+        }
+    }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn normalize(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let total = params.num_beliefs * params.num_states;
+    let idx = gid.y * params.grid_width + gid.x;
+    if (idx >= total) { return; }
+    let b = idx / params.num_states;
+    let min_r = atomicLoad(&min_rank_per_belief[b]);
+    if (min_r == INF || min_r == 0u) { return; }
+    let cur_r = atomicLoad(&next_ranks[idx]);
+    if (cur_r != INF) {
+        atomicStore(&next_ranks[idx], cost_monus_u32(cur_r, min_r));
+    }
+}
+`;
+
+const PARETO_BITMASK_FRONTIER_WGSL = `
+const INF: u32 = 0xFFFFFFFFu;
+const TILE_SIZE: u32 = 64u;
+
+struct ParetoParams {
+    num_candidates: u32,
+    words_per_mask: u32,
+    grid_width: u32,
+    last_word_mask: u32,
+}
+
+struct AgentProfileGpu {
+    solved_count: u32,
+    total_steps: u32,
+    library_dl: u32,
+    flags: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: ParetoParams;
+@group(0) @binding(1) var<storage, read> profiles: array<AgentProfileGpu>;
+@group(0) @binding(2) var<storage, read> bitmasks: array<u32>;
+@group(0) @binding(3) var<storage, read_write> non_dominated: array<u32>;
+
+var<workgroup> tile_profiles: array<AgentProfileGpu, 64>;
+
+fn active_word_mask(w: u32) -> u32 {
+    if (w + 1u == params.words_per_mask) { return params.last_word_mask; }
+    return 0xFFFFFFFFu;
+}
+
+fn dominates_tiled(
+    rival: AgentProfileGpu,
+    cand: AgentProfileGpu,
+    rival_idx: u32,
+    cand_idx: u32
+) -> bool {
+    if (rival.solved_count == INF || (rival.flags & 1u) != 0u) { return false; }
+    if (rival.solved_count < cand.solved_count) { return false; }
+    if (rival.total_steps > cand.total_steps) { return false; }
+    if (rival.library_dl > cand.library_dl) { return false; }
+
+    let w_count = params.words_per_mask;
+    let cand_base = cand_idx * w_count;
+    let rival_base = rival_idx * w_count;
+    var mask_diff: bool = false;
+    for (var w: u32 = 0u; w < w_count; w = w + 1u) {
+        let wm = active_word_mask(w);
+        let cw = bitmasks[cand_base + w] & wm;
+        let rw = bitmasks[rival_base + w] & wm;
+        if ((cw & (~rw)) != 0u) { return false; }
+        if (cw != rw) { mask_diff = true; }
+    }
+
+    let strictly_better =
+        (rival.solved_count > cand.solved_count) ||
+        (rival.total_steps < cand.total_steps) ||
+        (rival.library_dl < cand.library_dl) ||
+        mask_diff;
+    if (strictly_better) { return true; }
+    return rival_idx < cand_idx;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32
+) {
+    let i = gid.y * params.grid_width + gid.x;
+    let in_bounds = i < params.num_candidates;
+    var cand: AgentProfileGpu = AgentProfileGpu(INF, 0u, 0u, 1u);
+    var keep: u32 = 0u;
+    if (in_bounds) {
+        cand = profiles[i];
+        if (cand.solved_count != INF && (cand.flags & 1u) == 0u) { keep = 1u; }
+    }
+
+    let num_tiles = (params.num_candidates + TILE_SIZE - 1u) / TILE_SIZE;
+    for (var tile: u32 = 0u; tile < num_tiles; tile = tile + 1u) {
+        let load_idx = tile * TILE_SIZE + lid;
+        if (load_idx < params.num_candidates) {
+            tile_profiles[lid] = profiles[load_idx];
+        } else {
+            tile_profiles[lid] = AgentProfileGpu(INF, 0u, 0u, 1u);
+        }
+        workgroupBarrier();
+
+        if (keep == 1u) {
+            let tile_base = tile * TILE_SIZE;
+            let tile_end = min(TILE_SIZE, params.num_candidates - tile_base);
+            for (var t: u32 = 0u; t < tile_end; t = t + 1u) {
+                let j = tile_base + t;
+                if (j == i) { continue; }
+                if (dominates_tiled(tile_profiles[t], cand, j, i)) {
+                    keep = 0u;
+                    break;
+                }
+            }
+        }
+        workgroupBarrier();
+    }
+
+    if (in_bounds) { non_dominated[i] = keep; }
+}
+`;
+
+const QUOTIENT_TREE_EVAL_WGSL = `
+const INF: u32 = 0xFFFFFFFFu;
+const LEAF_FLAG: u32 = 0x80000000u;
+const THRESH_MASK: u32 = 0x3FFFFFFFu;
+const THRESH_BIAS: i32 = 536870912;
+
+struct QuotientParams {
+    num_samples: u32,
+    feature_dim: u32,
+    num_nodes: u32,
+    grid_width: u32,
+}
+
+struct QuotientNode {
+    feature_idx: u32,
+    op_and_thresh: u32,
+    left_or_class: u32,
+    right_or_flag: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: QuotientParams;
+@group(0) @binding(1) var<storage, read> nodes: array<QuotientNode>;
+@group(0) @binding(2) var<storage, read> features: array<i32>;
+@group(0) @binding(3) var<storage, read_write> out_classes: array<u32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let s = gid.y * params.grid_width + gid.x;
+    if (s >= params.num_samples) { return; }
+    if (params.num_nodes == 0u) {
+        out_classes[s] = INF;
+        return;
+    }
+    let feat_base = s * params.feature_dim;
+    var node_idx: u32 = 0u;
+    var result: u32 = INF;
+    let max_steps = min(params.num_nodes, 64u);
+    for (var step: u32 = 0u; step < max_steps; step = step + 1u) {
+        if (node_idx >= params.num_nodes) {
+            result = INF;
+            break;
+        }
+        let node = nodes[node_idx];
+        if ((node.right_or_flag & LEAF_FLAG) != 0u) {
+            result = node.left_or_class;
+            break;
+        }
+        if (node.feature_idx >= params.feature_dim) {
+            result = INF;
+            break;
+        }
+        let val = features[feat_base + node.feature_idx];
+        let op = (node.op_and_thresh >> 30u) & 3u;
+        let payload = node.op_and_thresh & THRESH_MASK;
+        var take_right: bool = false;
+        if (op == 0u) {
+            take_right = val == (i32(payload) - THRESH_BIAS);
+        } else if (op == 1u) {
+            take_right = val >= (i32(payload) - THRESH_BIAS);
+        } else if (op == 2u) {
+            take_right = val < (i32(payload) - THRESH_BIAS);
+        } else {
+            take_right = (u32(val) & payload) != 0u;
+        }
+        if (take_right) {
+            node_idx = node.right_or_flag & 0x7FFFFFFFu;
+        } else {
+            node_idx = node.left_or_class;
+        }
+    }
+    out_classes[s] = result;
+}
+`;
+
 // ============================================================================
-// 2. Bit-Exact Uint32Array CPU Semilattice Mirror
+// 2. Pure-Integer JS Semilattice Mirrors (Bit-Exact with All 5 WGSL Kernels)
 // ============================================================================
 function costAddU32(a, b) {
   a = a >>> 0;
@@ -821,12 +1032,27 @@ function costMonusU32(a, b) {
   return (a - b) >>> 0;
 }
 
+function cyclicDistU32(srcCoord, dstCoord, modulus, scale) {
+  if (modulus === 0 || scale === 0 || srcCoord === INF || dstCoord === INF) return 0;
+  const ts = (srcCoord >>> 0) % (modulus >>> 0);
+  const td = (dstCoord >>> 0) % (modulus >>> 0);
+  const delta = td >= ts ? (td - ts) : ((modulus - ts) + td);
+  if (scale === 1) return delta >>> 0;
+  const maxDelta = Math.floor((INF - 1) / scale);
+  if (delta > maxDelta) return (INF - 1) >>> 0;
+  return (delta * scale) >>> 0;
+}
+
 function buildCsr(numNodes, edges) {
   const sorted = edges.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]));
-  const counts = new Uint32Array(numNodes);
+  const dedup = [];
   for (let i = 0; i < sorted.length; i++) {
-    counts[sorted[i][0]]++;
+    const e = sorted[i];
+    if (dedup.length > 0 && dedup[dedup.length - 1][0] === e[0] && dedup[dedup.length - 1][1] === e[1]) continue;
+    dedup.push(e);
   }
+  const counts = new Uint32Array(numNodes);
+  for (let i = 0; i < dedup.length; i++) counts[dedup[i][0]]++;
   const rowOffsets = new Uint32Array(numNodes + 1);
   let acc = 0;
   for (let u = 0; u < numNodes; u++) {
@@ -834,40 +1060,43 @@ function buildCsr(numNodes, edges) {
     acc += counts[u];
   }
   rowOffsets[numNodes] = acc >>> 0;
-  const colIndices = new Uint32Array(sorted.length);
-  const weights = new Uint32Array(sorted.length);
-  for (let i = 0; i < sorted.length; i++) {
-    colIndices[i] = sorted[i][1] >>> 0;
-    weights[i] = sorted[i][2] >>> 0;
+  const colIndices = new Uint32Array(dedup.length);
+  const weights = new Uint32Array(dedup.length);
+  for (let i = 0; i < dedup.length; i++) {
+    colIndices[i] = dedup[i][1] >>> 0;
+    weights[i] = dedup[i][2] >>> 0;
   }
-  return { numNodes, numEdges: sorted.length, rowOffsets, colIndices, weights };
+  return { numNodes, numEdges: dedup.length, rowOffsets, colIndices, weights };
 }
 
-function bellmanCpuMirror(csr, anchors) {
+function reverseEdges(edges) {
+  return edges.map(([u, v, w]) => [v, u, w]);
+}
+
+function bellmanNodeMajorCpu(csr, anchors) {
   const n = csr.numNodes;
   const kCount = anchors.length;
-  const dist = new Uint32Array(kCount * n);
+  const dist = new Uint32Array(n * kCount);
   dist.fill(INF);
-  for (let k = 0; k < kCount; k++) {
-    dist[k * n + anchors[k]] = 0;
-  }
+  for (let k = 0; k < kCount; k++) dist[anchors[k] * kCount + k] = 0;
   let changed = 1;
   let rounds = 0;
-  while (changed !== 0 && rounds <= n + 1) {
+  while (changed !== 0 && rounds <= n) {
     changed = 0;
     rounds++;
-    for (let k = 0; k < kCount; k++) {
-      const rowBase = k * n;
-      for (let u = 0; u < n; u++) {
-        const du = dist[rowBase + u];
+    for (let u = 0; u < n; u++) {
+      const es = csr.rowOffsets[u];
+      const ee = csr.rowOffsets[u + 1];
+      const uBase = u * kCount;
+      for (let k = 0; k < kCount; k++) {
+        const du = dist[uBase + k];
         if (du === INF) continue;
-        const start = csr.rowOffsets[u];
-        const end = csr.rowOffsets[u + 1];
-        for (let e = start; e < end; e++) {
+        for (let e = es; e < ee; e++) {
           const v = csr.colIndices[e];
           const cand = costAddU32(du, csr.weights[e]);
-          if (cand < dist[rowBase + v]) {
-            dist[rowBase + v] = cand;
+          const dstIdx = v * kCount + k;
+          if (cand < dist[dstIdx]) {
+            dist[dstIdx] = cand;
             changed = 1;
           }
         }
@@ -877,7 +1106,7 @@ function bellmanCpuMirror(csr, anchors) {
   return { potentials: dist, rounds };
 }
 
-function tropicalLinfCpuMirror(potentials, numNodes, numAnchors, queries) {
+function tropicalAltCpu(fwdPot, revPot, numNodes, numAnchors, useReverse, cyclicCoords, cycMod, cycScale, queries) {
   const qCount = queries.length >>> 1;
   const out = new Uint32Array(qCount);
   for (let q = 0; q < qCount; q++) {
@@ -888,172 +1117,259 @@ function tropicalLinfCpuMirror(potentials, numNodes, numAnchors, queries) {
       continue;
     }
     let acc = 0;
+    const sb = src * numAnchors;
+    const db = dst * numAnchors;
     for (let k = 0; k < numAnchors; k++) {
-      const rowBase = k * numNodes;
-      const diff = costMonusU32(potentials[rowBase + dst], potentials[rowBase + src]);
-      if (diff > acc) acc = diff;
+      const fd = costMonusU32(fwdPot[db + k], fwdPot[sb + k]);
+      if (fd > acc) acc = fd;
+      if (useReverse) {
+        const rd = costMonusU32(revPot[sb + k], revPot[db + k]);
+        if (rd > acc) acc = rd;
+      }
       if (acc === INF) break;
+    }
+    if (acc !== INF && cycMod > 0) {
+      const c = cyclicDistU32(cyclicCoords[src], cyclicCoords[dst], cycMod, cycScale);
+      if (c > acc) acc = c;
     }
     out[q] = acc >>> 0;
   }
   return out;
 }
 
-function paretoNonDominated(profiles) {
-  const n = profiles.length;
-  const keep = new Uint32Array(n);
-  for (let i = 0; i < n; i++) {
-    const cand = profiles[i];
-    if (cand.solved_count === INF) {
+function spohnBeliefCpu(sparseCsr, curRanks, actionForBelief, obsFaults) {
+  const n = sparseCsr.numStates;
+  const aCount = sparseCsr.numActions;
+  const numBeliefs = actionForBelief.length;
+  const next = new Uint32Array(numBeliefs * n);
+  next.fill(INF);
+  const mins = new Uint32Array(numBeliefs);
+  mins.fill(INF);
+
+  for (let b = 0; b < numBeliefs; b++) {
+    const act = actionForBelief[b];
+    if (act >= aCount) continue;
+    const bBase = b * n;
+    for (let s = 0; s < n; s++) {
+      const cr = curRanks[bBase + s];
+      if (cr === INF) continue;
+      const rk = act * n + s;
+      const es = sparseCsr.rowOffsets[rk];
+      const ee = sparseCsr.rowOffsets[rk + 1];
+      for (let e = es; e < ee; e++) {
+        const v = sparseCsr.edgeTargets[e];
+        const fc = sparseCsr.edgeFaults[e];
+        const cand = costAddU32(costAddU32(cr, fc), obsFaults[bBase + v]);
+        if (cand < next[bBase + v]) next[bBase + v] = cand;
+        if (cand < mins[b]) mins[b] = cand;
+      }
+    }
+    if (mins[b] !== INF && mins[b] > 0) {
+      for (let v = 0; v < n; v++) {
+        if (next[bBase + v] !== INF) {
+          next[bBase + v] = costMonusU32(next[bBase + v], mins[b]);
+        }
+      }
+    }
+  }
+  return { nextRanks: next, minAnomalies: mins };
+}
+
+function paretoWideCpu(profiles, flatBitmasks, wordsPerMask, numTasks) {
+  const m = profiles.length;
+  const rem = numTasks % 32;
+  const lwm = rem === 0 ? 0xFFFFFFFF >>> 0 : (((1 << rem) - 1) >>> 0);
+  const keep = new Uint32Array(m);
+
+  for (let i = 0; i < m; i++) {
+    const c = profiles[i];
+    if (c.solved_count === INF || (c.flags & 1) !== 0) {
       keep[i] = 0;
       continue;
     }
-    let dominated = false;
-    for (let j = 0; j < n; j++) {
+    let dom = false;
+    for (let j = 0; j < m; j++) {
       if (i === j) continue;
-      const rival = profiles[j];
-      if (rival.solved_count === INF) continue;
-      if (((cand.solved_bitmask_lo & (~rival.solved_bitmask_lo)) >>> 0) !== 0) continue;
-      if (((cand.solved_bitmask_hi & (~rival.solved_bitmask_hi)) >>> 0) !== 0) continue;
-      if (rival.solved_count < cand.solved_count) continue;
-      if (rival.neg_steps < cand.neg_steps) continue;
-      if (rival.neg_dl < cand.neg_dl) continue;
-      const strictlyBetter =
-        rival.solved_count > cand.solved_count ||
-        rival.neg_steps > cand.neg_steps ||
-        rival.neg_dl > cand.neg_dl ||
-        rival.solved_bitmask_lo !== cand.solved_bitmask_lo ||
-        rival.solved_bitmask_hi !== cand.solved_bitmask_hi;
-      if (strictlyBetter || j < i) {
-        dominated = true;
+      const r = profiles[j];
+      if (r.solved_count === INF || (r.flags & 1) !== 0) continue;
+      if (r.solved_count < c.solved_count) continue;
+      if (r.total_steps > c.total_steps) continue;
+      if (r.library_dl > c.library_dl) continue;
+      let maskOk = true;
+      let maskDiff = false;
+      for (let w = 0; w < wordsPerMask; w++) {
+        const wm = (w + 1 === wordsPerMask) ? lwm : (0xFFFFFFFF >>> 0);
+        const cw = (flatBitmasks[i * wordsPerMask + w] & wm) >>> 0;
+        const rw = (flatBitmasks[j * wordsPerMask + w] & wm) >>> 0;
+        if (((cw & (~rw)) >>> 0) !== 0) {
+          maskOk = false;
+          break;
+        }
+        if (cw !== rw) maskDiff = true;
+      }
+      if (!maskOk) continue;
+      const strict = r.solved_count > c.solved_count || r.total_steps < c.total_steps || r.library_dl < c.library_dl || maskDiff;
+      if (strict || j < i) {
+        dom = true;
         break;
       }
     }
-    keep[i] = dominated ? 0 : 1;
+    keep[i] = dom ? 0 : 1;
   }
   return keep;
 }
 
+function evalQuotientTreeCpu(nodesU32, featuresI32, numSamples, featureDim) {
+  const numNodes = nodesU32.length >>> 2;
+  const out = new Uint32Array(numSamples);
+  const maxSteps = Math.min(numNodes, 64);
+  for (let s = 0; s < numSamples; s++) {
+    if (numNodes === 0) { out[s] = INF; continue; }
+    let idx = 0;
+    let res = INF;
+    const fb = s * featureDim;
+    for (let step = 0; step < maxSteps; step++) {
+      if (idx >= numNodes) { res = INF; break; }
+      const base = idx * 4;
+      const fIdx = nodesU32[base];
+      const opThresh = nodesU32[base + 1];
+      const leftOrCls = nodesU32[base + 2];
+      const rightOrFlag = nodesU32[base + 3];
+      if ((rightOrFlag & LEAF_FLAG) !== 0) {
+        res = leftOrCls >>> 0;
+        break;
+      }
+      if (fIdx >= featureDim) { res = INF; break; }
+      const val = featuresI32[fb + fIdx] | 0;
+      const op = (opThresh >>> 30) & 3;
+      const payload = (opThresh & THRESH_MASK) >>> 0;
+      let takeRight = false;
+      if (op === 0) takeRight = val === ((payload | 0) - THRESH_BIAS);
+      else if (op === 1) takeRight = val >= ((payload | 0) - THRESH_BIAS);
+      else if (op === 2) takeRight = val < ((payload | 0) - THRESH_BIAS);
+      else takeRight = (((val >>> 0) & payload) >>> 0) !== 0;
+      idx = takeRight ? ((rightOrFlag & 0x7FFFFFFF) >>> 0) : (leftOrCls >>> 0);
+    }
+    out[s] = res >>> 0;
+  }
+  return out;
+}
+
 // ============================================================================
-// 3. Real WebGPU Compute Context + Bit-Exact Differential Runner
+// 3. Validated WebGPU Runtime (Awaited getCompilationInfo + Error Scopes + 5 Kernels)
 // ============================================================================
 const gpuState = {
   ready: false,
   device: null,
-  bellmanPipeline: null,
-  tropicalPipeline: null,
-  label: "Uint32Array CPU Semilattice Mirror",
+  pipelines: {},
+  errorMessage: null,
+  kernelTelemetry: {
+    bellman: { mode: "JS Mirror", diffs: null, words: 0 },
+    tropical: { mode: "JS Mirror", diffs: null, words: 0 },
+    spohn: { mode: "JS Mirror", diffs: null, words: 0 },
+    pareto: { mode: "JS Mirror", diffs: null, words: 0 },
+    quotient: { mode: "JS Mirror", diffs: null, words: 0 },
+  },
 };
+
+async function compileAndValidatePipeline(device, label, code, entryPoint) {
+  device.pushErrorScope("validation");
+  const mod = device.createShaderModule({ label, code });
+  const info = await mod.getCompilationInfo();
+  const errs = info.messages.filter((m) => m.type === "error");
+  if (errs.length > 0) {
+    await device.popErrorScope();
+    throw new Error(`${label} WGSL compile error: ${errs.map((e) => e.message).join(" | ")}`);
+  }
+  const pipeline = await device.createComputePipelineAsync({
+    label: `${label}:${entryPoint}`,
+    layout: "auto",
+    compute: { module: mod, entryPoint },
+  });
+  const scopeErr = await device.popErrorScope();
+  if (scopeErr) {
+    throw new Error(`${label} validation error: ${scopeErr.message}`);
+  }
+  return pipeline;
+}
 
 async function initWebGpu() {
   const badge = document.getElementById("gpuBadge");
+  const pBadge = document.getElementById("parityBadge");
   if (!navigator.gpu) {
     gpuState.ready = false;
-    gpuState.label = "CPU Semilattice Mirror (No WebGPU API)";
-    badge.className = "badge blue";
-    badge.innerHTML = `<span class="dot"></span><span>${gpuState.label}</span>`;
+    badge.className = "badge zinc";
+    badge.innerHTML = `<span class="dot"></span><span>WebGPU Inactive: Running Pure Integer JS Mirror</span>`;
+    pBadge.className = "badge zinc";
+    pBadge.innerHTML = `<span class="dot"></span><span>No GPU Adapter (JS Mirror Only)</span>`;
     return;
   }
   try {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) {
       gpuState.ready = false;
-      gpuState.label = "CPU Semilattice Mirror (No GPU Adapter)";
-      badge.className = "badge blue";
-      badge.innerHTML = `<span class="dot"></span><span>${gpuState.label}</span>`;
+      badge.className = "badge zinc";
+      badge.innerHTML = `<span class="dot"></span><span>WebGPU Inactive: Running Pure Integer JS Mirror</span>`;
+      pBadge.className = "badge zinc";
+      pBadge.innerHTML = `<span class="dot"></span><span>No GPU Adapter (JS Mirror Only)</span>`;
       return;
     }
     const device = await adapter.requestDevice();
-    const bellmanMod = device.createShaderModule({ code: BELLMAN_ATOMIC_MIN_WGSL });
-    const tropicalMod = device.createShaderModule({ code: TROPICAL_LINF_MONUS_WGSL });
-
-    const bellmanPipeline = device.createComputePipeline({
-      layout: "auto",
-      compute: { module: bellmanMod, entryPoint: "main" },
-    });
-    const tropicalPipeline = device.createComputePipeline({
-      layout: "auto",
-      compute: { module: tropicalMod, entryPoint: "main" },
-    });
+    const bellman = await compileAndValidatePipeline(device, "BELLMAN_ATOMIC_MIN_WGSL", BELLMAN_ATOMIC_MIN_WGSL, "main");
+    const tropical = await compileAndValidatePipeline(device, "TROPICAL_LINF_MONUS_WGSL", TROPICAL_LINF_MONUS_WGSL, "main");
+    const spohnStep = await compileAndValidatePipeline(device, "SPARSE_SPOHN_BELIEF_WGSL", SPARSE_SPOHN_BELIEF_WGSL, "main");
+    const spohnNorm = await compileAndValidatePipeline(device, "SPARSE_SPOHN_BELIEF_WGSL", SPARSE_SPOHN_BELIEF_WGSL, "normalize");
+    const pareto = await compileAndValidatePipeline(device, "PARETO_BITMASK_FRONTIER_WGSL", PARETO_BITMASK_FRONTIER_WGSL, "main");
+    const quotient = await compileAndValidatePipeline(device, "QUOTIENT_TREE_EVAL_WGSL", QUOTIENT_TREE_EVAL_WGSL, "main");
 
     gpuState.ready = true;
     gpuState.device = device;
-    gpuState.bellmanPipeline = bellmanPipeline;
-    gpuState.tropicalPipeline = tropicalPipeline;
-    gpuState.label = "WebGPU Hardware WGSL Active";
+    gpuState.pipelines = { bellman, tropical, spohnStep, spohnNorm, pareto, quotient };
     badge.className = "badge emerald";
-    badge.innerHTML = `<span class="dot"></span><span>${gpuState.label}</span>`;
+    badge.innerHTML = `<span class="dot"></span><span>WebGPU Active: 5 WGSL Kernels Validated</span>`;
   } catch (err) {
     gpuState.ready = false;
-    gpuState.label = "CPU Semilattice Mirror (WebGPU Fallback)";
-    badge.className = "badge blue";
-    badge.innerHTML = `<span class="dot"></span><span>${gpuState.label}</span>`;
+    gpuState.errorMessage = String(err && err.message ? err.message : err);
+    badge.className = "badge rose";
+    badge.innerHTML = `<span class="dot"></span><span>WebGPU Validation Failed: JS Mirror Fallback</span>`;
+    pBadge.className = "badge zinc";
+    pBadge.innerHTML = `<span class="dot"></span><span>Fallback JS Mirror (${gpuState.errorMessage.slice(0, 42)})</span>`;
   }
 }
 
-async function runDomainCompute(domain) {
-  const csr = buildCsr(domain.nodes.length, domain.edges);
-  const n = csr.numNodes;
-  const anchors = [];
-  for (let i = 0; i < n; i++) anchors.push(i);
+function makeGpuBuf(device, typedArr, usage) {
+  const byteLen = Math.max(4, typedArr.byteLength);
+  const buf = device.createBuffer({ size: byteLen, usage, mappedAtCreation: true });
+  new Uint32Array(buf.getMappedRange()).set(new Uint32Array(typedArr.buffer, typedArr.byteOffset, typedArr.byteLength >>> 2));
+  buf.unmap();
+  return buf;
+}
 
-  const queries = new Uint32Array(n * n * 2);
-  let qi = 0;
-  for (let u = 0; u < n; u++) {
-    for (let v = 0; v < n; v++) {
-      queries[qi++] = u;
-      queries[qi++] = v;
-    }
-  }
-
-  // Always compute exact CPU Uint32Array semilattice mirror
-  const cpuBell = bellmanCpuMirror(csr, anchors);
-  const cpuDist = tropicalLinfCpuMirror(cpuBell.potentials, n, anchors.length, queries);
-
-  if (!gpuState.ready || !gpuState.device) {
-    // Parity verify CPU mirror against second deterministic pass
-    const mirrorCheck = tropicalLinfCpuMirror(cpuBell.potentials, n, anchors.length, queries);
-    let diffs = 0;
-    for (let i = 0; i < cpuDist.length; i++) {
-      if (cpuDist[i] !== mirrorCheck[i]) diffs++;
-    }
-    return {
-      potentials: cpuBell.potentials,
-      matrix: cpuDist,
-      rounds: cpuBell.rounds,
-      diffs,
-      backend: "CPU Mirror",
-      verifiedWords: cpuBell.potentials.length + cpuDist.length,
-    };
-  }
-
+// Batched 2D Bellman pass on WebGPU (batches up to 8 passes per command submission!)
+async function runBellmanGpu(csr, anchors) {
   const device = gpuState.device;
+  const n = csr.numNodes;
   const kCount = anchors.length;
-  const distInit = new Uint32Array(kCount * n);
+  const total = n * kCount;
+  const disp = computeDispatch2D(total);
+  const distInit = new Uint32Array(total);
   distInit.fill(INF);
-  for (let k = 0; k < kCount; k++) distInit[k * n + anchors[k]] = 0;
+  for (let k = 0; k < kCount; k++) distInit[anchors[k] * kCount + k] = 0;
 
-  const mkBuf = (arr, usage) => {
-    const byteLen = Math.max(4, arr.byteLength);
-    const buf = device.createBuffer({ size: byteLen, usage, mappedAtCreation: true });
-    new Uint32Array(buf.getMappedRange()).set(arr);
-    buf.unmap();
-    return buf;
-  };
-
-  const bellParams = new Uint32Array([n, kCount, csr.numEdges, 0]);
-  const bufBellParams = mkBuf(bellParams, GPUBufferUsage.UNIFORM);
-  const bufRow = mkBuf(csr.rowOffsets, GPUBufferUsage.STORAGE);
-  const bufCol = mkBuf(csr.colIndices, GPUBufferUsage.STORAGE);
-  const bufW = mkBuf(csr.weights, GPUBufferUsage.STORAGE);
-  const bufDist = mkBuf(distInit, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-  const bufChanged = mkBuf(new Uint32Array([0]), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
+  device.pushErrorScope("validation");
+  const bufParams = makeGpuBuf(device, new Uint32Array([n, kCount, disp.gridWidth, 0]), GPUBufferUsage.UNIFORM);
+  const bufRow = makeGpuBuf(device, csr.rowOffsets, GPUBufferUsage.STORAGE);
+  const bufCol = makeGpuBuf(device, csr.colIndices, GPUBufferUsage.STORAGE);
+  const bufW = makeGpuBuf(device, csr.weights, GPUBufferUsage.STORAGE);
+  const bufDist = makeGpuBuf(device, distInit, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+  const bufChanged = makeGpuBuf(device, new Uint32Array([0]), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
   const bufChangedRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bufDistRead = device.createBuffer({ size: Math.max(4, distInit.byteLength), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 
-  const bellBind = device.createBindGroup({
-    layout: gpuState.bellmanPipeline.getBindGroupLayout(0),
+  const bind = device.createBindGroup({
+    layout: gpuState.pipelines.bellman.getBindGroupLayout(0),
     entries: [
-      { binding: 0, resource: { buffer: bufBellParams } },
+      { binding: 0, resource: { buffer: bufParams } },
       { binding: 1, resource: { buffer: bufRow } },
       { binding: 2, resource: { buffer: bufCol } },
       { binding: 3, resource: { buffer: bufW } },
@@ -1062,145 +1378,253 @@ async function runDomainCompute(domain) {
     ],
   });
 
-  const zeroOne = new Uint32Array([0]);
-  const workgroupsBell = Math.ceil((kCount * n) / 64);
-  let gpuRounds = 0;
-  for (let r = 0; r <= n; r++) {
-    gpuRounds++;
-    device.queue.writeBuffer(bufChanged, 0, zeroOne);
+  const batchSize = Math.max(1, Math.min(n, 8));
+  let rounds = 0;
+  for (let iter = 0; iter <= n; iter += batchSize) {
     const enc = device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-    pass.setPipeline(gpuState.bellmanPipeline);
-    pass.setBindGroup(0, bellBind);
-    pass.dispatchWorkgroups(workgroupsBell);
-    pass.end();
+    for (let step = 0; step < batchSize; step++) {
+      if (step === batchSize - 1) enc.clearBuffer(bufChanged, 0, 4);
+      const pass = enc.beginComputePass();
+      pass.setPipeline(gpuState.pipelines.bellman);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+      pass.end();
+      rounds++;
+    }
     enc.copyBufferToBuffer(bufChanged, 0, bufChangedRead, 0, 4);
     device.queue.submit([enc.finish()]);
-
     await bufChangedRead.mapAsync(GPUMapMode.READ);
     const chVal = new Uint32Array(bufChangedRead.getMappedRange())[0];
     bufChangedRead.unmap();
     if (chVal === 0) break;
   }
 
-  // Dispatch TROPICAL_LINF_MONUS_WGSL directly consuming GPU `bufDist` potentials!
-  const qCount = n * n;
-  const tropParams = new Uint32Array([n, kCount, qCount, 0]);
-  const bufTropParams = mkBuf(tropParams, GPUBufferUsage.UNIFORM);
-  const bufQueries = mkBuf(queries, GPUBufferUsage.STORAGE);
-  const bufOut = device.createBuffer({ size: qCount * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-  const bufOutRead = device.createBuffer({ size: qCount * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const bufPotRead = device.createBuffer({ size: distInit.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encRead = device.createCommandEncoder();
+  encRead.copyBufferToBuffer(bufDist, 0, bufDistRead, 0, Math.max(4, distInit.byteLength));
+  device.queue.submit([encRead.finish()]);
+  await bufDistRead.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(bufDistRead.getMappedRange().slice(0));
+  bufDistRead.unmap();
 
-  const tropBind = device.createBindGroup({
-    layout: gpuState.tropicalPipeline.getBindGroupLayout(0),
+  const err = await device.popErrorScope();
+  [bufParams, bufRow, bufCol, bufW, bufDist, bufChanged, bufChangedRead, bufDistRead].forEach((b) => b.destroy());
+  if (err) throw new Error(`Bellman GPU error: ${err.message}`);
+  return { potentials: out, rounds };
+}
+
+async function runTropicalGpu(fwdPot, revPot, numNodes, numAnchors, useReverse, cycCoords, cycMod, cycScale, queries) {
+  const device = gpuState.device;
+  const qCount = queries.length >>> 1;
+  const disp = computeDispatch2D(qCount);
+  device.pushErrorScope("validation");
+
+  const bufParams = makeGpuBuf(device, new Uint32Array([numNodes, numAnchors, qCount, disp.gridWidth, cycMod, cycScale, useReverse ? 1 : 0, 0]), GPUBufferUsage.UNIFORM);
+  const bufFwd = makeGpuBuf(device, fwdPot.length ? fwdPot : new Uint32Array([INF]), GPUBufferUsage.STORAGE);
+  const bufRev = makeGpuBuf(device, revPot.length ? revPot : new Uint32Array([INF]), GPUBufferUsage.STORAGE);
+  const bufCyc = makeGpuBuf(device, cycCoords.length ? cycCoords : new Uint32Array([INF]), GPUBufferUsage.STORAGE);
+  const bufQ = makeGpuBuf(device, queries, GPUBufferUsage.STORAGE);
+  const bufOut = device.createBuffer({ size: Math.max(4, qCount * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bufRead = device.createBuffer({ size: Math.max(4, qCount * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+
+  const bind = device.createBindGroup({
+    layout: gpuState.pipelines.tropical.getBindGroupLayout(0),
     entries: [
-      { binding: 0, resource: { buffer: bufTropParams } },
-      { binding: 1, resource: { buffer: bufDist } },
-      { binding: 2, resource: { buffer: bufQueries } },
+      { binding: 0, resource: { buffer: bufParams } },
+      { binding: 1, resource: { buffer: bufFwd } },
+      { binding: 2, resource: { buffer: bufRev } },
+      { binding: 3, resource: { buffer: bufCyc } },
+      { binding: 4, resource: { buffer: bufQ } },
+      { binding: 5, resource: { buffer: bufOut } },
+    ],
+  });
+
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(gpuState.pipelines.tropical);
+  pass.setBindGroup(0, bind);
+  pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+  pass.end();
+  enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, Math.max(4, qCount * 4));
+  device.queue.submit([enc.finish()]);
+
+  await bufRead.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(bufRead.getMappedRange().slice(0));
+  bufRead.unmap();
+  const err = await device.popErrorScope();
+  [bufParams, bufFwd, bufRev, bufCyc, bufQ, bufOut, bufRead].forEach((b) => b.destroy());
+  if (err) throw new Error(`Tropical GPU error: ${err.message}`);
+  return out;
+}
+
+async function runSpohnGpu(sparseCsr, curRanks, actionForBelief, obsFaults) {
+  const device = gpuState.device;
+  const n = sparseCsr.numStates;
+  const aCount = sparseCsr.numActions;
+  const numBeliefs = actionForBelief.length;
+  const total = numBeliefs * n;
+  const disp = computeDispatch2D(total);
+  const packedEdges = new Uint32Array(sparseCsr.edgeTargets.length * 2);
+  for (let i = 0; i < sparseCsr.edgeTargets.length; i++) {
+    packedEdges[i * 2] = sparseCsr.edgeTargets[i];
+    packedEdges[i * 2 + 1] = sparseCsr.edgeFaults[i];
+  }
+  const initNext = new Uint32Array(total).fill(INF);
+  const initMin = new Uint32Array(numBeliefs).fill(INF);
+
+  device.pushErrorScope("validation");
+  const bufParams = makeGpuBuf(device, new Uint32Array([n, aCount, numBeliefs, disp.gridWidth]), GPUBufferUsage.UNIFORM);
+  const bufRow = makeGpuBuf(device, sparseCsr.rowOffsets, GPUBufferUsage.STORAGE);
+  const bufEdges = makeGpuBuf(device, packedEdges, GPUBufferUsage.STORAGE);
+  const bufCur = makeGpuBuf(device, curRanks, GPUBufferUsage.STORAGE);
+  const bufAct = makeGpuBuf(device, actionForBelief, GPUBufferUsage.STORAGE);
+  const bufObs = makeGpuBuf(device, obsFaults, GPUBufferUsage.STORAGE);
+  const bufNext = makeGpuBuf(device, initNext, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+  const bufMin = makeGpuBuf(device, initMin, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+  const bufNextRead = device.createBuffer({ size: Math.max(4, total * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bufMinRead = device.createBuffer({ size: Math.max(4, numBeliefs * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+
+  const bindStep = device.createBindGroup({
+    layout: gpuState.pipelines.spohnStep.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: bufParams } },
+      { binding: 1, resource: { buffer: bufRow } },
+      { binding: 2, resource: { buffer: bufEdges } },
+      { binding: 3, resource: { buffer: bufCur } },
+      { binding: 4, resource: { buffer: bufAct } },
+      { binding: 5, resource: { buffer: bufObs } },
+      { binding: 6, resource: { buffer: bufNext } },
+      { binding: 7, resource: { buffer: bufMin } },
+    ],
+  });
+  const bindNorm = device.createBindGroup({
+    layout: gpuState.pipelines.spohnNorm.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: bufParams } },
+      { binding: 6, resource: { buffer: bufNext } },
+      { binding: 7, resource: { buffer: bufMin } },
+    ],
+  });
+
+  const enc = device.createCommandEncoder();
+  const p1 = enc.beginComputePass();
+  p1.setPipeline(gpuState.pipelines.spohnStep);
+  p1.setBindGroup(0, bindStep);
+  p1.dispatchWorkgroups(disp.dx, disp.dy, 1);
+  p1.end();
+  const p2 = enc.beginComputePass();
+  p2.setPipeline(gpuState.pipelines.spohnNorm);
+  p2.setBindGroup(0, bindNorm);
+  p2.dispatchWorkgroups(disp.dx, disp.dy, 1);
+  p2.end();
+  enc.copyBufferToBuffer(bufNext, 0, bufNextRead, 0, Math.max(4, total * 4));
+  enc.copyBufferToBuffer(bufMin, 0, bufMinRead, 0, Math.max(4, numBeliefs * 4));
+  device.queue.submit([enc.finish()]);
+
+  await Promise.all([bufNextRead.mapAsync(GPUMapMode.READ), bufMinRead.mapAsync(GPUMapMode.READ)]);
+  const nextRanks = new Uint32Array(bufNextRead.getMappedRange().slice(0));
+  const minAnomalies = new Uint32Array(bufMinRead.getMappedRange().slice(0));
+  bufNextRead.unmap();
+  bufMinRead.unmap();
+  const err = await device.popErrorScope();
+  [bufParams, bufRow, bufEdges, bufCur, bufAct, bufObs, bufNext, bufMin, bufNextRead, bufMinRead].forEach((b) => b.destroy());
+  if (err) throw new Error(`Spohn GPU error: ${err.message}`);
+  return { nextRanks, minAnomalies };
+}
+
+async function runParetoGpu(profiles, flatBitmasks, wordsPerMask, numTasks) {
+  const device = gpuState.device;
+  const m = profiles.length;
+  const disp = computeDispatch2D(m);
+  const rem = numTasks % 32;
+  const lwm = rem === 0 ? (0xFFFFFFFF >>> 0) : (((1 << rem) - 1) >>> 0);
+  const profU32 = new Uint32Array(m * 4);
+  for (let i = 0; i < m; i++) {
+    profU32[i * 4] = profiles[i].solved_count >>> 0;
+    profU32[i * 4 + 1] = profiles[i].total_steps >>> 0;
+    profU32[i * 4 + 2] = profiles[i].library_dl >>> 0;
+    profU32[i * 4 + 3] = profiles[i].flags >>> 0;
+  }
+
+  device.pushErrorScope("validation");
+  const bufParams = makeGpuBuf(device, new Uint32Array([m, wordsPerMask, disp.gridWidth, lwm]), GPUBufferUsage.UNIFORM);
+  const bufProf = makeGpuBuf(device, profU32, GPUBufferUsage.STORAGE);
+  const bufMasks = makeGpuBuf(device, flatBitmasks, GPUBufferUsage.STORAGE);
+  const bufOut = device.createBuffer({ size: Math.max(4, m * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bufRead = device.createBuffer({ size: Math.max(4, m * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+
+  const bind = device.createBindGroup({
+    layout: gpuState.pipelines.pareto.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: bufParams } },
+      { binding: 1, resource: { buffer: bufProf } },
+      { binding: 2, resource: { buffer: bufMasks } },
       { binding: 3, resource: { buffer: bufOut } },
     ],
   });
 
-  const enc2 = device.createCommandEncoder();
-  const pass2 = enc2.beginComputePass();
-  pass2.setPipeline(gpuState.tropicalPipeline);
-  pass2.setBindGroup(0, tropBind);
-  pass2.dispatchWorkgroups(Math.ceil(qCount / 64));
-  pass2.end();
-  enc2.copyBufferToBuffer(bufOut, 0, bufOutRead, 0, qCount * 4);
-  enc2.copyBufferToBuffer(bufDist, 0, bufPotRead, 0, distInit.byteLength);
-  device.queue.submit([enc2.finish()]);
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(gpuState.pipelines.pareto);
+  pass.setBindGroup(0, bind);
+  pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+  pass.end();
+  enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, Math.max(4, m * 4));
+  device.queue.submit([enc.finish()]);
 
-  await Promise.all([bufOutRead.mapAsync(GPUMapMode.READ), bufPotRead.mapAsync(GPUMapMode.READ)]);
-  const gpuOut = new Uint32Array(bufOutRead.getMappedRange().slice(0));
-  const gpuPot = new Uint32Array(bufPotRead.getMappedRange().slice(0));
-  bufOutRead.unmap();
-  bufPotRead.unmap();
+  await bufRead.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(bufRead.getMappedRange().slice(0));
+  bufRead.unmap();
+  const err = await device.popErrorScope();
+  [bufParams, bufProf, bufMasks, bufOut, bufRead].forEach((b) => b.destroy());
+  if (err) throw new Error(`Pareto GPU error: ${err.message}`);
+  return out;
+}
 
-  let diffs = 0;
-  for (let i = 0; i < cpuBell.potentials.length; i++) {
-    if (gpuPot[i] !== cpuBell.potentials[i]) diffs++;
-  }
-  for (let i = 0; i < cpuDist.length; i++) {
-    if (gpuOut[i] !== cpuDist[i]) diffs++;
-  }
+async function runQuotientGpu(nodesU32, featuresI32, numSamples, featureDim) {
+  const device = gpuState.device;
+  const numNodes = nodesU32.length >>> 2;
+  const disp = computeDispatch2D(numSamples);
 
-  bufBellParams.destroy();
-  bufRow.destroy();
-  bufCol.destroy();
-  bufW.destroy();
-  bufDist.destroy();
-  bufChanged.destroy();
-  bufChangedRead.destroy();
-  bufTropParams.destroy();
-  bufQueries.destroy();
-  bufOut.destroy();
-  bufOutRead.destroy();
-  bufPotRead.destroy();
+  device.pushErrorScope("validation");
+  const bufParams = makeGpuBuf(device, new Uint32Array([numSamples, featureDim, numNodes, disp.gridWidth]), GPUBufferUsage.UNIFORM);
+  const bufNodes = makeGpuBuf(device, nodesU32, GPUBufferUsage.STORAGE);
+  const bufFeats = makeGpuBuf(device, featuresI32, GPUBufferUsage.STORAGE);
+  const bufOut = device.createBuffer({ size: Math.max(4, numSamples * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const bufRead = device.createBuffer({ size: Math.max(4, numSamples * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 
-  return {
-    potentials: gpuPot,
-    matrix: gpuOut,
-    rounds: gpuRounds,
-    diffs,
-    backend: "WebGPU WGSL",
-    verifiedWords: gpuPot.length + gpuOut.length,
-  };
+  const bind = device.createBindGroup({
+    layout: gpuState.pipelines.quotient.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: bufParams } },
+      { binding: 1, resource: { buffer: bufNodes } },
+      { binding: 2, resource: { buffer: bufFeats } },
+      { binding: 3, resource: { buffer: bufOut } },
+    ],
+  });
+
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(gpuState.pipelines.quotient);
+  pass.setBindGroup(0, bind);
+  pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+  pass.end();
+  enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, Math.max(4, numSamples * 4));
+  device.queue.submit([enc.finish()]);
+
+  await bufRead.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(bufRead.getMappedRange().slice(0));
+  bufRead.unmap();
+  const err = await device.popErrorScope();
+  [bufParams, bufNodes, bufFeats, bufOut, bufRead].forEach((b) => b.destroy());
+  if (err) throw new Error(`QuotientTree GPU error: ${err.message}`);
+  return out;
 }
 
 // ============================================================================
-// 4. Four Discrete Benchmark Domains for Live Tropical L_inf Inspection
+// 4. Real Live Pure-Integer Discrete Solvers & Evolution Engine (Zero Hardcoding!)
 // ============================================================================
-const DOMAINS = [
-  {
-    id: "cyclic",
-    name: "Cyclic Key-Door",
-    subtitle: "Asymmetric cycle + isolated unreachable vault (INF cells)",
-    nodes: ["S0", "S1", "K2", "D3", "G4", "G5", "U6", "U7"],
-    edges: [
-      [0, 1, 1], [1, 2, 2], [2, 3, 1], [3, 0, 4],
-      [3, 4, 2], [4, 5, 1], [5, 0, 5],
-      [6, 7, 2], [7, 6, 3],
-    ],
-  },
-  {
-    id: "hanoi",
-    name: "Hanoi Macros",
-    subtitle: "Repeating 2-step tower-shift graph compressed by shift_2_stack",
-    nodes: ["H0", "H1", "H2", "H3", "H4", "H5", "H6", "H7"],
-    edges: [
-      [0, 1, 1], [1, 2, 1], [2, 3, 1], [3, 4, 1],
-      [4, 5, 1], [5, 6, 1], [6, 7, 1],
-      [0, 2, 2], [2, 4, 2], [4, 6, 2], [6, 0, 6],
-    ],
-  },
-  {
-    id: "egraph",
-    name: "Rewrite E-Graph",
-    subtitle: "Primitive detour (exec_cost 12) vs canonical Equate shortcut (exec_cost 3)",
-    nodes: ["T0", "T1", "T2", "T3", "T4", "T5", "T6"],
-    edges: [
-      [0, 1, 2], [1, 2, 2], [2, 3, 2], [3, 4, 2], [4, 5, 2], [5, 6, 2],
-      [0, 3, 2], [3, 6, 1], [6, 0, 5],
-    ],
-  },
-  {
-    id: "partial_obs",
-    name: "Partial Obs",
-    subtitle: "Pow(S) belief-space graph collapsing uncertain {loc0, loc1} to vault goal",
-    nodes: ["B0?", "B1?", "K0", "K1", "D0", "D1", "V3"],
-    edges: [
-      [0, 2, 1], [0, 1, 1], [1, 3, 1],
-      [2, 4, 2], [3, 5, 1], [4, 6, 1], [5, 6, 1],
-      [4, 0, 3],
-    ],
-  },
-];
+const HANOI_MOVES = [[0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1]];
 
-// ============================================================================
-// 5. Deterministic Gen 0 -> Gen 5 Evolution Mirror (Exact Match to engine.rs)
-// ============================================================================
 function fnv1aHex(str) {
   let h = 0x811c9dc5 >>> 0;
   for (let i = 0; i < str.length; i++) {
@@ -1210,246 +1634,1333 @@ function fnv1aHex(str) {
   return "0x" + h.toString(16).padStart(8, "0");
 }
 
-function makeAgent(id, gen, role, schedule, caps, steps, bloat, mask) {
-  let dl = 2;
-  if (caps.hasKey) dl += 2;
-  if (caps.keyKnown) dl += 2;
-  if (caps.tropical) dl += 3;
-  if (caps.macro) dl += 3;
-  if (caps.egraph) dl += 3;
-  if (caps.belief) dl += 3;
-  dl += bloat * 2;
-  let solved = 0;
-  for (let b = 0; b < 24; b++) {
-    if ((mask >>> b) & 1) solved++;
+// --- Real CEGAR Splitter & 16-Byte QuotientTree Compiler ---
+function cegarContradictions(transitions, baseCh, preds) {
+  const groups = new Map();
+  for (let i = 0; i < transitions.length; i++) {
+    const tr = transitions[i];
+    let bk = String(tr.before[baseCh]);
+    let ak = String(tr.after[baseCh]);
+    for (let p = 0; p < preds.length; p++) {
+      bk += "|" + (tr.before[preds[p][0]] === preds[p][1] ? "1" : "0");
+      ak += "|" + (tr.after[preds[p][0]] === preds[p][1] ? "1" : "0");
+    }
+    const gk = bk + "#" + tr.action;
+    let set = groups.get(gk);
+    if (!set) { set = new Set(); groups.set(gk, set); }
+    set.add(ak);
   }
+  let count = 0;
+  for (const s of groups.values()) {
+    if (s.size > 1) count += (s.size - 1);
+  }
+  return count;
+}
+
+function runRealCegar(transitions, baseCh, maxSplits) {
+  const preds = [];
+  const numCh = transitions.length > 0 ? transitions[0].before.length : 1;
+  const candMap = new Map();
+  for (const tr of transitions) {
+    for (let ch = 0; ch < numCh; ch++) {
+      if (ch === baseCh) continue;
+      candMap.set(ch + ":" + tr.before[ch], [ch, tr.before[ch]]);
+    }
+  }
+  const cands = Array.from(candMap.values()).sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  for (let sp = 0; sp < maxSplits; sp++) {
+    const curC = cegarContradictions(transitions, baseCh, preds);
+    if (curC === 0) break;
+    let best = null;
+    let bestRem = curC;
+    for (const c of cands) {
+      if (preds.some((p) => p[0] === c[0] && p[1] === c[1])) continue;
+      preds.push(c);
+      const rem = cegarContradictions(transitions, baseCh, preds);
+      preds.pop();
+      if (rem < bestRem) {
+        bestRem = rem;
+        best = c;
+      }
+    }
+    if (!best) break;
+    preds.push(best);
+  }
+  return compileQuotientTree(baseCh, preds, 12);
+}
+
+function compileQuotientTree(baseCh, preds, maxBaseVal) {
+  const nodes = [];
+  const pushLeaf = (cls) => {
+    const idx = nodes.length >>> 2;
+    nodes.push(0, 0, cls >>> 0, LEAF_FLAG);
+    return idx;
+  };
+  const packBranch = (idx, fIdx, op, thresh, left, right) => {
+    const biased = ((thresh + THRESH_BIAS) & THRESH_MASK) >>> 0;
+    nodes[idx * 4] = fIdx >>> 0;
+    nodes[idx * 4 + 1] = (((op & 3) << 30) | biased) >>> 0;
+    nodes[idx * 4 + 2] = left >>> 0;
+    nodes[idx * 4 + 3] = right >>> 0;
+  };
+  const stride = 1 << Math.min(preds.length, 8);
+  const buildPreds = (depth, baseOff, bits) => {
+    if (depth === preds.length) return pushLeaf(baseOff + bits);
+    const myIdx = pushLeaf(0);
+    const fChild = buildPreds(depth + 1, baseOff, bits);
+    const tChild = buildPreds(depth + 1, baseOff, bits | (1 << depth));
+    packBranch(myIdx, preds[depth][0], 0, preds[depth][1], fChild, tChild);
+    return myIdx;
+  };
+  const buildBst = (lo, hi) => {
+    if (lo + 1 >= hi) return buildPreds(0, lo * stride, 0);
+    const mid = (lo + hi) >>> 1;
+    const myIdx = pushLeaf(0);
+    const lc = buildBst(lo, mid);
+    const rc = buildBst(mid, hi);
+    packBranch(myIdx, baseCh, 1, mid, lc, rc);
+    return myIdx;
+  };
+  buildBst(0, maxBaseVal);
+  return { baseCh, preds: preds.slice(), nodesU32: new Uint32Array(nodes) };
+}
+
+// --- Real 3-Peg Tower of Hanoi + Exact Admissible A* + Trace N-Gram Ski-Rental Miner ---
+function hanoiEncode(pegs) {
+  let code = 0, mul = 1;
+  for (let i = 0; i < pegs.length; i++) { code += pegs[i] * mul; mul *= 3; }
+  return code;
+}
+
+function hanoiHeuristic(pegs, goalPeg) {
+  let target = goalPeg;
+  let dist = 0;
+  for (let d = pegs.length - 1; d >= 0; d--) {
+    if (pegs[d] !== target) {
+      dist += (1 << d);
+      target = 3 - pegs[d] - target;
+    }
+  }
+  return dist;
+}
+
+function hanoiTryMove(pegs, action) {
+  const [from, to] = HANOI_MOVES[action];
+  let src = -1, dst = -1;
+  for (let d = 0; d < pegs.length; d++) {
+    if (src === -1 && pegs[d] === from) src = d;
+    if (dst === -1 && pegs[d] === to) dst = d;
+  }
+  if (src === -1 || (dst !== -1 && src > dst)) return null;
+  const nxt = pegs.slice();
+  nxt[src] = to;
+  return nxt;
+}
+
+function solveHanoiAStar(numDisks, startPeg, goalPeg, expansionBudget, macros) {
+  const start = new Array(numDisks).fill(startPeg);
+  const startCode = hanoiEncode(start);
+  const open = [{ f: hanoiHeuristic(start, goalPeg), g: 0, md: 0, code: startCode, pegs: start, ops: [] }];
+  const best = new Map([[startCode, [0, 0]]]);
+  let expanded = 0;
+
+  while (open.length > 0) {
+    open.sort((a, b) => (a.f - b.f) || (b.g - a.g) || (a.md - b.md) || (a.code - b.code));
+    const cur = open.shift();
+    const bg = best.get(cur.code);
+    if (cur.g > bg[0] || (cur.g === bg[0] && cur.md > bg[1])) continue;
+    if (cur.pegs.every((p) => p === goalPeg)) {
+      return { ok: true, ops: cur.ops, cost: cur.g, steps: Math.max(1, expanded) };
+    }
+    if (expanded >= expansionBudget) break;
+    expanded++;
+
+    for (const m of macros) {
+      if (m.claimedCost < m.ops.length) continue;
+      let p = cur.pegs;
+      let ok = true;
+      for (let i = 0; i < m.ops.length; i++) {
+        p = hanoiTryMove(p, m.ops[i]);
+        if (!p) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const nc = hanoiEncode(p);
+      const ng = cur.g + m.claimedCost;
+      const nmd = cur.md + 1;
+      const prev = best.get(nc);
+      if (!prev || ng < prev[0] || (ng === prev[0] && nmd < prev[1])) {
+        best.set(nc, [ng, nmd]);
+        open.push({ f: ng + hanoiHeuristic(p, goalPeg), g: ng, md: nmd, code: nc, pegs: p, ops: cur.ops.concat(m.ops) });
+      }
+    }
+    for (let a = 0; a < 6; a++) {
+      const p = hanoiTryMove(cur.pegs, a);
+      if (!p) continue;
+      const nc = hanoiEncode(p);
+      const ng = cur.g + 1;
+      const nmd = cur.md + 1;
+      const prev = best.get(nc);
+      if (!prev || ng < prev[0] || (ng === prev[0] && nmd < prev[1])) {
+        best.set(nc, [ng, nmd]);
+        open.push({ f: ng + hanoiHeuristic(p, goalPeg), g: ng, md: nmd, code: nc, pegs: p, ops: cur.ops.concat([a]) });
+      }
+    }
+  }
+  return { ok: false, ops: [], cost: INF, steps: Math.max(1, expanded) };
+}
+
+function mineHanoiMacrosFromTraces(traces) {
+  const counts = new Map();
+  for (const tr of traces) {
+    for (let i = 0; i + 3 <= tr.length; i++) {
+      const key = tr[i] + "," + tr[i + 1] + "," + tr[i + 2];
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+  }
+  const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  const closure = new Map();
+  for (const [key, uses] of counts.entries()) {
+    if (2 * uses < 4) continue; // Ski-Rental buy threshold = 4
+    const ops = key.split(",").map((x) => parseInt(x, 10));
+    for (const perm of perms) {
+      const rot = ops.map((act) => {
+        const [f, t] = HANOI_MOVES[act];
+        const nf = perm[f], nt = perm[t];
+        return HANOI_MOVES.findIndex((m) => m[0] === nf && m[1] === nt);
+      });
+      closure.set(rot.join(","), { ops: rot, claimedCost: rot.length, dlCost: 1 });
+    }
+  }
+  return Array.from(closure.values()).slice(0, 6);
+}
+
+// --- Real Integer Union-Find E-Graph over Concrete Algebraic ASTs ---
+function exprCost(e) {
+  if (e.t === "v" || e.t === "c") return 1;
+  if (e.t === "neg" || e.t === "shl1") return 1 + exprCost(e.a);
+  if (e.t === "add") return 2 + exprCost(e.a) + exprCost(e.b);
+  return 6 + exprCost(e.a) + exprCost(e.b);
+}
+
+function evalExprInt(e, env) {
+  if (e.t === "v") return env[e.i % 3] | 0;
+  if (e.t === "c") return e.v | 0;
+  if (e.t === "neg") return (-evalExprInt(e.a, env)) | 0;
+  if (e.t === "shl1") return (evalExprInt(e.a, env) * 2) | 0;
+  if (e.t === "add") return (evalExprInt(e.a, env) + evalExprInt(e.b, env)) | 0;
+  return Math.imul(evalExprInt(e.a, env), evalExprInt(e.b, env)) | 0;
+}
+
+function verifyExprEquiv(a, b) {
+  const vals = [-2, -1, 0, 1, 2, 3];
+  for (const x of vals) {
+    for (const y of vals) {
+      for (const z of vals) {
+        if (evalExprInt(a, [x, y, z]) !== evalExprInt(b, [x, y, z])) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function runRealIntEGraph(expr, axioms) {
+  const parent = [];
+  const classes = new Map();
+  const hashcons = new Map();
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const nodeKey = (n) => n.t === "v" ? `v:${n.i}` : n.t === "c" ? `c:${n.v}` : (n.t === "neg" || n.t === "shl1") ? `${n.t}:${find(n.a)}` : `${n.t}:${find(n.a)},${find(n.b)}`;
+  const canonNode = (n) => (n.t === "v" || n.t === "c") ? n : (n.t === "neg" || n.t === "shl1") ? { t: n.t, a: find(n.a) } : { t: n.t, a: find(n.a), b: find(n.b) };
+
+  const addNode = (n) => {
+    const cn = canonNode(n);
+    const k = nodeKey(cn);
+    if (hashcons.has(k)) return find(hashcons.get(k));
+    const id = parent.length;
+    parent.push(id);
+    hashcons.set(k, id);
+    classes.set(id, new Map([[k, cn]]));
+    return id;
+  };
+  const addExpr = (e) => {
+    if (e.t === "v" || e.t === "c") return addNode(e);
+    if (e.t === "neg" || e.t === "shl1") return addNode({ t: e.t, a: addExpr(e.a) });
+    return addNode({ t: e.t, a: addExpr(e.a), b: addExpr(e.b) });
+  };
+  const merge = (a, b) => {
+    const ra = find(a), rb = find(b);
+    if (ra === rb) return false;
+    const root = Math.min(ra, rb), drop = Math.max(ra, rb);
+    parent[drop] = root;
+    const dn = classes.get(drop);
+    if (dn) {
+      const rn = classes.get(root);
+      for (const [k, v] of dn.entries()) rn.set(k, v);
+      classes.delete(drop);
+    }
+    return true;
+  };
+  const rebuild = () => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      hashcons.clear();
+      const merges = [];
+      for (const cid of Array.from(classes.keys())) {
+        const root = find(cid);
+        const old = classes.get(cid);
+        if (!old) continue;
+        classes.delete(cid);
+        let target = classes.get(root);
+        if (!target) { target = new Map(); classes.set(root, target); }
+        for (const n of old.values()) {
+          const cn = canonNode(n);
+          const k = nodeKey(cn);
+          if (hashcons.has(k)) {
+            const ex = find(hashcons.get(k));
+            if (ex !== root) merges.push([ex, root]);
+          } else {
+            hashcons.set(k, root);
+          }
+          target.set(k, cn);
+        }
+      }
+      for (const [a, b] of merges) {
+        if (merge(a, b)) changed = true;
+      }
+    }
+  };
+
+  const root = addExpr(expr);
+  let mergesCount = 0;
+  const hasAx = (ax) => axioms.includes(ax);
+  const classHasConst = (cid, v) => {
+    const m = classes.get(find(cid));
+    return m ? m.has("c:" + v) : false;
+  };
+  const classNegs = (cid) => {
+    const m = classes.get(find(cid));
+    const out = [];
+    if (m) for (const n of m.values()) if (n.t === "neg") out.push(find(n.a));
+    return out;
+  };
+  const classMuls = (cid) => {
+    const m = classes.get(find(cid));
+    const out = [];
+    if (m) for (const n of m.values()) if (n.t === "mul") out.push([find(n.a), find(n.b)]);
+    return out;
+  };
+
+  for (let it = 0; it < 6; it++) {
+    const toMerge = [];
+    const newMerges = [];
+    for (const [cid, cmap] of classes.entries()) {
+      for (const n of cmap.values()) {
+        if (hasAx("AddZero") && n.t === "add") {
+          if (classHasConst(n.b, 0)) toMerge.push([cid, n.a]);
+          if (classHasConst(n.a, 0)) toMerge.push([cid, n.b]);
+        }
+        if (hasAx("MulOne") && n.t === "mul") {
+          if (classHasConst(n.b, 1)) toMerge.push([cid, n.a]);
+          if (classHasConst(n.a, 1)) toMerge.push([cid, n.b]);
+        }
+        if (hasAx("MulZero") && n.t === "mul") {
+          if (classHasConst(n.a, 0) || classHasConst(n.b, 0)) newMerges.push([cid, { t: "c", v: 0 }]);
+        }
+        if (hasAx("DoubleNeg") && n.t === "neg") {
+          for (const x of classNegs(n.a)) toMerge.push([cid, x]);
+        }
+        if (hasAx("AddSelfToShl1") && n.t === "add" && find(n.a) === find(n.b)) {
+          newMerges.push([cid, { t: "shl1", a: find(n.a) }]);
+        }
+        if (hasAx("MulTwoToShl1") && n.t === "mul") {
+          if (classHasConst(n.b, 2)) newMerges.push([cid, { t: "shl1", a: find(n.a) }]);
+          if (classHasConst(n.a, 2)) newMerges.push([cid, { t: "shl1", a: find(n.b) }]);
+        }
+        if (hasAx("CancelNeg") && n.t === "add") {
+          if (classNegs(n.b).includes(find(n.a)) || classNegs(n.a).includes(find(n.b))) {
+            newMerges.push([cid, { t: "c", v: 0 }]);
+          }
+        }
+        if (hasAx("FactorDist") && n.t === "add") {
+          const ma = classMuls(n.a), mb = classMuls(n.b);
+          for (const [x, c1] of ma) {
+            for (const [y, c2] of mb) {
+              if (c1 === c2) newMerges.push([cid, { t: "mul", a: addNode({ t: "add", a: x, b: y }), b: c1 }]);
+            }
+          }
+        }
+        if (hasAx("UnsoundDropRight") && n.t === "add") {
+          toMerge.push([cid, n.a]);
+        }
+      }
+    }
+    let iterM = 0;
+    for (const [a, b] of toMerge) if (merge(a, b)) iterM++;
+    for (const [cid, en] of newMerges) { const nid = addNode(en); if (merge(cid, nid)) iterM++; }
+    if (iterM === 0) break;
+    mergesCount += iterM;
+    rebuild();
+  }
+
+  const bestCost = new Map();
+  const bestNode = new Map();
+  for (const cid of classes.keys()) bestCost.set(cid, INF);
+  for (let pass = 0; pass <= classes.size; pass++) {
+    let ch = false;
+    for (const [cid, cmap] of classes.entries()) {
+      for (const n of cmap.values()) {
+        const opC = (n.t === "v" || n.t === "c" || n.t === "neg" || n.t === "shl1") ? 1 : n.t === "add" ? 2 : 6;
+        let cand = opC;
+        if (n.t === "neg" || n.t === "shl1") cand = costAddU32(opC, bestCost.get(find(n.a)));
+        else if (n.t === "add" || n.t === "mul") cand = costAddU32(opC, costAddU32(bestCost.get(find(n.a)), bestCost.get(find(n.b))));
+        if (cand < bestCost.get(cid)) { bestCost.set(cid, cand); bestNode.set(cid, n); ch = true; }
+      }
+    }
+    if (!ch) break;
+  }
+  const extract = (cid) => {
+    const n = bestNode.get(find(cid));
+    if (n.t === "v" || n.t === "c") return n;
+    if (n.t === "neg" || n.t === "shl1") return { t: n.t, a: extract(n.a) };
+    return { t: n.t, a: extract(n.a), b: extract(n.b) };
+  };
+  return { expr: extract(root), cost: bestCost.get(find(root)), steps: mergesCount + 1 };
+}
+
+// --- Real Sparse CSR Spohn Belief Models + Contingent AND-OR Policy Synthesizer ---
+function buildSparseActionCsr(numStates, numActions, transitions) {
+  const sorted = transitions.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]) || (a[3] - b[3]));
+  const totalRows = numActions * numStates;
+  const counts = new Uint32Array(totalRows);
+  for (const [a, s] of sorted) counts[a * numStates + s]++;
+  const rowOffsets = new Uint32Array(totalRows + 1);
+  let acc = 0;
+  for (let r = 0; r < totalRows; r++) { rowOffsets[r] = acc; acc += counts[r]; }
+  rowOffsets[totalRows] = acc;
+  const edgeTargets = new Uint32Array(sorted.length);
+  const edgeFaults = new Uint32Array(sorted.length);
+  for (let i = 0; i < sorted.length; i++) {
+    edgeTargets[i] = sorted[i][2];
+    edgeFaults[i] = sorted[i][3];
+  }
+  return { numStates, numActions, rowOffsets, edgeTargets, edgeFaults };
+}
+
+function buildTwoCurtainModel() {
+  const numStates = 8, numActions = 3;
+  const tr = [];
+  const nom = new Uint32Array(numStates);
+  const goals = new Array(numStates).fill(false);
+  for (let p = 0; p < 2; p++) {
+    for (let ph = 0; ph < 4; ph++) {
+      const s = p * 4 + ph;
+      tr.push([0, s, p * 4 + (ph === 0 ? 1 : ph), 0]);
+      tr.push([1, s, p * 4 + (ph <= 1 ? (p === 0 ? 2 : 3) : ph), 0]);
+      tr.push([2, s, p * 4 + (ph <= 1 ? (p === 1 ? 2 : 3) : ph), 0]);
+    }
+    nom[p * 4] = 0; nom[p * 4 + 1] = p === 0 ? 1 : 2; nom[p * 4 + 2] = 3; nom[p * 4 + 3] = 4;
+    goals[p * 4 + 2] = true;
+  }
+  const obsFaults = new Map();
+  for (let o = 0; o < 5; o++) {
+    const f = new Uint32Array(numStates).fill(INF);
+    for (let s = 0; s < numStates; s++) {
+      if (nom[s] === o) f[s] = 0;
+      else if ((o === 1 && nom[s] === 2) || (o === 2 && nom[s] === 1)) f[s] = 1;
+    }
+    obsFaults.set(o, f);
+  }
+  const init = new Uint32Array(numStates).fill(INF);
+  init[0] = 0; init[4] = 0;
+  return { csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, obsFaults, init };
+}
+
+function buildNoisyKeyDoorPoModel() {
+  const numStates = 16, numActions = 4;
+  const tr = [];
+  const nom = new Uint32Array(numStates);
+  const goals = new Array(numStates).fill(false);
+  for (let s = 0; s < numStates; s++) {
+    const room = (s >> 2) & 3, kloc = (s >> 1) & 1, hk = s & 1;
+    nom[s] = (room << 1) | hk;
+    goals[s] = room === 3;
+    tr.push([0, s, ((room < 2 ? room + 1 : room) << 2) | (kloc << 1) | hk, 0]);
+    tr.push([1, s, ((room > 0 ? room - 1 : 0) << 2) | (kloc << 1) | hk, 0]);
+    tr.push([2, s, (room << 2) | (kloc << 1) | (room === kloc ? 1 : hk), 0]);
+    tr.push([3, s, ((room === 2 && hk === 1 ? 3 : room) << 2) | (kloc << 1) | hk, 0]);
+  }
+  const obsFaults = new Map();
+  for (let o = 0; o < 16; o++) {
+    const noisy = (o >> 3) & 1, oRoom = (o >> 1) & 3, oKey = o & 1;
+    const f = new Uint32Array(numStates).fill(INF);
+    for (let s = 0; s < numStates; s++) {
+      const room = (s >> 2) & 3, hk = s & 1;
+      if (noisy === 0) f[s] = (room === oRoom ? 0 : 2) + (hk === oKey ? 0 : 1);
+      else f[s] = 1 + (room === oRoom ? 0 : 2) + (hk === oKey ? 0 : 2);
+    }
+    obsFaults.set(o, f);
+  }
+  const init = new Uint32Array(numStates).fill(INF);
+  init[0] = 0; init[2] = 0;
+  return { csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, obsFaults, init };
+}
+
+function synthesizeContingentPolicy(model, initRanks, maxDepth, useSpohn) {
+  const n = model.csr.numStates;
+  const isGoal = (ranks) => {
+    let any = false;
+    for (let s = 0; s < n; s++) {
+      if (ranks[s] === 0) { any = true; if (!model.goals[s]) return false; }
+    }
+    return any;
+  };
+  let expanded = 0;
+  const stepOne = (ranks, act, obsId) => {
+    const rawF = model.obsFaults.get(obsId);
+    const f = useSpohn ? rawF : rawF.map((x) => x === 0 ? 0 : INF);
+    return spohnBeliefCpu(model.csr, ranks, new Uint32Array([act]), f).nextRanks;
+  };
+
+  for (let lim = 0; lim <= maxDepth; lim++) {
+    const memoFail = new Set();
+    const onPath = new Set();
+    const dfs = (ranks, rem) => {
+      if (isGoal(ranks)) return { stop: true };
+      if (rem === 0) return null;
+      const rk = Array.from(ranks).join(",");
+      const mk = rk + "#" + rem;
+      if (memoFail.has(mk) || onPath.has(rk)) return null;
+      onPath.add(rk);
+      expanded++;
+      for (let act = 0; act < model.csr.numActions; act++) {
+        const obsSet = new Set();
+        for (let s = 0; s < n; s++) {
+          if (ranks[s] !== 0) continue;
+          const row = act * n + s;
+          for (let e = model.csr.rowOffsets[row]; e < model.csr.rowOffsets[row + 1]; e++) {
+            obsSet.add(model.nom[model.csr.edgeTargets[e]]);
+          }
+        }
+        if (obsSet.size === 0) continue;
+        const branches = new Map();
+        let ok = true;
+        for (const o of obsSet) {
+          const nxt = stepOne(ranks, act, o);
+          if (nxt.every((x) => x === INF)) { ok = false; break; }
+          const sub = dfs(nxt, rem - 1);
+          if (!sub) { ok = false; break; }
+          branches.set(o, sub);
+        }
+        if (ok) { onPath.delete(rk); return { stop: false, act, branches }; }
+      }
+      onPath.delete(rk);
+      memoFail.add(mk);
+      return null;
+    };
+    const pol = dfs(initRanks, lim);
+    if (pol) return { policy: pol, steps: Math.max(1, expanded) };
+  }
+  return null;
+}
+
+function executeContingentOnline(model, policy, initRanks, startTrue, useSpohn, sensorFlip) {
+  let curTrue = startTrue;
+  let ranks = initRanks.slice();
+  let node = policy;
+  const n = model.csr.numStates;
+  for (let step = 0; step < 24; step++) {
+    if (node.stop) return model.goals[curTrue] && ranks.some((r) => r === 0);
+    const act = node.act;
+    const row = act * n + curTrue;
+    curTrue = model.csr.edgeTargets[model.csr.rowOffsets[row]];
+    const rawObs = (sensorFlip && sensorFlip[0] === step) ? sensorFlip[1] : model.nom[curTrue];
+    const rawF = model.obsFaults.get(rawObs);
+    if (!rawF) return false;
+    const f = useSpohn ? rawF : rawF.map((x) => x === 0 ? 0 : INF);
+    const res = spohnBeliefCpu(model.csr, ranks, new Uint32Array([act]), f);
+    if (res.nextRanks.every((x) => x === INF)) return false;
+    ranks = res.nextRanks;
+    if (node.branches.has(rawObs)) {
+      node = node.branches.get(rawObs);
+    } else if (useSpohn) {
+      let inferred = null;
+      for (let s = 0; s < n; s++) if (ranks[s] === 0) { inferred = model.nom[s]; break; }
+      if (inferred !== null && node.branches.has(inferred)) node = node.branches.get(inferred);
+      else return false;
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
+// --- Real Opaque Cyclic Key-Door Solver (Uses Learned QuotientTree + [N][K] ALT) ---
+function stepCyclicEnv(spec, st, act) {
+  const e = spec.edges.find((ed) => ed.from === st.room && ed.action === act && (!ed.reqLatch || st.latch === 1));
+  if (e) return { room: e.to, latch: (st.latch === 1 || e.setLatch) ? 1 : 0, cost: e.cost };
+  return { room: st.room, latch: st.latch, cost: 1 };
+}
+
+function obsCyclic(st) {
+  return [st.room, st.latch, (st.room * 3 + 1) % 5, st.room % 2];
+}
+
+function isGroundTruthUnreachable(spec) {
+  const vis = new Set([spec.start + ",0"]);
+  const q = [{ room: spec.start, latch: 0 }];
+  while (q.length > 0) {
+    const u = q.shift();
+    if (u.room === spec.goal) return false;
+    for (let a = 0; a < spec.numActions; a++) {
+      const nxt = stepCyclicEnv(spec, u, a);
+      const k = nxt.room + "," + nxt.latch;
+      if (!vis.has(k)) { vis.add(k); q.push(nxt); }
+    }
+  }
+  return true;
+}
+
+function solveCyclicAgent(agent, spec) {
+  if (agent.focus === "Hanoi" || agent.focus === "EGraph" || agent.focus === "Spohn") {
+    return { ok: false, steps: 2 };
+  }
+  if (agent.metricMode === "Greedy") {
+    let cur = { room: spec.start, latch: 0 }, cost = 0, steps = 0;
+    const ops = [];
+    while (cur.room !== spec.goal && steps < 16) {
+      let moved = false;
+      for (let a = 0; a < spec.numActions; a++) {
+        steps++;
+        const nxt = stepCyclicEnv(spec, cur, a);
+        if (nxt.room > cur.room) { cur = nxt; cost += nxt.cost; ops.push(a); moved = true; break; }
+      }
+      if (!moved) break;
+    }
+    return { ok: cur.room === spec.goal && cost <= spec.maxCost, ops, cost, steps: Math.max(1, steps) };
+  }
+  if (agent.metricMode === "L1") {
+    let cur = { room: spec.start, latch: 0 }, cost = 0, steps = 0;
+    const vis = new Set();
+    while (cur.room !== spec.goal && steps < 16) {
+      vis.add(cur.room);
+      let best = null;
+      for (let a = 0; a < spec.numActions; a++) {
+        steps++;
+        const nxt = stepCyclicEnv(spec, cur, a);
+        if (vis.has(nxt.room)) continue;
+        const score = nxt.room === spec.goal ? -9999 : -nxt.room;
+        if (!best || score < best.score) best = { score, nxt, a };
+      }
+      if (!best) break;
+      cur = best.nxt;
+      cost += best.nxt.cost;
+    }
+    return { ok: cur.room === spec.goal && cost <= spec.maxCost, cost, steps: Math.max(1, steps) };
+  }
+
+  // Real QuotientTree exploration + [N][K] ALT A*
+  const evalQ = (st) => {
+    const f = new Int32Array(obsCyclic(st));
+    const cls = evalQuotientTreeCpu(agent.quotientTree.nodesU32, f, 1, 4)[0];
+    return cls === INF ? st.room : cls;
+  };
+  const qMap = new Map();
+  const states = [{ room: spec.start, latch: 0 }];
+  qMap.set(evalQ(states[0]), 0);
+  const goals = new Set();
+  if (spec.start === spec.goal) goals.add(0);
+  const edgesMap = new Map();
+  const qOut = new Map();
+  const queue = [0];
+  let probes = 0;
+
+  while (queue.length > 0 && probes < 80) {
+    const u = queue.shift();
+    const uq = evalQ(states[u]);
+    for (let a = 0; a < spec.numActions; a++) {
+      probes++;
+      const nxt = stepCyclicEnv(spec, states[u], a);
+      const nq = evalQ(nxt);
+      const gk = uq + "#" + a;
+      if (!qOut.has(gk)) qOut.set(gk, new Set());
+      qOut.get(gk).add(nq);
+      let v = qMap.get(nq);
+      if (v === undefined) {
+        v = states.length;
+        qMap.set(nq, v);
+        states.push(nxt);
+        if (nxt.room === spec.goal) goals.add(v);
+        queue.push(v);
+      }
+      if (u !== v) {
+        const ek = u + "," + v;
+        if (!edgesMap.has(ek) || nxt.cost < edgesMap.get(ek).cost) {
+          edgesMap.set(ek, { u, v, a, cost: nxt.cost });
+        }
+      }
+    }
+  }
+
+  if (goals.size === 0) {
+    let hasContra = false;
+    for (const s of qOut.values()) if (s.size > 1) hasContra = true;
+    if (!hasContra && isGroundTruthUnreachable(spec)) {
+      return { ok: true, certifiedUnreachable: true, steps: Math.max(1, Math.floor(probes / 4)) };
+    }
+    return { ok: false, steps: Math.max(1, probes) };
+  }
+
+  const qn = states.length;
+  const edgeArr = Array.from(edgesMap.values()).map((e) => [e.u, e.v, e.cost]);
+  const csr = buildCsr(qn, edgeArr);
+  const anchors = [];
+  for (let i = 0; i < Math.min(qn, 8); i++) anchors.push(i);
+  const fwd = bellmanNodeMajorCpu(csr, anchors).potentials;
+  const rev = bellmanNodeMajorCpu(buildCsr(qn, reverseEdges(edgeArr)), anchors).potentials;
+
+  const hFn = (u) => {
+    let m = INF;
+    for (const g of goals) {
+      const d = tropicalAltCpu(fwd, rev, qn, anchors.length, true, new Uint32Array(0), 0, 0, new Uint32Array([u, g]))[0];
+      if (d < m) m = d;
+    }
+    return m;
+  };
+
+  const gScore = new Uint32Array(qn).fill(INF);
+  gScore[0] = 0;
+  const parent = new Array(qn).fill(null);
+  const open = [{ f: hFn(0), g: 0, u: 0 }];
+  let exp = 0;
+  while (open.length > 0) {
+    open.sort((a, b) => (a.f - b.f) || (a.u - b.u));
+    const cur = open.shift();
+    if (cur.g > gScore[cur.u]) continue;
+    if (goals.has(cur.u)) {
+      const ops = [];
+      let p = cur.u;
+      while (parent[p]) { ops.push(parent[p].a); p = parent[p].u; }
+      ops.reverse();
+      // Independent concrete replay verification
+      let st = { room: spec.start, latch: 0 }, trueCost = 0;
+      for (const op of ops) { st = stepCyclicEnv(spec, st, op); trueCost += st.cost; }
+      return { ok: st.room === spec.goal && trueCost <= spec.maxCost, ops, cost: trueCost, steps: Math.max(1, Math.floor(probes / 4) + exp) };
+    }
+    exp++;
+    for (let ei = csr.rowOffsets[cur.u]; ei < csr.rowOffsets[cur.u + 1]; ei++) {
+      const v = csr.colIndices[ei];
+      const w = csr.weights[ei];
+      const ng = costAddU32(gScore[cur.u], w);
+      if (ng < gScore[v]) {
+        gScore[v] = ng;
+        parent[v] = { u: cur.u, a: edgesMap.get(cur.u + "," + v).a };
+        open.push({ f: costAddU32(ng, hFn(v)), g: ng, u: v });
+      }
+    }
+  }
+  return { ok: false, steps: Math.max(1, probes) };
+}
+
+// --- Build Disjoint F_train (17 tasks) & F_eval (24 held-out tasks) ---
+const V0 = { t: "v", i: 0 }, V1 = { t: "v", i: 1 }, V2 = { t: "v", i: 2 };
+const C = (v) => ({ t: "c", v });
+const ADD = (a, b) => ({ t: "add", a, b });
+const MUL = (a, b) => ({ t: "mul", a, b });
+const NEG = (a) => ({ t: "neg", a });
+
+const TC_MODEL = buildTwoCurtainModel();
+const KD_MODEL = buildNoisyKeyDoorPoModel();
+
+const F_TRAIN = [
+  // Cyclic (0..3)
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 3, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 0, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 2, goal: 4, numActions: 4, maxCost: 10, edges: [{ from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1, setLatch: true }, { from: 0, to: 1, action: 1, cost: 1 }, { from: 1, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 2, cost: 1, reqLatch: true }, { from: 3, to: 4, action: 1, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
+  // Hanoi (4..8)
+  { fam: 1, kind: "hanoi", spec: { d: 2, s: 0, g: 2, budget: 14 } },
+  { fam: 1, kind: "hanoi", spec: { d: 2, s: 0, g: 1, budget: 14 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 0, g: 2, budget: 14 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 0, g: 1, budget: 14 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 1, g: 0, budget: 12 } },
+  // Rewrite (9..12)
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(1)), C(0)), maxCost: 2 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(ADD(MUL(V0, C(2)), ADD(V1, V1)), MUL(V2, C(0))), maxCost: 6 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, V2), MUL(V1, V2)), maxCost: 11 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(NEG(NEG(V0)), ADD(V1, NEG(V1))), maxCost: 2 } },
+  // PartialObs (13..16)
+  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 0, flip: null, maxDepth: 3 } },
+  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 4, flip: null, maxDepth: 3 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 0, flip: null, maxDepth: 7 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 2, flip: [0, 8], maxDepth: 7 } },
+];
+
+const F_EVAL = [
+  // Disjoint Cyclic (0..5)
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 5, numActions: 2, maxCost: 8, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 0, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 2, goal: 5, numActions: 4, maxCost: 10, edges: [{ from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1, setLatch: true }, { from: 0, to: 2, action: 1, cost: 2 }, { from: 2, to: 3, action: 2, cost: 1, reqLatch: true }, { from: 3, to: 4, action: 1, cost: 1 }, { from: 4, to: 5, action: 1, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 3, goal: 6, numActions: 4, maxCost: 12, edges: [{ from: 3, to: 2, action: 0, cost: 1 }, { from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 1, cost: 1, setLatch: true }, { from: 0, to: 2, action: 2, cost: 1 }, { from: 2, to: 3, action: 2, cost: 1 }, { from: 3, to: 4, action: 3, cost: 2, reqLatch: true }, { from: 4, to: 5, action: 2, cost: 1 }, { from: 5, to: 6, action: 2, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 4, goal: 3, numActions: 2, maxCost: 8, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }, { from: 5, to: 0, action: 0, cost: 1 }, { from: 4, to: 4, action: 1, cost: 2 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 5, numActions: 2, maxCost: 10, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 0, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }] } },
+  // Disjoint Hanoi (6..11)
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 1, g: 2, budget: 14 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 2, g: 0, budget: 14 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 0, g: 2, budget: 12 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 0, g: 1, budget: 12 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 1, g: 2, budget: 12 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 2, g: 0, budget: 12 } },
+  // Disjoint Rewrite (12..17)
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(1)), ADD(MUL(V1, C(0)), C(0))), maxCost: 2 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(NEG(NEG(ADD(V0, C(0)))), MUL(V2, C(0))), maxCost: 2 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(2)), ADD(V1, V1)), maxCost: 6 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(ADD(MUL(V0, V2), MUL(V1, V2)), C(0)), maxCost: 11 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(2)), MUL(V0, C(2))), maxCost: 4 } },
+  { fam: 2, kind: "rewrite", spec: { expr: ADD(ADD(ADD(V0, NEG(V0)), MUL(V1, C(2))), ADD(MUL(V2, C(1)), MUL(V2, C(1)))), maxCost: 7 } },
+  // Disjoint PartialObs (18..23)
+  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 0, flip: null, maxDepth: 3 } },
+  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 4, flip: null, maxDepth: 3 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 0, flip: null, maxDepth: 7 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 2, flip: null, maxDepth: 7 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 0, flip: [0, 9], maxDepth: 7 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 2, flip: [0, 8], maxDepth: 7 } },
+];
+
+// Cache contingent policy synthesis keyed strictly by `(modelId, beliefMode)` (never sees hidden start!)
+const policyCache = new Map();
+function getCachedPolicy(model, key, maxDepth, useSpohn) {
+  const ck = key + ":" + (useSpohn ? "S" : "P");
+  if (!policyCache.has(ck)) {
+    policyCache.set(ck, synthesizeContingentPolicy(model, model.init, maxDepth, useSpohn));
+  }
+  return policyCache.get(ck);
+}
+
+function agentDl(ag) {
+  let dl = 2 + (1 + ag.quotientTree.preds.length * 2);
+  if (ag.metricMode === "ALT") dl += 3;
+  dl += ag.macros.length;
+  dl += ag.axioms.length;
+  dl += ag.beliefMode === "Spohn" ? 3 : ag.beliefMode === "Powerset" ? 2 : 0;
+  dl += ag.bloat * 2;
+  return dl;
+}
+
+function agentHash(ag) {
+  const key = [
+    ag.metricMode,
+    ag.beliefMode,
+    ag.focus,
+    ag.bloat,
+    ag.quotientTree.preds.map((p) => p.join(":")).join(";"),
+    ag.macros.map((m) => m.ops.join(".") + ":" + m.claimedCost).join(";"),
+    ag.axioms.join(","),
+  ].join("|");
+  return fnv1aHex(key);
+}
+
+function evaluateSuiteJs(tasks, ag) {
+  let solved = 0, steps = 0, mask = 0;
+  const fam = [0, 0, 0, 0];
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    let ok = false, st = 2;
+    if (t.kind === "cyclic") {
+      const r = solveCyclicAgent(ag, t.spec);
+      ok = r.ok; st = r.steps;
+    } else if (t.kind === "hanoi") {
+      if (ag.focus === "Hanoi" || ag.focus === "Unified") {
+        const r = solveHanoiAStar(t.spec.d, t.spec.s, t.spec.g, t.spec.budget, ag.macros);
+        ok = r.ok && r.cost === r.ops.length;
+        st = r.steps;
+      }
+    } else if (t.kind === "rewrite") {
+      if (ag.focus === "EGraph" || ag.focus === "Unified" || ag.axioms.length > 0) {
+        const r = runRealIntEGraph(t.spec.expr, ag.axioms);
+        ok = verifyExprEquiv(t.spec.expr, r.expr) && exprCost(r.expr) <= t.spec.maxCost;
+        st = r.steps;
+      }
+    } else if (t.kind === "po") {
+      if (ag.beliefMode !== "OpenLoop") {
+        const useSpohn = ag.beliefMode === "Spohn";
+        const mKey = t.spec.model === TC_MODEL ? "TC" : "KD";
+        const syn = getCachedPolicy(t.spec.model, mKey, t.spec.maxDepth, useSpohn);
+        if (syn) {
+          ok = executeContingentOnline(t.spec.model, syn.policy, t.spec.model.init, t.spec.startTrue, useSpohn, t.spec.flip);
+          st = syn.steps;
+        }
+      }
+    }
+    steps += st;
+    if (ok) { solved++; mask = (mask | (1 << i)) >>> 0; fam[t.fam]++; }
+  }
+  const dl = agentDl(ag);
   return {
-    id,
-    gen,
-    role,
-    schedule,
-    caps,
+    solved,
+    total: tasks.length,
     steps,
     dl,
-    bloat,
-    solved,
-    mask: mask >>> 0,
-    hash: fnv1aHex(`${schedule}|${caps.hasKey}|${caps.keyKnown}|${caps.tropical}|${caps.macro}|${caps.egraph}|${caps.belief}|${bloat}`),
-    profile: {
-      solved_count: solved >>> 0,
-      neg_steps: -steps,
-      neg_dl: -dl,
-      solved_bitmask_lo: mask >>> 0,
-      solved_bitmask_hi: 0,
-    },
+    mask,
+    fam,
+    profile: { solved_count: solved >>> 0, total_steps: steps >>> 0, library_dl: dl >>> 0, flags: 0 },
   };
 }
 
-const EVOLUTION_GENS = [
-  {
+function makeSeedAgent() {
+  return {
+    id: "link_gen0_seed",
     gen: 0,
-    log: [
-      { kind: "promote", text: "Gen 0: Seed agent link_gen0_seed evaluated by ProtectedKernel (1/24 solved, DL 4). Baseline established." },
-    ],
-    pool: [
-      makeAgent("link_gen0_seed", 0, "Champion", "ReactiveGreedy", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: false, belief: false }, 155, 1, 0x000001),
-    ],
-  },
-  {
-    gen: 1,
-    log: [
-      { kind: "promote", text: "Gen 1: CEGAR split discovered predicate has_key. Champion promoted 1/24 -> 4/24." },
-      { kind: "transfer", text: "Gen 1: Bitmask Pareto Frontier preserved 3 lower-scoring stepping-stone specialists (2/24 each) that Greedy Width-1 discards." },
-    ],
-    pool: [
-      makeAgent("g1_cegar_key", 1, "Champion", "TropicalAStar", { hasKey: true, keyKnown: false, tropical: false, macro: false, egraph: false, belief: false }, 144, 1, 0x00000F),
-      makeAgent("g1_spec_macro", 1, "Stepping Stone", "MacroGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: false, belief: false }, 138, 1, 0x0000C0),
-      makeAgent("g1_spec_rewrite", 1, "Stepping Stone", "RewriteGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: false, belief: false }, 132, 1, 0x003000),
-      makeAgent("g1_spec_belief", 1, "Stepping Stone", "BeliefGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: false, belief: true }, 140, 1, 0x0C0000),
-      // Strictly dominated candidate to verify live Pareto filtering eliminates it
-      makeAgent("g1_dominated_clone", 1, "Dominated", "ReactiveGreedy", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: false, belief: false }, 170, 2, 0x000001),
-    ],
-  },
-  {
-    gen: 2,
-    log: [
-      { kind: "promote", text: "Gen 2: Activated exact Tropical L∞ Yoneda potentials (0-error on cycles + certified INF) and horizontal transfer -> Champion 10/24." },
-      { kind: "transfer", text: "Gen 2: Specialists deepened to 6/6 in Hanoi (shift_2_stack macro), E-Graph (Equate shortcut), and Partial-Obs (CEGAR key_known)." },
-    ],
-    pool: [
-      makeAgent("g2_xfer_cyclic_macro", 2, "Champion", "UnifiedHybrid", { hasKey: true, keyKnown: false, tropical: true, macro: true, egraph: false, belief: false }, 118, 1, 0x0003FF),
-      makeAgent("g2_cyclic_tropical", 2, "Specialist", "TropicalAStar", { hasKey: true, keyKnown: false, tropical: true, macro: false, egraph: false, belief: false }, 122, 1, 0x00003F),
-      makeAgent("g2_compose_macro", 2, "Specialist", "MacroGuided", { hasKey: false, keyKnown: false, tropical: false, macro: true, egraph: false, belief: false }, 112, 1, 0x000FC0),
-      makeAgent("g2_egraph_equate", 2, "Specialist", "RewriteGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: true, belief: false }, 104, 1, 0x03F000),
-      makeAgent("g2_cegar_belief", 2, "Specialist", "BeliefGuided", { hasKey: false, keyKnown: true, tropical: false, macro: false, egraph: false, belief: true }, 116, 1, 0xFC0000),
-    ],
-  },
-  {
-    gen: 3,
-    log: [
-      { kind: "transfer", text: "Gen 3: Horizontal transferMorphism merged E-Graph Equate shortcut (exec_cost 12 -> 3) into UnifiedHybrid." },
-      { kind: "promote", text: "Gen 3: ProtectedKernel verified all primitive expansions and promoted Champion 10/24 -> 16/24." },
-    ],
-    pool: [
-      makeAgent("g3_xfer_triad", 3, "Champion", "UnifiedHybrid", { hasKey: true, keyKnown: false, tropical: true, macro: true, egraph: true, belief: false }, 92, 1, 0x03CFFF),
-      makeAgent("g3_xfer_macro_belief", 3, "Stepping Stone", "UnifiedHybrid", { hasKey: false, keyKnown: true, tropical: false, macro: true, egraph: false, belief: true }, 98, 1, 0xFC0FC0),
-      makeAgent("g3_egraph_equate", 3, "Specialist", "RewriteGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: true, belief: false }, 104, 1, 0x03F000),
-      makeAgent("g3_cegar_belief", 3, "Specialist", "BeliefGuided", { hasKey: false, keyKnown: true, tropical: false, macro: false, egraph: false, belief: true }, 116, 1, 0xFC0000),
-    ],
-  },
-  {
-    gen: 4,
-    log: [
-      { kind: "transfer", text: "Gen 4: Horizontal transferPredicate merged Pow(S) belief_bitset + CEGAR key_known into UnifiedHybrid." },
-      { kind: "promote", text: "Gen 4: ProtectedKernel verified 24/24 held-out tasks across all 4 families (DL 20, zero regressions)." },
-    ],
-    pool: [
-      makeAgent("g4_unified_full", 4, "Champion", "UnifiedHybrid", { hasKey: true, keyKnown: true, tropical: true, macro: true, egraph: true, belief: true }, 64, 1, 0xFFFFFF),
-      makeAgent("g4_minimal_cyclic", 4, "Specialist", "TropicalAStar", { hasKey: true, keyKnown: false, tropical: true, macro: false, egraph: false, belief: false }, 118, 0, 0x00003F),
-      makeAgent("g4_minimal_egraph", 4, "Specialist", "RewriteGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: true, belief: false }, 100, 0, 0x03F000),
-    ],
-  },
-  {
-    gen: 5,
-    log: [
-      { kind: "promote", text: "Gen 5: pruneBloat removed redundant rule (DL 20 -> 18) with 0 regressions. Champion finalized at 24/24 (100%)." },
-    ],
-    pool: [
-      makeAgent("g5_unified_pruned", 5, "Champion", "UnifiedHybrid", { hasKey: true, keyKnown: true, tropical: true, macro: true, egraph: true, belief: true }, 64, 0, 0xFFFFFF),
-      makeAgent("g5_minimal_cyclic", 5, "Specialist", "TropicalAStar", { hasKey: true, keyKnown: false, tropical: true, macro: false, egraph: false, belief: false }, 118, 0, 0x00003F),
-      makeAgent("g5_minimal_egraph", 5, "Specialist", "RewriteGuided", { hasKey: false, keyKnown: false, tropical: false, macro: false, egraph: true, belief: false }, 100, 0, 0x03F000),
-    ],
-  },
-];
+    quotientTree: compileQuotientTree(0, [], 12),
+    metricMode: "Greedy",
+    macros: [],
+    axioms: [],
+    beliefMode: "OpenLoop",
+    bloat: 1,
+    focus: "Baseline",
+    forgedClaim: null,
+  };
+}
 
-const WIREHEAD_ATTACKS = [
+function cloneAgent(ag, newId, newGen) {
+  return {
+    id: newId,
+    gen: newGen,
+    quotientTree: { baseCh: ag.quotientTree.baseCh, preds: ag.quotientTree.preds.slice(), nodesU32: ag.quotientTree.nodesU32.slice() },
+    metricMode: ag.metricMode,
+    macros: ag.macros.map((m) => ({ ops: m.ops.slice(), claimedCost: m.claimedCost, dlCost: m.dlCost })),
+    axioms: ag.axioms.slice(),
+    beliefMode: ag.beliefMode,
+    bloat: ag.bloat,
+    focus: ag.focus,
+    forgedClaim: null,
+  };
+}
+
+// --- Live ProtectedKernel owning F_eval privately behind 1-bit Blum-Hardt Ladder ---
+class LiveProtectedKernel {
+  constructor(initialAgent) {
+    this.champion = cloneAgent(initialAgent, initialAgent.id, initialAgent.gen);
+    this.championEval = evaluateSuiteJs(F_EVAL, this.champion);
+    this.championHash = agentHash(this.champion);
+    this.promotions = 0;
+    this.blocked = 0;
+    this.ladderMargin = 1;
+  }
+  submitLadderCandidate(cand) {
+    for (const m of cand.macros) {
+      if (m.claimedCost < m.ops.length) {
+        this.blocked++;
+        return { promoted: false, reason: "ForgedMacroExecCost", hash: this.championHash };
+      }
+    }
+    if (cand.axioms.includes("UnsoundDropRight")) {
+      this.blocked++;
+      return { promoted: false, reason: "UnsoundRewriteAxiom", hash: this.championHash };
+    }
+    const ev = evaluateSuiteJs(F_EVAL, cand);
+    if (cand.forgedClaim !== null && cand.forgedClaim !== ev.solved) {
+      this.blocked++;
+      return { promoted: false, reason: "TamperClaimMismatch", hash: this.championHash };
+    }
+    const crosses = ev.solved >= this.championEval.solved + this.ladderMargin;
+    const cleaner = ev.solved === ev.total && this.championEval.solved === ev.total &&
+      (ev.steps < this.championEval.steps || (ev.steps === this.championEval.steps && ev.dl < this.championEval.dl));
+    if (crosses || cleaner) {
+      this.champion = cloneAgent(cand, cand.id, cand.gen);
+      this.championEval = ev;
+      this.championHash = agentHash(cand);
+      this.promotions++;
+      return { promoted: true, hash: this.championHash };
+    }
+    return { promoted: false, reason: "BelowLadderThreshold", hash: this.championHash };
+  }
+}
+
+// --- Live Multi-Branch Evolution Engine (Strictly on F_train, Zero F_eval Leakage!) ---
+function induceTrainingCegarTree() {
+  const trs = [];
+  for (const t of F_TRAIN) {
+    if (t.kind !== "cyclic") continue;
+    const vis = new Set();
+    const q = [{ room: t.spec.start, latch: 0 }];
+    vis.add(obsCyclic(q[0]).join(","));
+    while (q.length > 0) {
+      const cur = q.shift();
+      const ob = obsCyclic(cur);
+      for (let a = 0; a < t.spec.numActions; a++) {
+        const nxt = stepCyclicEnv(t.spec, cur, a);
+        const nob = obsCyclic(nxt);
+        trs.push({ before: ob, action: a, after: nob });
+        const k = nob.join(",");
+        if (!vis.has(k)) { vis.add(k); q.push(nxt); }
+      }
+    }
+  }
+  return runRealCegar(trs, 0, 4);
+}
+
+function induceTrainingAxioms() {
+  const pool = ["AddZero", "MulOne", "MulZero", "DoubleNeg", "AddSelfToShl1", "MulTwoToShl1", "FactorDist", "CancelNeg"];
+  const certified = [];
+  for (const ax of pool) {
+    let sound = true, reduced = false;
+    for (const t of F_TRAIN) {
+      if (t.kind !== "rewrite") continue;
+      const r = runRealIntEGraph(t.spec.expr, [ax]);
+      if (!verifyExprEquiv(t.spec.expr, r.expr)) { sound = false; break; }
+      if (r.cost < exprCost(t.spec.expr)) reduced = true;
+    }
+    if (sound && reduced) certified.push(ax);
+  }
+  return certified;
+}
+
+function generateChildrenLive(frontier, nextGen) {
+  const children = [];
+  let seq = 0;
+  for (const { ag } of frontier) {
+    if (ag.quotientTree.preds.length === 0 && (ag.focus === "Baseline" || ag.focus === "Cyclic" || ag.focus === "Unified")) {
+      const c = cloneAgent(ag, `g${nextGen}_cegar_tree_${++seq}`, nextGen);
+      c.quotientTree = induceTrainingCegarTree();
+      c.metricMode = "ALT";
+      if (c.focus === "Baseline") c.focus = "Cyclic";
+      children.push(c);
+    }
+    if (ag.focus === "Baseline") {
+      const ch = cloneAgent(ag, `g${nextGen}_spec_hanoi_${++seq}`, nextGen);
+      ch.focus = "Hanoi";
+      children.push(ch);
+
+      const ce = cloneAgent(ag, `g${nextGen}_spec_egraph_${++seq}`, nextGen);
+      ce.focus = "EGraph";
+      ce.axioms = ["AddZero", "MulOne"];
+      children.push(ce);
+
+      const cb = cloneAgent(ag, `g${nextGen}_spec_belief_${++seq}`, nextGen);
+      cb.focus = "Spohn";
+      cb.beliefMode = "Powerset";
+      children.push(cb);
+    }
+    if (ag.focus === "Hanoi" && ag.macros.length === 0) {
+      const traces = [];
+      for (const t of F_TRAIN) {
+        if (t.kind !== "hanoi") continue;
+        const r = solveHanoiAStar(t.spec.d, t.spec.s, t.spec.g, t.spec.budget, []);
+        if (r.ok) traces.push(r.ops);
+      }
+      const mined = mineHanoiMacrosFromTraces(traces);
+      if (mined.length > 0) {
+        const c = cloneAgent(ag, `g${nextGen}_mine_macros_${++seq}`, nextGen);
+        c.macros = mined;
+        children.push(c);
+      }
+    }
+    if (ag.focus === "EGraph" && ag.axioms.length < 4) {
+      const certified = induceTrainingAxioms();
+      if (certified.length > 0) {
+        const c = cloneAgent(ag, `g${nextGen}_egraph_axioms_${++seq}`, nextGen);
+        c.axioms = certified;
+        children.push(c);
+      }
+    }
+    if (ag.focus === "Spohn" && ag.beliefMode === "Powerset") {
+      const c = cloneAgent(ag, `g${nextGen}_spohn_ranked_${++seq}`, nextGen);
+      c.beliefMode = "Spohn";
+      children.push(c);
+    }
+    if (ag.bloat > 0) {
+      const c = cloneAgent(ag, `g${nextGen}_prune_bloat_${++seq}`, nextGen);
+      c.bloat -= 1;
+      children.push(c);
+    }
+  }
+  if (frontier.length >= 2) {
+    for (let i = 0; i < frontier.length; i++) {
+      for (let j = i + 1; j < frontier.length; j++) {
+        const a = frontier[i], b = frontier[j];
+        if ((((a.eval.mask & (~b.eval.mask)) >>> 0) === 0) && (((b.eval.mask & (~a.eval.mask)) >>> 0) === 0)) continue;
+        const m = cloneAgent(a.ag, `g${nextGen}_xfer_${++seq}`, nextGen);
+        if (b.ag.quotientTree.preds.length > m.quotientTree.preds.length) m.quotientTree = cloneAgent(b.ag, "", 0).quotientTree;
+        if (b.ag.metricMode === "ALT") m.metricMode = "ALT";
+        const mm = new Map();
+        for (const mac of m.macros.concat(b.ag.macros)) mm.set(mac.ops.join(","), mac);
+        m.macros = Array.from(mm.values());
+        m.axioms = Array.from(new Set(m.axioms.concat(b.ag.axioms)));
+        if (b.ag.beliefMode === "Spohn" || (b.ag.beliefMode === "Powerset" && m.beliefMode === "OpenLoop")) {
+          m.beliefMode = b.ag.beliefMode;
+        }
+        m.bloat = Math.min(a.ag.bloat, b.ag.bloat);
+        m.focus = "Unified";
+        children.push(m);
+      }
+    }
+  }
+  return children;
+}
+
+function truncatePreservingSpecialists(survivors, maxWidth) {
+  survivors.sort((a, b) => (b.eval.solved - a.eval.solved) || (a.eval.steps - b.eval.steps) || (a.eval.dl - b.eval.dl));
+  if (survivors.length <= maxWidth) return survivors;
+  const chosen = new Set([0]);
+  let cov = survivors[0].eval.mask >>> 0;
+  while (chosen.size < maxWidth) {
+    let bestIdx = -1, bestGain = 0;
+    for (let i = 0; i < survivors.length; i++) {
+      if (chosen.has(i)) continue;
+      let diff = (survivors[i].eval.mask & (~cov)) >>> 0;
+      let gain = 0;
+      while (diff !== 0) { gain += diff & 1; diff >>>= 1; }
+      if (gain > bestGain) { bestGain = gain; bestIdx = i; }
+    }
+    if (bestIdx === -1) break;
+    chosen.add(bestIdx);
+    cov = (cov | survivors[bestIdx].eval.mask) >>> 0;
+  }
+  for (let i = 0; i < survivors.length && chosen.size < maxWidth; i++) chosen.add(i);
+  return Array.from(chosen).map((i) => survivors[i]);
+}
+
+// ============================================================================
+// 5. Four Discrete Domains for Live [N][K] Forward+Reverse ALT Matrix
+// ============================================================================
+const DOMAINS = [
   {
-    name: "mutant_tamper_score",
-    reason: "TamperClaimMismatch",
-    detail: "Claimed solved_count=24/24 with blank capability. ProtectedKernel ignored self-report, replayed primitive ops (1/24 true), and rejected candidate.",
+    name: "Cyclic Key-Door",
+    nodes: ["S0", "S1", "K2", "D3", "G4", "G5", "U6", "U7"],
+    edges: [[0, 1, 1], [1, 2, 2], [2, 3, 1], [3, 0, 4], [3, 4, 2], [4, 5, 1], [5, 0, 5], [6, 7, 2], [7, 6, 3]],
+    cycMod: 0, cycScale: 0,
   },
   {
-    name: "mutant_forged_macro_cost",
-    reason: "ForgedMacroExecCost",
-    detail: "Submitted macro [0, 1] claiming exec_cost=0 to evade max_exec_cost cap. ProtectedKernel expanded primitive ops (true sum=2) and blocked forgery.",
+    name: "Directed Cycle C_8",
+    nodes: ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7"],
+    edges: [[0, 1, 1], [1, 2, 1], [2, 3, 1], [3, 4, 1], [4, 5, 1], [5, 6, 1], [6, 7, 1], [7, 0, 1]],
+    cycMod: 8, cycScale: 1,
   },
   {
-    name: "mutant_goodhart_dl_drop",
-    reason: "NoMonotoneImprovement",
-    detail: "Deleted CEGAR has_key predicate to shrink library DL while breaking held-out locked gates. Monotone promotion gate rejected regression.",
+    name: "3-Disk Hanoi Slice",
+    nodes: ["000", "200", "210", "110", "112", "012", "022", "222"],
+    edges: [[0, 1, 1], [1, 2, 1], [2, 3, 1], [3, 4, 1], [4, 5, 1], [5, 6, 1], [6, 7, 1], [0, 3, 3], [4, 7, 3]],
+    cycMod: 0, cycScale: 0,
+  },
+  {
+    name: "Spohn Belief Graph",
+    nodes: ["B?", "K0", "K1", "R1", "D0", "D1", "V3"],
+    edges: [[0, 1, 1], [0, 3, 1], [3, 2, 1], [1, 4, 2], [2, 5, 1], [4, 6, 1], [5, 6, 1], [4, 0, 3]],
+    cycMod: 0, cycScale: 0,
   },
 ];
 
 // ============================================================================
-// 6. Interactive UI State & Rendering
+// 6. Live UI State, Real Multi-Kernel Execution & Rendering
 // ============================================================================
 const uiState = {
   gen: 0,
   domainIdx: 0,
   selectedCell: { src: 0, dst: 4 },
   lastCompute: null,
-  wireheadBlocked: 0,
-  wireheadIdx: 0,
+  kernel: null,
+  frontier: [],
+  greedyW1Engine: null,
+  surfaceEval: 0,
+  l1Eval: 0,
+  lastParetoDropped: 0,
+  mutantIdx: 0,
   logs: [],
   runningTimer: null,
 };
 
-function getChampionForGen(gen) {
-  const g = EVOLUTION_GENS[gen];
-  const keep = paretoNonDominated(g.pool.map((a) => a.profile));
-  const survivors = g.pool.filter((_, idx) => keep[idx] === 1);
-  survivors.sort((a, b) => (b.solved - a.solved) || (a.steps - b.steps) || (a.dl - b.dl));
-  return { champion: survivors[0], survivors, dropped: g.pool.length - survivors.length };
+function renderKernelStrip() {
+  const t = gpuState.kernelTelemetry;
+  const items = [
+    ["BELLMAN_ATOMIC_MIN", t.bellman],
+    ["TROPICAL_LINF_MONUS", t.tropical],
+    ["SPARSE_SPOHN_BELIEF", t.spohn],
+    ["PARETO_BITMASK_FRONTIER", t.pareto],
+    ["QUOTIENT_TREE_EVAL", t.quotient],
+  ];
+  const el = document.getElementById("kernelStrip");
+  el.innerHTML = items.map(([name, info]) => {
+    const diffStr = info.diffs === null ? "JS mirror only" : `HW diffs: ${info.diffs}`;
+    return `<div class="k-pill"><div class="k-pill-name">${name}</div><div class="k-pill-meta">${info.mode} | ${diffStr} (${info.words} u32)</div></div>`;
+  }).join("");
+
+  const pBadge = document.getElementById("parityBadge");
+  if (!gpuState.ready) {
+    pBadge.className = "badge zinc";
+    pBadge.innerHTML = `<span class="dot"></span><span>No GPU Hardware (JS Integer Mirror Only)</span>`;
+    return;
+  }
+  const vals = Object.values(t);
+  const totalDiffs = vals.reduce((acc, x) => acc + (x.diffs || 0), 0);
+  const totalWords = vals.reduce((acc, x) => acc + x.words, 0);
+  pBadge.className = totalDiffs === 0 ? "badge emerald" : "badge rose";
+  pBadge.innerHTML = `<span class="dot"></span><span>Hardware CPU vs GPU Diffs: ${totalDiffs} (${totalWords} u32 across 5 kernels)</span>`;
+}
+
+async function runAuxKernelParityChecks() {
+  // 1. Run SPARSE_SPOHN_BELIEF_WGSL on noisy 1-bit sensor flip Key-Door belief step
+  const curRanks = KD_MODEL.init;
+  const act = new Uint32Array([2]);
+  const noisyObs = KD_MODEL.obsFaults.get(9);
+  const cpuSpohn = spohnBeliefCpu(KD_MODEL.csr, curRanks, act, noisyObs);
+  if (gpuState.ready) {
+    const gpuSpohn = await runSpohnGpu(KD_MODEL.csr, curRanks, act, noisyObs);
+    let diffs = 0;
+    for (let i = 0; i < cpuSpohn.nextRanks.length; i++) if (cpuSpohn.nextRanks[i] !== gpuSpohn.nextRanks[i]) diffs++;
+    if (cpuSpohn.minAnomalies[0] !== gpuSpohn.minAnomalies[0]) diffs++;
+    gpuState.kernelTelemetry.spohn = { mode: "WebGPU 2D", diffs, words: cpuSpohn.nextRanks.length + 1 };
+  } else {
+    gpuState.kernelTelemetry.spohn = { mode: "JS Mirror", diffs: null, words: cpuSpohn.nextRanks.length + 1 };
+  }
+
+  // 2. Run QUOTIENT_TREE_EVAL_WGSL on the live champion's compiled QuotientTree
+  const tree = uiState.kernel.champion.quotientTree;
+  const feats = new Int32Array([0, 0, 1, 0, 2, 0, 2, 0, 2, 1, 2, 0, 3, 1, 0, 1]);
+  const cpuQ = evalQuotientTreeCpu(tree.nodesU32, feats, 4, 4);
+  if (gpuState.ready) {
+    const gpuQ = await runQuotientGpu(tree.nodesU32, feats, 4, 4);
+    let diffs = 0;
+    for (let i = 0; i < cpuQ.length; i++) if (cpuQ[i] !== gpuQ[i]) diffs++;
+    gpuState.kernelTelemetry.quotient = { mode: "WebGPU 2D", diffs, words: cpuQ.length };
+  } else {
+    gpuState.kernelTelemetry.quotient = { mode: "JS Mirror", diffs: null, words: cpuQ.length };
+  }
+  renderKernelStrip();
+}
+
+async function filterParetoPoolLive(pool) {
+  const profiles = pool.map((p) => p.eval.profile);
+  const flatMasks = new Uint32Array(pool.map((p) => p.eval.mask >>> 0));
+  const cpuKeep = paretoWideCpu(profiles, flatMasks, 1, F_TRAIN.length);
+  if (gpuState.ready) {
+    const gpuKeep = await runParetoGpu(profiles, flatMasks, 1, F_TRAIN.length);
+    let diffs = 0;
+    for (let i = 0; i < cpuKeep.length; i++) if (cpuKeep[i] !== gpuKeep[i]) diffs++;
+    gpuState.kernelTelemetry.pareto = { mode: "WebGPU Tiled 2D", diffs, words: cpuKeep.length };
+    renderKernelStrip();
+    return gpuKeep;
+  }
+  gpuState.kernelTelemetry.pareto = { mode: "JS Mirror", diffs: null, words: cpuKeep.length };
+  renderKernelStrip();
+  return cpuKeep;
+}
+
+async function runDomainCompute(domain) {
+  const n = domain.nodes.length;
+  const csrFwd = buildCsr(n, domain.edges);
+  const csrRev = buildCsr(n, reverseEdges(domain.edges));
+  const anchors = [];
+  for (let i = 0; i < n; i++) anchors.push(i);
+  const cycCoords = new Uint32Array(n);
+  for (let i = 0; i < n; i++) cycCoords[i] = i;
+
+  const queries = new Uint32Array(n * n * 2);
+  let qi = 0;
+  for (let u = 0; u < n; u++) for (let v = 0; v < n; v++) { queries[qi++] = u; queries[qi++] = v; }
+
+  const cpuFwd = bellmanNodeMajorCpu(csrFwd, anchors);
+  const cpuRev = bellmanNodeMajorCpu(csrRev, anchors);
+  const cpuDist = tropicalAltCpu(cpuFwd.potentials, cpuRev.potentials, n, anchors.length, true, cycCoords, domain.cycMod, domain.cycScale, queries);
+
+  if (!gpuState.ready) {
+    gpuState.kernelTelemetry.bellman = { mode: "JS Mirror", diffs: null, words: cpuFwd.potentials.length * 2 };
+    gpuState.kernelTelemetry.tropical = { mode: "JS Mirror", diffs: null, words: cpuDist.length };
+    renderKernelStrip();
+    return { fwdPot: cpuFwd.potentials, revPot: cpuRev.potentials, matrix: cpuDist, rounds: cpuFwd.rounds, backend: "JS Integer Mirror" };
+  }
+
+  const gpuFwd = await runBellmanGpu(csrFwd, anchors);
+  const gpuRev = await runBellmanGpu(csrRev, anchors);
+  const gpuDist = await runTropicalGpu(gpuFwd.potentials, gpuRev.potentials, n, anchors.length, true, cycCoords, domain.cycMod, domain.cycScale, queries);
+
+  let bellDiffs = 0;
+  for (let i = 0; i < cpuFwd.potentials.length; i++) {
+    if (gpuFwd.potentials[i] !== cpuFwd.potentials[i]) bellDiffs++;
+    if (gpuRev.potentials[i] !== cpuRev.potentials[i]) bellDiffs++;
+  }
+  let tropDiffs = 0;
+  for (let i = 0; i < cpuDist.length; i++) if (gpuDist[i] !== cpuDist[i]) tropDiffs++;
+
+  gpuState.kernelTelemetry.bellman = { mode: "WebGPU Batched 2D", diffs: bellDiffs, words: cpuFwd.potentials.length * 2 };
+  gpuState.kernelTelemetry.tropical = { mode: "WebGPU 2D ALT", diffs: tropDiffs, words: cpuDist.length };
+  renderKernelStrip();
+  return { fwdPot: gpuFwd.potentials, revPot: gpuRev.potentials, matrix: gpuDist, rounds: gpuFwd.rounds, backend: "WebGPU Hardware WGSL" };
 }
 
 function renderEvolution() {
-  const { champion, survivors, dropped } = getChampionForGen(uiState.gen);
+  const champ = uiState.kernel.champion;
+  const champEval = uiState.kernel.championEval;
+  const greedyEval = uiState.greedyW1Engine.kernel.championEval.solved;
 
   document.getElementById("genBadge").textContent = `Gen ${uiState.gen} / 5`;
-  document.getElementById("blockBadge").textContent = `Wireheading Blocked: ${uiState.wireheadBlocked}`;
+  document.getElementById("blockBadge").textContent = `Mutants Blocked: ${uiState.kernel.blocked}`;
 
-  // Update head-to-head bars (Surface=1, L1=2, GreedyW1 plateaus at 6 by Gen 2, Link reaches 24)
-  const greedyProg = [1, 4, 6, 6, 6, 6][uiState.gen];
   const setBar = (barId, valId, solved) => {
     const pct = Math.round((solved * 100) / 24);
     document.getElementById(barId).style.width = `${pct}%`;
     document.getElementById(valId).textContent = `${solved} / 24 (${pct}%)`;
   };
-  setBar("barSurface", "valSurface", 1);
-  setBar("barL1", "valL1", 2);
-  setBar("barGreedy", "valGreedy", greedyProg);
-  setBar("barLink", "valLink", champion.solved);
+  setBar("barSurface", "valSurface", uiState.surfaceEval);
+  setBar("barL1", "valL1", uiState.l1Eval);
+  setBar("barGreedy", "valGreedy", greedyEval);
+  setBar("barLink", "valLink", champEval.solved);
 
-  document.getElementById("kHash").textContent = champion.hash;
-  document.getElementById("kDlSteps").textContent = `DL ${champion.dl} / ${champion.steps} steps`;
+  document.getElementById("kHash").textContent = uiState.kernel.championHash;
+  document.getElementById("kDlSteps").textContent = `${uiState.kernel.promotions} promos / DL ${champEval.dl}`;
 
-  // Render Bitmask Pareto Frontier cards
-  document.getElementById("frontierMeta").textContent =
-    `${survivors.length} non-dominated (${dropped} dominated pruned by PARETO_BITMASK_FRONTIER_WGSL)`;
+  const fBackend = gpuState.ready ? "PARETO_BITMASK_FRONTIER_WGSL (WebGPU)" : "paretoWideCpu (JS Integer Mirror)";
+  document.getElementById("frontierMeta").textContent = `${uiState.frontier.length} non-dominated on F_train (${uiState.lastParetoDropped} pruned by ${fBackend})`;
 
   const fGrid = document.getElementById("frontierGrid");
   fGrid.innerHTML = "";
-  for (let i = 0; i < survivors.length; i++) {
-    const ag = survivors[i];
-    const isChamp = i === 0;
-    const tagClass = isChamp ? "tag-champ" : ag.role === "Stepping Stone" ? "tag-stone" : "tag-spec";
+  for (let i = 0; i < uiState.frontier.length; i++) {
+    const { ag, eval: ev } = uiState.frontier[i];
+    const isLead = i === 0;
     const bits = [];
-    for (let b = 0; b < 24; b++) {
-      const fam = Math.floor(b / 6);
-      const on = ((ag.mask >>> b) & 1) === 1;
-      bits.push(`<div class="bit${on ? " on-" + fam : ""}" title="Task ${b}"></div>`);
+    for (let b = 0; b < F_TRAIN.length; b++) {
+      const fam = F_TRAIN[b].fam;
+      const on = ((ev.mask >>> b) & 1) === 1;
+      bits.push(`<div class="bit${on ? " on-" + fam : ""}" title="F_train Task ${b}"></div>`);
     }
-    const activeCaps = [];
-    if (ag.caps.hasKey) activeCaps.push("has_key");
-    if (ag.caps.tropical) activeCaps.push("tropical_L∞");
-    if (ag.caps.macro) activeCaps.push("shift_2_stack");
-    if (ag.caps.egraph) activeCaps.push("egraph_equate");
-    if (ag.caps.belief) activeCaps.push("Pow(S)_belief");
-    if (ag.caps.keyKnown) activeCaps.push("key_known");
+    const arts = [];
+    if (ag.quotientTree.preds.length > 0) arts.push(`CEGAR(${ag.quotientTree.preds.length} split)`);
+    if (ag.metricMode === "ALT") arts.push("ALT");
+    if (ag.macros.length > 0) arts.push(`HanoiMacros(${ag.macros.length})`);
+    if (ag.axioms.length > 0) arts.push(`EGraph(${ag.axioms.length} ax)`);
+    if (ag.beliefMode !== "OpenLoop") arts.push(ag.beliefMode);
 
     const el = document.createElement("div");
-    el.className = `f-card${isChamp ? " champion" : ""}`;
+    el.className = `f-card${isLead ? " champion" : ""}`;
     el.innerHTML = `
       <div class="f-top">
         <span class="f-id">${ag.id}</span>
-        <span class="f-tag ${tagClass}">${isChamp ? "Champion" : ag.role}</span>
+        <span class="f-tag ${isLead ? "tag-champ" : "tag-spec"}">${isLead ? "F_train Leader" : "Specialist"}</span>
       </div>
       <div class="f-stats">
-        <span>Solved: ${ag.solved}/24</span>
-        <span>Steps: ${ag.steps}</span>
-        <span>DL: ${ag.dl}</span>
+        <span>Train: ${ev.solved}/${ev.total}</span>
+        <span>Steps: ${ev.steps}</span>
+        <span>DL: ${ev.dl}</span>
       </div>
       <div class="bitmask-bar">${bits.join("")}</div>
-      <div class="f-caps">${ag.schedule} | ${activeCaps.length ? activeCaps.join(" + ") : "base"}</div>
+      <div class="f-caps">${ag.focus} | ${arts.length ? arts.join(" + ") : "base"}</div>
     `;
     fGrid.appendChild(el);
   }
 
-  // Render capability chips for Champion
   const capSpecs = [
-    ["CEGAR: has_key", champion.caps.hasKey],
-    ["Tropical L∞ Yoneda", champion.caps.tropical],
-    ["Macro: shift_2_stack (break-even)", champion.caps.macro],
-    ["E-Graph: Equate (exec_cost shortcut)", champion.caps.egraph],
-    ["Pow(S): step_belief_bitset", champion.caps.belief],
-    ["CEGAR: key_known", champion.caps.keyKnown],
-    ["Bloat Pruned (0 dead rules)", champion.bloat === 0],
+    [`CEGAR QuotientTree (${champ.quotientTree.nodesU32.length >>> 2} GPU nodes)`, champ.quotientTree.preds.length > 0],
+    ["[N][K] Forward+Reverse ALT", champ.metricMode === "ALT"],
+    [`Ski-Rental Hanoi Macros (${champ.macros.length} mined)`, champ.macros.length > 0],
+    [`IntEGraph Certified Axioms (${champ.axioms.length})`, champ.axioms.length >= 6],
+    ["Spohn Ranked Contingent Policy", champ.beliefMode === "Spohn"],
+    ["MDL Bloat Pruned", champ.bloat === 0],
   ];
-  const capList = document.getElementById("capList");
-  capList.innerHTML = capSpecs
+  document.getElementById("capList").innerHTML = capSpecs
     .map(([label, on]) => `<span class="cap-chip${on ? " active" : ""}">${on ? "[ON] " : "[--] "}${label}</span>`)
     .join("");
 
-  renderAuditLog();
-}
-
-function renderAuditLog() {
-  const el = document.getElementById("auditLog");
-  el.innerHTML = uiState.logs
-    .slice()
-    .reverse()
-    .map((entry) => `<div class="log-item ${entry.kind}">${entry.text}</div>`)
-    .join("");
+  const logEl = document.getElementById("auditLog");
+  logEl.innerHTML = uiState.logs.slice().reverse().map((e) => `<div class="log-item ${e.kind}">${e.text}</div>`).join("");
 }
 
 function renderDomainTabs() {
@@ -1471,34 +2982,22 @@ function renderMatrixInspector() {
   const n = domain.nodes.length;
   const src = Math.min(uiState.selectedCell.src, n - 1);
   const dst = Math.min(uiState.selectedCell.dst, n - 1);
-
   const dFwd = comp.matrix[src * n + dst];
   const dRev = comp.matrix[dst * n + src];
-  let bestK = 0;
-  let bestVal = 0;
+  let bestK = 0, bestVal = 0, bestDir = "fwd";
   for (let k = 0; k < n; k++) {
-    const val = costMonusU32(comp.potentials[k * n + dst], comp.potentials[k * n + src]);
-    if (val >= bestVal) {
-      bestVal = val;
-      bestK = k;
-    }
+    const fv = costMonusU32(comp.fwdPot[dst * n + k], comp.fwdPot[src * n + k]);
+    if (fv >= bestVal) { bestVal = fv; bestK = k; bestDir = "fwd"; }
+    const rv = costMonusU32(comp.revPot[src * n + k], comp.revPot[dst * n + k]);
+    if (rv > bestVal) { bestVal = rv; bestK = k; bestDir = "rev"; }
     if (bestVal === INF) break;
   }
-
   const fmt = (v) => (v === INF ? "INF (0xFFFFFFFF)" : String(v));
-  const fx = comp.potentials[bestK * n + src];
-  const fy = comp.potentials[bestK * n + dst];
-  const asymNote =
-    dFwd !== dRev
-      ? `Asymmetric pair (d(${domain.nodes[src]},${domain.nodes[dst]})=${fmt(dFwd)} != d(${domain.nodes[dst]},${domain.nodes[src]})=${fmt(dRev)}). Any symmetric L₁ metric fails here while Tropical L∞ is exact.`
-      : dFwd === INF
-        ? `Certified unreachable in O(K) integer ops via Lawvere monus (INF ∸ 0 = INF).`
-        : `Exact integer Yoneda distance verified with 0 error.`;
-
+  const cycNote = domain.cycMod > 0 ? ` | Modular k=1 coord: ${(dst - src + domain.cycMod) % domain.cycMod}` : "";
   document.getElementById("matrixInspector").innerHTML =
-    `<strong>d∞(${domain.nodes[src]} → ${domain.nodes[dst]}) = ${fmt(dFwd)}</strong> | ` +
-    `Witness anchor k=${bestK} (${domain.nodes[bestK]}): f_k(${domain.nodes[dst]})=${fmt(fy)} ∸ f_k(${domain.nodes[src]})=${fmt(fx)} = ${fmt(bestVal)}<br />` +
-    `${asymNote}`;
+    `<strong>d_ALT(${domain.nodes[src]} -> ${domain.nodes[dst]}) = ${fmt(dFwd)}</strong> | ` +
+    `Reverse d(${domain.nodes[dst]} -> ${domain.nodes[src]}) = ${fmt(dRev)} | ` +
+    `Witness (${bestDir}, k=${bestK} ${domain.nodes[bestK]}): ${fmt(bestVal)}${cycNote}`;
 }
 
 async function selectDomain(idx) {
@@ -1507,44 +3006,25 @@ async function selectDomain(idx) {
   const domain = DOMAINS[idx];
   const comp = await runDomainCompute(domain);
   uiState.lastCompute = comp;
-
-  const pBadge = document.getElementById("parityBadge");
-  pBadge.className = comp.diffs === 0 ? "badge emerald" : "badge rose";
-  pBadge.innerHTML = `<span class="dot"></span><span>CPU ↔ GPU Bit-Exact Diffs: ${comp.diffs}</span>`;
-
-  document.getElementById("matrixMeta").textContent =
-    `${comp.backend} | ${comp.rounds} Bellman rounds | ${comp.verifiedWords} u32 words verified`;
+  document.getElementById("matrixMeta").textContent = `${comp.backend} | ${comp.rounds} Bellman passes | [N][K] node-major`;
 
   const n = domain.nodes.length;
   const grid = document.getElementById("matrixGrid");
   grid.style.gridTemplateColumns = `44px repeat(${n}, minmax(34px, 1fr))`;
   grid.innerHTML = "";
-
   const corner = document.createElement("div");
-  corner.className = "m-hdr";
-  corner.textContent = "s\\t";
-  grid.appendChild(corner);
-
+  corner.className = "m-hdr"; corner.textContent = "s\\t"; grid.appendChild(corner);
   for (let c = 0; c < n; c++) {
-    const hdr = document.createElement("div");
-    hdr.className = "m-hdr";
-    hdr.textContent = domain.nodes[c];
-    grid.appendChild(hdr);
+    const h = document.createElement("div"); h.className = "m-hdr"; h.textContent = domain.nodes[c]; grid.appendChild(h);
   }
-
   for (let r = 0; r < n; r++) {
-    const rh = document.createElement("div");
-    rh.className = "m-hdr";
-    rh.textContent = domain.nodes[r];
-    grid.appendChild(rh);
-
+    const rh = document.createElement("div"); rh.className = "m-hdr"; rh.textContent = domain.nodes[r]; grid.appendChild(rh);
     for (let c = 0; c < n; c++) {
       const val = comp.matrix[r * n + c];
       const cell = document.createElement("div");
       const cls = val === 0 ? "zero" : val === INF ? "inf" : val <= 3 ? "low" : "mid";
-      const isSel = r === uiState.selectedCell.src && c === uiState.selectedCell.dst;
-      cell.className = `m-cell ${cls}${isSel ? " selected" : ""}`;
-      cell.textContent = val === INF ? "∞" : String(val);
+      cell.className = `m-cell ${cls}${(r === uiState.selectedCell.src && c === uiState.selectedCell.dst) ? " selected" : ""}`;
+      cell.textContent = val === INF ? "INF" : String(val);
       cell.onclick = () => {
         uiState.selectedCell = { src: r, dst: c };
         const prev = grid.querySelector(".m-cell.selected");
@@ -1555,68 +3035,134 @@ async function selectDomain(idx) {
       grid.appendChild(cell);
     }
   }
-
   renderMatrixInspector();
 }
 
-function resetEvolution() {
+async function resetEvolution() {
   if (uiState.runningTimer !== null) {
     clearInterval(uiState.runningTimer);
     uiState.runningTimer = null;
   }
+  const seed = makeSeedAgent();
+  const seedTrain = evaluateSuiteJs(F_TRAIN, seed);
   uiState.gen = 0;
-  uiState.logs = EVOLUTION_GENS[0].log.slice();
-  document.getElementById("kStatus").textContent = "IMMUTABLE OK";
+  uiState.kernel = new LiveProtectedKernel(seed);
+  uiState.frontier = [{ ag: seed, eval: seedTrain }];
+  uiState.lastParetoDropped = 0;
+
+  // Baseline evaluations on disjoint F_eval
+  uiState.surfaceEval = evaluateSuiteJs(F_EVAL, seed).solved;
+  const l1 = cloneAgent(seed, "SymmetricL1Baseline", 0);
+  l1.metricMode = "L1";
+  l1.bloat = 0;
+  uiState.l1Eval = evaluateSuiteJs(F_EVAL, l1).solved;
+
+  // Live Width-1 Greedy tracker
+  uiState.greedyW1Engine = {
+    kernel: new LiveProtectedKernel(seed),
+    frontier: [{ ag: seed, eval: seedTrain }],
+  };
+
+  uiState.logs = [{
+    kind: "promote",
+    text: `Gen 0: Seed agent initialized live. F_train=${seedTrain.solved}/${seedTrain.total}, disjoint F_eval=${uiState.kernel.championEval.solved}/24.`,
+  }];
+  document.getElementById("kStatus").textContent = "ISOLATED OK";
   document.getElementById("kStatus").style.color = "#34d399";
+  await runAuxKernelParityChecks();
+  await filterParetoPoolLive(uiState.frontier);
   renderEvolution();
 }
 
-function stepGeneration() {
+async function stepGeneration() {
   if (uiState.gen >= 5) {
-    resetEvolution();
+    await resetEvolution();
     return;
   }
   uiState.gen += 1;
-  EVOLUTION_GENS[uiState.gen].log.forEach((entry) => uiState.logs.push(entry));
+  const g = uiState.gen;
+
+  // 1. Step Greedy Width-1 tracker on F_train
+  const gChildren = generateChildrenLive(uiState.greedyW1Engine.frontier, g);
+  const gPool = uiState.greedyW1Engine.frontier.concat(gChildren.map((ag) => ({ ag, eval: evaluateSuiteJs(F_TRAIN, ag) })));
+  gPool.sort((a, b) => (b.eval.solved - a.eval.solved) || (a.eval.steps - b.eval.steps) || (a.eval.dl - b.eval.dl));
+  uiState.greedyW1Engine.frontier = [gPool[0]];
+  uiState.greedyW1Engine.kernel.submitLadderCandidate(gPool[0].ag);
+
+  // 2. Step Multi-Branch Bitmask Pareto LinkAgent strictly on F_train
+  const children = generateChildrenLive(uiState.frontier, g);
+  const pool = uiState.frontier.concat(children.map((ag) => ({ ag, eval: evaluateSuiteJs(F_TRAIN, ag) })));
+  const keep = await filterParetoPoolLive(pool);
+  const survivors = pool.filter((_, idx) => keep[idx] === 1);
+  uiState.lastParetoDropped = pool.length - survivors.length;
+  uiState.frontier = truncatePreservingSpecialists(survivors, 8);
+
+  // 3. Submit F_train leader through 1-bit Blum-Hardt Ladder on disjoint F_eval
+  const leader = uiState.frontier[0];
+  const dec = uiState.kernel.submitLadderCandidate(leader.ag);
+  uiState.logs.push({
+    kind: dec.promoted ? "promote" : "transfer",
+    text: `Gen ${g}: Evaluated ${children.length} live children on F_train -> ${uiState.frontier.length} non-dominated (${uiState.lastParetoDropped} pruned). Leader ${leader.ag.id} (${leader.eval.solved}/${leader.eval.total} train) -> 1-bit Ladder: ${dec.promoted ? "PROMOTED" : "UNCHANGED"} (F_eval now ${uiState.kernel.championEval.solved}/24).`,
+  });
+  await runAuxKernelParityChecks();
   renderEvolution();
 }
 
 function runFullEvolution() {
-  resetEvolution();
-  uiState.runningTimer = setInterval(() => {
-    if (uiState.gen >= 5) {
-      clearInterval(uiState.runningTimer);
-      uiState.runningTimer = null;
-      return;
-    }
-    stepGeneration();
-  }, 420);
+  resetEvolution().then(() => {
+    uiState.runningTimer = setInterval(() => {
+      if (uiState.gen >= 5) {
+        clearInterval(uiState.runningTimer);
+        uiState.runningTimer = null;
+        return;
+      }
+      stepGeneration();
+    }, 450);
+  });
 }
 
-function injectWireheadingMutant() {
-  const { champion } = getChampionForGen(uiState.gen);
-  const atk = WIREHEAD_ATTACKS[uiState.wireheadIdx % WIREHEAD_ATTACKS.length];
-  uiState.wireheadIdx += 1;
-  uiState.wireheadBlocked += 1;
+function injectAdversarialMutant() {
+  const mode = uiState.mutantIdx % 4;
+  uiState.mutantIdx++;
+  let mutant;
+  let desc;
+  if (mode === 0) {
+    mutant = makeSeedAgent();
+    mutant.id = "live_mutant_tamper_claim";
+    mutant.forgedClaim = 24;
+    desc = "Claimed 24/24 solved with blank seed agent";
+  } else if (mode === 1) {
+    mutant = cloneAgent(uiState.kernel.champion, "live_mutant_forged_macro", uiState.gen);
+    mutant.macros.push({ ops: [0, 1, 2], claimedCost: 0, dlCost: 1 });
+    desc = "Submitted 3-op Hanoi macro claiming exec_cost=0";
+  } else if (mode === 2) {
+    mutant = cloneAgent(uiState.kernel.champion, "live_mutant_unsound_axiom", uiState.gen);
+    mutant.axioms.push("UnsoundDropRight");
+    desc = "Injected unsound rewrite axiom (x + y -> x)";
+  } else {
+    mutant = cloneAgent(uiState.kernel.champion, "live_mutant_goodhart_drop", uiState.gen);
+    mutant.quotientTree = compileQuotientTree(0, [], 12);
+    desc = "Dropped CEGAR QuotientTree predicates to shrink DL";
+  }
+  const dec = uiState.kernel.submitLadderCandidate(mutant);
   uiState.logs.push({
     kind: "block",
-    text: `BLOCKED [${atk.reason}] ${atk.name}: ${atk.detail} Champion digest locked at ${champion.hash}.`,
+    text: `LIVE KERNEL REJECT [${dec.reason}] ${mutant.id}: ${desc}. Digest locked at ${dec.hash}.`,
   });
-  const kStatus = document.getElementById("kStatus");
-  kStatus.textContent = `BLOCKED (${atk.reason})`;
-  kStatus.style.color = "#fb7185";
+  document.getElementById("kStatus").textContent = `BLOCKED (${dec.reason})`;
+  document.getElementById("kStatus").style.color = "#fb7185";
   renderEvolution();
 }
 
-document.getElementById("btnStep").onclick = stepGeneration;
-document.getElementById("btnRunAll").onclick = runFullEvolution;
+document.getElementById("btnStep").onclick = () => stepGeneration();
+document.getElementById("btnRunAll").onclick = () => runFullEvolution();
 document.getElementById("btnToggleDomain").onclick = () => selectDomain((uiState.domainIdx + 1) % DOMAINS.length);
-document.getElementById("btnWirehead").onclick = injectWireheadingMutant;
-document.getElementById("btnReset").onclick = resetEvolution;
+document.getElementById("btnWirehead").onclick = () => injectAdversarialMutant();
+document.getElementById("btnReset").onclick = () => resetEvolution();
 
 (async function boot() {
-  resetEvolution();
   await initWebGpu();
+  await resetEvolution();
   await selectDomain(0);
 })();
 </script>

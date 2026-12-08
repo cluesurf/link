@@ -11,7 +11,7 @@
   <a href='https://clue.surf/link'><img src='https://github.com/cluesurf/link/blob/make/view/link-emblem.png?raw=true' alt='Link intelligence architecture' height='256'/></a>
 </p>
 
-<h3 align='center'>Link</h3>
+<h3 align='center'>link</h3>
 <p align='center'>
   A general formal model of intelligence
 </p>

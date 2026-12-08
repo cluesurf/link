@@ -471,7 +471,7 @@ function verifyDiscreteMdlCssr(): {
   assert.equal(
     ratioNear(gmMachine.statisticalComplexityBits, makeRatio(9183n, 10000n), makeRatio(4n, 100n)),
     true,
-    `Golden Mean C_mu must be ~0.9183 bits, got ${ratioFormat(gmMachine.statisticalComplexityBits)}`,
+    `Golden Mean C_mu must be ~9183/10000 bits, got ${ratioFormat(gmMachine.statisticalComplexityBits)}`,
   )
   assert.equal(
     ratioNear(gmMachine.entropyRateBits, makeRatio(2n, 3n), makeRatio(4n, 100n)),

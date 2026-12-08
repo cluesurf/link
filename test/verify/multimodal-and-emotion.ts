@@ -4,7 +4,7 @@
  * for @cluesurf/link.
  *
  * Strictly discrete (bigint / ExactRatio / DiscreteCost / LexParetoCost / finite sets),
- * 100% deterministic, zero floating-point arithmetic, zero PRNGs.
+ * 100% deterministic, zero floating-point arithmetic, zero randomness.
  */
 
 import assert from 'node:assert/strict'
@@ -16,7 +16,6 @@ import {
   ONE_RATIO,
   Se2GroupDiscoverer,
   type Se2Action,
-  ZERO_COST,
   ZERO_RATIO,
   canonicalChannelSignature,
   costEq,

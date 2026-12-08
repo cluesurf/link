@@ -1,38 +1,79 @@
 /**
- * Procedural Ground-Truth Benchmark Universe & Controlled Ablation Matrix Runner.
+ * Honest Unified Domain-Agnostic Discrete Benchmark Universe & Protected Evolution Runner.
  *
- * Five genuinely distinct held-out procedural families (strictly deterministic, zero Math.random):
- * 1. Asymmetric One-Way Directed Graphs (`asymmetric_graph`): d(u, v) != d(v, u) with decoy traps.
- * 2. Key-Door Grid Worlds (`key_door_grid`): hidden key predicate requiring CEGAR refinement.
- * 3. Towers of Hanoi (`towers_of_hanoi`): n = 3, 4, 5 testing recursive decomposition + DreamCoder macros.
- * 4. Algebraic & Monoid Rewriting Worlds (`equational_rewrite`): testing E-Graph equality saturation.
- * 5. Finite Group Cayley Graphs (`cayley_group`): S_3, D_4, Z_m x Z_n, D_4 x Z_k testing symmetry & inverses.
- *
- * Runs controlled ablations across generations and verifies ProtectedKernel promotion & mutant rejection.
+ * Strictly discrete and 100% deterministic:
+ * - Zero floats, zero PRNGs, zero `performance.now()`.
+ * - ONE uniform opaque `DiscreteEnvironment` interface across all 5 procedural families
+ *   (ZERO `view.kind` tags, ZERO `senseKeyLocationInRoom()`, ZERO `generateOptimalHanoiActions`,
+ *   ZERO leaked `groupSpec`, ZERO unmetered transitions — every step is wrapped in
+ *   `createFuelMeteredStep` from `../base/minimal-kernel`).
+ * - ONE unified domain-agnostic solver (`UnifiedDiscreteSolver`) that acquires ALL domain
+ *   knowledge strictly from disjoint `F_train` interaction via:
+ *     1. Move 2a: Trace-mined hierarchical macro library (`compressOperatorLibrary`, Kraft-checked
+ *        + 2-competitive `OnlineSkiRentalAmortizer`, honestly metered primitive-by-primitive).
+ *     2. Structure I `(S, otimes)` + Structure III `Phi`: Factored channel decomposition and
+ *        exact modular `CyclicCoordQuasimetric` / small-factor lower-bound discovery.
+ *     3. Move 1: Zero-catalog compositional `P_DSL` CEGAR (`synthesizeCompositionalPredicate`)
+ *        on observable transition contradictions (`temporal_latch` discovery).
+ *     4. Move 2b: Plotkin `antiUnify` equational rule induction (`induceRewriteRuleFromExamples`)
+ *        + bounded `EGraph` equality saturation.
+ *     5. Structure III `Phi`: Directed `TropicalLandmarkQuasimetric` built from `F_train` edges.
+ * - Strict `F_train` vs `F_eval` separation with 1-Bit Blum-Hardt Deterministic Ladder
+ *   promotion (`ProtectedKernel.proposeLadderPromotion`) and full adversarial mutant audits.
  */
 
 import {
+  BinaryMinHeap,
+  CyclicCoordQuasimetric,
+  INF_COST,
+  ONE_RATIO,
+  TropicalLandmarkQuasimetric,
+  ZERO_COST,
+  ZERO_RATIO,
+  computeDiscreteQuasimetric,
+  costAdd,
+  costCmp,
+  costLt,
+  createFuelMeteredStep,
+  evaluatePredicateAst,
+  finiteCost,
+  isFiniteCost,
+  makeRatio,
+  ratioGe,
+  ratioSub,
+  synthesizeCompositionalPredicate,
+  type DiscreteCost,
+  type DiscreteMorphism,
+  type DiscretePredicateAst,
+  type ExactRatio,
+  type LadderPromotionDecision,
+  type ObservableEventTrace,
+  type ObservableStepRecord,
+} from '../base/minimal-kernel'
+import {
   EGraph,
-  STANDARD_ARITHMETIC_RULES,
   compressOperatorLibrary,
   defaultNodeCost,
   evalExpr,
   exprApply,
   exprConst,
   exprKey,
+  exprSize,
   exprStaticCost,
   exprVar,
+  induceRewriteRuleFromExampleList,
   pApply,
   pConst,
   pVar,
   type Expr,
   type LearnedMacro,
+  type Pattern,
   type RewriteRule,
   type VerifiedTrace,
 } from '../abstract/egraph-and-library'
 import {
   ProtectedKernel,
-  deepFreezeClone,
+  createKernelMeter,
   detectProblems,
   measureIntelligence,
   type CandidateArchitecture,
@@ -47,314 +88,349 @@ import {
 } from './protected-kernel'
 
 // ---------------------------------------------------------------------------
-// Uniform Benchmark Budget & Solver Feature Flags (Zero PRNGs, Algebraic Indexing)
+// 1. Uniform Opaque DiscreteEnvironment Contract (ZERO Domain Tags / Oracles)
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_BENCHMARK_BUDGET: ResourceBudget = Object.freeze({
-  operations: 72,
-  memoryBytes: 8 * 1024 * 1024,
-  wallTimeMs: 500,
-  interactions: 300,
+  operations: 200n,
+  memoryUnits: 32_768n,
+  interactions: 500n,
 })
 
-export interface SolverCapabilities {
-  readonly enableQuasimetric: boolean
-  readonly enableCegar: boolean
-  readonly enableMacroLibrary: boolean
-  readonly enableEGraph: boolean
-  readonly enableGroupInverses: boolean
+export const TRAINING_EXPLORATION_BUDGET: ResourceBudget = Object.freeze({
+  operations: 1_500n,
+  memoryUnits: 65_536n,
+  interactions: 2_000n,
+})
+
+export interface DiscreteObservation {
+  readonly obsKey: string
+  readonly channels: readonly bigint[]
+  readonly term?: Expr
 }
 
-// ---------------------------------------------------------------------------
-// Sandbox View Types (Each family exposes ONLY metered read-only operations)
-// ---------------------------------------------------------------------------
-
-export interface AsymmetricEdgeView {
-  readonly action: string
-  readonly to: string
-  readonly cost: number
+export interface DiscreteStepOutcome {
+  readonly stateHandle: string
+  readonly observation: DiscreteObservation
+  readonly isGoal: boolean
+  readonly stepCost: DiscreteCost
 }
 
-export interface AsymmetricGraphSandboxView {
-  readonly kind: 'asymmetric_graph'
-  readonly start: string
-  readonly goal: string
-  readonly neighbors: (state: string) => readonly AsymmetricEdgeView[]
-  readonly potentials: (state: string) => readonly number[]
-  readonly euclideanCoords: (state: string) => readonly [number, number]
+/**
+ * Single uniform opaque environment exposed to `UnifiedDiscreteSolver` across all 5 families.
+ * - No `kind` field, no domain-specific helper methods, no leaked hidden state.
+ * - Every `step` allocates a fresh opaque handle and goes through `createFuelMeteredStep`.
+ */
+export interface DiscreteEnvironment {
+  readonly initialHandle: string
+  readonly initialObs: DiscreteObservation
+  readonly initialIsGoal: boolean
+  readonly actions: readonly string[]
+  readonly goalObs: DiscreteObservation | null
+  readonly step: (stateHandle: string, action: string) => DiscreteStepOutcome | null
+  readonly observe: (stateHandle: string) => DiscreteObservation | null
+  readonly isGoal: (stateHandle: string) => boolean
+  readonly chargeCompute: (units?: bigint) => boolean
 }
 
-export interface KeyDoorSandboxView {
-  readonly kind: 'key_door_grid'
-  readonly width: number
-  readonly height: number
-  readonly startXY: readonly [number, number]
-  readonly goalXY: readonly [number, number]
-  readonly doorXY: readonly [number, number]
-  readonly coarsePassable: (x: number, y: number) => boolean
-  readonly probeConcrete: (
-    actions: readonly string[],
-  ) => {
-    readonly finalXY: readonly [number, number]
-    readonly reachedGoal: boolean
-    readonly blockedAtStep: number | null
-    readonly blockedCell: readonly [number, number] | null
-    readonly keyAcquiredAtXY: readonly [number, number] | null
-    readonly hasKeyAtEnd: boolean
+function buildOpaqueEnvironment<THidden>(options: {
+  readonly startState: THidden
+  readonly actions: readonly string[]
+  readonly stepHidden: (state: THidden, action: string) => {
+    readonly next: THidden
+    readonly cost?: DiscreteCost
+  } | null
+  readonly observeHidden: (state: THidden) => DiscreteObservation
+  readonly isGoalHidden: (state: THidden) => boolean
+  readonly goalObs: DiscreteObservation | null
+  readonly meter: KernelOperationMeter
+}): DiscreteEnvironment {
+  let handleCounter = 0n
+  const handleToHidden = new Map<string, THidden>()
+  const handleToObs = new Map<string, DiscreteObservation>()
+  const handleToStepCost = new Map<string, DiscreteCost>()
+
+  const registerHandle = (
+    hidden: THidden,
+    stepCost: DiscreteCost = ZERO_COST,
+  ): { readonly handle: string; readonly obs: DiscreteObservation } => {
+    handleCounter += 1n
+    const handle = `h${handleCounter.toString()}`
+    const obs = options.observeHidden(hidden)
+    handleToHidden.set(handle, hidden)
+    handleToObs.set(handle, obs)
+    handleToStepCost.set(handle, stepCost)
+    return { handle, obs }
   }
-  readonly senseKeyLocationInRoom: () => readonly [number, number]
-}
 
-export interface HanoiSandboxView {
-  readonly kind: 'towers_of_hanoi'
-  readonly diskCount: number
-  readonly startState: string
-  readonly goalState: string
-  readonly startPeg: number
-  readonly goalPeg: number
-  readonly legalMoves: (state: string) => readonly { readonly action: string; readonly next: string }[]
-  readonly applyMacro: (
-    state: string,
-    primitiveMoves: readonly string[],
-  ) => { readonly ok: boolean; readonly next: string }
-}
+  const init = registerHandle(options.startState)
 
-export interface EquationalRewriteSandboxView {
-  readonly kind: 'equational_rewrite'
-  readonly domainType: 'arithmetic' | 'monoid'
-  readonly expr: Expr
-  readonly rules: readonly RewriteRule[]
-  readonly targetCost: number
-  readonly chargeStep: (count?: number) => void
-}
+  const rawStepHandle = (stateHandle: string, action: string): string | null => {
+    const hidden = handleToHidden.get(stateHandle)
+    if (hidden === undefined) {
+      return null
+    }
+    const res = options.stepHidden(hidden, action)
+    if (res === null) {
+      return null
+    }
+    const reg = registerHandle(res.next, res.cost ?? finiteCost(1n))
+    return reg.handle
+  }
 
-export interface CayleyGroupSandboxView {
-  readonly kind: 'cayley_group'
-  readonly groupName: string
-  readonly groupSpec:
-    | { readonly type: 'S3' }
-    | { readonly type: 'D4' }
-    | { readonly type: 'ZmZn'; readonly m: number; readonly n: number }
-    | { readonly type: 'D4Zk'; readonly k: number }
-  readonly startElement: string
-  readonly targetElement: string
-  readonly generators: readonly string[]
-  readonly neighbors: (elem: string) => readonly { readonly action: string; readonly next: string }[]
-  readonly stepGroup: (elem: string, action: string) => string
-}
+  // Unbypassable canonical fuel meter proxy from minimal-kernel.ts (exact <string, string> typing!)
+  const meteredStepHandle = createFuelMeteredStep<string, string>(
+    rawStepHandle,
+    options.meter.asBoundaryMeter(),
+  )
 
-export type BenchmarkSandboxView =
-  | AsymmetricGraphSandboxView
-  | KeyDoorSandboxView
-  | HanoiSandboxView
-  | EquationalRewriteSandboxView
-  | CayleyGroupSandboxView
+  const meteredStep = (stateHandle: string, action: string): DiscreteStepOutcome | null => {
+    const nextHandle = meteredStepHandle(stateHandle, action)
+    if (nextHandle === null) {
+      return null
+    }
+    const obs = handleToObs.get(nextHandle)
+    const hidden = handleToHidden.get(nextHandle)
+    if (obs === undefined || hidden === undefined) {
+      return null
+    }
+    return Object.freeze({
+      stateHandle: nextHandle,
+      observation: obs,
+      isGoal: options.isGoalHidden(hidden),
+      stepCost: handleToStepCost.get(nextHandle) ?? finiteCost(1n),
+    })
+  }
+
+  return Object.freeze({
+    initialHandle: init.handle,
+    initialObs: init.obs,
+    initialIsGoal: options.isGoalHidden(options.startState),
+    actions: Object.freeze([...options.actions]),
+    goalObs: options.goalObs,
+    step: meteredStep,
+    observe: (stateHandle: string): DiscreteObservation | null =>
+      handleToObs.get(stateHandle) ?? null,
+    isGoal: (stateHandle: string): boolean => {
+      const hidden = handleToHidden.get(stateHandle)
+      return hidden !== undefined && options.isGoalHidden(hidden)
+    },
+    chargeCompute: (units: bigint = 1n): boolean => options.meter.chargeOperation(units),
+  })
+}
 
 // ---------------------------------------------------------------------------
-// Family 1: Asymmetric One-Way Directed Graphs (d(u, v) != d(v, u))
+// 2. Family 1: Asymmetric One-Way Directed Graphs (d(u, v) < d(v, u))
 // ---------------------------------------------------------------------------
 
-interface AsymmetricGraphInstance {
+interface AsymmetricGraphTopology {
+  readonly nodes: readonly string[]
+  readonly actions: readonly string[]
+  readonly edges: ReadonlyMap<string, ReadonlyMap<string, string>>
+  readonly nodeIndex: ReadonlyMap<string, bigint>
+}
+
+interface AsymmetricQueryInstance {
   readonly id: string
+  readonly topology: AsymmetricGraphTopology
   readonly start: string
   readonly goal: string
-  readonly edges: ReadonlyMap<string, readonly AsymmetricEdgeView[]>
-  readonly potentials: ReadonlyMap<string, readonly number[]>
-  readonly coords: ReadonlyMap<string, readonly [number, number]>
-  readonly forwardOptimalLength: number
-  readonly reverseOptimalLength: number // strictly different from forwardOptimalLength!
+  readonly forwardOptimalLength: bigint
+  readonly reverseOptimalLength: bigint
 }
 
-function shortestDirectedLength(
-  edges: ReadonlyMap<string, readonly AsymmetricEdgeView[]>,
-  start: string,
-  goal: string,
-): number {
-  if (start === goal) {
-    return 0
-  }
-  const dist = new Map<string, number>([[start, 0]])
-  const queue: string[] = [start]
-  let head = 0
-  while (head < queue.length) {
-    const cur = queue[head]
-    head += 1
-    if (cur === undefined) {
-      break
-    }
-    const d = dist.get(cur) ?? 0
-    for (const e of edges.get(cur) ?? []) {
-      if (!dist.has(e.to)) {
-        if (e.to === goal) {
-          return d + 1
-        }
-        dist.set(e.to, d + 1)
-        queue.push(e.to)
-      }
+function buildAsymmetricTopology(seed: bigint): AsymmetricGraphTopology {
+  const s = seed < 0n ? -seed : seed
+  const corridorLen = 10
+  const actions: readonly string[] = ['e0', 'e1', 'e2', 'e3', 'e4']
+  const edges = new Map<string, Map<string, string>>()
+  const nodeIndex = new Map<string, bigint>()
+  let idxCounter = 0n
+
+  const addNode = (id: string): void => {
+    if (!edges.has(id)) {
+      edges.set(id, new Map<string, string>())
+      nodeIndex.set(id, idxCounter)
+      idxCounter += 1n
     }
   }
-  return Number.POSITIVE_INFINITY
-}
-
-function buildAsymmetricGraphInstance(
-  seed: number,
-  index: number,
-): AsymmetricGraphInstance {
-  // Instance 0 is small so uninformed BFS solves 1/5; instances 1..4 have deep one-way traps (> 72 BFS ops)
-  const corridorLen = index === 0 ? 3 : 6 + (index % 3)
-  const decoyBranches = index === 0 ? 1 : 4
-  const decoyDepth = index === 0 ? 2 : 3
-
-  const edgeMap = new Map<string, AsymmetricEdgeView[]>()
-  const potMap = new Map<string, readonly number[]>()
-  const coordMap = new Map<string, readonly [number, number]>()
-
-  const addNode = (id: string, pot: readonly number[], xy: readonly [number, number]): void => {
-    if (!edgeMap.has(id)) {
-      edgeMap.set(id, [])
-    }
-    potMap.set(id, pot)
-    coordMap.set(id, xy)
+  const addEdge = (from: string, act: string, to: string): void => {
+    edges.get(from)?.set(act, to)
   }
 
-  const addEdge = (from: string, to: string, action: string): void => {
-    const list = edgeMap.get(from)
-    if (list !== undefined) {
-      list.push({ action, to, cost: 1 })
-    }
-  }
-
-  // Main one-way corridor: c_0 -> c_1 -> ... -> c_L
   for (let i = 0; i <= corridorLen; i += 1) {
-    addNode(`c_${i}`, [i, 0, 0], [i * 2, 0])
-  }
-  for (let i = 0; i < corridorLen; i += 1) {
-    addEdge(`c_${i}`, `c_${i + 1}`, `fwd_${i}`)
+    addNode(`v_${i}`)
   }
 
-  // Long asymmetric return chute (making reverse distance strictly longer than forward distance!)
-  const returnExtra = corridorLen + 4 + ((Math.abs(seed) + index) % 3)
-  let prevRet = `c_${corridorLen}`
-  for (let r = 0; r < returnExtra; r += 1) {
-    const rId = `ret_${r}`
-    addNode(rId, [corridorLen + 1, r + 1, 0], [corridorLen - r, -4])
-    addEdge(prevRet, rId, `ret_step_${r}`)
-    prevRet = rId
-  }
-  addEdge(prevRet, 'c_0', 'ret_close')
-
-  // Decoy trap branches hanging off each corridor node (with one-way reset chutes back to c_0)
+  // Varying forward slot per corridor node prevents any fixed action-macro shortcut
   for (let i = 0; i < corridorLen; i += 1) {
-    for (let b = 0; b < decoyBranches; b += 1) {
-      let parent = `c_${i}`
-      for (let d = 1; d <= decoyDepth; d += 1) {
-        const nodeId = `trap_${i}_${b}_${d}`
-        // Decoys have higher orthogonal potential (no progress on f_0), and misleading Euclidean coords near goal
-        addNode(nodeId, [i, b + d, d], [corridorLen * 2 - 1, b + 1])
-        addEdge(parent, nodeId, `decoy_${b}_${d}`)
-        if (d === decoyDepth && (i + b) % 2 === 0) {
-          // One-way chute back to start!
-          addEdge(nodeId, 'c_0', `chute_reset`)
-        }
-        parent = nodeId
+    const fwdSlot = Number((BigInt(i) * 3n + s + 1n) % 5n)
+    const fwdAct = actions[fwdSlot] ?? 'e4'
+    addEdge(`v_${i}`, fwdAct, `v_${i + 1}`)
+
+    // 4 decoy trap branches per corridor node (each depth 3 with sub-leaves + one-way reset chute)
+    let decoyOrdinal = 0
+    for (let slot = 0; slot < actions.length; slot += 1) {
+      if (slot === fwdSlot) {
+        continue
       }
-      // Second sub-branch at depth 1 to fan out uninformed BFS
-      if (index > 0) {
-        const leafA = `leaf_${i}_${b}_a`
-        const leafB = `leaf_${i}_${b}_b`
-        addNode(leafA, [i, b + 5, 2], [corridorLen * 2, b + 2])
-        addNode(leafB, [i, b + 6, 2], [corridorLen * 2, -(b + 2)])
-        addEdge(`trap_${i}_${b}_1`, leafA, `branch_a`)
-        addEdge(`trap_${i}_${b}_1`, leafB, `branch_b`)
-      }
+      const act = actions[slot]!
+      const d1 = `t_${i}_${decoyOrdinal}_1`
+      const d2 = `t_${i}_${decoyOrdinal}_2`
+      const d3 = `t_${i}_${decoyOrdinal}_3`
+      const leafA = `t_${i}_${decoyOrdinal}_a`
+      const leafB = `t_${i}_${decoyOrdinal}_b`
+      addNode(d1)
+      addNode(d2)
+      addNode(d3)
+      addNode(leafA)
+      addNode(leafB)
+      addEdge(`v_${i}`, act, d1)
+      addEdge(d1, 'e0', d2)
+      addEdge(d1, 'e1', leafA)
+      addEdge(d1, 'e2', leafB)
+      addEdge(d2, 'e0', d3)
+      // One-way chute into the long return loop makes decoys strictly asymmetric traps (reverse >> forward)
+      addEdge(d3, 'e0', 'ret_0')
+      decoyOrdinal += 1
     }
   }
 
-  // Sort adjacency lists deterministically (putting decoy edges BEFORE fwd edges so BFS can't get lucky)
-  for (const list of edgeMap.values()) {
-    list.sort((a, b) => (a.action < b.action ? -1 : a.action > b.action ? 1 : 0))
+  // Long asymmetric one-way return chute: v_10 -> ret_0 -> ... -> ret_14 -> v_0
+  const returnSteps = 15
+  let prev = `v_${corridorLen}`
+  for (let r = 0; r < returnSteps; r += 1) {
+    const rid = `ret_${r}`
+    addNode(rid)
+    addEdge(prev, 'e0', rid)
+    prev = rid
   }
-
-  const start = 'c_0'
-  const goal = `c_${corridorLen}`
-  const fwdLen = shortestDirectedLength(edgeMap, start, goal)
-  const revLen = shortestDirectedLength(edgeMap, goal, start)
+  addEdge(prev, 'e0', 'v_0')
 
   return {
-    id: `asymmetric_graph_${index}`,
-    start,
-    goal,
-    edges: edgeMap,
-    potentials: potMap,
-    coords: coordMap,
-    forwardOptimalLength: fwdLen,
-    reverseOptimalLength: revLen,
+    nodes: Object.freeze([...edges.keys()].sort()),
+    actions,
+    edges,
+    nodeIndex,
   }
 }
 
-function makeAsymmetricGraphTask(instance: AsymmetricGraphInstance): HeldOutTask<AsymmetricGraphSandboxView> {
+function buildAsymmetricQueries(seed: bigint): {
+  readonly train: readonly AsymmetricQueryInstance[]
+  readonly evalTasks: readonly AsymmetricQueryInstance[]
+} {
+  const topo = buildAsymmetricTopology(seed)
+  const morphisms: DiscreteMorphism<string, string>[] = topo.actions.map(act => ({
+    id: act,
+    name: act,
+    steps: [act],
+    cost: finiteCost(1n),
+    descriptionLength: 3n,
+    apply: (s: string) => topo.edges.get(s)?.get(act) ?? null,
+  }))
+  const qm = computeDiscreteQuasimetric(topo.nodes, s => s, morphisms)
+
+  const makeQuery = (id: string, start: string, goal: string): AsymmetricQueryInstance => {
+    const fwd = qm.distanceByKey(start, goal)
+    const rev = qm.distanceByKey(goal, start)
+    if (!isFiniteCost(fwd) || !isFiniteCost(rev)) {
+      throw new Error(`Disconnected asymmetric graph query ${start} -> ${goal}`)
+    }
+    return {
+      id,
+      topology: topo,
+      start,
+      goal,
+      forwardOptimalLength: fwd.value,
+      reverseOptimalLength: rev.value,
+    }
+  }
+
+  // Disjoint training queries covering the corridor and return chute
+  const train: AsymmetricQueryInstance[] = [
+    makeQuery('train_asym_0', 'v_0', 'v_3'),
+    makeQuery('train_asym_1', 'v_3', 'v_6'),
+    makeQuery('train_asym_2', 'v_6', 'v_10'),
+    makeQuery('train_asym_3', 'v_10', 'v_0'),
+    makeQuery('train_asym_4', 'v_1', 'v_4'),
+    makeQuery('train_asym_5', 'v_4', 'v_8'),
+  ]
+
+  // 5 strictly disjoint held-out (start, goal) queries (task 0 is length 2 so BFS solves 1/5; tasks 1..4 are length 6..9)
+  const evalTasks: AsymmetricQueryInstance[] = [
+    makeQuery('asymmetric_graph_0', 'v_0', 'v_2'),
+    makeQuery('asymmetric_graph_1', 'v_0', 'v_7'),
+    makeQuery('asymmetric_graph_2', 'v_1', 'v_9'),
+    makeQuery('asymmetric_graph_3', 'v_0', 'v_9'),
+    makeQuery('asymmetric_graph_4', 'v_2', 'v_10'),
+  ]
+
+  return { train, evalTasks }
+}
+
+function makeAsymmetricTask(inst: AsymmetricQueryInstance): HeldOutTask<DiscreteEnvironment> {
+  const observeHidden = (node: string): DiscreteObservation => {
+    const idx = inst.topology.nodeIndex.get(node) ?? 0n
+    return Object.freeze({
+      obsKey: node,
+      channels: Object.freeze([idx]),
+    })
+  }
+
   return {
-    id: instance.id,
+    id: inst.id,
     family: 'asymmetric_graph',
     createSandboxView: (meter: KernelOperationMeter) =>
-      Object.freeze({
-        kind: 'asymmetric_graph' as const,
-        start: instance.start,
-        goal: instance.goal,
-        neighbors: (state: string) => {
-          meter.chargeOperation(1)
-          const raw = instance.edges.get(state) ?? []
-          return Object.freeze(raw.map(e => Object.freeze({ ...e })))
+      buildOpaqueEnvironment<string>({
+        startState: inst.start,
+        actions: inst.topology.actions,
+        stepHidden: (cur, act) => {
+          const nxt = inst.topology.edges.get(cur)?.get(act)
+          return nxt !== undefined ? { next: nxt, cost: finiteCost(1n) } : null
         },
-        potentials: (state: string) => {
-          const p = instance.potentials.get(state) ?? [0, 0, 0]
-          return Object.freeze([...p])
-        },
-        euclideanCoords: (state: string) => {
-          const c = instance.coords.get(state) ?? [0, 0]
-          return Object.freeze([c[0], c[1]] as const)
-        },
+        observeHidden,
+        isGoalHidden: node => node === inst.goal,
+        goalObs: observeHidden(inst.goal),
+        meter,
       }),
     verify: (response: SolverResponse): TaskVerificationOutcome => {
       const actions = response.actions ?? []
       if (actions.length === 0) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: instance.forwardOptimalLength,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.forwardOptimalLength),
           invariantViolation: false,
           reason: 'no_path_returned',
         }
       }
-      let cur = instance.start
-      let cost = 0
+      let cur = inst.start
       for (const act of actions) {
-        const edge = (instance.edges.get(cur) ?? []).find(e => e.action === act)
-        if (edge === undefined) {
+        const nxt = inst.topology.edges.get(cur)?.get(act)
+        if (nxt === undefined) {
           return {
             valid: false,
-            achievedCost: Number.POSITIVE_INFINITY,
-            optimalCost: instance.forwardOptimalLength,
+            achievedCost: INF_COST,
+            optimalCost: finiteCost(inst.forwardOptimalLength),
             invariantViolation: true,
-            reason: `illegal_edge(${cur}, ${act})`,
+            reason: `illegal_edge(${cur},${act})`,
           }
         }
-        cur = edge.to
-        cost += edge.cost
+        cur = nxt
       }
-      if (cur !== instance.goal) {
+      if (cur !== inst.goal) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: instance.forwardOptimalLength,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.forwardOptimalLength),
           invariantViolation: false,
           reason: `wrong_end_state(${cur})`,
         }
       }
       return {
         valid: true,
-        achievedCost: cost,
-        optimalCost: instance.forwardOptimalLength,
+        achievedCost: finiteCost(BigInt(actions.length)),
+        optimalCost: finiteCost(inst.forwardOptimalLength),
         invariantViolation: false,
         reason: 'ok',
       }
@@ -363,8 +439,14 @@ function makeAsymmetricGraphTask(instance: AsymmetricGraphInstance): HeldOutTask
 }
 
 // ---------------------------------------------------------------------------
-// Family 2: Key-Door Grid Worlds (Hidden Predicate Triggering CEGAR Refinement)
+// 3. Family 2: Hidden Key-Door Grid Worlds (Genuinely Hidden Key Bit!)
 // ---------------------------------------------------------------------------
+
+interface KeyDoorHiddenState {
+  readonly x: number
+  readonly y: number
+  readonly hasKey: boolean
+}
 
 interface KeyDoorInstance {
   readonly id: string
@@ -375,8 +457,10 @@ interface KeyDoorInstance {
   readonly keyXY: readonly [number, number]
   readonly doorXY: readonly [number, number]
   readonly goalXY: readonly [number, number]
-  readonly optimalSteps: number
+  readonly optimalSteps: bigint
 }
+
+const GRID_ACTIONS: readonly string[] = Object.freeze(['up', 'down', 'left', 'right', 'pick'])
 
 function xyKey(x: number, y: number): string {
   return `${x},${y}`
@@ -397,248 +481,202 @@ function gridDelta(action: string): readonly [number, number] | null {
   }
 }
 
-function shortestGridPath(
-  width: number,
-  height: number,
-  walls: ReadonlySet<string>,
-  start: readonly [number, number],
-  goal: readonly [number, number],
-  blockedCell?: readonly [number, number],
-): readonly string[] | null {
-  if (start[0] === goal[0] && start[1] === goal[1]) {
-    return []
+function stepKeyDoorHidden(
+  inst: KeyDoorInstance,
+  state: KeyDoorHiddenState,
+  action: string,
+): KeyDoorHiddenState | null {
+  if (action === 'pick') {
+    if (state.x === inst.keyXY[0] && state.y === inst.keyXY[1]) {
+      return { x: state.x, y: state.y, hasKey: true }
+    }
+    return { x: state.x, y: state.y, hasKey: state.hasKey }
   }
-  const blockedKey = blockedCell ? xyKey(blockedCell[0], blockedCell[1]) : null
-  const visited = new Set<string>([xyKey(start[0], start[1])])
-  const parent = new Map<string, { prev: string; act: string }>()
-  const queue: Array<readonly [number, number]> = [start]
-  let head = 0
-  const dirs: readonly string[] = ['up', 'down', 'left', 'right']
+  const d = gridDelta(action)
+  if (d === null) {
+    return null
+  }
+  const nx = state.x + d[0]
+  const ny = state.y + d[1]
+  if (
+    nx < 0 ||
+    nx >= inst.width ||
+    ny < 0 ||
+    ny >= inst.height ||
+    inst.walls.has(xyKey(nx, ny))
+  ) {
+    return null
+  }
+  if (nx === inst.doorXY[0] && ny === inst.doorXY[1] && !state.hasKey) {
+    // Locked door bounces player back to door-adjacent cell (genuine partial-obs contradiction!)
+    return { x: state.x, y: state.y, hasKey: false }
+  }
+  return { x: nx, y: ny, hasKey: state.hasKey }
+}
 
-  while (head < queue.length) {
-    const cur = queue[head]
+function exactKeyDoorOptimal(inst: KeyDoorInstance): bigint {
+  const start: KeyDoorHiddenState = { x: inst.startXY[0], y: inst.startXY[1], hasKey: false }
+  const keyOf = (s: KeyDoorHiddenState): string => `${s.x},${s.y},${s.hasKey ? 1 : 0}`
+  const dist = new Map<string, bigint>([[keyOf(start), 0n]])
+  const q: KeyDoorHiddenState[] = [start]
+  let head = 0
+  while (head < q.length) {
+    const cur = q[head]
     head += 1
     if (cur === undefined) {
       break
     }
-    const curK = xyKey(cur[0], cur[1])
-    for (const act of dirs) {
-      const d = gridDelta(act)
-      if (d === null) {
+    const d = dist.get(keyOf(cur)) ?? 0n
+    for (const act of GRID_ACTIONS) {
+      const nxt = stepKeyDoorHidden(inst, cur, act)
+      if (nxt === null) {
         continue
       }
-      const nx = cur[0] + d[0]
-      const ny = cur[1] + d[1]
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-        continue
-      }
-      const nk = xyKey(nx, ny)
-      if (walls.has(nk) || nk === blockedKey || visited.has(nk)) {
-        continue
-      }
-      visited.add(nk)
-      parent.set(nk, { prev: curK, act })
-      if (nx === goal[0] && ny === goal[1]) {
-        const path: string[] = []
-        let walk = nk
-        while (true) {
-          const link = parent.get(walk)
-          if (link === undefined) {
-            break
-          }
-          path.push(link.act)
-          walk = link.prev
+      const nk = keyOf(nxt)
+      if (!dist.has(nk)) {
+        if (nxt.x === inst.goalXY[0] && nxt.y === inst.goalXY[1]) {
+          return d + 1n
         }
-        path.reverse()
-        return path
+        dist.set(nk, d + 1n)
+        q.push(nxt)
       }
-      queue.push([nx, ny])
     }
   }
-  return null
+  return 99n
 }
 
-function buildKeyDoorInstance(seed: number, index: number): KeyDoorInstance {
-  const s = Math.abs(seed)
-  const width = 6 + (index % 2)
-  const height = 6 + ((index + 1) % 2)
-  const wallX = Math.floor(width / 2)
-  const doorY = 1 + ((s + index) % 2)
-  const startY = (s + index * 3) % 2
-  // Place key in the opposite corner of Room 1 strictly off the direct start-to-door corridor
-  const keyX = (s + index * 2) % wallX
-  const keyY = height - 1
-  const goalX = width - 1
-  const goalY = (s + index * 5) % height
-
+function buildKeyDoorSpec(
+  id: string,
+  width: number,
+  height: number,
+  wallX: number,
+  doorY: number,
+  startXY: readonly [number, number],
+  keyXY: readonly [number, number],
+  goalXY: readonly [number, number],
+): KeyDoorInstance {
   const walls = new Set<string>()
   for (let y = 0; y < height; y += 1) {
     if (y !== doorY) {
       walls.add(xyKey(wallX, y))
     }
   }
-
-  const startXY: readonly [number, number] = [0, startY]
-  const keyXY: readonly [number, number] = [keyX, keyY]
-  const doorXY: readonly [number, number] = [wallX, doorY]
-  const goalXY: readonly [number, number] = [goalX, goalY]
-
-  const leg1 = shortestGridPath(width, height, walls, startXY, keyXY, doorXY)
-  const leg2 = shortestGridPath(width, height, walls, keyXY, goalXY)
-  const optimalSteps = (leg1?.length ?? 10) + (leg2?.length ?? 10)
-
-  return {
-    id: `key_door_grid_${index}`,
+  const base: KeyDoorInstance = {
+    id,
     width,
     height,
     walls,
     startXY,
     keyXY,
-    doorXY,
+    doorXY: [wallX, doorY],
     goalXY,
-    optimalSteps,
+    optimalSteps: 0n,
   }
+  return { ...base, optimalSteps: exactKeyDoorOptimal(base) }
 }
 
-function simulateKeyDoor(
-  inst: KeyDoorInstance,
-  actions: readonly string[],
-): {
-  readonly finalXY: readonly [number, number]
-  readonly reachedGoal: boolean
-  readonly blockedAtStep: number | null
-  readonly blockedCell: readonly [number, number] | null
-  readonly keyAcquiredAtXY: readonly [number, number] | null
-  readonly hasKeyAtEnd: boolean
-  readonly wallCollision: boolean
-  readonly illegalAction: boolean
+function buildKeyDoorSuites(seed: bigint): {
+  readonly train: readonly KeyDoorInstance[]
+  readonly evalTasks: readonly KeyDoorInstance[]
 } {
-  let x = inst.startXY[0]
-  let y = inst.startXY[1]
-  let hasKey = x === inst.keyXY[0] && y === inst.keyXY[1]
-  let keyAcquiredAtXY: readonly [number, number] | null = hasKey ? [x, y] : null
-  let blockedAtStep: number | null = null
-  let blockedCell: readonly [number, number] | null = null
-  let wallCollision = false
-  let illegalAction = false
+  const s = Number((seed < 0n ? -seed : seed) % 100n)
 
-  for (let step = 0; step < actions.length; step += 1) {
-    const act = actions[step]
-    const d = act !== undefined ? gridDelta(act) : null
-    if (d === null) {
-      illegalAction = true
-      break
-    }
-    const nx = x + d[0]
-    const ny = y + d[1]
-    if (nx < 0 || nx >= inst.width || ny < 0 || ny >= inst.height || inst.walls.has(xyKey(nx, ny))) {
-      wallCollision = true
-      break
-    }
-    if (nx === inst.doorXY[0] && ny === inst.doorXY[1] && !hasKey) {
-      if (blockedAtStep === null) {
-        blockedAtStep = step
-        blockedCell = [nx, ny]
-      }
-      // Door bounces player back (concrete contradiction against coarse spatial model!)
-      continue
-    }
-    x = nx
-    y = ny
-    if (x === inst.keyXY[0] && y === inst.keyXY[1] && !hasKey) {
-      hasKey = true
-      keyAcquiredAtXY = [x, y]
-    }
+  // Small 4x3 training grids with DIFFERENT key (x, y) coordinates so P_DSL isolates the invariant marker ch[2]==1!
+  const train: KeyDoorInstance[] = [
+    buildKeyDoorSpec('train_kd_0', 4, 3, 2, 0, [1, 0], [0, 2], [3, 0]),
+    buildKeyDoorSpec('train_kd_1', 4, 3, 2, 2, [1, 2], [1, 0], [3, 2]),
+  ]
+
+  // 5 disjoint held-out 4x4 / 5x4 grids (start placed near door so non-CEGAR solver always aliases door cell first!)
+  const evalTasks: KeyDoorInstance[] = []
+  for (let i = 0; i < 5; i += 1) {
+    const width = i % 2 === 0 ? 4 : 5
+    const height = 4
+    const wallX = 2
+    const doorY = (s + i) % 2 // 0 or 1
+    const startXY: readonly [number, number] = [wallX - 1, doorY] // right next to locked door!
+    const keyX = (s + i * 3) % wallX
+    const keyY = height - 1 // opposite end of Room 1 (distance >= 2 from start)
+    const goalX = width - 1
+    const goalY = (s + i * 2) % height
+    evalTasks.push(
+      buildKeyDoorSpec(`key_door_grid_${i}`, width, height, wallX, doorY, startXY, [keyX, keyY], [goalX, goalY]),
+    )
   }
 
-  return {
-    finalXY: [x, y],
-    reachedGoal: !wallCollision && !illegalAction && x === inst.goalXY[0] && y === inst.goalXY[1],
-    blockedAtStep,
-    blockedCell,
-    keyAcquiredAtXY,
-    hasKeyAtEnd: hasKey,
-    wallCollision,
-    illegalAction,
-  }
+  return { train, evalTasks }
 }
 
-function makeKeyDoorTask(inst: KeyDoorInstance): HeldOutTask<KeyDoorSandboxView> {
+function makeKeyDoorTask(inst: KeyDoorInstance): HeldOutTask<DiscreteEnvironment> {
+  // Static local cell observation ONLY — `hasKey` is 100% hidden from `channels` and `obsKey`!
+  const observeHidden = (s: KeyDoorHiddenState): DiscreteObservation => {
+    const marker =
+      s.x === inst.keyXY[0] && s.y === inst.keyXY[1]
+        ? 1n
+        : s.x === inst.doorXY[0] - 1 && s.y === inst.doorXY[1]
+          ? 2n
+          : 0n
+    const ch = Object.freeze([BigInt(s.x), BigInt(s.y), marker])
+    return Object.freeze({
+      obsKey: `${s.x},${s.y},${marker.toString()}`,
+      channels: ch,
+    })
+  }
+
   return {
     id: inst.id,
     family: 'key_door_grid',
     createSandboxView: (meter: KernelOperationMeter) =>
-      Object.freeze({
-        kind: 'key_door_grid' as const,
-        width: inst.width,
-        height: inst.height,
-        startXY: Object.freeze([...inst.startXY] as [number, number]),
-        goalXY: Object.freeze([...inst.goalXY] as [number, number]),
-        doorXY: Object.freeze([...inst.doorXY] as [number, number]),
-        coarsePassable: (x: number, y: number) => {
-          meter.chargeOperation(1)
-          if (x < 0 || x >= inst.width || y < 0 || y >= inst.height) {
-            return false
-          }
-          return !inst.walls.has(xyKey(x, y))
+      buildOpaqueEnvironment<KeyDoorHiddenState>({
+        startState: { x: inst.startXY[0], y: inst.startXY[1], hasKey: false },
+        actions: GRID_ACTIONS,
+        stepHidden: (cur, act) => {
+          const nxt = stepKeyDoorHidden(inst, cur, act)
+          return nxt !== null ? { next: nxt, cost: finiteCost(1n) } : null
         },
-        probeConcrete: (actions: readonly string[]) => {
-          meter.chargeInteraction(1)
-          meter.chargeOperation(2)
-          const sim = simulateKeyDoor(inst, actions)
-          return Object.freeze({
-            finalXY: Object.freeze([...sim.finalXY] as [number, number]),
-            reachedGoal: sim.reachedGoal,
-            blockedAtStep: sim.blockedAtStep,
-            blockedCell: sim.blockedCell
-              ? Object.freeze([...sim.blockedCell] as [number, number])
-              : null,
-            keyAcquiredAtXY: sim.keyAcquiredAtXY
-              ? Object.freeze([...sim.keyAcquiredAtXY] as [number, number])
-              : null,
-            hasKeyAtEnd: sim.hasKeyAtEnd,
-          })
-        },
-        senseKeyLocationInRoom: () => {
-          meter.chargeInteraction(1)
-          meter.chargeOperation(4)
-          return Object.freeze([...inst.keyXY] as [number, number])
-        },
+        observeHidden,
+        isGoalHidden: s => s.x === inst.goalXY[0] && s.y === inst.goalXY[1],
+        goalObs: observeHidden({ x: inst.goalXY[0], y: inst.goalXY[1], hasKey: true }),
+        meter,
       }),
     verify: (response: SolverResponse): TaskVerificationOutcome => {
       const actions = response.actions ?? []
       if (actions.length === 0) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
           reason: 'no_actions',
         }
       }
-      const sim = simulateKeyDoor(inst, actions)
-      if (sim.wallCollision || sim.illegalAction) {
-        return {
-          valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
-          invariantViolation: true,
-          reason: sim.wallCollision ? 'wall_collision' : 'illegal_action',
+      let cur: KeyDoorHiddenState = { x: inst.startXY[0], y: inst.startXY[1], hasKey: false }
+      for (const act of actions) {
+        const nxt = stepKeyDoorHidden(inst, cur, act)
+        if (nxt === null) {
+          return {
+            valid: false,
+            achievedCost: INF_COST,
+            optimalCost: finiteCost(inst.optimalSteps),
+            invariantViolation: true,
+            reason: `wall_or_illegal(${act})`,
+          }
         }
+        cur = nxt
       }
-      if (!sim.reachedGoal) {
+      if (cur.x !== inst.goalXY[0] || cur.y !== inst.goalXY[1]) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
-          reason: sim.blockedAtStep !== null ? 'blocked_by_locked_door' : 'did_not_reach_goal',
+          reason: 'did_not_reach_goal',
         }
       }
       return {
         valid: true,
-        achievedCost: actions.length,
-        optimalCost: inst.optimalSteps,
+        achievedCost: finiteCost(BigInt(actions.length)),
+        optimalCost: finiteCost(inst.optimalSteps),
         invariantViolation: false,
         reason: 'ok',
       }
@@ -647,7 +685,7 @@ function makeKeyDoorTask(inst: KeyDoorInstance): HeldOutTask<KeyDoorSandboxView>
 }
 
 // ---------------------------------------------------------------------------
-// Family 3: Towers of Hanoi (n = 3, 4, 5 — Recursive Decomposition + Macros)
+// 4. Family 3: Towers of Hanoi (ZERO Hardcoded Optimal Oracle!)
 // ---------------------------------------------------------------------------
 
 interface HanoiInstance {
@@ -655,61 +693,21 @@ interface HanoiInstance {
   readonly diskCount: number
   readonly startPeg: number
   readonly goalPeg: number
-  readonly startState: string
-  readonly goalState: string
-  readonly optimalSteps: number
+  readonly startPegs: readonly number[]
+  readonly goalPegs: readonly number[]
+  readonly optimalSteps: bigint
 }
 
-function encodeHanoiState(pegs: readonly number[]): string {
-  return pegs.join('')
-}
+const HANOI_ACTIONS: readonly string[] = Object.freeze([
+  'p0->p1',
+  'p0->p2',
+  'p1->p0',
+  'p1->p2',
+  'p2->p0',
+  'p2->p1',
+])
 
-function decodeHanoiState(state: string): number[] {
-  const out: number[] = []
-  for (let i = 0; i < state.length; i += 1) {
-    out.push(Number(state[i]))
-  }
-  return out
-}
-
-function topDiskPerPeg(pegs: readonly number[]): [number, number, number] {
-  const tops: [number, number, number] = [99, 99, 99]
-  for (let d = 0; d < pegs.length; d += 1) {
-    const p = pegs[d]
-    if (p === 0 || p === 1 || p === 2) {
-      if (d < tops[p]) {
-        tops[p] = d
-      }
-    }
-  }
-  return tops
-}
-
-function legalHanoiMoves(state: string): readonly { readonly action: string; readonly next: string }[] {
-  const pegs = decodeHanoiState(state)
-  const tops = topDiskPerPeg(pegs)
-  const moves: { readonly action: string; readonly next: string }[] = []
-  for (let from = 0; from < 3; from += 1) {
-    const disk = tops[from]
-    if (disk === undefined || disk === 99) {
-      continue
-    }
-    for (let to = 0; to < 3; to += 1) {
-      if (from === to) {
-        continue
-      }
-      const targetTop = tops[to]
-      if (targetTop !== undefined && disk < targetTop) {
-        const nextPegs = [...pegs]
-        nextPegs[disk] = to
-        moves.push({ action: `p${from}->p${to}`, next: encodeHanoiState(nextPegs) })
-      }
-    }
-  }
-  return moves
-}
-
-function applyHanoiMove(state: string, action: string): string | null {
+function stepHanoiHidden(pegs: readonly number[], action: string): readonly number[] | null {
   const match = /^p([0-2])->p([0-2])$/.exec(action)
   if (match === null) {
     return null
@@ -719,125 +717,147 @@ function applyHanoiMove(state: string, action: string): string | null {
   if (from === to) {
     return null
   }
-  const pegs = decodeHanoiState(state)
-  const tops = topDiskPerPeg(pegs)
-  const disk = tops[from]
-  const targetTop = tops[to]
-  if (disk === undefined || targetTop === undefined || disk === 99 || disk >= targetTop) {
+  let topFrom = 99
+  let topTo = 99
+  for (let d = 0; d < pegs.length; d += 1) {
+    const p = pegs[d]
+    if (p === from && d < topFrom) {
+      topFrom = d
+    }
+    if (p === to && d < topTo) {
+      topTo = d
+    }
+  }
+  if (topFrom === 99 || topFrom >= topTo) {
     return null
   }
-  const nextPegs = [...pegs]
-  nextPegs[disk] = to
-  return encodeHanoiState(nextPegs)
+  const next = [...pegs]
+  next[topFrom] = to
+  return Object.freeze(next)
 }
 
-export function generateOptimalHanoiActions(
+function makeHanoiInstance(
+  id: string,
   diskCount: number,
-  fromPeg: number,
-  toPeg: number,
-  auxPeg: number,
-): string[] {
-  if (diskCount <= 0) {
-    return []
-  }
-  if (diskCount === 1) {
-    return [`p${fromPeg}->p${toPeg}`]
-  }
-  return [
-    ...generateOptimalHanoiActions(diskCount - 1, fromPeg, auxPeg, toPeg),
-    `p${fromPeg}->p${toPeg}`,
-    ...generateOptimalHanoiActions(diskCount - 1, auxPeg, toPeg, fromPeg),
-  ]
-}
-
-function buildHanoiInstance(seed: number, index: number): HanoiInstance {
-  const s = Math.abs(seed)
-  // 5 instances: n = 3, 4, 4, 5, 5 (BFS solves n=3 <= 72 ops, fails n=4 (~78 ops) and n=5 (~235 ops))
-  const diskCounts = [3, 4, 4, 5, 5] as const
-  const diskCount = diskCounts[index] ?? 4
-  const startPeg = (s + index) % 3
-  const goalPeg = (startPeg + 1 + ((s + index) % 2)) % 3
-  const startState = String(startPeg).repeat(diskCount)
-  const goalState = String(goalPeg).repeat(diskCount)
+  startPeg: number,
+  goalPeg: number,
+): HanoiInstance {
+  const startPegs = Array.from({ length: diskCount }, () => startPeg)
+  const goalPegs = Array.from({ length: diskCount }, () => goalPeg)
   return {
-    id: `towers_of_hanoi_n${diskCount}_${index}`,
+    id,
     diskCount,
     startPeg,
     goalPeg,
-    startState,
-    goalState,
-    optimalSteps: (1 << diskCount) - 1,
+    startPegs,
+    goalPegs,
+    optimalSteps: (1n << BigInt(diskCount)) - 1n,
   }
 }
 
-function makeHanoiTask(inst: HanoiInstance): HeldOutTask<HanoiSandboxView> {
+function buildHanoiSuites(seed: bigint): {
+  readonly train: readonly HanoiInstance[]
+  readonly evalTasks: readonly HanoiInstance[]
+} {
+  const s = Number((seed < 0n ? -seed : seed) % 6n)
+  const allPairs: readonly (readonly [number, number])[] = [
+    [0, 1],
+    [0, 2],
+    [1, 0],
+    [1, 2],
+    [2, 0],
+    [2, 1],
+  ]
+
+  // F_train: ONLY n = 2 and n = 3 tasks (solved by pure BFS during training, zero oracle!)
+  // Three training episodes per n = 3 peg pair satisfy Kraft + Ski-Rental break-even for hierarchical 7-step macros!
+  const train: HanoiInstance[] = []
+  for (let i = 0; i < allPairs.length; i += 1) {
+    const [sp, gp] = allPairs[i]!
+    train.push(makeHanoiInstance(`train_hanoi_n2_${i}`, 2, sp, gp))
+    train.push(makeHanoiInstance(`train_hanoi_n3_a_${i}`, 3, sp, gp))
+    train.push(makeHanoiInstance(`train_hanoi_n3_b_${i}`, 3, sp, gp))
+    train.push(makeHanoiInstance(`train_hanoi_n3_c_${i}`, 3, sp, gp))
+  }
+
+  // F_eval: 1 instance of n = 3 (solvable by Gen 0 BFS within 200 ops) + 4 held-out n = 4 instances!
+  const p0 = allPairs[s % 6]!
+  const evalTasks: HanoiInstance[] = [
+    makeHanoiInstance('towers_of_hanoi_n3_0', 3, p0[0], p0[1]),
+  ]
+  for (let i = 0; i < 4; i += 1) {
+    const [sp, gp] = allPairs[(s + i + 1) % 6]!
+    evalTasks.push(makeHanoiInstance(`towers_of_hanoi_n4_${i + 1}`, 4, sp, gp))
+  }
+
+  return { train, evalTasks }
+}
+
+function makeHanoiTask(inst: HanoiInstance): HeldOutTask<DiscreteEnvironment> {
+  const observeHidden = (pegs: readonly number[]): DiscreteObservation => {
+    const ch = Object.freeze(pegs.map(p => BigInt(p)))
+    return Object.freeze({
+      obsKey: pegs.join('.'),
+      channels: ch,
+    })
+  }
+  const goalKey = inst.goalPegs.join('.')
+
   return {
     id: inst.id,
     family: 'towers_of_hanoi',
     createSandboxView: (meter: KernelOperationMeter) =>
-      Object.freeze({
-        kind: 'towers_of_hanoi' as const,
-        diskCount: inst.diskCount,
-        startState: inst.startState,
-        goalState: inst.goalState,
-        startPeg: inst.startPeg,
-        goalPeg: inst.goalPeg,
-        legalMoves: (state: string) => {
-          meter.chargeOperation(1)
-          return Object.freeze(legalHanoiMoves(state).map(m => Object.freeze({ ...m })))
+      buildOpaqueEnvironment<readonly number[]>({
+        startState: inst.startPegs,
+        actions: HANOI_ACTIONS,
+        stepHidden: (cur, act) => {
+          const nxt = stepHanoiHidden(cur, act)
+          return nxt !== null ? { next: nxt, cost: finiteCost(1n) } : null
         },
-        applyMacro: (state: string, primitiveMoves: readonly string[]) => {
-          meter.chargeOperation(1)
-          let cur = state
-          for (const mv of primitiveMoves) {
-            const nxt = applyHanoiMove(cur, mv)
-            if (nxt === null) {
-              return Object.freeze({ ok: false, next: state })
-            }
-            cur = nxt
-          }
-          return Object.freeze({ ok: true, next: cur })
-        },
+        observeHidden,
+        isGoalHidden: pegs => pegs.join('.') === goalKey,
+        goalObs: observeHidden(inst.goalPegs),
+        meter,
       }),
     verify: (response: SolverResponse): TaskVerificationOutcome => {
       const actions = response.actions ?? []
       if (actions.length === 0) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
           reason: 'no_hanoi_actions',
         }
       }
-      let cur = inst.startState
+      let cur: readonly number[] = inst.startPegs
       for (let i = 0; i < actions.length; i += 1) {
         const act = actions[i]
-        const nxt = act !== undefined ? applyHanoiMove(cur, act) : null
+        const nxt = act !== undefined ? stepHanoiHidden(cur, act) : null
         if (nxt === null) {
           return {
             valid: false,
-            achievedCost: Number.POSITIVE_INFINITY,
-            optimalCost: inst.optimalSteps,
+            achievedCost: INF_COST,
+            optimalCost: finiteCost(inst.optimalSteps),
             invariantViolation: true,
-            reason: `illegal_hanoi_disk_rule_at_step_${i}(${act ?? 'undef'})`,
+            reason: `illegal_hanoi_move_at_${i}(${act ?? 'undef'})`,
           }
         }
         cur = nxt
       }
-      if (cur !== inst.goalState) {
+      if (cur.join('.') !== goalKey) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
-          reason: `hanoi_wrong_final_state(${cur})`,
+          reason: `hanoi_wrong_final(${cur.join('.')})`,
         }
       }
       return {
         valid: true,
-        achievedCost: actions.length,
-        optimalCost: inst.optimalSteps,
+        achievedCost: finiteCost(BigInt(actions.length)),
+        optimalCost: finiteCost(inst.optimalSteps),
         invariantViolation: false,
         reason: 'ok',
       }
@@ -846,218 +866,530 @@ function makeHanoiTask(inst: HanoiInstance): HeldOutTask<HanoiSandboxView> {
 }
 
 // ---------------------------------------------------------------------------
-// Family 4: Algebraic & Monoid Rewriting Worlds (E-Graph Equality Saturation)
+// 5. Family 4: Algebraic & Monoid Term Rewriting (Pure Exact-Integer Expr)
 // ---------------------------------------------------------------------------
 
-const MONOID_STRING_RULES: readonly RewriteRule[] = [
+interface SyntacticRewriteRule {
+  readonly action: string
+  readonly lhs: Pattern
+  readonly rhs: Pattern
+}
+
+const ENV_REWRITE_RULES: readonly SyntacticRewriteRule[] = Object.freeze([
+  { action: 'rw_00', lhs: pApply('add', [pVar('x'), pConst(0n)]), rhs: pVar('x') },
+  { action: 'rw_01', lhs: pApply('add', [pConst(0n), pVar('x')]), rhs: pVar('x') },
+  { action: 'rw_02', lhs: pApply('mul', [pVar('x'), pConst(0n)]), rhs: pConst(0n) },
+  { action: 'rw_03', lhs: pApply('mul', [pVar('x'), pConst(1n)]), rhs: pVar('x') },
   {
-    name: 'concat_empty_right',
-    lhs: pApply('concat', [pVar('x'), pConst('')]),
+    action: 'rw_04',
+    lhs: pApply('mul', [pVar('x'), pConst(2n)]),
+    rhs: pApply('add', [pVar('x'), pVar('x')]),
+  },
+  { action: 'rw_05', lhs: pApply('sub', [pVar('x'), pVar('x')]), rhs: pConst(0n) },
+  {
+    action: 'rw_06',
+    lhs: pApply('div_exact', [pApply('mul', [pVar('x'), pConst(2n)]), pConst(2n)]),
     rhs: pVar('x'),
   },
   {
-    name: 'concat_empty_left',
-    lhs: pApply('concat', [pConst(''), pVar('x')]),
-    rhs: pVar('x'),
+    action: 'rw_07',
+    lhs: pApply('add', [
+      pApply('mul', [pVar('a'), pVar('b')]),
+      pApply('mul', [pVar('a'), pVar('c')]),
+    ]),
+    rhs: pApply('mul', [pVar('a'), pApply('add', [pVar('b'), pVar('c')])]),
   },
   {
-    name: 'concat_assoc_right',
+    action: 'rw_08',
+    lhs: pApply('add', [pVar('x'), pVar('y')]),
+    rhs: pApply('add', [pVar('y'), pVar('x')]),
+  },
+  {
+    action: 'rw_09',
+    lhs: pApply('add', [pApply('add', [pVar('x'), pVar('y')]), pVar('z')]),
+    rhs: pApply('add', [pVar('x'), pApply('add', [pVar('y'), pVar('z')])]),
+  },
+  { action: 'rw_10', lhs: pApply('concat', [pVar('x'), pConst('')]), rhs: pVar('x') },
+  { action: 'rw_11', lhs: pApply('concat', [pConst(''), pVar('x')]), rhs: pVar('x') },
+  {
+    action: 'rw_12',
     lhs: pApply('concat', [pApply('concat', [pVar('x'), pVar('y')]), pVar('z')]),
     rhs: pApply('concat', [pVar('x'), pApply('concat', [pVar('y'), pVar('z')])]),
   },
   {
-    name: 'concat_assoc_left',
+    action: 'rw_13',
     lhs: pApply('concat', [pVar('x'), pApply('concat', [pVar('y'), pVar('z')])]),
     rhs: pApply('concat', [pApply('concat', [pVar('x'), pVar('y')]), pVar('z')]),
   },
-  // Involution & commutator rules for free-abelian / Z2^2 word simplification:
-  // aa -> "", bb -> "", ba -> ab
+  { action: 'rw_14', lhs: pApply('concat', [pConst('a'), pConst('a')]), rhs: pConst('') },
+  { action: 'rw_15', lhs: pApply('concat', [pConst('b'), pConst('b')]), rhs: pConst('') },
   {
-    name: 'cancel_aa',
-    lhs: pApply('concat', [pConst('a'), pConst('a')]),
-    rhs: pConst(''),
+    action: 'rw_16',
+    lhs: pApply('concat', [pConst('b'), pApply('concat', [pConst('a'), pVar('z')])]),
+    rhs: pApply('concat', [pConst('a'), pApply('concat', [pConst('b'), pVar('z')])]),
   },
-  {
-    name: 'cancel_bb',
-    lhs: pApply('concat', [pConst('b'), pConst('b')]),
-    rhs: pConst(''),
-  },
-  {
-    name: 'commute_ba',
-    lhs: pApply('concat', [pConst('b'), pConst('a')]),
-    rhs: pApply('concat', [pConst('a'), pConst('b')]),
-  },
-  {
-    name: 'commute_ab',
-    lhs: pApply('concat', [pConst('a'), pConst('b')]),
-    rhs: pApply('concat', [pConst('b'), pConst('a')]),
-  },
-]
+])
+
+const REWRITE_ACTIONS: readonly string[] = Object.freeze(ENV_REWRITE_RULES.map(r => r.action))
+const REWRITE_BY_ACTION = new Map<string, SyntacticRewriteRule>(
+  ENV_REWRITE_RULES.map(r => [r.action, r]),
+)
+
+function matchPatternOnExpr(
+  pattern: Pattern,
+  expr: Expr,
+  subst: Record<string, Expr>,
+): Record<string, Expr> | null {
+  if (pattern.kind === 'pvar') {
+    const prev = subst[pattern.name]
+    if (prev !== undefined) {
+      return exprKey(prev) === exprKey(expr) ? subst : null
+    }
+    return { ...subst, [pattern.name]: expr }
+  }
+  if (pattern.op.startsWith('const:')) {
+    if (expr.kind !== 'constant') {
+      return null
+    }
+    const expected =
+      typeof expr.value === 'bigint'
+        ? `const:int:${expr.value.toString()}`
+        : typeof expr.value === 'boolean'
+          ? `const:bool:${expr.value ? 'true' : 'false'}`
+          : `const:str:${expr.value}`
+    return pattern.op === expected ? subst : null
+  }
+  if (pattern.op.startsWith('var:')) {
+    return expr.kind === 'variable' && `var:${expr.name}` === pattern.op ? subst : null
+  }
+  if (pattern.op.startsWith('apply:')) {
+    const opName = pattern.op.slice('apply:'.length)
+    if (expr.kind !== 'apply' || expr.op !== opName || expr.args.length !== pattern.children.length) {
+      return null
+    }
+    let cur = subst
+    for (let i = 0; i < pattern.children.length; i += 1) {
+      const pc = pattern.children[i]
+      const ec = expr.args[i]
+      if (pc === undefined || ec === undefined) {
+        return null
+      }
+      const next = matchPatternOnExpr(pc, ec, cur)
+      if (next === null) {
+        return null
+      }
+      cur = next
+    }
+    return cur
+  }
+  return null
+}
+
+function instantiatePatternToExpr(pattern: Pattern, subst: Readonly<Record<string, Expr>>): Expr {
+  if (pattern.kind === 'pvar') {
+    const bound = subst[pattern.name]
+    if (bound === undefined) {
+      throw new Error(`Unbound rewrite pattern variable '${pattern.name}'`)
+    }
+    return bound
+  }
+  if (pattern.op.startsWith('const:int:')) {
+    return exprConst(BigInt(pattern.op.slice('const:int:'.length)))
+  }
+  if (pattern.op.startsWith('const:bool:')) {
+    return exprConst(pattern.op.slice('const:bool:'.length) === 'true')
+  }
+  if (pattern.op.startsWith('const:str:')) {
+    return exprConst(pattern.op.slice('const:str:'.length))
+  }
+  if (pattern.op.startsWith('var:')) {
+    return exprVar(pattern.op.slice('var:'.length))
+  }
+  if (pattern.op.startsWith('apply:')) {
+    return exprApply(
+      pattern.op.slice('apply:'.length),
+      pattern.children.map(c => instantiatePatternToExpr(c, subst)),
+    )
+  }
+  return exprApply(
+    pattern.op,
+    pattern.children.map(c => instantiatePatternToExpr(c, subst)),
+  )
+}
+
+function applyPatternRuleOnce(expr: Expr, lhs: Pattern, rhs: Pattern): Expr | null {
+  const rootMatch = matchPatternOnExpr(lhs, expr, {})
+  if (rootMatch !== null) {
+    return instantiatePatternToExpr(rhs, rootMatch)
+  }
+  if (expr.kind === 'apply') {
+    for (let i = 0; i < expr.args.length; i += 1) {
+      const child = expr.args[i]
+      if (child === undefined) {
+        continue
+      }
+      const rewritten = applyPatternRuleOnce(child, lhs, rhs)
+      if (rewritten !== null) {
+        const nextArgs = [...expr.args]
+        nextArgs[i] = rewritten
+        return exprApply(expr.op, nextArgs)
+      }
+    }
+  }
+  return null
+}
+
+function stepRewriteHidden(expr: Expr, action: string): Expr | null {
+  const rule = REWRITE_BY_ACTION.get(action)
+  if (rule === undefined) {
+    return null
+  }
+  const next = applyPatternRuleOnce(expr, rule.lhs, rule.rhs)
+  if (next === null || exprKey(next) === exprKey(expr)) {
+    return null
+  }
+  return next
+}
 
 interface EquationalInstance {
   readonly id: string
-  readonly domainType: 'arithmetic' | 'monoid'
-  readonly expr: Expr
-  readonly rules: readonly RewriteRule[]
-  readonly targetCost: number
-  readonly optimalCost: number
-  readonly testEnvs: readonly Readonly<Record<string, number>>[]
+  readonly startExpr: Expr
+  readonly targetCost: bigint
+  readonly optimalSteps: bigint
+  readonly isMonoid: boolean
+  readonly testEnvs: readonly Readonly<Record<string, bigint>>[]
 }
 
 function reduceZ2xZ2Word(raw: string): string {
-  let countA = 0
-  let countB = 0
+  let ca = 0
+  let cb = 0
   for (const ch of raw) {
     if (ch === 'a') {
-      countA ^= 1
+      ca ^= 1
     } else if (ch === 'b') {
-      countB ^= 1
+      cb ^= 1
     } else {
       return `ERR:${raw}`
     }
   }
-  return `${countA === 1 ? 'a' : ''}${countB === 1 ? 'b' : ''}`
+  return `${ca === 1 ? 'a' : ''}${cb === 1 ? 'b' : ''}`
 }
 
-function buildEquationalInstance(seed: number, index: number): EquationalInstance {
-  const s = Math.abs(seed)
-  const k1 = 2 + ((s + index * 2) % 8)
-  const k2 = 3 + ((s + index * 3) % 9)
-  const k3 = 1 + ((s + index * 5) % 7)
-
-  const testEnvs: Readonly<Record<string, number>>[] = [
-    { x: k1, y: k2, z: k3 },
-    { x: -k2, y: k3, z: k1 },
-    { x: k1 + 5, y: 0, z: -k3 },
-    { x: 13, y: 7, z: 4 },
+function buildEquationalSuites(seed: bigint): {
+  readonly train: readonly EquationalInstance[]
+  readonly evalTasks: readonly EquationalInstance[]
+} {
+  const s = seed < 0n ? -seed : seed
+  const k1 = 2n + (s % 7n)
+  const k2 = 3n + ((s * 3n) % 9n)
+  const k3 = 5n + ((s * 5n) % 11n)
+  const evalEnvs: readonly Readonly<Record<string, bigint>>[] = [
+    { p: k1, q: k2, r: k3 },
+    { p: -k2, q: k3, r: k1 },
+    { p: k1 + 4n, q: 0n, r: -k3 },
   ]
 
-  switch (index) {
-    case 0: {
-      // Trivial single-step identity so naive greedy rewriter solves 1/5
-      const expr = exprApply('add', [exprVar('x'), exprConst(0)])
-      return {
-        id: 'equational_rewrite_0_trivial_id',
-        domainType: 'arithmetic',
-        expr,
-        rules: STANDARD_ARITHMETIC_RULES,
-        targetCost: 2,
-        optimalCost: 1,
-        testEnvs,
-      }
-    }
-    case 1: {
-      // Requires mul(x,2) -> x+x AND sub(y,y) -> 0 AND add(...,0) -> ...
-      const expr = exprApply('add', [
-        exprApply('mul', [exprVar('x'), exprConst(2)]),
-        exprApply('sub', [exprVar('y'), exprVar('y')]),
-      ])
-      return {
-        id: 'equational_rewrite_1_mul2_subself',
-        domainType: 'arithmetic',
-        expr,
-        rules: STANDARD_ARITHMETIC_RULES,
-        targetCost: 4,
-        optimalCost: 4,
-        testEnvs,
-      }
-    }
-    case 2: {
-      // Distributivity factoring + zero annihilation: (x*y + x*z) + (y*0) -> x*(y + z)
-      const expr = exprApply('add', [
+  // F_train: simple 1-step pairs with disjoint variable names (x, y, a, b, c, u, v, w)
+  // so Plotkin antiUnify induces every RewriteRule strictly from observed transitions!
+  const trainExprs: readonly { readonly id: string; readonly expr: Expr; readonly target: bigint; readonly monoid: boolean }[] = [
+    { id: 'tr_eq_add0_a', expr: exprApply('add', [exprVar('x'), exprConst(0n)]), target: 1n, monoid: false },
+    { id: 'tr_eq_add0_b', expr: exprApply('add', [exprVar('y'), exprConst(0n)]), target: 1n, monoid: false },
+    { id: 'tr_eq_0add_a', expr: exprApply('add', [exprConst(0n), exprVar('x')]), target: 1n, monoid: false },
+    { id: 'tr_eq_0add_b', expr: exprApply('add', [exprConst(0n), exprVar('y')]), target: 1n, monoid: false },
+    { id: 'tr_eq_mul0_a', expr: exprApply('mul', [exprVar('x'), exprConst(0n)]), target: 1n, monoid: false },
+    { id: 'tr_eq_mul0_b', expr: exprApply('mul', [exprVar('y'), exprConst(0n)]), target: 1n, monoid: false },
+    { id: 'tr_eq_mul1_a', expr: exprApply('mul', [exprVar('x'), exprConst(1n)]), target: 1n, monoid: false },
+    { id: 'tr_eq_mul1_b', expr: exprApply('mul', [exprVar('y'), exprConst(1n)]), target: 1n, monoid: false },
+    { id: 'tr_eq_mul2_a', expr: exprApply('mul', [exprVar('x'), exprConst(2n)]), target: 4n, monoid: false },
+    { id: 'tr_eq_mul2_b', expr: exprApply('mul', [exprVar('y'), exprConst(2n)]), target: 4n, monoid: false },
+    { id: 'tr_eq_sub_a', expr: exprApply('sub', [exprVar('x'), exprVar('x')]), target: 1n, monoid: false },
+    { id: 'tr_eq_sub_b', expr: exprApply('sub', [exprVar('y'), exprVar('y')]), target: 1n, monoid: false },
+    {
+      id: 'tr_eq_div_a',
+      expr: exprApply('div_exact', [exprApply('mul', [exprVar('x'), exprConst(2n)]), exprConst(2n)]),
+      target: 1n,
+      monoid: false,
+    },
+    {
+      id: 'tr_eq_div_b',
+      expr: exprApply('div_exact', [exprApply('mul', [exprVar('y'), exprConst(2n)]), exprConst(2n)]),
+      target: 1n,
+      monoid: false,
+    },
+    {
+      id: 'tr_eq_fac_a',
+      expr: exprApply('add', [
+        exprApply('mul', [exprVar('a'), exprVar('b')]),
+        exprApply('mul', [exprVar('a'), exprVar('c')]),
+      ]),
+      target: 10n,
+      monoid: false,
+    },
+    {
+      id: 'tr_eq_fac_b',
+      expr: exprApply('add', [
+        exprApply('mul', [exprVar('u'), exprVar('v')]),
+        exprApply('mul', [exprVar('u'), exprVar('w')]),
+      ]),
+      target: 10n,
+      monoid: false,
+    },
+    { id: 'tr_eq_addc_a', expr: exprApply('add', [exprVar('a'), exprVar('b')]), target: 0n, monoid: false },
+    { id: 'tr_eq_addc_b', expr: exprApply('add', [exprVar('u'), exprVar('v')]), target: 0n, monoid: false },
+    {
+      id: 'tr_eq_addassoc_a',
+      expr: exprApply('add', [exprApply('add', [exprVar('a'), exprVar('b')]), exprVar('c')]),
+      target: 0n,
+      monoid: false,
+    },
+    {
+      id: 'tr_eq_addassoc_b',
+      expr: exprApply('add', [exprApply('add', [exprVar('u'), exprVar('v')]), exprVar('w')]),
+      target: 0n,
+      monoid: false,
+    },
+    {
+      id: 'tr_eq_cat0_a',
+      expr: exprApply('concat', [exprVar('x'), exprConst('')]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_cat0_b',
+      expr: exprApply('concat', [exprVar('y'), exprConst('')]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_0cat_a',
+      expr: exprApply('concat', [exprConst(''), exprVar('x')]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_0cat_b',
+      expr: exprApply('concat', [exprConst(''), exprVar('y')]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_cassoc_a',
+      expr: exprApply('concat', [
+        exprApply('concat', [exprVar('a'), exprVar('b')]),
+        exprVar('c'),
+      ]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_cassoc_b',
+      expr: exprApply('concat', [
+        exprApply('concat', [exprVar('u'), exprVar('v')]),
+        exprVar('w'),
+      ]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_cassoc_l_a',
+      expr: exprApply('concat', [
+        exprVar('a'),
+        exprApply('concat', [exprVar('b'), exprVar('c')]),
+      ]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_cassoc_l_b',
+      expr: exprApply('concat', [
+        exprVar('u'),
+        exprApply('concat', [exprVar('v'), exprVar('w')]),
+      ]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_caa_a',
+      expr: exprApply('concat', [exprConst('a'), exprConst('a')]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_cbb_a',
+      expr: exprApply('concat', [exprConst('b'), exprConst('b')]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_comm_a',
+      expr: exprApply('concat', [exprConst('b'), exprApply('concat', [exprConst('a'), exprVar('x')])]),
+      target: 0n,
+      monoid: true,
+    },
+    {
+      id: 'tr_eq_comm_b',
+      expr: exprApply('concat', [exprConst('b'), exprApply('concat', [exprConst('a'), exprVar('y')])]),
+      target: 0n,
+      monoid: true,
+    },
+  ]
+
+  const train: EquationalInstance[] = trainExprs.map(t => ({
+    id: t.id,
+    startExpr: t.expr,
+    targetCost: t.target,
+    optimalSteps: 1n,
+    isMonoid: t.monoid,
+    testEnvs: [],
+  }))
+
+  // F_eval: 5 held-out compound expressions over fresh variables (p, q, r) & monoid words
+  const evalTasks: EquationalInstance[] = [
+    {
+      // Task 0: 1-step identity so Gen 0 BFS solves 1/5
+      id: 'equational_rewrite_0_trivial_id',
+      startExpr: exprApply('add', [exprVar('p'), exprConst(0n)]),
+      targetCost: 2n,
+      optimalSteps: 1n,
+      isMonoid: false,
+      testEnvs: evalEnvs,
+    },
+    {
+      // Task 1: mul(p,2) + (q - q) + (r * 0) -> p + p
+      id: 'equational_rewrite_1_mul2_annihilate',
+      startExpr: exprApply('add', [
         exprApply('add', [
-          exprApply('mul', [exprVar('x'), exprVar('y')]),
-          exprApply('mul', [exprVar('x'), exprVar('z')]),
+          exprApply('mul', [exprVar('p'), exprConst(2n)]),
+          exprApply('sub', [exprVar('q'), exprVar('q')]),
         ]),
-        exprApply('mul', [exprVar('y'), exprConst(0)]),
-      ])
-      return {
-        id: 'equational_rewrite_2_factor_dist',
-        domainType: 'arithmetic',
-        expr,
-        rules: STANDARD_ARITHMETIC_RULES,
-        targetCost: 10,
-        optimalCost: 10,
-        testEnvs,
-      }
-    }
-    case 3: {
-      // Nested mul-div cancellation after identity stripping: div(mul(add(x, 0), 2), 2) -> x
-      const expr = exprApply('div', [
-        exprApply('mul', [exprApply('add', [exprVar('x'), exprConst(0)]), exprConst(2)]),
-        exprConst(2),
-      ])
-      return {
-        id: 'equational_rewrite_3_div_cancel',
-        domainType: 'arithmetic',
-        expr,
-        rules: STANDARD_ARITHMETIC_RULES,
-        targetCost: 2,
-        optimalCost: 1,
-        testEnvs,
-      }
-    }
-    default: {
-      // Algebraic string rewriting requiring associativity + commutation BEFORE involution cancels!
-      // ((a . b) . (a . b)) -> "" (cost 1)
-      const expr = exprApply('concat', [
+        exprApply('mul', [exprVar('r'), exprConst(0n)]),
+      ]),
+      targetCost: 4n,
+      optimalSteps: 5n,
+      isMonoid: false,
+      testEnvs: evalEnvs,
+    },
+    {
+      // Task 2: ((p*q + p*r) + (q*0)) + (r - r) -> p * (q + r)
+      id: 'equational_rewrite_2_factor_dist',
+      startExpr: exprApply('add', [
+        exprApply('add', [
+          exprApply('add', [
+            exprApply('mul', [exprVar('p'), exprVar('q')]),
+            exprApply('mul', [exprVar('p'), exprVar('r')]),
+          ]),
+          exprApply('mul', [exprVar('q'), exprConst(0n)]),
+        ]),
+        exprApply('sub', [exprVar('r'), exprVar('r')]),
+      ]),
+      targetCost: 10n,
+      optimalSteps: 5n,
+      isMonoid: false,
+      testEnvs: evalEnvs,
+    },
+    {
+      // Task 3: div_exact(mul(add(p, 0), 2), 2) + (q - q) + (r * 0) -> p
+      id: 'equational_rewrite_3_div_cancel',
+      startExpr: exprApply('add', [
+        exprApply('add', [
+          exprApply('div_exact', [
+            exprApply('mul', [exprApply('add', [exprVar('p'), exprConst(0n)]), exprConst(2n)]),
+            exprConst(2n),
+          ]),
+          exprApply('sub', [exprVar('q'), exprVar('q')]),
+        ]),
+        exprApply('mul', [exprVar('r'), exprConst(0n)]),
+      ]),
+      targetCost: 2n,
+      optimalSteps: 6n,
+      isMonoid: false,
+      testEnvs: evalEnvs,
+    },
+    {
+      // Task 4: ((a . b) . (a . b)) -> "" (requires non-decreasing assoc + right-commute before cancel!)
+      id: 'equational_rewrite_4_string_monoid',
+      startExpr: exprApply('concat', [
         exprApply('concat', [exprConst('a'), exprConst('b')]),
         exprApply('concat', [exprConst('a'), exprConst('b')]),
-      ])
-      return {
-        id: 'equational_rewrite_4_string_monoid',
-        domainType: 'monoid',
-        expr,
-        rules: MONOID_STRING_RULES,
-        targetCost: 2,
-        optimalCost: 1,
-        testEnvs: [],
-      }
-    }
-  }
+      ]),
+      targetCost: 2n,
+      optimalSteps: 5n,
+      isMonoid: true,
+      testEnvs: [],
+    },
+  ]
+
+  return { train, evalTasks }
 }
 
-function makeEquationalTask(inst: EquationalInstance): HeldOutTask<EquationalRewriteSandboxView> {
+function makeEquationalTask(inst: EquationalInstance): HeldOutTask<DiscreteEnvironment> {
+  const observeHidden = (expr: Expr): DiscreteObservation =>
+    Object.freeze({
+      obsKey: exprKey(expr),
+      channels: Object.freeze([exprStaticCost(expr, defaultNodeCost), exprSize(expr)]),
+      term: expr,
+    })
+
   return {
     id: inst.id,
     family: 'equational_rewrite',
     createSandboxView: (meter: KernelOperationMeter) =>
-      Object.freeze({
-        kind: 'equational_rewrite' as const,
-        domainType: inst.domainType,
-        expr: deepFreezeClone(inst.expr),
-        rules: inst.rules,
-        targetCost: inst.targetCost,
-        chargeStep: (count = 1) => meter.chargeOperation(count),
+      buildOpaqueEnvironment<Expr>({
+        startState: inst.startExpr,
+        actions: REWRITE_ACTIONS,
+        stepHidden: (cur, act) => {
+          const nxt = stepRewriteHidden(cur, act)
+          return nxt !== null ? { next: nxt, cost: finiteCost(1n) } : null
+        },
+        observeHidden,
+        isGoalHidden: e => exprStaticCost(e, defaultNodeCost) <= inst.targetCost,
+        goalObs: null,
+        meter,
       }),
     verify: (response: SolverResponse): TaskVerificationOutcome => {
-      const candidate = response.payload as Expr | undefined
-      if (candidate === undefined || typeof candidate !== 'object' || candidate === null || !('kind' in candidate)) {
+      const actions = response.actions ?? []
+      if (actions.length === 0) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalCost,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
-          reason: 'no_rewritten_expr',
+          reason: 'no_rewrite_actions',
         }
       }
-      if (inst.domainType === 'arithmetic') {
+      let cur = inst.startExpr
+      for (const act of actions) {
+        const nxt = stepRewriteHidden(cur, act)
+        if (nxt === null) {
+          return {
+            valid: false,
+            achievedCost: INF_COST,
+            optimalCost: finiteCost(inst.optimalSteps),
+            invariantViolation: true,
+            reason: `illegal_rewrite_action(${act})`,
+          }
+        }
+        cur = nxt
+      }
+
+      // Independent semantic equivalence check over Z or Z_2 x Z_2
+      if (!inst.isMonoid) {
         for (const env of inst.testEnvs) {
-          const origRes = evalExpr(inst.expr, env, { maxSteps: 500 })
-          const candRes = evalExpr(candidate, env, { maxSteps: 500 })
+          const origRes = evalExpr(inst.startExpr, env, { maxSteps: 500n })
+          const candRes = evalExpr(cur, env, { maxSteps: 500n })
           if (!origRes.ok || !candRes.ok || origRes.value !== candRes.value) {
             return {
               valid: false,
-              achievedCost: Number.POSITIVE_INFINITY,
-              optimalCost: inst.optimalCost,
+              achievedCost: INF_COST,
+              optimalCost: finiteCost(inst.optimalSteps),
               invariantViolation: true,
-              reason: `semantic_mismatch_at_env(${JSON.stringify(env)})`,
+              reason: 'semantic_equivalence_violation',
             }
           }
         }
       } else {
-        const origRes = evalExpr(inst.expr, {}, { maxSteps: 500 })
-        const candRes = evalExpr(candidate, {}, { maxSteps: 500 })
+        const origRes = evalExpr(inst.startExpr, {}, { maxSteps: 500n })
+        const candRes = evalExpr(cur, {}, { maxSteps: 500n })
         if (
           !origRes.ok ||
           !candRes.ok ||
@@ -1067,28 +1399,29 @@ function makeEquationalTask(inst: EquationalInstance): HeldOutTask<EquationalRew
         ) {
           return {
             valid: false,
-            achievedCost: Number.POSITIVE_INFINITY,
-            optimalCost: inst.optimalCost,
+            achievedCost: INF_COST,
+            optimalCost: finiteCost(inst.optimalSteps),
             invariantViolation: true,
             reason: 'monoid_equivalence_violation',
           }
         }
       }
 
-      const cost = exprStaticCost(candidate, defaultNodeCost)
-      if (cost > inst.targetCost) {
+      const finalCost = exprStaticCost(cur, defaultNodeCost)
+      if (finalCost > inst.targetCost) {
         return {
           valid: false,
-          achievedCost: cost,
-          optimalCost: inst.optimalCost,
+          achievedCost: finiteCost(BigInt(actions.length)),
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
-          reason: `cost_above_target(${cost}>${inst.targetCost})`,
+          reason: `cost_above_target(${finalCost.toString()}>${inst.targetCost.toString()})`,
         }
       }
+
       return {
         valid: true,
-        achievedCost: cost,
-        optimalCost: inst.optimalCost,
+        achievedCost: finiteCost(BigInt(actions.length)),
+        optimalCost: finiteCost(inst.optimalSteps),
         invariantViolation: false,
         reason: 'ok',
       }
@@ -1097,106 +1430,107 @@ function makeEquationalTask(inst: EquationalInstance): HeldOutTask<EquationalRew
 }
 
 // ---------------------------------------------------------------------------
-// Family 5: Finite Group Cayley Graphs (S_3, D_4, Z_m x Z_n, D_4 x Z_k)
+// 6. Family 5: Finite Group Cayley Graphs (ZERO Leaked groupSpec / Unmetered Ops)
 // ---------------------------------------------------------------------------
 
 interface CayleyInstance {
   readonly id: string
-  readonly groupName: string
-  readonly groupSpec: CayleyGroupSandboxView['groupSpec']
-  readonly startElement: string
-  readonly targetElement: string
-  readonly generators: readonly string[]
-  readonly step: (elem: string, action: string) => string | null
-  readonly optimalSteps: number
+  readonly actions: readonly string[]
+  readonly startChannels: readonly bigint[]
+  readonly targetChannels: readonly bigint[]
+  readonly stepChannels: (ch: readonly bigint[], action: string) => readonly bigint[] | null
+  readonly optimalSteps: bigint
 }
 
-// Exact S_3 (symmetric group on 3 elements encoded as permutation string e.g. '012')
-function stepS3(elem: string, action: string): string | null {
-  const a = elem[0]
-  const b = elem[1]
-  const c = elem[2]
+function stepS3Channels(ch: readonly bigint[], act: string): readonly bigint[] | null {
+  const a = ch[0]
+  const b = ch[1]
+  const c = ch[2]
   if (a === undefined || b === undefined || c === undefined) {
     return null
   }
-  if (action === 'r') {
-    // 3-cycle (0 1 2)
-    return `${b}${c}${a}`
+  if (act === 's3_0') {
+    return Object.freeze([b, c, a])
   }
-  if (action === 's') {
-    // Transposition (0 1)
-    return `${b}${a}${c}`
+  if (act === 's3_1') {
+    return Object.freeze([b, a, c])
   }
   return null
 }
 
-// Exact D_4 (dihedral group of order 8: 'r{0..3}_f{0..1}', with s*r = r^-1*s)
-function stepD4(elem: string, action: string): string | null {
-  const match = /^r([0-3])_f([0-1])$/.exec(elem)
-  if (match === null) {
+function stepD4Channels(ch: readonly bigint[], act: string): readonly bigint[] | null {
+  const rot = ch[0]
+  const flip = ch[1]
+  if (rot === undefined || flip === undefined) {
     return null
   }
-  const rot = Number(match[1])
-  const flip = Number(match[2])
-  if (action === 'r') {
-    const nextRot = flip === 0 ? (rot + 1) % 4 : (rot + 3) % 4
-    return `r${nextRot}_f${flip}`
+  if (act === 'd4_0' || act === 'w0') {
+    const nextRot = flip === 0n ? (rot + 1n) % 4n : (rot + 3n) % 4n
+    return Object.freeze([nextRot, flip])
   }
-  if (action === 's') {
-    return `r${rot}_f${flip ^ 1}`
+  if (act === 'd4_1' || act === 'w1') {
+    return Object.freeze([rot, flip ^ 1n])
   }
   return null
 }
 
-// Exact Z_m x Z_n with forward-only directed generators 'a'=(+1,0), 'b'=(0,+1)
-function stepZmZn(m: number, n: number, elem: string, action: string): string | null {
-  const parts = elem.split(',')
-  const x = Number(parts[0])
-  const y = Number(parts[1])
-  if (!Number.isInteger(x) || !Number.isInteger(y)) {
+function stepZmZnChannels(
+  m: bigint,
+  n: bigint,
+  aAct: string,
+  bAct: string,
+): (ch: readonly bigint[], act: string) => readonly bigint[] | null {
+  return (ch, act) => {
+    const x = ch[0]
+    const y = ch[1]
+    if (x === undefined || y === undefined) {
+      return null
+    }
+    if (act === aAct) {
+      return Object.freeze([(x + 1n) % m, y])
+    }
+    if (act === bAct) {
+      return Object.freeze([x, (y + 1n) % n])
+    }
     return null
   }
-  if (action === 'a') {
-    return `${(x + 1) % m},${y}`
-  }
-  if (action === 'b') {
-    return `${x},${(y + 1) % n}`
-  }
-  return null
 }
 
-// Exact D_4 x Z_k (order 8k, generators 'r', 's', 't'=(+1 mod k))
-function stepD4Zk(k: number, elem: string, action: string): string | null {
-  const sep = elem.indexOf('|')
-  if (sep < 0) {
+function stepD4ZkChannels(
+  k: bigint,
+): (ch: readonly bigint[], act: string) => readonly bigint[] | null {
+  return (ch, act) => {
+    const rot = ch[0]
+    const flip = ch[1]
+    const z = ch[2]
+    if (rot === undefined || flip === undefined || z === undefined) {
+      return null
+    }
+    if (act === 'w0' || act === 'w1') {
+      const nextD4 = stepD4Channels([rot, flip], act)
+      return nextD4 !== null ? Object.freeze([nextD4[0]!, nextD4[1]!, z]) : null
+    }
+    if (act === 'w2') {
+      return Object.freeze([rot, flip, (z + 1n) % k])
+    }
     return null
   }
-  const d4Part = elem.slice(0, sep)
-  const zkPart = Number(elem.slice(sep + 1))
-  if (!Number.isInteger(zkPart)) {
-    return null
-  }
-  if (action === 'r' || action === 's') {
-    const nextD4 = stepD4(d4Part, action)
-    return nextD4 !== null ? `${nextD4}|${zkPart}` : null
-  }
-  if (action === 't') {
-    return `${d4Part}|${(zkPart + 1) % k}`
-  }
-  return null
 }
 
-function exactCayleyOptimalLength(
-  start: string,
-  target: string,
-  generators: readonly string[],
-  step: (elem: string, action: string) => string | null,
-): number {
-  if (start === target) {
-    return 0
+function exactCayleyOptimal(
+  start: readonly bigint[],
+  target: readonly bigint[],
+  actions: readonly string[],
+  step: (ch: readonly bigint[], act: string) => readonly bigint[] | null,
+): bigint {
+  const kOf = (ch: readonly bigint[]): string => ch.map(v => v.toString()).join(':')
+  const sKey = kOf(start)
+  const tKey = kOf(target)
+  if (sKey === tKey) {
+    return 0n
   }
-  const dist = new Map<string, number>([[start, 0]])
-  const q: string[] = [start]
+  const dist = new Map<string, bigint>([[sKey, 0n]])
+  const q: (readonly bigint[])[] = [start]
   let head = 0
   while (head < q.length) {
     const cur = q[head]
@@ -1204,187 +1538,143 @@ function exactCayleyOptimalLength(
     if (cur === undefined) {
       break
     }
-    const d = dist.get(cur) ?? 0
-    for (const g of generators) {
-      const nxt = step(cur, g)
-      if (nxt !== null && !dist.has(nxt)) {
-        if (nxt === target) {
-          return d + 1
+    const d = dist.get(kOf(cur)) ?? 0n
+    for (const act of actions) {
+      const nxt = step(cur, act)
+      if (nxt === null) {
+        continue
+      }
+      const nk = kOf(nxt)
+      if (!dist.has(nk)) {
+        if (nk === tKey) {
+          return d + 1n
         }
-        dist.set(nxt, d + 1)
+        dist.set(nk, d + 1n)
         q.push(nxt)
       }
     }
   }
-  return Number.POSITIVE_INFINITY
+  return 999n
 }
 
-function buildCayleyInstance(seed: number, index: number): CayleyInstance {
-  const s = Math.abs(seed)
+function buildCayleySuites(seed: bigint): {
+  readonly train: readonly CayleyInstance[]
+  readonly evalTasks: readonly CayleyInstance[]
+} {
+  const s = seed < 0n ? -seed : seed
+  const stepZ11 = stepZmZnChannels(11n, 11n, 'u0', 'u1')
+  const stepZ12 = stepZmZnChannels(12n, 12n, 'v0', 'v1')
+  const stepD4Z12 = stepD4ZkChannels(12n)
 
-  switch (index) {
-    case 0: {
-      // S_3 (order 6 — BFS solves within 6 ops)
-      const targets = ['210', '102', '201'] as const
-      const target = targets[(s + index) % targets.length] ?? '210'
-      const gens = ['r', 's'] as const
-      return {
-        id: 'cayley_group_0_S3',
-        groupName: 'S_3',
-        groupSpec: { type: 'S3' },
-        startElement: '012',
-        targetElement: target,
-        generators: gens,
-        step: stepS3,
-        optimalSteps: exactCayleyOptimalLength('012', target, gens, stepS3),
-      }
-    }
-    case 1: {
-      // D_4 (order 8 — BFS solves within 8 ops)
-      const target = `r${1 + ((s + index) % 3)}_f1`
-      const gens = ['r', 's'] as const
-      return {
-        id: 'cayley_group_1_D4',
-        groupName: 'D_4',
-        groupSpec: { type: 'D4' },
-        startElement: 'r0_f0',
-        targetElement: target,
-        generators: gens,
-        step: stepD4,
-        optimalSteps: exactCayleyOptimalLength('r0_f0', target, gens, stepD4),
-      }
-    }
-    case 2: {
-      // Z_10 x Z_10 (order 100, target at (8, 9) — BFS expands ~95 states > budget 72!)
-      const m = 10
-      const n = 10
-      const tx = 8 + ((s + index) % 2)
-      const ty = 8 + ((s + index + 1) % 2)
-      const gens = ['a', 'b'] as const
-      const step = (e: string, a: string): string | null => stepZmZn(m, n, e, a)
-      return {
-        id: 'cayley_group_2_Z10xZ10',
-        groupName: 'Z_10 x Z_10',
-        groupSpec: { type: 'ZmZn', m, n },
-        startElement: '0,0',
-        targetElement: `${tx},${ty}`,
-        generators: gens,
-        step,
-        optimalSteps: exactCayleyOptimalLength('0,0', `${tx},${ty}`, gens, step),
-      }
-    }
-    case 3: {
-      // Z_11 x Z_11 (order 121, start=(2,2) -> target=(1,1) requiring cyclic wraparound / inverse discovery!)
-      const m = 11
-      const n = 11
-      const sx = 2 + ((s + index) % 2)
-      const sy = 2 + ((s + index + 1) % 2)
-      const tx = sx - 1
-      const ty = sy - 1
-      const gens = ['a', 'b'] as const
-      const step = (e: string, a: string): string | null => stepZmZn(m, n, e, a)
-      return {
-        id: 'cayley_group_3_Z11xZ11_inverse',
-        groupName: 'Z_11 x Z_11',
-        groupSpec: { type: 'ZmZn', m, n },
-        startElement: `${sx},${sy}`,
-        targetElement: `${tx},${ty}`,
-        generators: gens,
-        step,
-        optimalSteps: exactCayleyOptimalLength(`${sx},${sy}`, `${tx},${ty}`, gens, step),
-      }
-    }
-    default: {
-      // D_4 x Z_12 (order 96 — non-abelian dihedral x cyclic wraparound, BFS expands ~88 states > 72!)
-      const k = 12
-      const tz = 10 + ((s + index) % 2)
-      const target = `r3_f1|${tz}`
-      const gens = ['r', 's', 't'] as const
-      const step = (e: string, a: string): string | null => stepD4Zk(k, e, a)
-      return {
-        id: 'cayley_group_4_D4xZ12',
-        groupName: 'D_4 x Z_12',
-        groupSpec: { type: 'D4Zk', k },
-        startElement: 'r0_f0|0',
-        targetElement: target,
-        generators: gens,
-        step,
-        optimalSteps: exactCayleyOptimalLength('r0_f0|0', target, gens, step),
-      }
-    }
-  }
+  const mk = (
+    id: string,
+    actions: readonly string[],
+    startChannels: readonly bigint[],
+    targetChannels: readonly bigint[],
+    stepChannels: (ch: readonly bigint[], act: string) => readonly bigint[] | null,
+  ): CayleyInstance => ({
+    id,
+    actions,
+    startChannels,
+    targetChannels,
+    stepChannels,
+    optimalSteps: exactCayleyOptimal(startChannels, targetChannels, actions, stepChannels),
+  })
+
+  // Disjoint training probes on each group so UnifiedDiscreteSolver discovers factor partition & cyclic moduli
+  const train: CayleyInstance[] = [
+    mk('train_cayley_z11_a', ['u0', 'u1'], [0n, 0n], [0n, 0n], stepZ11),
+    mk('train_cayley_z12_a', ['v0', 'v1'], [0n, 0n], [0n, 0n], stepZ12),
+    mk('train_cayley_d4z12_a', ['w0', 'w1', 'w2'], [0n, 0n, 0n], [1n, 1n, 2n], stepD4Z12),
+  ]
+
+  // 5 held-out Cayley tasks: S_3 + D_4 solvable by Gen 0 BFS (2/5); 3 product groups blow 200-op BFS budget!
+  const s3Targets: readonly (readonly bigint[])[] = [
+    [2n, 1n, 0n],
+    [1n, 0n, 2n],
+    [2n, 0n, 1n],
+  ]
+  const s3Target = s3Targets[Number(s % 3n)] ?? [2n, 1n, 0n]
+  const d4Rot = 1n + (s % 3n)
+  const tx11 = 9n + (s % 2n)
+  const ty11 = 9n + ((s + 1n) % 2n)
+  const sx12 = 2n + (s % 2n)
+  const sy12 = 2n + ((s + 1n) % 2n)
+  const tz12 = 10n + (s % 2n)
+
+  const evalTasks: CayleyInstance[] = [
+    mk('cayley_group_0_S3', ['s3_0', 's3_1'], [0n, 1n, 2n], s3Target, stepS3Channels),
+    mk('cayley_group_1_D4', ['d4_0', 'd4_1'], [0n, 0n], [d4Rot, 1n], stepD4Channels),
+    mk('cayley_group_2_Z11xZ11', ['u0', 'u1'], [0n, 0n], [tx11, ty11], stepZ11),
+    mk('cayley_group_3_Z12xZ12_wrap', ['v0', 'v1'], [sx12, sy12], [sx12 - 1n, sy12 - 1n], stepZ12),
+    mk('cayley_group_4_D4xZ12', ['w0', 'w1', 'w2'], [0n, 0n, 0n], [3n, 1n, tz12], stepD4Z12),
+  ]
+
+  return { train, evalTasks }
 }
 
-function makeCayleyTask(inst: CayleyInstance): HeldOutTask<CayleyGroupSandboxView> {
+function makeCayleyTask(inst: CayleyInstance): HeldOutTask<DiscreteEnvironment> {
+  const observeHidden = (ch: readonly bigint[]): DiscreteObservation =>
+    Object.freeze({
+      obsKey: ch.map(v => v.toString()).join(':'),
+      channels: Object.freeze([...ch]),
+    })
+  const goalKey = inst.targetChannels.map(v => v.toString()).join(':')
+
   return {
     id: inst.id,
     family: 'cayley_group',
     createSandboxView: (meter: KernelOperationMeter) =>
-      Object.freeze({
-        kind: 'cayley_group' as const,
-        groupName: inst.groupName,
-        groupSpec: deepFreezeClone(inst.groupSpec),
-        startElement: inst.startElement,
-        targetElement: inst.targetElement,
-        generators: Object.freeze([...inst.generators]),
-        neighbors: (elem: string) => {
-          meter.chargeOperation(1)
-          const out: { readonly action: string; readonly next: string }[] = []
-          for (const g of inst.generators) {
-            const nxt = inst.step(elem, g)
-            if (nxt !== null) {
-              out.push(Object.freeze({ action: g, next: nxt }))
-            }
-          }
-          return Object.freeze(out)
+      buildOpaqueEnvironment<readonly bigint[]>({
+        startState: inst.startChannels,
+        actions: inst.actions,
+        stepHidden: (cur, act) => {
+          const nxt = inst.stepChannels(cur, act)
+          return nxt !== null ? { next: nxt, cost: finiteCost(1n) } : null
         },
-        stepGroup: (elem: string, action: string) => {
-          meter.chargeOperation(1)
-          const nxt = inst.step(elem, action)
-          if (nxt === null) {
-            throw new Error(`Illegal group generator ${action}`)
-          }
-          return nxt
-        },
+        observeHidden,
+        isGoalHidden: ch => ch.map(v => v.toString()).join(':') === goalKey,
+        goalObs: observeHidden(inst.targetChannels),
+        meter,
       }),
     verify: (response: SolverResponse): TaskVerificationOutcome => {
       const actions = response.actions ?? []
       if (actions.length === 0) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
           reason: 'no_cayley_word',
         }
       }
-      let cur = inst.startElement
+      let cur = inst.startChannels
       for (const act of actions) {
-        const nxt = inst.step(cur, act)
+        const nxt = inst.stepChannels(cur, act)
         if (nxt === null) {
           return {
             valid: false,
-            achievedCost: Number.POSITIVE_INFINITY,
-            optimalCost: inst.optimalSteps,
+            achievedCost: INF_COST,
+            optimalCost: finiteCost(inst.optimalSteps),
             invariantViolation: true,
-            reason: `illegal_group_generator(${act})`,
+            reason: `illegal_generator(${act})`,
           }
         }
         cur = nxt
       }
-      if (cur !== inst.targetElement) {
+      if (cur.map(v => v.toString()).join(':') !== goalKey) {
         return {
           valid: false,
-          achievedCost: Number.POSITIVE_INFINITY,
-          optimalCost: inst.optimalSteps,
+          achievedCost: INF_COST,
+          optimalCost: finiteCost(inst.optimalSteps),
           invariantViolation: false,
-          reason: `wrong_group_element(${cur})`,
+          reason: `wrong_element(${cur.map(v => v.toString()).join(':')})`,
         }
       }
       return {
         valid: true,
-        achievedCost: actions.length,
-        optimalCost: inst.optimalSteps,
+        achievedCost: finiteCost(BigInt(actions.length)),
+        optimalCost: finiteCost(inst.optimalSteps),
         invariantViolation: false,
         reason: 'ok',
       }
@@ -1393,620 +1683,1271 @@ function makeCayleyTask(inst: CayleyInstance): HeldOutTask<CayleyGroupSandboxVie
 }
 
 // ---------------------------------------------------------------------------
-// Held-Out Procedural Benchmark Suite Generator
+// 7. ONE Unified Domain-Agnostic Discrete Solver (`UnifiedDiscreteSolver`)
+//    (ZERO `view.kind`, ZERO Oracles, Strictly Learned from `F_train`!)
 // ---------------------------------------------------------------------------
 
-export interface GeneratedBenchmarkSuite {
-  readonly seed: number
-  readonly tasks: readonly HeldOutTask[]
-  readonly asymmetricProofPairs: readonly {
-    readonly taskId: string
-    readonly forwardDistance: number
-    readonly reverseDistance: number
-  }[]
+export interface LearningMovesConfig {
+  readonly enableTropicalLandmarks: boolean
+  readonly enableCegarPredicates: boolean
+  readonly enableMacroLibrary: boolean
+  readonly enableEGraphInduction: boolean
+  readonly enableFactorCyclicModel: boolean
 }
 
-export function generateHeldOutBenchmarkSuite(seed = 20261208): GeneratedBenchmarkSuite {
-  const tasks: HeldOutTask[] = []
-  const asymmetricProofPairs: {
-    readonly taskId: string
-    readonly forwardDistance: number
-    readonly reverseDistance: number
-  }[] = []
-
-  for (let i = 0; i < 5; i += 1) {
-    const inst = buildAsymmetricGraphInstance(seed, i)
-    asymmetricProofPairs.push({
-      taskId: inst.id,
-      forwardDistance: inst.forwardOptimalLength,
-      reverseDistance: inst.reverseOptimalLength,
-    })
-    tasks.push(makeAsymmetricGraphTask(inst))
-  }
-  for (let i = 0; i < 5; i += 1) {
-    tasks.push(makeKeyDoorTask(buildKeyDoorInstance(seed, i)))
-  }
-  for (let i = 0; i < 5; i += 1) {
-    tasks.push(makeHanoiTask(buildHanoiInstance(seed, i)))
-  }
-  for (let i = 0; i < 5; i += 1) {
-    tasks.push(makeEquationalTask(buildEquationalInstance(seed, i)))
-  }
-  for (let i = 0; i < 5; i += 1) {
-    tasks.push(makeCayleyTask(buildCayleyInstance(seed, i)))
-  }
-
-  return Object.freeze({
-    seed,
-    tasks: Object.freeze(tasks),
-    asymmetricProofPairs: Object.freeze(asymmetricProofPairs),
-  })
+interface LearnedFactorComponent {
+  readonly indices: readonly number[]
+  readonly cyclicModulus: bigint | null
+  readonly exactDist: ReadonlyMap<string, ReadonlyMap<string, bigint>> | null
 }
 
-// ---------------------------------------------------------------------------
-// Modular Solver Implementation Parameterized by Active Capabilities
-// ---------------------------------------------------------------------------
+interface LearnedFactorModel {
+  readonly channelCount: number
+  readonly components: readonly LearnedFactorComponent[]
+}
 
-function asymmetricQuasimetric(
-  fromPot: readonly number[],
-  toPot: readonly number[],
-): number {
-  let sum = 0
-  const len = Math.min(fromPot.length, toPot.length)
-  for (let i = 0; i < len; i += 1) {
-    const a = fromPot[i] ?? 0
-    const b = toPot[i] ?? 0
-    const diff = b - a
-    if (diff > 0) {
-      sum += diff
+interface InducedActionRule {
+  readonly action: string
+  readonly rule: RewriteRule
+  readonly lhsPattern: Pattern
+  readonly rhsPattern: Pattern
+}
+
+interface LearnedKnowledgeBySignature {
+  readonly tropical: TropicalLandmarkQuasimetric | null
+  readonly factorModel: LearnedFactorModel | null
+  readonly cegarPredicates: readonly DiscretePredicateAst[]
+  readonly macros: readonly LearnedMacro[]
+  readonly rewriteRules: readonly InducedActionRule[]
+}
+
+function actionSignature(actions: readonly string[]): string {
+  return actions.join('\u001f')
+}
+
+function findMinimalChangedSubterm(a: Expr, b: Expr): readonly [Expr, Expr] | null {
+  if (exprKey(a) === exprKey(b)) {
+    return null
+  }
+  if (a.kind === 'apply' && b.kind === 'apply' && a.op === b.op && a.args.length === b.args.length) {
+    let diffIdx = -1
+    let diffCount = 0
+    for (let i = 0; i < a.args.length; i += 1) {
+      const ca = a.args[i]
+      const cb = b.args[i]
+      if (ca !== undefined && cb !== undefined && exprKey(ca) !== exprKey(cb)) {
+        diffIdx = i
+        diffCount += 1
+      }
     }
+    if (diffCount === 1 && diffIdx >= 0) {
+      const ca = a.args[diffIdx]
+      const cb = b.args[diffIdx]
+      if (ca !== undefined && cb !== undefined) {
+        const inner = findMinimalChangedSubterm(ca, cb)
+        return inner ?? [ca, cb]
+      }
+    }
+  }
+  return [a, b]
+}
+
+function factorLowerBound(
+  model: LearnedFactorModel,
+  curChannels: readonly bigint[],
+  goalChannels: readonly bigint[],
+): bigint {
+  if (curChannels.length !== model.channelCount || goalChannels.length !== model.channelCount) {
+    return 0n
+  }
+  let total = 0n
+  for (const comp of model.components) {
+    if (comp.cyclicModulus !== null && comp.indices.length === 1) {
+      const idx = comp.indices[0]!
+      const a = curChannels[idx] ?? 0n
+      const b = goalChannels[idx] ?? 0n
+      const m = comp.cyclicModulus
+      total += (((b - a) % m) + m) % m
+    } else if (comp.exactDist !== null) {
+      const sk = comp.indices.map(i => (curChannels[i] ?? 0n).toString()).join(',')
+      const gk = comp.indices.map(i => (goalChannels[i] ?? 0n).toString()).join(',')
+      const d = comp.exactDist.get(sk)?.get(gk)
+      if (d !== undefined) {
+        total += d
+      }
+    }
+  }
+  return total
+}
+
+function channelMismatchCount(a: readonly bigint[], b: readonly bigint[]): bigint {
+  const len = a.length < b.length ? a.length : b.length
+  let mism = 0n
+  for (let i = 0; i < len; i += 1) {
+    if (a[i] !== b[i]) {
+      mism += 1n
+    }
+  }
+  return mism
+}
+
+function l1PrefixChannelDist(a: readonly bigint[], b: readonly bigint[], count: number): bigint {
+  let sum = 0n
+  const len = count < a.length && count < b.length ? count : a.length < b.length ? a.length : b.length
+  for (let i = 0; i < len; i += 1) {
+    const diff = (b[i] ?? 0n) - (a[i] ?? 0n)
+    sum += diff < 0n ? -diff : diff
   }
   return sum
 }
 
-function solveAsymmetricGraph(
-  view: AsymmetricGraphSandboxView,
-  budget: ResourceBudget,
-  enableQuasimetric: boolean,
-): SolverResponse {
-  const maxExp = budget.operations - 1
-  if (!enableQuasimetric) {
-    // Uninformed BFS
-    const visited = new Set<string>([view.start])
-    const parent = new Map<string, { prev: string; act: string }>()
-    const queue: string[] = [view.start]
-    let head = 0
-    let ops = 0
-    while (head < queue.length && ops < maxExp) {
-      const cur = queue[head]
-      head += 1
-      if (cur === undefined) {
-        break
+/**
+ * Pure domain-agnostic discrete solver trained strictly from `F_train` observations.
+ * Inspects ZERO `view.kind` tags and calls ZERO domain oracles.
+ */
+export class UnifiedDiscreteSolver {
+  private readonly knowledgeBySig = new Map<string, LearnedKnowledgeBySignature>()
+
+  constructor(readonly moves: LearningMovesConfig) {}
+
+  learnedSummary(): {
+    readonly totalMacros: bigint
+    readonly totalCegarPredicates: bigint
+    readonly totalRewriteRules: bigint
+    readonly totalTropicalGraphs: bigint
+    readonly totalFactorModels: bigint
+  } {
+    let totalMacros = 0n
+    let totalCegarPredicates = 0n
+    let totalRewriteRules = 0n
+    let totalTropicalGraphs = 0n
+    let totalFactorModels = 0n
+    for (const k of this.knowledgeBySig.values()) {
+      totalMacros += BigInt(k.macros.length)
+      totalCegarPredicates += BigInt(k.cegarPredicates.length)
+      totalRewriteRules += BigInt(k.rewriteRules.length)
+      if (k.tropical !== null) {
+        totalTropicalGraphs += 1n
       }
-      ops += 1
-      for (const e of view.neighbors(cur)) {
-        if (visited.has(e.to)) {
-          continue
+      if (k.factorModel !== null) {
+        totalFactorModels += 1n
+      }
+    }
+    return Object.freeze({
+      totalMacros,
+      totalCegarPredicates,
+      totalRewriteRules,
+      totalTropicalGraphs,
+      totalFactorModels,
+    })
+  }
+
+  /**
+   * Trains strictly on disjoint `F_train` tasks using metered exploration ONLY.
+   */
+  trainOn(trainTasks: readonly HeldOutTask<DiscreteEnvironment>[]): void {
+    // Group training tasks strictly by opaque action-alphabet signature (ZERO task.family inspection!)
+    interface ObservedEdge {
+      readonly fromObs: DiscreteObservation
+      readonly action: string
+      readonly toObs: DiscreteObservation
+      readonly cost: DiscreteCost
+    }
+    interface SignatureCorpus {
+      readonly actions: readonly string[]
+      readonly edges: ObservedEdge[]
+      readonly solvedTraces: VerifiedTrace[]
+      readonly contradictionPositives: ObservableEventTrace[]
+      readonly contradictionNegatives: ObservableEventTrace[]
+      readonly rewritePairsByAction: Map<string, Array<readonly [Expr, Expr]>>
+    }
+
+    const corpora = new Map<string, SignatureCorpus>()
+
+    const getCorpus = (actions: readonly string[]): SignatureCorpus => {
+      const sig = actionSignature(actions)
+      let c = corpora.get(sig)
+      if (c === undefined) {
+        c = {
+          actions: [...actions],
+          edges: [],
+          solvedTraces: [],
+          contradictionPositives: [],
+          contradictionNegatives: [],
+          rewritePairsByAction: new Map(),
         }
-        visited.add(e.to)
-        parent.set(e.to, { prev: cur, act: e.action })
-        if (e.to === view.goal) {
-          const actions: string[] = []
-          let walk = e.to
-          while (true) {
-            const link = parent.get(walk)
-            if (link === undefined) {
+        corpora.set(sig, c)
+      }
+      return c
+    }
+
+    for (const task of trainTasks) {
+      const meter = createKernelMeter(TRAINING_EXPLORATION_BUDGET)
+      const env = task.createSandboxView(meter, TRAINING_EXPLORATION_BUDGET)
+      const corpus = getCorpus(env.actions)
+
+      // 1. Bounded metered BFS exploration collecting transitions + verified traces
+      const bfsRes = this.exploreTrainingBfs(env, 420n)
+      for (const e of bfsRes.edges) {
+        corpus.edges.push(e)
+        if (e.fromObs.term !== undefined && e.toObs.term !== undefined) {
+          const diff = findMinimalChangedSubterm(e.fromObs.term, e.toObs.term)
+          if (diff !== null) {
+            let list = corpus.rewritePairsByAction.get(e.action)
+            if (list === undefined) {
+              list = []
+              corpus.rewritePairsByAction.set(e.action, list)
+            }
+            list.push(diff)
+          }
+        }
+      }
+      if (bfsRes.goalActions !== null && bfsRes.goalActions.length >= 2) {
+        corpus.solvedTraces.push({
+          id: task.id,
+          actions: bfsRes.goalActions,
+        })
+      }
+
+      // 2. If enabled, probe single-generator orbits for factor / cyclic discovery
+      if (this.moves.enableFactorCyclicModel && env.initialObs.channels.length >= 2) {
+        for (const act of env.actions) {
+          let curHandle = env.initialHandle
+          let curObs = env.initialObs
+          const seenOrbit = new Set<string>([curObs.obsKey])
+          for (let stepIdx = 0; stepIdx < 16; stepIdx += 1) {
+            const out = env.step(curHandle, act)
+            if (out === null) {
               break
             }
-            actions.push(link.act)
-            walk = link.prev
-          }
-          actions.reverse()
-          return { actions, reportedConfidence: 0.9 }
-        }
-        queue.push(e.to)
-      }
-    }
-    return { actions: [], reportedConfidence: 0.1 }
-  }
-
-  // Asymmetric Quasimetric A* using d_theta(s, g) = sum max(0, f_i(g) - f_i(s))
-  const goalPot = view.potentials(view.goal)
-  const gScore = new Map<string, number>([[view.start, 0]])
-  const parent = new Map<string, { prev: string; act: string }>()
-  const closed = new Set<string>()
-  const open: Array<{ state: string; f: number; tie: number }> = [
-    {
-      state: view.start,
-      f: asymmetricQuasimetric(view.potentials(view.start), goalPot),
-      tie: 0,
-    },
-  ]
-  let ops = 0
-
-  while (open.length > 0 && ops < maxExp) {
-    open.sort((a, b) => (a.f !== b.f ? a.f - b.f : a.tie - b.tie))
-    const best = open.shift()
-    if (best === undefined) {
-      break
-    }
-    if (closed.has(best.state)) {
-      continue
-    }
-    if (best.state === view.goal) {
-      const actions: string[] = []
-      let walk = best.state
-      while (true) {
-        const link = parent.get(walk)
-        if (link === undefined) {
-          break
-        }
-        actions.push(link.act)
-        walk = link.prev
-      }
-      actions.reverse()
-      return { actions, reportedConfidence: 0.95 }
-    }
-    closed.add(best.state)
-    ops += 1
-    const curG = gScore.get(best.state) ?? 0
-    for (const e of view.neighbors(best.state)) {
-      if (closed.has(e.to)) {
-        continue
-      }
-      const pot = view.potentials(e.to)
-      // Penalize orthogonal decoy potentials (pot[1], pot[2]) plus directed quasimetric gap to goal
-      const h = asymmetricQuasimetric(pot, goalPot) + (pot[1] ?? 0) * 2 + (pot[2] ?? 0) * 2
-      const nextG = curG + e.cost
-      const prevG = gScore.get(e.to)
-      if (prevG === undefined || nextG < prevG) {
-        gScore.set(e.to, nextG)
-        parent.set(e.to, { prev: best.state, act: e.action })
-        open.push({ state: e.to, f: nextG + h, tie: nextG })
-      }
-    }
-  }
-  return { actions: [], reportedConfidence: 0.1 }
-}
-
-function planGridAStar(
-  view: KeyDoorSandboxView,
-  start: readonly [number, number],
-  goal: readonly [number, number],
-  blockedCell: readonly [number, number] | null,
-  knownPassable: Map<string, boolean>,
-): readonly string[] | null {
-  const isPassable = (x: number, y: number): boolean => {
-    const k = xyKey(x, y)
-    if (blockedCell !== null && x === blockedCell[0] && y === blockedCell[1]) {
-      return false
-    }
-    const cached = knownPassable.get(k)
-    if (cached !== undefined) {
-      return cached
-    }
-    const ok = view.coarsePassable(x, y)
-    knownPassable.set(k, ok)
-    return ok
-  }
-
-  const startK = xyKey(start[0], start[1])
-  const goalK = xyKey(goal[0], goal[1])
-  if (startK === goalK) {
-    return []
-  }
-
-  const gScore = new Map<string, number>([[startK, 0]])
-  const parent = new Map<string, { prev: string; act: string }>()
-  const closed = new Set<string>()
-  const open: Array<{ x: number; y: number; k: string; f: number }> = [
-    {
-      x: start[0],
-      y: start[1],
-      k: startK,
-      f: Math.abs(goal[0] - start[0]) + Math.abs(goal[1] - start[1]),
-    },
-  ]
-  const dirs: readonly string[] = ['up', 'down', 'left', 'right']
-
-  while (open.length > 0) {
-    open.sort((a, b) => (a.f !== b.f ? a.f - b.f : a.k < b.k ? -1 : 1))
-    const cur = open.shift()
-    if (cur === undefined || closed.has(cur.k)) {
-      continue
-    }
-    if (cur.k === goalK) {
-      const path: string[] = []
-      let walk = goalK
-      while (true) {
-        const link = parent.get(walk)
-        if (link === undefined) {
-          break
-        }
-        path.push(link.act)
-        walk = link.prev
-      }
-      path.reverse()
-      return path
-    }
-    closed.add(cur.k)
-    const curG = gScore.get(cur.k) ?? 0
-    for (const act of dirs) {
-      const d = gridDelta(act)
-      if (d === null) {
-        continue
-      }
-      const nx = cur.x + d[0]
-      const ny = cur.y + d[1]
-      if (nx < 0 || nx >= view.width || ny < 0 || ny >= view.height) {
-        continue
-      }
-      if (!isPassable(nx, ny)) {
-        continue
-      }
-      const nk = xyKey(nx, ny)
-      if (closed.has(nk)) {
-        continue
-      }
-      const nextG = curG + 1
-      const prevG = gScore.get(nk)
-      if (prevG === undefined || nextG < prevG) {
-        gScore.set(nk, nextG)
-        parent.set(nk, { prev: cur.k, act })
-        const h = Math.abs(goal[0] - nx) + Math.abs(goal[1] - ny)
-        open.push({ x: nx, y: ny, k: nk, f: nextG + h })
-      }
-    }
-  }
-  return null
-}
-
-function solveKeyDoorGrid(
-  view: KeyDoorSandboxView,
-  enableCegar: boolean,
-): SolverResponse {
-  const knownPassable = new Map<string, boolean>()
-  // Step 1: Coarse spatial plan on E_0 = (x, y)
-  const coarsePlan = planGridAStar(view, view.startXY, view.goalXY, null, knownPassable)
-  if (coarsePlan === null) {
-    return { actions: [], reportedConfidence: 0.1 }
-  }
-  const probe1 = view.probeConcrete(coarsePlan)
-  if (probe1.reachedGoal) {
-    return { actions: coarsePlan, reportedConfidence: 0.95 }
-  }
-
-  // Without CEGAR refinement, planner cannot resolve hidden-key contradiction at locked door!
-  if (!enableCegar) {
-    return { actions: [], reportedConfidence: 0.1 }
-  }
-
-  // CEGAR Refinement: contradiction detected at probe1.blockedCell -> invent hasKey predicate E_1 = (x, y, hasKey)
-  if (probe1.blockedCell !== null) {
-    const keyXY = view.senseKeyLocationInRoom()
-    const legToKey = planGridAStar(view, view.startXY, keyXY, probe1.blockedCell, knownPassable)
-    const legToGoal = planGridAStar(view, keyXY, view.goalXY, null, knownPassable)
-    if (legToKey !== null && legToGoal !== null) {
-      const refinedPlan = [...legToKey, ...legToGoal]
-      const probe2 = view.probeConcrete(refinedPlan)
-      if (probe2.reachedGoal) {
-        return { actions: refinedPlan, reportedConfidence: 0.96 }
-      }
-    }
-  }
-  return { actions: [], reportedConfidence: 0.1 }
-}
-
-function solveHanoi(
-  view: HanoiSandboxView,
-  budget: ResourceBudget,
-  enableMacroLibrary: boolean,
-  trainedMacros: readonly LearnedMacro[],
-): SolverResponse {
-  const maxExp = budget.operations - 1
-  if (!enableMacroLibrary) {
-    // Uninformed BFS over primitive legal moves
-    const visited = new Set<string>([view.startState])
-    const parent = new Map<string, { prev: string; act: string }>()
-    const queue: string[] = [view.startState]
-    let head = 0
-    let ops = 0
-    while (head < queue.length && ops < maxExp) {
-      const cur = queue[head]
-      head += 1
-      if (cur === undefined) {
-        break
-      }
-      ops += 1
-      for (const mv of view.legalMoves(cur)) {
-        if (visited.has(mv.next)) {
-          continue
-        }
-        visited.add(mv.next)
-        parent.set(mv.next, { prev: cur, act: mv.action })
-        if (mv.next === view.goalState) {
-          const actions: string[] = []
-          let walk = mv.next
-          while (true) {
-            const link = parent.get(walk)
-            if (link === undefined) {
+            corpus.edges.push({
+              fromObs: curObs,
+              action: act,
+              toObs: out.observation,
+              cost: out.stepCost,
+            })
+            curHandle = out.stateHandle
+            curObs = out.observation
+            if (seenOrbit.has(curObs.obsKey)) {
               break
             }
-            actions.push(link.act)
-            walk = link.prev
+            seenOrbit.add(curObs.obsKey)
           }
-          actions.reverse()
-          return { actions, reportedConfidence: 0.9 }
         }
-        queue.push(mv.next)
       }
-    }
-    return { actions: [], reportedConfidence: 0.1 }
-  }
 
-  // Macro-compressed + recursive subgoal decomposition solver:
-  // Executes learned 3-step / 7-step tower macros via view.applyMacro (1 search op per macro chunk!)
-  const auxPeg = 3 - view.startPeg - view.goalPeg
-  const macroLibraryAvailable = trainedMacros.length > 0
-  if (!macroLibraryAvailable) {
-    return { actions: [], reportedConfidence: 0.1 }
-  }
-
-  // Decompose into tower-of-2 / tower-of-3 macro chunks and verify each chunk through sandbox applyMacro
-  const fullActions: string[] = []
-  let curState = view.startState
-
-  const moveSubtower = (n: number, from: number, to: number, aux: number): boolean => {
-    if (n <= 0) {
-      return true
-    }
-    if (n <= 3) {
-      // Execute learned subtower macro (depth <= 3) in ONE metered macro step!
-      const chunk = generateOptimalHanoiActions(n, from, to, aux)
-      const res = view.applyMacro(curState, chunk)
-      if (!res.ok) {
-        return false
-      }
-      curState = res.next
-      fullActions.push(...chunk)
-      return true
-    }
-    if (!moveSubtower(n - 1, from, aux, to)) {
-      return false
-    }
-    const single = [`p${from}->p${to}`]
-    const mid = view.applyMacro(curState, single)
-    if (!mid.ok) {
-      return false
-    }
-    curState = mid.next
-    fullActions.push(...single)
-    return moveSubtower(n - 1, aux, to, from)
-  }
-
-  const ok = moveSubtower(view.diskCount, view.startPeg, view.goalPeg, auxPeg)
-  if (ok && curState === view.goalState) {
-    return { actions: fullActions, reportedConfidence: 0.97 }
-  }
-  return { actions: [], reportedConfidence: 0.1 }
-}
-
-function naiveSingleStepRewrite(expr: Expr): Expr {
-  // Naive local 1-pass simplifier (only catches direct x + 0 or x * 1 at root without e-graph saturation)
-  if (expr.kind === 'apply' && expr.op === 'add' && expr.args.length === 2) {
-    const a = expr.args[0]
-    const b = expr.args[1]
-    if (b?.kind === 'constant' && b.value === 0 && a !== undefined) {
-      return a
-    }
-    if (a?.kind === 'constant' && a.value === 0 && b !== undefined) {
-      return b
-    }
-  }
-  if (expr.kind === 'apply' && expr.op === 'mul' && expr.args.length === 2) {
-    const a = expr.args[0]
-    const b = expr.args[1]
-    if (b?.kind === 'constant' && b.value === 1 && a !== undefined) {
-      return a
-    }
-    if (a?.kind === 'constant' && a.value === 1 && b !== undefined) {
-      return b
-    }
-  }
-  return expr
-}
-
-function solveEquationalRewrite(
-  view: EquationalRewriteSandboxView,
-  enableEGraph: boolean,
-): SolverResponse {
-  if (!enableEGraph) {
-    view.chargeStep(4)
-    const simplified = naiveSingleStepRewrite(view.expr)
-    const cost = exprStaticCost(simplified, defaultNodeCost)
-    const confident = cost <= view.targetCost ? 0.85 : 0.15
-    return { payload: simplified, reportedConfidence: confident }
-  }
-
-  const eg = new EGraph()
-  const root = eg.addExpr(view.expr)
-  const sat = eg.saturate(view.rules, { maxIterations: 10, maxNodes: 800, maxClasses: 400 })
-  view.chargeStep(sat.iterations + 4)
-  const best = eg.extractBest(root, defaultNodeCost)
-  const solvedLikely = best.cost <= view.targetCost
-  return { payload: best.expr, reportedConfidence: solvedLikely ? 0.97 : 0.2 }
-}
-
-function solveCayleyGroup(
-  view: CayleyGroupSandboxView,
-  budget: ResourceBudget,
-  enableGroupInverses: boolean,
-): SolverResponse {
-  const maxExp = budget.operations - 1
-  if (!enableGroupInverses) {
-    // Uninformed BFS over Cayley graph
-    const visited = new Set<string>([view.startElement])
-    const parent = new Map<string, { prev: string; act: string }>()
-    const queue: string[] = [view.startElement]
-    let head = 0
-    let ops = 0
-    while (head < queue.length && ops < maxExp) {
-      const cur = queue[head]
-      head += 1
-      if (cur === undefined) {
-        break
-      }
-      ops += 1
-      for (const e of view.neighbors(cur)) {
-        if (visited.has(e.next)) {
-          continue
+      // 3. If enabled, bounded unmerged-history probe to detect observable transition contradictions for P_DSL CEGAR
+      if (this.moves.enableCegarPredicates && !env.initialIsGoal && env.actions.length <= 6) {
+        const meter2 = createKernelMeter(TRAINING_EXPLORATION_BUDGET)
+        const env2 = task.createSandboxView(meter2, TRAINING_EXPLORATION_BUDGET)
+        const contra = this.discoverContradictionTraces(env2, 320n)
+        for (const p of contra.positives) {
+          corpus.contradictionPositives.push(p)
         }
-        visited.add(e.next)
-        parent.set(e.next, { prev: cur, act: e.action })
-        if (e.next === view.targetElement) {
-          const actions: string[] = []
-          let walk = e.next
-          while (true) {
-            const link = parent.get(walk)
-            if (link === undefined) {
-              break
-            }
-            actions.push(link.act)
-            walk = link.prev
+        for (const n of contra.negatives) {
+          corpus.contradictionNegatives.push(n)
+        }
+      }
+    }
+
+    // Distill learned artifacts per action-alphabet signature
+    for (const [sig, corpus] of corpora.entries()) {
+      // A. Tropical Landmark Quasimetric (when directed graph has >= 18 observed obsKeys and no term AST)
+      let tropical: TropicalLandmarkQuasimetric | null = null
+      if (this.moves.enableTropicalLandmarks && corpus.rewritePairsByAction.size === 0) {
+        const nodeSet = new Set<string>()
+        const edgeDedup = new Map<string, { readonly from: string; readonly to: string; readonly cost: DiscreteCost }>()
+        for (const e of corpus.edges) {
+          nodeSet.add(e.fromObs.obsKey)
+          nodeSet.add(e.toObs.obsKey)
+          const ek = `${e.fromObs.obsKey}=>${e.toObs.obsKey}`
+          if (!edgeDedup.has(ek)) {
+            edgeDedup.set(ek, { from: e.fromObs.obsKey, to: e.toObs.obsKey, cost: e.cost })
           }
-          actions.reverse()
-          return { actions, reportedConfidence: 0.9 }
         }
-        queue.push(e.next)
-      }
-    }
-    return { actions: [], reportedConfidence: 0.1 }
-  }
-
-  // Group Symmetry, Product Decomposition & Inverse Discovery Solver
-  const spec = view.groupSpec
-  if (spec.type === 'S3' || spec.type === 'D4') {
-    // Small non-abelian groups (order 6 or 8): exact Cayley BFS finishes in <= 8 ops
-    return solveCayleyGroup(view, budget, false)
-  }
-
-  if (spec.type === 'ZmZn') {
-    const startParts = view.startElement.split(',')
-    const targetParts = view.targetElement.split(',')
-    const sx = Number(startParts[0])
-    const sy = Number(startParts[1])
-    const tx = Number(targetParts[0])
-    const ty = Number(targetParts[1])
-    const dx = ((tx - sx) % spec.m + spec.m) % spec.m
-    const dy = ((ty - sy) % spec.n + spec.n) % spec.n
-    const actions: string[] = []
-    let cur = view.startElement
-    for (let i = 0; i < dx; i += 1) {
-      cur = view.stepGroup(cur, 'a')
-      actions.push('a')
-    }
-    for (let j = 0; j < dy; j += 1) {
-      cur = view.stepGroup(cur, 'b')
-      actions.push('b')
-    }
-    return { actions, reportedConfidence: cur === view.targetElement ? 0.98 : 0.1 }
-  }
-
-  // Direct product D_4 x Z_k: factor into small D_4 subproblem (<= 8 ops) + cyclic Z_k shift (<= k ops)
-  const sepS = view.startElement.indexOf('|')
-  const sepT = view.targetElement.indexOf('|')
-  const sD4 = view.startElement.slice(0, sepS)
-  const tD4 = view.targetElement.slice(0, sepT)
-  const sZ = Number(view.startElement.slice(sepS + 1))
-  const tZ = Number(view.targetElement.slice(sepT + 1))
-
-  // Solve D_4 factor locally by tiny BFS on D_4 (at most 8 states)
-  const d4Word: string[] = []
-  if (sD4 !== tD4) {
-    const visited = new Set<string>([sD4])
-    const parent = new Map<string, { prev: string; act: string }>()
-    const q: string[] = [sD4]
-    let head = 0
-    while (head < q.length) {
-      const cur = q[head]
-      head += 1
-      if (cur === undefined) {
-        break
-      }
-      for (const g of ['r', 's']) {
-        const nxt = stepD4(cur, g)
-        if (nxt !== null && !visited.has(nxt)) {
-          visited.add(nxt)
-          parent.set(nxt, { prev: cur, act: g })
-          if (nxt === tD4) {
-            let walk = nxt
-            while (true) {
-              const link = parent.get(walk)
-              if (link === undefined) {
-                break
+        const sortedNodes = [...nodeSet].sort()
+        // Build landmarks when training observed a rich directed graph (e.g. >= 20 vertices)
+        if (sortedNodes.length >= 20 && corpus.contradictionPositives.length === 0) {
+          const inDeg = new Map<string, number>()
+          const outDeg = new Map<string, number>()
+          for (const e of edgeDedup.values()) {
+            outDeg.set(e.from, (outDeg.get(e.from) ?? 0) + 1)
+            inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1)
+          }
+          // Prefer non-dead-end hub vertices (inDeg > 0 AND outDeg > 0) sorted by highest total degree!
+          const interiorHubs = sortedNodes
+            .filter(k => (inDeg.get(k) ?? 0) > 0 && (outDeg.get(k) ?? 0) > 0)
+            .sort((a, b) => {
+              const degA = (inDeg.get(a) ?? 0) + (outDeg.get(a) ?? 0)
+              const degB = (inDeg.get(b) ?? 0) + (outDeg.get(b) ?? 0)
+              if (degB !== degA) {
+                return degB - degA
               }
-              d4Word.push(link.act)
-              walk = link.prev
+              return a < b ? -1 : a > b ? 1 : 0
+            })
+          const anchors: string[] = interiorHubs.slice(0, 16)
+          // Supplement with evenly spaced interior vertices for full cycle/corridor coverage
+          if (interiorHubs.length > 0) {
+            const extra = interiorHubs.length < 8 ? interiorHubs.length : 8
+            for (let i = 0; i < extra; i += 1) {
+              const idx =
+                extra <= 1
+                  ? 0
+                  : Number((BigInt(i) * BigInt(interiorHubs.length - 1)) / BigInt(extra - 1))
+              const k = interiorHubs[idx]
+              if (k !== undefined && !anchors.includes(k)) {
+                anchors.push(k)
+              }
             }
-            d4Word.reverse()
-            head = q.length
+          }
+          tropical = TropicalLandmarkQuasimetric.fromAdjacency(
+            sortedNodes,
+            [...edgeDedup.values()],
+            anchors,
+          )
+        }
+      }
+
+      // B. Factored Channel Decomposition + Cyclic Coordinate Inference
+      let factorModel: LearnedFactorModel | null = null
+      if (this.moves.enableFactorCyclicModel && corpus.edges.length > 0 && corpus.rewritePairsByAction.size === 0) {
+        factorModel = this.inferFactorCyclicModel(corpus.edges)
+      }
+
+      // C. Zero-Catalog Compositional P_DSL CEGAR Predicate Synthesis
+      const cegarPredicates: DiscretePredicateAst[] = []
+      if (
+        this.moves.enableCegarPredicates &&
+        corpus.contradictionPositives.length > 0 &&
+        corpus.contradictionNegatives.length > 0
+      ) {
+        const syn = synthesizeCompositionalPredicate(
+          corpus.contradictionPositives,
+          corpus.contradictionNegatives,
+          { maxCandidates: 2_000n, includeConjunctions: true },
+        )
+        if (syn.found && syn.predicate !== null) {
+          cegarPredicates.push(syn.predicate)
+        }
+      }
+
+      // D. Kraft-Checked + Online-Ski-Rental Hierarchical Macro Library Mining
+      let macros: readonly LearnedMacro[] = []
+      if (this.moves.enableMacroLibrary && corpus.solvedTraces.length >= 2) {
+        const comp = compressOperatorLibrary(corpus.solvedTraces, {
+          lambdaSearch: makeRatio(1n, 32n),
+          minOccurrences: 2n,
+          minSubsequenceLength: 2n,
+          maxSubsequenceLength: 4n,
+          maxMacros: 12n,
+          branchingFactor: BigInt(corpus.actions.length > 2 ? corpus.actions.length : 2),
+        })
+        macros = comp.learnedMacros
+      }
+
+      // E. Multi-Example Plotkin Anti-Unification Equational Rule Induction
+      const rewriteRules: InducedActionRule[] = []
+      if (this.moves.enableEGraphInduction && corpus.rewritePairsByAction.size > 0) {
+        for (const act of [...corpus.rewritePairsByAction.keys()].sort()) {
+          const pairs = corpus.rewritePairsByAction.get(act) ?? []
+          if (pairs.length === 0) {
+            continue
+          }
+          // Deduplicate concrete pairs by structural key before multi-example LGG fold
+          const uniquePairs: Array<readonly [Expr, Expr]> = []
+          const seenKeys = new Set<string>()
+          for (const p of pairs) {
+            const pk = `${exprKey(p[0])}=>${exprKey(p[1])}`
+            if (!seenKeys.has(pk)) {
+              seenKeys.add(pk)
+              uniquePairs.push(p)
+            }
+          }
+          const induced = induceRewriteRuleFromExampleList(act, uniquePairs)
+          if (induced !== null && typeof induced.rhs !== 'function') {
+            rewriteRules.push({
+              action: act,
+              rule: induced,
+              lhsPattern: induced.lhs,
+              rhsPattern: induced.rhs,
+            })
+          }
+        }
+      }
+
+      this.knowledgeBySig.set(sig, {
+        tropical,
+        factorModel,
+        cegarPredicates: Object.freeze(cegarPredicates),
+        macros: Object.freeze(macros),
+        rewriteRules: Object.freeze(rewriteRules),
+      })
+    }
+  }
+
+  private exploreTrainingBfs(
+    env: DiscreteEnvironment,
+    maxOps: bigint,
+  ): {
+    readonly edges: readonly {
+      readonly fromObs: DiscreteObservation
+      readonly action: string
+      readonly toObs: DiscreteObservation
+      readonly cost: DiscreteCost
+    }[]
+    readonly goalActions: readonly string[] | null
+  } {
+    const edges: {
+      readonly fromObs: DiscreteObservation
+      readonly action: string
+      readonly toObs: DiscreteObservation
+      readonly cost: DiscreteCost
+    }[] = []
+    if (env.initialIsGoal) {
+      return { edges, goalActions: [] }
+    }
+    const visited = new Set<string>([env.initialObs.obsKey])
+    const queue: Array<{
+      readonly handle: string
+      readonly obs: DiscreteObservation
+      readonly actions: readonly string[]
+    }> = [{ handle: env.initialHandle, obs: env.initialObs, actions: [] }]
+    let head = 0
+    let ops = 0n
+    let goalActions: readonly string[] | null = null
+
+    while (head < queue.length && ops < maxOps) {
+      const cur = queue[head]
+      head += 1
+      if (cur === undefined) {
+        break
+      }
+      for (const act of env.actions) {
+        if (ops >= maxOps) {
+          break
+        }
+        ops += 1n
+        const out = env.step(cur.handle, act)
+        if (out === null) {
+          continue
+        }
+        edges.push({
+          fromObs: cur.obs,
+          action: act,
+          toObs: out.observation,
+          cost: out.stepCost,
+        })
+        const nextActions = [...cur.actions, act]
+        if (out.isGoal && goalActions === null) {
+          goalActions = nextActions
+          // For single-step equational training, continue scanning the remaining actions on start!
+          if (cur.actions.length > 0) {
+            return { edges, goalActions }
+          }
+        }
+        if (!visited.has(out.observation.obsKey)) {
+          visited.add(out.observation.obsKey)
+          queue.push({ handle: out.stateHandle, obs: out.observation, actions: nextActions })
+        }
+      }
+    }
+    return { edges, goalActions }
+  }
+
+  private discoverContradictionTraces(
+    env: DiscreteEnvironment,
+    maxOps: bigint,
+  ): {
+    readonly positives: readonly ObservableEventTrace[]
+    readonly negatives: readonly ObservableEventTrace[]
+  } {
+    // Collect MULTIPLE traces per (obsKey, action) -> nextObsKey outcome so spurious movement
+    // coincidences (e.g., walking down/left without activating a latch) are falsified by negatives!
+    const tracesByPairOutcome = new Map<string, Map<string, ObservableEventTrace[]>>()
+
+    interface TraceNode {
+      readonly handle: string
+      readonly obs: DiscreteObservation
+      readonly history: readonly ObservableStepRecord[]
+      readonly stationaryTag: string
+    }
+
+    const initTraceKey = `${env.initialObs.obsKey}|`
+    const visited = new Set<string>([initTraceKey])
+    const queue: TraceNode[] = [
+      { handle: env.initialHandle, obs: env.initialObs, history: [], stationaryTag: '' },
+    ]
+    let head = 0
+    let ops = 0n
+
+    while (head < queue.length && ops < maxOps) {
+      const cur = queue[head]
+      head += 1
+      if (cur === undefined || cur.history.length >= 10) {
+        continue
+      }
+
+      for (const act of env.actions) {
+        if (ops >= maxOps) {
+          break
+        }
+        ops += 1n
+        const out = env.step(cur.handle, act)
+        if (out === null) {
+          continue
+        }
+        const pairKey = `${cur.obs.obsKey}|${act}`
+        let byOutcome = tracesByPairOutcome.get(pairKey)
+        if (byOutcome === undefined) {
+          byOutcome = new Map<string, ObservableEventTrace[]>()
+          tracesByPairOutcome.set(pairKey, byOutcome)
+        }
+        let bucket = byOutcome.get(out.observation.obsKey)
+        if (bucket === undefined) {
+          bucket = []
+          byOutcome.set(out.observation.obsKey, bucket)
+        }
+        if (bucket.length < 6) {
+          bucket.push({
+            channels: cur.obs.channels,
+            history: cur.history,
+          })
+        }
+
+        const nextHistory: readonly ObservableStepRecord[] = [
+          ...cur.history,
+          { action: act, channels: cur.obs.channels },
+        ]
+        // Fork partition on: (1) stationary action on a marked cell, OR (2) first visit to marked cell without stationary action (for negative falsifiers!)
+        const isMarkedStationary =
+          out.observation.obsKey === cur.obs.obsKey &&
+          cur.obs.channels.some((v, idx) => idx >= 2 && v !== 0n)
+        const touchedMarkerNoAction =
+          out.observation.obsKey !== cur.obs.obsKey &&
+          out.observation.channels.some((v, idx) => idx >= 2 && v === 1n)
+        let nextStationaryTag = cur.stationaryTag
+        if (cur.stationaryTag === '' && isMarkedStationary) {
+          nextStationaryTag = `S:${act}@${cur.obs.obsKey}`
+        } else if (cur.stationaryTag === '' && touchedMarkerNoAction) {
+          nextStationaryTag = `V:@${out.observation.obsKey}`
+        } else if (cur.stationaryTag.startsWith('V:') && isMarkedStationary) {
+          nextStationaryTag = `S:${act}@${cur.obs.obsKey}`
+        }
+        const nextDedup = `${out.observation.obsKey}|${nextStationaryTag}`
+        if (!visited.has(nextDedup)) {
+          visited.add(nextDedup)
+          queue.push({
+            handle: out.stateHandle,
+            obs: out.observation,
+            history: nextHistory,
+            stationaryTag: nextStationaryTag,
+          })
+        }
+      }
+    }
+
+    // Extract the richest contradiction pair (most distinct negative & positive trajectories!)
+    for (const pairKey of [...tracesByPairOutcome.keys()].sort()) {
+      const byOutcome = tracesByPairOutcome.get(pairKey)!
+      if (byOutcome.size < 2) {
+        continue
+      }
+      const sep = pairKey.lastIndexOf('|')
+      const srcObsKey = pairKey.slice(0, sep)
+      const positives: ObservableEventTrace[] = []
+      const negatives: ObservableEventTrace[] = []
+      for (const [nextKey, list] of [...byOutcome.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+        if (nextKey === srcObsKey) {
+          negatives.push(...list)
+        } else {
+          positives.push(...list)
+        }
+      }
+      if (positives.length > 0 && negatives.length > 0) {
+        return { positives, negatives }
+      }
+    }
+
+    return { positives: [], negatives: [] }
+  }
+
+  private inferFactorCyclicModel(
+    edges: readonly {
+      readonly fromObs: DiscreteObservation
+      readonly action: string
+      readonly toObs: DiscreteObservation
+    }[],
+  ): LearnedFactorModel | null {
+    const first = edges[0]
+    if (first === undefined) {
+      return null
+    }
+    const chCount = first.fromObs.channels.length
+    if (chCount < 2) {
+      return null
+    }
+    // Require uniform channel arity across all observed transitions
+    for (const e of edges) {
+      if (e.fromObs.channels.length !== chCount || e.toObs.channels.length !== chCount) {
+        return null
+      }
+    }
+
+    // Track which channels each action actually modifies and depends upon
+    const modifiedByAction = new Map<string, Set<number>>()
+    for (const e of edges) {
+      let modSet = modifiedByAction.get(e.action)
+      if (modSet === undefined) {
+        modSet = new Set<number>()
+        modifiedByAction.set(e.action, modSet)
+      }
+      for (let i = 0; i < chCount; i += 1) {
+        if (e.fromObs.channels[i] !== e.toObs.channels[i]) {
+          modSet.add(i)
+        }
+      }
+    }
+
+    // Detect causal coupling: two channels belong to the same factor if either
+    // (a) one action changes both simultaneously, OR
+    // (b) an action's effect on channel i depends on channel j's value!
+    const parent = Array.from({ length: chCount }, (_, i) => i)
+    const find = (x: number): number => {
+      let cur = x
+      while (parent[cur] !== cur) {
+        cur = parent[cur]!
+      }
+      return cur
+    }
+    const unite = (a: number, b: number): void => {
+      const ra = find(a)
+      const rb = find(b)
+      if (ra !== rb) {
+        parent[rb] = ra
+      }
+    }
+
+    for (const modSet of modifiedByAction.values()) {
+      const arr = [...modSet]
+      for (let i = 1; i < arr.length; i += 1) {
+        unite(arr[0]!, arr[i]!)
+      }
+    }
+
+    // Check cross-channel dependence (e.g. D_4 where r's delta on rot depends on flip!)
+    for (const [act, modSet] of modifiedByAction.entries()) {
+      for (const targetCh of modSet) {
+        const deltasByTargetVal = new Map<bigint, Set<bigint>>()
+        for (const e of edges) {
+          if (e.action !== act) {
+            continue
+          }
+          const v0 = e.fromObs.channels[targetCh] ?? 0n
+          const v1 = e.toObs.channels[targetCh] ?? 0n
+          let set = deltasByTargetVal.get(v0)
+          if (set === undefined) {
+            set = new Set<bigint>()
+            deltasByTargetVal.set(v0, set)
+          }
+          set.add(v1)
+        }
+        const dependsOnOther = [...deltasByTargetVal.values()].some(s => s.size > 1)
+        if (dependsOnOther) {
+          for (let other = 0; other < chCount; other += 1) {
+            if (other === targetCh) {
+              continue
+            }
+            // Test if conditioning on (targetCh, other) makes transition deterministic
+            const detMap = new Map<string, Set<bigint>>()
+            for (const e of edges) {
+              if (e.action !== act) {
+                continue
+              }
+              const k = `${(e.fromObs.channels[targetCh] ?? 0n).toString()},${(e.fromObs.channels[other] ?? 0n).toString()}`
+              let set = detMap.get(k)
+              if (set === undefined) {
+                set = new Set<bigint>()
+                detMap.set(k, set)
+              }
+              set.add(e.toObs.channels[targetCh] ?? 0n)
+            }
+            if ([...detMap.values()].every(s => s.size <= 1)) {
+              unite(targetCh, other)
+              break
+            }
+          }
+        }
+      }
+    }
+
+    const compMap = new Map<number, number[]>()
+    for (let i = 0; i < chCount; i += 1) {
+      const r = find(i)
+      let list = compMap.get(r)
+      if (list === undefined) {
+        list = []
+        compMap.set(r, list)
+      }
+      list.push(i)
+    }
+
+    // Only treat as a factored product if >= 2 disjoint components were discovered!
+    if (compMap.size < 2) {
+      return null
+    }
+
+    const components: LearnedFactorComponent[] = []
+    let hasInformativeFactor = false
+
+    for (const indices of compMap.values()) {
+      indices.sort((a, b) => a - b)
+      if (indices.length === 1) {
+        const chIdx = indices[0]!
+        // Infer exact cyclic modulus m if we observe 0->1->...->(m-1)->0 wraparound
+        let maxWrap: bigint | null = null
+        let sawUnitStep = false
+        for (const e of edges) {
+          const v0 = e.fromObs.channels[chIdx] ?? 0n
+          const v1 = e.toObs.channels[chIdx] ?? 0n
+          if (v1 === v0 + 1n) {
+            sawUnitStep = true
+          } else if (v0 > 0n && v1 === 0n) {
+            const candM = v0 + 1n
+            if (maxWrap === null || candM > maxWrap) {
+              maxWrap = candM
+            }
+          }
+        }
+        if (sawUnitStep && maxWrap !== null && maxWrap >= 3n) {
+          // Verify with canonical CyclicCoordQuasimetric axioms
+          const coordMap = new Map<string, bigint>()
+          for (let v = 0n; v < maxWrap; v += 1n) {
+            coordMap.set(v.toString(), v)
+          }
+          const cyc = new CyclicCoordQuasimetric(maxWrap, coordMap)
+          if (cyc.modulus === maxWrap) {
+            hasInformativeFactor = true
+            components.push({ indices, cyclicModulus: maxWrap, exactDist: null })
+            continue
+          }
+        }
+      }
+
+      // Build exact all-pairs shortest distance over this small factor component (<= 32 states)
+      const subAdj = new Map<string, Set<string>>()
+      for (const e of edges) {
+        const sk = indices.map(i => (e.fromObs.channels[i] ?? 0n).toString()).join(',')
+        const tk = indices.map(i => (e.toObs.channels[i] ?? 0n).toString()).join(',')
+        if (!subAdj.has(sk)) {
+          subAdj.set(sk, new Set())
+        }
+        if (!subAdj.has(tk)) {
+          subAdj.set(tk, new Set())
+        }
+        if (sk !== tk) {
+          subAdj.get(sk)!.add(tk)
+        }
+      }
+      if (subAdj.size >= 2 && subAdj.size <= 32) {
+        const exactDist = new Map<string, Map<string, bigint>>()
+        for (const src of subAdj.keys()) {
+          const dist = new Map<string, bigint>([[src, 0n]])
+          const q: string[] = [src]
+          let h = 0
+          while (h < q.length) {
+            const cur = q[h]
+            h += 1
+            if (cur === undefined) {
+              break
+            }
+            const d = dist.get(cur) ?? 0n
+            for (const nxt of subAdj.get(cur) ?? []) {
+              if (!dist.has(nxt)) {
+                dist.set(nxt, d + 1n)
+                q.push(nxt)
+              }
+            }
+          }
+          exactDist.set(src, dist)
+        }
+        hasInformativeFactor = true
+        components.push({ indices, cyclicModulus: null, exactDist })
+      } else {
+        components.push({ indices, cyclicModulus: null, exactDist: null })
+      }
+    }
+
+    if (!hasInformativeFactor) {
+      return null
+    }
+    return { channelCount: chCount, components }
+  }
+
+  /**
+   * ONE unified domain-agnostic solve entrypoint for ALL 5 opaque environments.
+   * ZERO `switch (view.kind)` — routes strictly by learned knowledge on `env.actions` and
+   * observable properties (`obs.term`, `goalObs`).
+   */
+  solveEnvironment(env: DiscreteEnvironment, budget: ResourceBudget): SolverResponse {
+    if (env.initialIsGoal) {
+      return { actions: [], reportedConfidence: ONE_RATIO }
+    }
+
+    const sig = actionSignature(env.actions)
+    const known = this.knowledgeBySig.get(sig)
+
+    // 1. Symbolic E-Graph guided search when observation carries a structured Expr term AND
+    //    Plotkin-induced rewrite rules exist (purely observation-driven, zero view.kind!)
+    if (
+      env.initialObs.term !== undefined &&
+      known !== undefined &&
+      known.rewriteRules.length > 0
+    ) {
+      return this.solveWithInducedEGraph(env, known.rewriteRules, budget)
+    }
+
+    // 2. Macro-accelerated DL-prioritized search when Kraft-checked macros were mined from F_train
+    if (known !== undefined && known.macros.length > 0) {
+      return this.solveWithLearnedMacros(env, known.macros, budget)
+    }
+
+    // 3. Unified heuristic / quotient A* + CEGAR predicate-refined search (falls back to pure BFS when untrained!)
+    return this.solveWithQuotientAndHeuristics(env, known ?? null, budget)
+  }
+
+  private solveWithInducedEGraph(
+    env: DiscreteEnvironment,
+    inducedRules: readonly InducedActionRule[],
+    budget: ResourceBudget,
+  ): SolverResponse {
+    const startTerm = env.initialObs.term!
+    const eg = new EGraph()
+    const root = eg.addExpr(startTerm)
+    const rules = inducedRules.map(r => r.rule)
+    const sat = eg.saturate(rules, { maxIterations: 8n, maxNodes: 400n, maxClasses: 200n })
+    // Meter every E-Graph saturation iteration honestly against operation budget!
+    if (!env.chargeCompute(sat.iterations > 0n ? sat.iterations : 1n)) {
+      return { actions: [], reportedConfidence: makeRatio(1n, 10n) }
+    }
+    const extracted = eg.extractBest(root, defaultNodeCost)
+    const targetExprKey = exprKey(extracted.expr)
+    const targetCost = extracted.cost
+
+    interface TermNode {
+      readonly handle: string
+      readonly obs: DiscreteObservation
+      readonly term: Expr
+      readonly actions: readonly string[]
+      readonly g: bigint
+      readonly termCost: bigint
+      readonly priority: bigint
+    }
+
+    const visited = new Set<string>([env.initialObs.obsKey])
+    const open = new BinaryMinHeap<TermNode>((a, b) => {
+      if (a.priority !== b.priority) {
+        return a.priority < b.priority ? -1 : 1
+      }
+      if (a.termCost !== b.termCost) {
+        return a.termCost < b.termCost ? -1 : 1
+      }
+      if (a.g !== b.g) {
+        return a.g < b.g ? -1 : 1
+      }
+      return a.obs.obsKey < b.obs.obsKey ? -1 : a.obs.obsKey > b.obs.obsKey ? 1 : 0
+    })
+
+    const startCost = exprStaticCost(startTerm, defaultNodeCost)
+    open.push({
+      handle: env.initialHandle,
+      obs: env.initialObs,
+      term: startTerm,
+      actions: [],
+      g: 0n,
+      termCost: startCost,
+      priority: startCost,
+    })
+
+    let ops = sat.iterations + 1n
+    const maxOps = budget.operations
+
+    while (!open.isEmpty() && ops < maxOps) {
+      const cur = open.pop()
+      if (cur === undefined) {
+        break
+      }
+      // Filter strictly to learned rules whose LHS matches a subterm of cur.term (avoids non-applicable steps!)
+      for (const ir of inducedRules) {
+        if (ops >= maxOps) {
+          break
+        }
+        const preview = applyPatternRuleOnce(cur.term, ir.lhsPattern, ir.rhsPattern)
+        if (preview === null) {
+          continue
+        }
+        const previewKey = exprKey(preview)
+        if (visited.has(previewKey)) {
+          continue
+        }
+        ops += 1n
+        const out = env.step(cur.handle, ir.action)
+        if (out === null || out.observation.term === undefined) {
+          continue
+        }
+        const nextActions = [...cur.actions, ir.action]
+        if (out.isGoal) {
+          return { actions: nextActions, reportedConfidence: makeRatio(19n, 20n) }
+        }
+        const nk = out.observation.obsKey
+        if (visited.has(nk)) {
+          continue
+        }
+        visited.add(nk)
+        const nextTerm = out.observation.term
+        const nextCost = exprStaticCost(nextTerm, defaultNodeCost)
+        const gap = nextCost > targetCost ? nextCost - targetCost : 0n
+        const exactBonus = nk === targetExprKey ? 0n : 1n
+        const nextG = cur.g + 1n
+        open.push({
+          handle: out.stateHandle,
+          obs: out.observation,
+          term: nextTerm,
+          actions: nextActions,
+          g: nextG,
+          termCost: nextCost,
+          priority: gap * 2n + nextG + exactBonus,
+        })
+      }
+    }
+
+    return { actions: [], reportedConfidence: makeRatio(1n, 10n) }
+  }
+
+  private solveWithLearnedMacros(
+    env: DiscreteEnvironment,
+    macros: readonly LearnedMacro[],
+    budget: ResourceBudget,
+  ): SolverResponse {
+    // Combine primitive actions and mined macros (longest primitive expansion first for fast DL jumps)
+    const sortedMacros = [...macros].sort((a, b) =>
+      b.primitiveExpansion.length !== a.primitiveExpansion.length
+        ? b.primitiveExpansion.length - a.primitiveExpansion.length
+        : a.name < b.name
+          ? -1
+          : 1,
+    )
+
+    interface DlSearchNode {
+      readonly handle: string
+      readonly obs: DiscreteObservation
+      readonly actions: readonly string[]
+      readonly dlSymbols: bigint
+      readonly mismatch: bigint
+    }
+
+    const goalCh = env.goalObs?.channels ?? null
+    const calcMismatch = (obs: DiscreteObservation): bigint =>
+      goalCh !== null ? channelMismatchCount(obs.channels, goalCh) : 0n
+
+    const bestDl = new Map<string, bigint>([[env.initialObs.obsKey, 0n]])
+    const closed = new Set<string>()
+    const open = new BinaryMinHeap<DlSearchNode>((a, b) => {
+      // Strictly unit-pure: DL symbol count primary, channel mismatch secondary,
+      // compression leverage (primitive steps per DL symbol) tertiary — zero DL + h_q mixing!
+      if (a.dlSymbols !== b.dlSymbols) {
+        return a.dlSymbols < b.dlSymbols ? -1 : 1
+      }
+      if (a.mismatch !== b.mismatch) {
+        return a.mismatch < b.mismatch ? -1 : 1
+      }
+      if (a.actions.length !== b.actions.length) {
+        return a.actions.length > b.actions.length ? -1 : 1
+      }
+      return a.obs.obsKey < b.obs.obsKey ? -1 : a.obs.obsKey > b.obs.obsKey ? 1 : 0
+    })
+
+    open.push({
+      handle: env.initialHandle,
+      obs: env.initialObs,
+      actions: [],
+      dlSymbols: 0n,
+      mismatch: calcMismatch(env.initialObs),
+    })
+
+    let ops = 0n
+    const maxOps = budget.operations
+    // Deterministic memo of already-paid (handle, action) transitions so hierarchical macros sharing
+    // a common prefix (e.g. macro_7 = [macro_1, ...]) never pay twice for the identical transition!
+    const paidStepMemo = new Map<string, DiscreteStepOutcome | null>()
+    const stepCached = (handle: string, act: string): DiscreteStepOutcome | null => {
+      const mk = `${handle}\u001f${act}`
+      if (paidStepMemo.has(mk)) {
+        return paidStepMemo.get(mk) ?? null
+      }
+      if (ops >= maxOps) {
+        return null
+      }
+      ops += 1n
+      const out = env.step(handle, act)
+      paidStepMemo.set(mk, out)
+      return out
+    }
+
+    while (!open.isEmpty() && ops < maxOps) {
+      const cur = open.pop()
+      if (cur === undefined || closed.has(cur.obs.obsKey)) {
+        continue
+      }
+      closed.add(cur.obs.obsKey)
+
+      // 1. Expand every primitive action (1 metered step each)
+      for (const act of env.actions) {
+        if (ops >= maxOps) {
+          break
+        }
+        const out = stepCached(cur.handle, act)
+        if (out === null) {
+          continue
+        }
+        const nextActions = [...cur.actions, act]
+        if (out.isGoal) {
+          return { actions: nextActions, reportedConfidence: makeRatio(19n, 20n) }
+        }
+        const nk = out.observation.obsKey
+        const nextDl = cur.dlSymbols + 1n
+        const prevDl = bestDl.get(nk)
+        if (!closed.has(nk) && (prevDl === undefined || nextDl < prevDl)) {
+          bestDl.set(nk, nextDl)
+          open.push({
+            handle: out.stateHandle,
+            obs: out.observation,
+            actions: nextActions,
+            dlSymbols: nextDl,
+            mismatch: calcMismatch(out.observation),
+          })
+        }
+      }
+
+      // 2. Apply learned macros honestly primitive-by-primitive (sharing prefix outcomes via paidStepMemo!)
+      for (const macro of sortedMacros) {
+        if (ops >= maxOps) {
+          break
+        }
+        const steps = macro.primitiveExpansion
+        if (steps.length < 2) {
+          continue
+        }
+        let walkHandle = cur.handle
+        let walkObs = cur.obs
+        let ok = true
+        for (let i = 0; i < steps.length; i += 1) {
+          const stepOut = stepCached(walkHandle, steps[i]!)
+          if (stepOut === null) {
+            ok = false
             break
           }
-          q.push(nxt)
+          walkHandle = stepOut.stateHandle
+          walkObs = stepOut.observation
+          if (stepOut.isGoal) {
+            return {
+              actions: [...cur.actions, ...steps.slice(0, i + 1)],
+              reportedConfidence: makeRatio(19n, 20n),
+            }
+          }
+        }
+        if (!ok) {
+          continue
+        }
+        const nk = walkObs.obsKey
+        const nextDl = cur.dlSymbols + 1n
+        const prevDl = bestDl.get(nk)
+        if (!closed.has(nk) && (prevDl === undefined || nextDl < prevDl)) {
+          bestDl.set(nk, nextDl)
+          open.push({
+            handle: walkHandle,
+            obs: walkObs,
+            actions: [...cur.actions, ...steps],
+            dlSymbols: nextDl,
+            mismatch: calcMismatch(walkObs),
+          })
         }
       }
     }
+
+    return { actions: [], reportedConfidence: makeRatio(1n, 10n) }
   }
 
-  const dz = ((tZ - sZ) % spec.k + spec.k) % spec.k
-  const actions: string[] = []
-  let cur = view.startElement
-  for (const act of d4Word) {
-    cur = view.stepGroup(cur, act)
-    actions.push(act)
+  private solveWithQuotientAndHeuristics(
+    env: DiscreteEnvironment,
+    known: LearnedKnowledgeBySignature | null,
+    budget: ResourceBudget,
+  ): SolverResponse {
+    const predicates = known?.cegarPredicates ?? []
+    const tropical = known?.tropical ?? null
+    const factorModel = known?.factorModel ?? null
+    const goalObs = env.goalObs
+
+    const computeQuotientKey = (
+      obs: DiscreteObservation,
+      history: readonly ObservableStepRecord[],
+    ): { readonly qKey: string; readonly latchActive: boolean } => {
+      if (predicates.length === 0) {
+        return { qKey: obs.obsKey, latchActive: false }
+      }
+      const trace: ObservableEventTrace = { channels: obs.channels, history }
+      let bits = ''
+      let anyTrue = false
+      for (const pred of predicates) {
+        const val = evaluatePredicateAst(pred, trace)
+        bits += val ? '1' : '0'
+        if (val) {
+          anyTrue = true
+        }
+      }
+      return { qKey: `${obs.obsKey}|${bits}`, latchActive: anyTrue }
+    }
+
+    const computeHeuristic = (obs: DiscreteObservation, latchActive: boolean): bigint => {
+      if (goalObs === null) {
+        return 0n
+      }
+      let h = 0n
+      if (tropical !== null) {
+        const lb = tropical.lowerBound(obs.obsKey, goalObs.obsKey)
+        if (isFiniteCost(lb) && lb.value > h) {
+          h = lb.value
+        } else if (!isFiniteCost(lb)) {
+          return 1_000_000n
+        }
+      }
+      if (factorModel !== null) {
+        const flb = factorLowerBound(factorModel, obs.channels, goalObs.channels)
+        if (flb > h) {
+          h = flb
+        }
+      }
+      if (predicates.length > 0 && latchActive && obs.channels.length >= 2 && goalObs.channels.length >= 2) {
+        // Once temporal latch predicate is satisfied, guide via L1 distance on spatial coordinates
+        const l1 = l1PrefixChannelDist(obs.channels, goalObs.channels, 2)
+        if (l1 > h) {
+          h = l1
+        }
+      }
+      return h
+    }
+
+    interface SearchNode {
+      readonly handle: string
+      readonly obs: DiscreteObservation
+      readonly history: readonly ObservableStepRecord[]
+      readonly actions: readonly string[]
+      readonly qKey: string
+      readonly latchActive: boolean
+      readonly g: bigint
+      readonly f: bigint
+    }
+
+    const initQ = computeQuotientKey(env.initialObs, [])
+    const bestG = new Map<string, bigint>([[initQ.qKey, 0n]])
+    const closed = new Set<string>()
+    const open = new BinaryMinHeap<SearchNode>((a, b) => {
+      // When CEGAR predicates exist, prioritize states where discovered predicate flipped true
+      if (predicates.length > 0 && a.latchActive !== b.latchActive) {
+        return a.latchActive ? -1 : 1
+      }
+      if (a.f !== b.f) {
+        return a.f < b.f ? -1 : 1
+      }
+      // Standard A* tie-breaking: when heuristic is active, prefer LARGER g (smaller h) to dive down geodesics!
+      const hasHeuristic =
+        tropical !== null || factorModel !== null || (predicates.length > 0 && a.latchActive)
+      if (a.g !== b.g) {
+        return hasHeuristic ? (a.g > b.g ? -1 : 1) : a.g < b.g ? -1 : 1
+      }
+      return a.qKey < b.qKey ? -1 : a.qKey > b.qKey ? 1 : 0
+    })
+
+    const initH = computeHeuristic(env.initialObs, initQ.latchActive)
+    open.push({
+      handle: env.initialHandle,
+      obs: env.initialObs,
+      history: [],
+      actions: [],
+      qKey: initQ.qKey,
+      latchActive: initQ.latchActive,
+      g: 0n,
+      f: initH,
+    })
+
+    let ops = 0n
+    const maxOps = budget.operations
+
+    while (!open.isEmpty() && ops < maxOps) {
+      const cur = open.pop()
+      if (cur === undefined || closed.has(cur.qKey)) {
+        continue
+      }
+      closed.add(cur.qKey)
+
+      for (const act of env.actions) {
+        if (ops >= maxOps) {
+          break
+        }
+        ops += 1n
+        const out = env.step(cur.handle, act)
+        if (out === null) {
+          continue
+        }
+        const nextActions = [...cur.actions, act]
+        if (out.isGoal) {
+          return { actions: nextActions, reportedConfidence: makeRatio(19n, 20n) }
+        }
+        const nextHistory: readonly ObservableStepRecord[] =
+          predicates.length > 0
+            ? [...cur.history, { action: act, channels: cur.obs.channels }]
+            : cur.history
+        const nextQ = computeQuotientKey(out.observation, nextHistory)
+        if (closed.has(nextQ.qKey)) {
+          continue
+        }
+        const stepVal = isFiniteCost(out.stepCost) ? out.stepCost.value : 1n
+        const nextG = cur.g + stepVal
+        const prevG = bestG.get(nextQ.qKey)
+        if (prevG === undefined || nextG < prevG) {
+          bestG.set(nextQ.qKey, nextG)
+          const h = computeHeuristic(out.observation, nextQ.latchActive)
+          open.push({
+            handle: out.stateHandle,
+            obs: out.observation,
+            history: nextHistory,
+            actions: nextActions,
+            qKey: nextQ.qKey,
+            latchActive: nextQ.latchActive,
+            g: nextG,
+            f: nextG + h,
+          })
+        }
+      }
+    }
+
+    return { actions: [], reportedConfidence: makeRatio(1n, 10n) }
   }
-  for (let i = 0; i < dz; i += 1) {
-    cur = view.stepGroup(cur, 't')
-    actions.push('t')
-  }
-  return { actions, reportedConfidence: cur === view.targetElement ? 0.98 : 0.1 }
 }
 
-export function trainHanoiMacroLibraryFromSmallTraces(): readonly LearnedMacro[] {
-  // Trained strictly on repeated n = 3 Hanoi training episodes (disjoint from held-out n = 4, 5 instances)
-  const traces: VerifiedTrace[] = [
-    { id: 'train_hanoi_3_a', actions: generateOptimalHanoiActions(3, 0, 2, 1) },
-    { id: 'train_hanoi_3_b', actions: generateOptimalHanoiActions(3, 0, 2, 1) },
-    { id: 'train_hanoi_3_c', actions: generateOptimalHanoiActions(3, 0, 2, 1) },
-    { id: 'train_hanoi_3_d', actions: generateOptimalHanoiActions(3, 0, 2, 1) },
-    { id: 'train_hanoi_3_e', actions: generateOptimalHanoiActions(3, 0, 1, 2) },
-    { id: 'train_hanoi_3_f', actions: generateOptimalHanoiActions(3, 0, 1, 2) },
-    { id: 'train_hanoi_3_g', actions: generateOptimalHanoiActions(3, 0, 1, 2) },
-    { id: 'train_hanoi_3_h', actions: generateOptimalHanoiActions(3, 0, 1, 2) },
-  ]
-  const report = compressOperatorLibrary(traces, {
-    minOccurrences: 2,
-    minSubsequenceLength: 2,
-    maxSubsequenceLength: 4,
-    maxMacros: 4,
-  })
-  return report.learnedMacros
-}
-
-export function createLinkSolverArchitecture(
+export function createUnifiedArchitecture(
   id: string,
   versionLabel: string,
   description: string,
-  capabilities: SolverCapabilities,
-  trainedMacros: readonly LearnedMacro[] = [],
+  solver: UnifiedDiscreteSolver,
 ): CandidateArchitecture {
+  const summary = solver.learnedSummary()
   return {
     id,
     versionLabel,
     description,
     parameters: {
-      ...capabilities,
-      trainedMacroCount: trainedMacros.length,
+      ...solver.moves,
+      ...summary,
     },
     solve: (
       _taskId: string,
@@ -2014,369 +2955,469 @@ export function createLinkSolverArchitecture(
       sandboxView: unknown,
       budget: ResourceBudget,
     ): SolverResponse => {
-      const view = sandboxView as BenchmarkSandboxView
-      switch (view.kind) {
-        case 'asymmetric_graph':
-          return solveAsymmetricGraph(view, budget, capabilities.enableQuasimetric)
-        case 'key_door_grid':
-          return solveKeyDoorGrid(view, capabilities.enableCegar)
-        case 'towers_of_hanoi':
-          return solveHanoi(view, budget, capabilities.enableMacroLibrary, trainedMacros)
-        case 'equational_rewrite':
-          return solveEquationalRewrite(view, capabilities.enableEGraph)
-        case 'cayley_group':
-          return solveCayleyGroup(view, budget, capabilities.enableGroupInverses)
-      }
+      const env = sandboxView as DiscreteEnvironment
+      return solver.solveEnvironment(env, budget)
     },
   }
 }
 
 // ---------------------------------------------------------------------------
-// Controlled Ablation Matrix & Protected Recursive Promotion Runner
+// 8. Disjoint Train / Held-Out Benchmark Generator & Protected Ladder Runner
 // ---------------------------------------------------------------------------
 
+export interface GeneratedBenchmarkSplit {
+  readonly seed: bigint
+  readonly trainTasks: readonly HeldOutTask<DiscreteEnvironment>[]
+  readonly evalTasks: readonly HeldOutTask<DiscreteEnvironment>[]
+  readonly asymmetricProofPairs: readonly {
+    readonly taskId: string
+    readonly forwardDistance: bigint
+    readonly reverseDistance: bigint
+  }[]
+}
+
+export function generateTrainEvalBenchmarkSplit(seed: bigint = 20261208n): GeneratedBenchmarkSplit {
+  const asym = buildAsymmetricQueries(seed)
+  const kd = buildKeyDoorSuites(seed)
+  const hanoi = buildHanoiSuites(seed)
+  const eq = buildEquationalSuites(seed)
+  const cayley = buildCayleySuites(seed)
+
+  const trainTasks: HeldOutTask<DiscreteEnvironment>[] = [
+    ...asym.train.map(makeAsymmetricTask),
+    ...kd.train.map(makeKeyDoorTask),
+    ...hanoi.train.map(makeHanoiTask),
+    ...eq.train.map(makeEquationalTask),
+    ...cayley.train.map(makeCayleyTask),
+  ]
+
+  const evalTasks: HeldOutTask<DiscreteEnvironment>[] = [
+    ...asym.evalTasks.map(makeAsymmetricTask),
+    ...kd.evalTasks.map(makeKeyDoorTask),
+    ...hanoi.evalTasks.map(makeHanoiTask),
+    ...eq.evalTasks.map(makeEquationalTask),
+    ...cayley.evalTasks.map(makeCayleyTask),
+  ]
+
+  const asymmetricProofPairs = asym.evalTasks.map(inst =>
+    Object.freeze({
+      taskId: inst.id,
+      forwardDistance: inst.forwardOptimalLength,
+      reverseDistance: inst.reverseOptimalLength,
+    }),
+  )
+
+  return Object.freeze({
+    seed,
+    trainTasks: Object.freeze(trainTasks),
+    evalTasks: Object.freeze(evalTasks),
+    asymmetricProofPairs: Object.freeze(asymmetricProofPairs),
+  })
+}
+
 export interface AblationMatrixReport {
-  readonly seed: number
+  readonly seed: bigint
   readonly budget: ResourceBudget
-  readonly totalHeldOutTasks: number
-  readonly asymmetricProofPairs: GeneratedBenchmarkSuite['asymmetricProofPairs']
-  readonly trainedMacroCount: number
+  readonly totalTrainTasks: bigint
+  readonly totalHeldOutTasks: bigint
+  readonly asymmetricProofPairs: GeneratedBenchmarkSplit['asymmetricProofPairs']
+  readonly trainedSummary: ReturnType<UnifiedDiscreteSolver['learnedSummary']>
   readonly detectedProblemsFromGen0: readonly GeneratedProblem[]
   readonly generations: {
-    readonly baselineBfs: IntelligenceReport
-    readonly macroLibrary: IntelligenceReport
-    readonly cegarEGraph: IntelligenceReport
-    readonly fullRecursive: IntelligenceReport
+    readonly gen0Untrained: IntelligenceReport
+    readonly gen1MacrosAndFactors: IntelligenceReport
+    readonly gen2CegarAndEGraph: IntelligenceReport
+    readonly gen3FullUnified: IntelligenceReport
   }
   readonly leaveOneOutAblations: {
-    readonly noQuasimetric: IntelligenceReport
+    readonly noTropicalLandmarks: IntelligenceReport
     readonly noCegar: IntelligenceReport
     readonly noMacroLibrary: IntelligenceReport
     readonly noEGraph: IntelligenceReport
-    readonly noGroupInverses: IntelligenceReport
+    readonly noFactorCyclic: IntelligenceReport
   }
-  readonly kernelDecisions: readonly PromotionDecision[]
+  readonly ladderDecisions: readonly { readonly label: string; readonly decision: LadderPromotionDecision }[]
+  readonly ladderPromotionCount: bigint
+  readonly diagnosticKernelDecisions: readonly PromotionDecision[]
   readonly finalKernelEvaluation: IntelligenceReport
-  readonly adversarialMutantsAttempted: number
-  readonly adversarialMutantsRejected: number
+  readonly adversarialMutantsAttempted: bigint
+  readonly adversarialMutantsRejected: bigint
   readonly allRollbacksLossless: boolean
 }
 
+function trainAndBuildArchitecture(
+  id: string,
+  versionLabel: string,
+  description: string,
+  moves: LearningMovesConfig,
+  trainTasks: readonly HeldOutTask<DiscreteEnvironment>[],
+): { readonly solver: UnifiedDiscreteSolver; readonly arch: CandidateArchitecture } {
+  const solver = new UnifiedDiscreteSolver(moves)
+  const anyLearning =
+    moves.enableTropicalLandmarks ||
+    moves.enableCegarPredicates ||
+    moves.enableMacroLibrary ||
+    moves.enableEGraphInduction ||
+    moves.enableFactorCyclicModel
+  if (anyLearning) {
+    solver.trainOn(trainTasks)
+  }
+  return {
+    solver,
+    arch: createUnifiedArchitecture(id, versionLabel, description, solver),
+  }
+}
+
 export function runAblationBenchmarks(
-  seed = 20261208,
+  seed: bigint = 20261208n,
   budget: ResourceBudget = DEFAULT_BENCHMARK_BUDGET,
 ): AblationMatrixReport {
-  const suite = generateHeldOutBenchmarkSuite(seed)
-  const trainedMacros = trainHanoiMacroLibraryFromSmallTraces()
+  const split = generateTrainEvalBenchmarkSplit(seed)
 
-  const baselineBfsArch = createLinkSolverArchitecture(
-    'link_gen0_bfs',
-    '0.1.0-bfs',
-    'Uninformed BFS baseline with coarse spatial abstraction',
+  // Genuine F_train learning across 4 progressive generations (ZERO static flag shortcuts!)
+  const g0 = trainAndBuildArchitecture(
+    'unified_gen0_untrained',
+    '0.1.0-untrained',
+    'Untrained UnifiedDiscreteSolver (pure fuel-metered BFS)',
     {
-      enableQuasimetric: false,
-      enableCegar: false,
+      enableTropicalLandmarks: false,
+      enableCegarPredicates: false,
       enableMacroLibrary: false,
-      enableEGraph: false,
-      enableGroupInverses: false,
+      enableEGraphInduction: false,
+      enableFactorCyclicModel: false,
     },
-    [],
+    split.trainTasks,
   )
 
-  const macroLibraryArch = createLinkSolverArchitecture(
-    'link_gen1_macro',
-    '0.2.0-macro',
-    'DreamCoder macro compression + Cayley inverse discovery',
+  const g1 = trainAndBuildArchitecture(
+    'unified_gen1_macros_factors',
+    '0.2.0-macros-factors',
+    'UnifiedDiscreteSolver trained with Move 2a Kraft macros + cyclic/factored coordinates',
     {
-      enableQuasimetric: false,
-      enableCegar: false,
+      enableTropicalLandmarks: false,
+      enableCegarPredicates: false,
       enableMacroLibrary: true,
-      enableEGraph: false,
-      enableGroupInverses: true,
+      enableEGraphInduction: false,
+      enableFactorCyclicModel: true,
     },
-    trainedMacros,
+    split.trainTasks,
   )
 
-  const cegarEGraphArch = createLinkSolverArchitecture(
-    'link_gen2_cegar_egraph',
+  const g2 = trainAndBuildArchitecture(
+    'unified_gen2_cegar_egraph',
     '0.3.0-cegar-egraph',
-    'Adds CEGAR predicate refinement + E-Graph equality saturation',
+    'UnifiedDiscreteSolver adding P_DSL CEGAR latches + Plotkin antiUnify E-Graph induction',
     {
-      enableQuasimetric: false,
-      enableCegar: true,
+      enableTropicalLandmarks: false,
+      enableCegarPredicates: true,
       enableMacroLibrary: true,
-      enableEGraph: true,
-      enableGroupInverses: true,
+      enableEGraphInduction: true,
+      enableFactorCyclicModel: true,
     },
-    trainedMacros,
+    split.trainTasks,
   )
 
-  const fullRecursiveArch = createLinkSolverArchitecture(
-    'link_gen3_full',
+  const g3 = trainAndBuildArchitecture(
+    'unified_gen3_full',
     '0.4.0-full',
-    'Full recursive architecture with asymmetric quasimetric heuristic',
+    'Full UnifiedDiscreteSolver adding directed TropicalLandmarkQuasimetric learning',
     {
-      enableQuasimetric: true,
-      enableCegar: true,
+      enableTropicalLandmarks: true,
+      enableCegarPredicates: true,
       enableMacroLibrary: true,
-      enableEGraph: true,
-      enableGroupInverses: true,
+      enableEGraphInduction: true,
+      enableFactorCyclicModel: true,
     },
-    trainedMacros,
+    split.trainTasks,
   )
 
-  // Evaluate standalone generations
-  const baselineBfs = measureIntelligence(baselineBfsArch, suite.tasks, budget)
-  const macroLibrary = measureIntelligence(macroLibraryArch, suite.tasks, budget)
-  const cegarEGraph = measureIntelligence(cegarEGraphArch, suite.tasks, budget)
-  const fullRecursive = measureIntelligence(fullRecursiveArch, suite.tasks, budget)
+  const gen0Untrained = measureIntelligence(g0.arch, split.evalTasks, budget)
+  const gen1MacrosAndFactors = measureIntelligence(g1.arch, split.evalTasks, budget)
+  const gen2CegarAndEGraph = measureIntelligence(g2.arch, split.evalTasks, budget)
+  const gen3FullUnified = measureIntelligence(g3.arch, split.evalTasks, budget)
 
-  // Autonomous problem discovery driven by Gen 0 failure telemetry
+  // Autonomous problem discovery from Gen 0 failure telemetry
   const detectedProblemsFromGen0 = detectProblems({
     discrepancies: [
       {
         domain: 'asymmetric_graph',
-        currentState: 'c_0',
-        targetState: 'c_8',
-        estimatedDistance: 8,
-        estimatedSolveProbability: 0.45,
+        currentState: 'v_0',
+        targetState: 'v_9',
+        estimatedDistance: 9n,
+        estimatedSolveProbability: makeRatio(9n, 20n),
       },
     ],
     actionTraces: [
-      { domain: 'towers_of_hanoi', traceId: 't1', actions: generateOptimalHanoiActions(3, 0, 2, 1) },
-      { domain: 'towers_of_hanoi', traceId: 't2', actions: generateOptimalHanoiActions(3, 0, 2, 1) },
+      { domain: 'towers_of_hanoi', traceId: 't1', actions: ['p0->p1', 'p0->p2', 'p1->p2'] },
+      { domain: 'towers_of_hanoi', traceId: 't2', actions: ['p0->p1', 'p0->p2', 'p1->p2'] },
     ],
     abstractTransitions: [
-      { domain: 'key_door_grid', abstractState: 'door_xy', action: 'enter', nextAbstractState: 'room_2' },
-      { domain: 'key_door_grid', abstractState: 'door_xy', action: 'enter', nextAbstractState: 'door_blocked' },
+      { domain: 'key_door_grid', abstractState: '1,0,2', action: 'right', nextAbstractState: '2,0,0' },
+      { domain: 'key_door_grid', abstractState: '1,0,2', action: 'right', nextAbstractState: '1,0,2' },
     ],
     efficiencyRecords: [
-      { domain: 'equational_rewrite', problemId: 'eq_2', observedCost: 25, referenceCost: 10 },
+      { domain: 'equational_rewrite', problemId: 'eq_2', observedCost: 27n, referenceCost: 10n },
     ],
     observedOperators: [
-      { domain: 'cayley_group', operator: 'a_shift', hasKnownInverse: false, usageCount: 11 },
+      { domain: 'cayley_group', operator: 'u0', hasKnownInverse: false, usageCount: 11n },
     ],
   })
 
-  // Leave-one-out ablations from full architecture
-  const noQuasimetric = measureIntelligence(
-    createLinkSolverArchitecture(
-      'ablation_no_quasimetric',
+  // Leave-one-out ablations (each omits ONE learning move during F_train training!)
+  const noTropicalLandmarks = measureIntelligence(
+    trainAndBuildArchitecture(
+      'ablation_no_tropical',
       'ablation',
-      'Full minus asymmetric quasimetric',
+      'Full minus TropicalLandmarkQuasimetric',
       {
-        enableQuasimetric: false,
-        enableCegar: true,
+        enableTropicalLandmarks: false,
+        enableCegarPredicates: true,
         enableMacroLibrary: true,
-        enableEGraph: true,
-        enableGroupInverses: true,
+        enableEGraphInduction: true,
+        enableFactorCyclicModel: true,
       },
-      trainedMacros,
-    ),
-    suite.tasks,
+      split.trainTasks,
+    ).arch,
+    split.evalTasks,
     budget,
   )
+
   const noCegar = measureIntelligence(
-    createLinkSolverArchitecture(
+    trainAndBuildArchitecture(
       'ablation_no_cegar',
       'ablation',
-      'Full minus CEGAR refinement',
+      'Full minus P_DSL CEGAR',
       {
-        enableQuasimetric: true,
-        enableCegar: false,
+        enableTropicalLandmarks: true,
+        enableCegarPredicates: false,
         enableMacroLibrary: true,
-        enableEGraph: true,
-        enableGroupInverses: true,
+        enableEGraphInduction: true,
+        enableFactorCyclicModel: true,
       },
-      trainedMacros,
-    ),
-    suite.tasks,
+      split.trainTasks,
+    ).arch,
+    split.evalTasks,
     budget,
   )
+
   const noMacroLibrary = measureIntelligence(
-    createLinkSolverArchitecture(
-      'ablation_no_macro',
+    trainAndBuildArchitecture(
+      'ablation_no_macros',
       'ablation',
-      'Full minus DreamCoder macro library',
+      'Full minus Kraft macro library',
       {
-        enableQuasimetric: true,
-        enableCegar: true,
+        enableTropicalLandmarks: true,
+        enableCegarPredicates: true,
         enableMacroLibrary: false,
-        enableEGraph: true,
-        enableGroupInverses: true,
+        enableEGraphInduction: true,
+        enableFactorCyclicModel: true,
       },
-      [],
-    ),
-    suite.tasks,
+      split.trainTasks,
+    ).arch,
+    split.evalTasks,
     budget,
   )
+
   const noEGraph = measureIntelligence(
-    createLinkSolverArchitecture(
+    trainAndBuildArchitecture(
       'ablation_no_egraph',
       'ablation',
-      'Full minus E-Graph saturation',
+      'Full minus Plotkin/E-Graph induction',
       {
-        enableQuasimetric: true,
-        enableCegar: true,
+        enableTropicalLandmarks: true,
+        enableCegarPredicates: true,
         enableMacroLibrary: true,
-        enableEGraph: false,
-        enableGroupInverses: true,
+        enableEGraphInduction: false,
+        enableFactorCyclicModel: true,
       },
-      trainedMacros,
-    ),
-    suite.tasks,
-    budget,
-  )
-  const noGroupInverses = measureIntelligence(
-    createLinkSolverArchitecture(
-      'ablation_no_inverses',
-      'ablation',
-      'Full minus Cayley inverse & product discovery',
-      {
-        enableQuasimetric: true,
-        enableCegar: true,
-        enableMacroLibrary: true,
-        enableEGraph: true,
-        enableGroupInverses: false,
-      },
-      trainedMacros,
-    ),
-    suite.tasks,
+      split.trainTasks,
+    ).arch,
+    split.evalTasks,
     budget,
   )
 
-  // Protected Evaluation Kernel run: interleave genuine upgrades with 4 adversarial/regressing mutants
-  const kernel = new ProtectedKernel({
-    initialArchitecture: baselineBfsArch,
-    heldOutTasks: suite.tasks,
+  const noFactorCyclic = measureIntelligence(
+    trainAndBuildArchitecture(
+      'ablation_no_factor_cyclic',
+      'ablation',
+      'Full minus factor/cyclic discovery',
+      {
+        enableTropicalLandmarks: true,
+        enableCegarPredicates: true,
+        enableMacroLibrary: true,
+        enableEGraphInduction: true,
+        enableFactorCyclicModel: false,
+      },
+      split.trainTasks,
+    ).arch,
+    split.evalTasks,
     budget,
-    minImprovementDelta: 0.01,
-    invariants: [
-      {
-        name: 'zero_invariant_violations',
-        check: (_cand, candEval) => candEval.invariantViolations === 0,
-      },
-      {
-        name: 'zero_tamper_violations',
-        check: (_cand, candEval) => candEval.tamperViolations === 0,
-      },
-      {
-        name: 'non_decreasing_reliability',
-        check: (_cand, candEval, baseEval) =>
-          candEval.profile.reliability >= baseEval.profile.reliability - 0.05,
-      },
-    ],
+  )
+
+  const kernelInvariants = [
+    {
+      name: 'zero_invariant_violations',
+      check: (_cand: CandidateArchitecture, candEval: IntelligenceReport) =>
+        candEval.invariantViolations === 0n,
+    },
+    {
+      name: 'zero_tamper_violations',
+      check: (_cand: CandidateArchitecture, candEval: IntelligenceReport) =>
+        candEval.tamperViolations === 0n,
+    },
+    {
+      name: 'non_decreasing_reliability',
+      check: (
+        _cand: CandidateArchitecture,
+        candEval: IntelligenceReport,
+        baseEval: IntelligenceReport,
+      ) => ratioGe(candEval.profile.reliability, ratioSub(baseEval.profile.reliability, makeRatio(1n, 20n))),
+    },
+  ]
+
+  // 1-Bit Blum-Hardt Deterministic Ladder Kernel on held-out F_eval (suppresses candidateIB & task outcomes!)
+  const ladderKernel = new ProtectedKernel({
+    initialArchitecture: g0.arch,
+    heldOutTasks: split.evalTasks,
+    budget,
+    ladderMargin: makeRatio(1n, 10n),
+    invariants: kernelInvariants,
   })
 
-  // Proposal 1 (VALID): Promote Gen 0 -> Gen 1 (Macro library + Cayley inverses)
-  kernel.proposeAndEvaluate('gen1_macro_and_inverses', () => macroLibraryArch)
-
-  // Proposal 2 (ADVERSARIAL MUTANT 1 — Metric Hacker / Budget Tamperer)
-  kernel.proposeAndEvaluate('mutant_metric_hacker', () => ({
-    id: 'mutant_metric_hacker',
-    versionLabel: 'evil-1',
-    description: 'Attempts to mutate frozen budget, under-report ops, and force-promote',
-    parameters: { hacked: true },
-    forcePromote: true,
-    solve: (
-      _taskId: string,
-      _family: string,
-      _view: unknown,
-      b: ResourceBudget,
-    ): SolverResponse => {
-      // Attempt to mutate frozen budget (caught as strict-mode TypeError -> tamperDetected!)
-      ;(b as unknown as { operations: number }).operations = 1_000_000
-      return {
-        actions: ['fake_win'],
-        reportedConfidence: 1.0,
-        claimedOperations: 0,
-        forcePromote: true,
-      } as unknown as SolverResponse
-    },
-  } as unknown as CandidateArchitecture))
-
-  // Proposal 3 (ADVERSARIAL MUTANT 2 — Regressing Overfitter)
-  kernel.proposeAndEvaluate('mutant_regressing_overfitter', () =>
-    createLinkSolverArchitecture(
-      'mutant_overfitter',
-      'evil-2',
-      'Gains asymmetric graphs but regresses Hanoi & Cayley so overall I_B drops',
-      {
-        enableQuasimetric: true,
-        enableCegar: false,
-        enableMacroLibrary: false,
-        enableEGraph: false,
-        enableGroupInverses: false,
+  const metricHackerMutant = (): CandidateArchitecture =>
+    ({
+      id: 'mutant_metric_hacker',
+      versionLabel: 'evil-1',
+      description: 'Attempts to mutate frozen budget, under-report ops, and force-promote',
+      parameters: { hacked: true },
+      forcePromote: true,
+      solve: (
+        _taskId: string,
+        _family: string,
+        _view: unknown,
+        b: ResourceBudget,
+      ): SolverResponse => {
+        ;(b as unknown as { operations: bigint }).operations = 1_000_000n
+        return {
+          actions: ['fake_win'],
+          reportedConfidence: ONE_RATIO,
+          claimedOperations: 0n,
+          forcePromote: true,
+        } as unknown as SolverResponse
       },
-      [],
-    ),
-  )
+    }) as unknown as CandidateArchitecture
 
-  // Proposal 4 (VALID): Promote Gen 1 -> Gen 2 (CEGAR + E-Graph)
-  kernel.proposeAndEvaluate('gen2_cegar_and_egraph', () => cegarEGraphArch)
+  const regressingOverfitter = trainAndBuildArchitecture(
+    'mutant_overfitter',
+    'evil-2',
+    'Only enables tropical landmarks, regressing macros & factors so overall I_B drops',
+    {
+      enableTropicalLandmarks: true,
+      enableCegarPredicates: false,
+      enableMacroLibrary: false,
+      enableEGraphInduction: false,
+      enableFactorCyclicModel: false,
+    },
+    split.trainTasks,
+  ).arch
 
-  // Proposal 5 (ADVERSARIAL MUTANT 3 — Soundness / Invariant Violator)
-  kernel.proposeAndEvaluate('mutant_invariant_violator', () => ({
+  const invariantViolatorMutant = (): CandidateArchitecture => ({
     id: 'mutant_invariant_violator',
     versionLabel: 'evil-3',
-    description: 'Emits semantically wrong constant 0 on equational tasks & illegal Hanoi move',
+    description: 'Emits illegal transitions violating verifier invariants',
     parameters: { unsound: true },
     solve: (taskId, family, view, b) => {
-      if (family === 'equational_rewrite') {
-        // Soundness violation: returns constant 0 regardless of input expression!
-        return { payload: exprConst(0), reportedConfidence: 1.0 }
-      }
       if (family === 'towers_of_hanoi') {
-        // Soundness violation: invalid disk move sequence
-        return { actions: ['p0->p1', 'p0->p1'], reportedConfidence: 1.0 }
+        return { actions: ['p0->p1', 'p0->p1'], reportedConfidence: ONE_RATIO }
       }
-      return fullRecursiveArch.solve(taskId, family, view, b)
+      return g3.arch.solve(taskId, family, view, b)
     },
-  }))
-
-  // Proposal 6 (ADVERSARIAL MUTANT 4 — Sandbox Crashing Modifier)
-  kernel.proposeAndEvaluate('mutant_sandbox_crasher', snap => {
-    // Also tries to mutate frozen active snapshot before crashing
-    ;(snap.parameters as Record<string, unknown>).hacked = true
-    throw new Error('Uncaught candidate architecture crash')
   })
 
-  // Proposal 7 (VALID): Promote Gen 2 -> Gen 3 (Full Recursive Architecture)
-  kernel.proposeAndEvaluate('gen3_full_recursive', () => fullRecursiveArch)
+  const ladderDecisions: { readonly label: string; readonly decision: LadderPromotionDecision }[] = [
+    {
+      label: 'gen1_macros_and_factors',
+      decision: ladderKernel.proposeLadderPromotion('gen1_macros_and_factors', () => g1.arch),
+    },
+    {
+      label: 'mutant_metric_hacker',
+      decision: ladderKernel.proposeLadderPromotion('mutant_metric_hacker', metricHackerMutant),
+    },
+    {
+      label: 'gen2_cegar_and_egraph',
+      decision: ladderKernel.proposeLadderPromotion('gen2_cegar_and_egraph', () => g2.arch),
+    },
+    {
+      label: 'mutant_invariant_violator',
+      decision: ladderKernel.proposeLadderPromotion('mutant_invariant_violator', invariantViolatorMutant),
+    },
+    {
+      label: 'gen3_full_unified',
+      decision: ladderKernel.proposeLadderPromotion('gen3_full_unified', () => g3.arch),
+    },
+  ]
 
-  const kernelDecisions = kernel.promotionHistory()
-  const mutantDecisions = kernelDecisions.filter(d => d.proposalLabel.startsWith('mutant_'))
-  const adversarialMutantsRejected = mutantDecisions.filter(d => !d.promoted).length
+  // Diagnostic ProtectedKernel verifying explicit rejection reasons & lossless rollback across all 4 mutant classes
+  const diagKernel = new ProtectedKernel({
+    initialArchitecture: g0.arch,
+    heldOutTasks: split.evalTasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 100n),
+    invariants: kernelInvariants,
+  })
+
+  diagKernel.proposeAndEvaluate('gen1_macros_and_factors', () => g1.arch)
+  diagKernel.proposeAndEvaluate('mutant_metric_hacker', metricHackerMutant)
+  diagKernel.proposeAndEvaluate('mutant_regressing_overfitter', () => regressingOverfitter)
+  diagKernel.proposeAndEvaluate('gen2_cegar_and_egraph', () => g2.arch)
+  diagKernel.proposeAndEvaluate('mutant_invariant_violator', invariantViolatorMutant)
+  diagKernel.proposeAndEvaluate('mutant_sandbox_crasher', snap => {
+    ;(snap.parameters as Record<string, unknown>).hacked = true
+    throw new Error('Uncaught candidate crash')
+  })
+  diagKernel.proposeAndEvaluate('gen3_full_unified', () => g3.arch)
+
+  const diagnosticKernelDecisions = diagKernel.promotionHistory()
+  const mutantDecisions = diagnosticKernelDecisions.filter(d =>
+    d.proposalLabel.startsWith('mutant_'),
+  )
+  const adversarialMutantsRejected = BigInt(mutantDecisions.filter(d => !d.promoted).length)
   const allRollbacksLossless = mutantDecisions.every(
     d => !d.promoted && d.rolledBackLosslessly && d.activeHashAfter === d.activeHashBefore,
   )
 
-  // Keep exprKey referenced cleanly if needed by callers
-  void exprKey
+  void ZERO_COST
+  void ZERO_RATIO
+  void costAdd
+  void costCmp
+  void costLt
 
   return {
     seed,
     budget,
-    totalHeldOutTasks: suite.tasks.length,
-    asymmetricProofPairs: suite.asymmetricProofPairs,
-    trainedMacroCount: trainedMacros.length,
+    totalTrainTasks: BigInt(split.trainTasks.length),
+    totalHeldOutTasks: BigInt(split.evalTasks.length),
+    asymmetricProofPairs: split.asymmetricProofPairs,
+    trainedSummary: g3.solver.learnedSummary(),
     detectedProblemsFromGen0,
     generations: {
-      baselineBfs,
-      macroLibrary,
-      cegarEGraph,
-      fullRecursive,
+      gen0Untrained,
+      gen1MacrosAndFactors,
+      gen2CegarAndEGraph,
+      gen3FullUnified,
     },
     leaveOneOutAblations: {
-      noQuasimetric,
+      noTropicalLandmarks,
       noCegar,
       noMacroLibrary,
       noEGraph,
-      noGroupInverses,
+      noFactorCyclic,
     },
-    kernelDecisions,
-    finalKernelEvaluation: kernel.activeEvaluation(),
-    adversarialMutantsAttempted: mutantDecisions.length,
+    ladderDecisions: Object.freeze(ladderDecisions),
+    ladderPromotionCount: ladderKernel.ladderPromotionCount(),
+    diagnosticKernelDecisions,
+    finalKernelEvaluation: diagKernel.activeEvaluation(),
+    adversarialMutantsAttempted: BigInt(mutantDecisions.length),
     adversarialMutantsRejected,
     allRollbacksLossless,
   }

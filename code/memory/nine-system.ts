@@ -713,7 +713,8 @@ export class DiscreteAssociativeMemory {
       return maxBigInt(1n, baseR)
     }
     if (baseR > 0n && minD2 < baseR) {
-      return baseR
+      const localR = 2n * minD2 + this.maxPatternNormSq
+      return localR < baseR ? maxBigInt(minD2 + 1n, localR) : baseR
     }
     return minD2 + maxBigInt(1n, this.maxPatternNormSq)
   }
@@ -1766,42 +1767,51 @@ export class NineSystemMemory {
       }
     }
 
-    // 2b. Synthesize quotient-abstraction semantic concepts for nontrivial collapsed state blocks
+    // 2b. Synthesize one canonical quotient-abstraction semantic concept per domain with collapsed blocks
     let quotientSemanticConceptsAdded = 0n
     for (const [domain, quotient] of [...episodicQuotients.quotientsByDomain.entries()].sort((a, b) =>
       a[0].localeCompare(b[0]),
     )) {
+      const nontrivialClasses: string[] = []
+      const mergedStates: string[] = []
       for (const cid of quotient.classIds()) {
         const members = quotient.classMembers(cid)
-        if (members.length <= 1) {
-          continue
+        if (members.length > 1) {
+          nontrivialClasses.push(`${cid}={${members.join(',')}}`)
+          for (const m of members) {
+            mergedStates.push(m)
+          }
         }
-        const canonicalSig = `quotient:${domain}:${members.join('=')}`
-        if (mergedSemantics.some(s => s.canonicalSignature === canonicalSig)) {
-          continue
-        }
-        const domainVectors = this.episodicStore
-          .filter(e => e.domain === domain && e.featureVector.length > 0)
-          .map(e => e.featureVector)
-        const domainTags = [
-          ...new Set(this.episodicStore.filter(e => e.domain === domain).flatMap(e => e.structuralTags)),
-        ].sort()
-        mergedSemantics.push({
-          id: `sem_quotient_${canonicalKeyDigestHex(canonicalSig)}`,
-          conceptName: `quotient_class_${domain}_${cid}`,
-          canonicalSignature: canonicalSig,
-          predicateDescription: `Bisimilar episodic state equivalence class ${cid} merging [${members.join(', ')}]`,
-          domain,
-          structuralTags: [...new Set([...domainTags, 'quotient_class'])].sort(),
-          featureVector: averageBigIntVectors(domainVectors),
-          confidence: makeRatio(BigInt(members.length), BigInt(members.length + 1)),
-          supportCount: BigInt(members.length),
-          retrievalCost: makeRatio(1n, 20n),
-          expectedUtility: makeRatio(4n, 5n),
-          mergedFromIds: [...members],
-        })
-        quotientSemanticConceptsAdded += 1n
       }
+      if (nontrivialClasses.length === 0) {
+        continue
+      }
+      const canonicalSig = `quotient:${domain}:${quotient.canonicalPartitionSignature()}`
+      if (mergedSemantics.some(s => s.canonicalSignature === canonicalSig)) {
+        continue
+      }
+      const domainVectors = this.episodicStore
+        .filter(e => e.domain === domain && e.succeeded && e.verified && e.featureVector.length > 0)
+        .map(e => e.featureVector)
+      const domainTags = [
+        ...new Set(this.episodicStore.filter(e => e.domain === domain).flatMap(e => e.structuralTags)),
+      ].sort()
+      const collapsedCount = BigInt(mergedStates.length)
+      mergedSemantics.push({
+        id: `sem_quotient_${canonicalKeyDigestHex(canonicalSig)}`,
+        conceptName: `quotient_reduction_${domain}`,
+        canonicalSignature: canonicalSig,
+        predicateDescription: `Minimal bisimulation quotient for ${domain}: ${nontrivialClasses.join('; ')}`,
+        domain,
+        structuralTags: [...new Set([...domainTags, 'quotient_class'])].sort(),
+        featureVector: averageBigIntVectors(domainVectors),
+        confidence: makeRatio(collapsedCount, collapsedCount + 1n),
+        supportCount: collapsedCount,
+        retrievalCost: makeRatio(1n, 20n),
+        expectedUtility: makeRatio(4n, 5n),
+        mergedFromIds: [...new Set(mergedStates)].sort(),
+      })
+      quotientSemanticConceptsAdded += 1n
     }
     this.semanticStore = mergedSemantics
 

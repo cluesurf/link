@@ -18,7 +18,7 @@
  *      representation M = (I - gamma * P)^{-1} via exact BigInt Gauss-Jordan
  *      elimination AND exact BigInt finite-horizon path-count occupancy sum_{t=0}^H P^t.
  *
- * Strictly discrete and 100% deterministic: zero floats, zero PRNGs, zero wall-clock gating.
+ * Strictly discrete and 100% deterministic: zero floats, zero random numbers, zero wall-clock gating.
  */
 
 import {
@@ -456,7 +456,7 @@ export function computeExactDiscreteQuasimetric(
 // ---------------------------------------------------------------------------
 
 /**
- * Deterministic farthest-point landmark anchor selector (pure BigInt, zero PRNGs).
+ * Deterministic farthest-point landmark anchor selector (pure BigInt, zero randomness).
  * Picks the lexicographically first state as anchor 0, then greedily selects each next
  * anchor maximizing the minimum symmetric reachability gap to already-chosen anchors.
  */

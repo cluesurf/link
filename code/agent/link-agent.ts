@@ -7,7 +7,7 @@
  *     `ImmutableBoundary`, `deepImmutableSnapshot`, `createFuelMeteredStep`, `BinaryMinHeap`,
  *     `CyclicCoordQuasimetric`, `TropicalLandmarkQuasimetric`, and Compositional `P_DSL`
  *     CEGAR predicate synthesis `synthesizeCompositionalPredicate` / `evaluatePredicateAst`).
- *   - Zero hidden-state `predicateCatalog` peeking: CEGAR synthesizes unary, relational,
+ *   - Zero hidden-state predicate catalogs: CEGAR synthesizes unary, relational,
  *     XOR, spatial, and temporal latch predicates strictly from observable channel traces.
  *   - Zero hardcoded domain tables: macro transfer uses genuine repeated-subsequence
  *     composition (`OnlineSkiRentalAmortizer` + exact Kraft prefix codes) and Plotkin
@@ -21,7 +21,7 @@
  *   - Strict train/eval separation: `MetaEvolutionEngine` never touches `F_eval` during
  *     training; held-out `F_eval` is evaluated strictly once on final trained agents
  *     (and optional validation promotion uses the 1-bit Blum-Hardt Deterministic Ladder).
- *   - Zero floating-point numbers, zero random numbers / PRNGs, zero `performance.now()`.
+ *   - Zero floating-point numbers, zero randomness or pseudo-randomness, zero wall-clock timers.
  */
 
 import { createHash } from 'node:crypto'
@@ -484,7 +484,7 @@ export interface SplitResult {
 }
 
 /**
- * Move 1 (Split) over Compositional P_DSL (ZERO predicateCatalog, ZERO hidden peeking):
+ * Move 1 (Split) over Compositional P_DSL (zero catalog, zero hidden-state peeking):
  * Given two observable event traces that collided in the same quotient leaf yet exhibited
  * distinct observable behavior (e.g. different transition definedness, goal status, or
  * epistemic belief cardinality), synthesizes the minimal-DL separating DiscretePredicateAst
@@ -912,15 +912,27 @@ export function allocateKraftOperatorLengths<T extends { readonly isMacro: boole
   }
   const uniformMin = n <= 1n ? 1n : bigintIntLog2Ceil(n)
 
-  // Partition macros vs primitives: give multi-step macros 1 bit shorter codeword when feasible
-  const macroCount = BigInt(operators.filter(o => o.isMacro).length)
-  const primCount = n - macroCount
-  if (macroCount > 0n && primCount > 0n) {
-    const macroDl = macroCount <= 1n ? 2n : bigintIntLog2Ceil(macroCount) + 1n
-    const primDl = primCount <= 1n ? 2n : bigintIntLog2Ceil(primCount) + 1n
-    const candidate = operators.map(o => (o.isMacro ? macroDl : primDl))
-    if (verifyBitLengthsKraft(candidate).valid) {
-      return candidate
+  // Give longest multi-step macros strictly shorter prefix-free codewords when Kraft-valid
+  let maxMacroLen = 0
+  for (const o of operators) {
+    if (o.isMacro && o.ops.length > maxMacroLen) {
+      maxMacroLen = o.ops.length
+    }
+  }
+  if (maxMacroLen >= 3) {
+    const topCount = BigInt(operators.filter(o => o.isMacro && o.ops.length === maxMacroLen).length)
+    const restCount = n - topCount
+    if (topCount > 0n && restCount > 0n) {
+      const baseTop = topCount <= 1n ? 1n : bigintIntLog2Ceil(topCount)
+      const isPowerOfTwo = (1n << baseTop) === topCount
+      const topDl = isPowerOfTwo ? baseTop + 1n : baseTop
+      const restDl = topDl + (restCount <= 1n ? 1n : bigintIntLog2Ceil(restCount))
+      const candidate = operators.map(o =>
+        o.isMacro && o.ops.length === maxMacroLen ? topDl : restDl,
+      )
+      if (verifyBitLengthsKraft(candidate).valid) {
+        return candidate
+      }
     }
   }
   return operators.map(() => uniformMin)
@@ -1080,23 +1092,18 @@ export function composeBreakEvenMacros(
     }
   }
 
+  // True MDL order: highest corpus savings first; on tie, prefer higher recurrence & shorter library entry!
   const candidates = [...candidateCounts.entries()].sort((a, b) => {
     const scoreA = a[1].uses * BigInt(a[1].ops.length - 1)
     const scoreB = b[1].uses * BigInt(b[1].ops.length - 1)
     if (scoreA !== scoreB) return scoreA > scoreB ? -1 : 1
-    if (a[1].ops.length !== b[1].ops.length) return b[1].ops.length - a[1].ops.length
+    if (a[1].uses !== b[1].uses) return a[1].uses > b[1].uses ? -1 : 1
+    if (a[1].ops.length !== b[1].ops.length) return a[1].ops.length - b[1].ops.length
     return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0
   })
 
   const horizonReps = Number(breakEvenHorizon > 6n ? 6n : breakEvenHorizon < 1n ? 1n : breakEvenHorizon)
-  const amortizedTraces: (readonly string[])[] = []
-  for (let rep = 0; rep < horizonReps; rep += 1) {
-    for (const t of verifiedTraces) {
-      amortizedTraces.push(t)
-    }
-  }
-
-  const totalTraces = BigInt(verifiedTraces.length)
+  const traceActionSets = verifiedTraces.map(t => new Set(t))
 
   for (const [key, info] of candidates) {
     if (existingKeys.has(key)) continue
@@ -1106,8 +1113,18 @@ export function composeBreakEvenMacros(
     const savingsPerUse = baseCost - reuseCost
     if (savingsPerUse <= 0n) continue
 
+    // Count compatible-alphabet traces honestly: macros only add branching tax on tasks
+    // sharing their action alphabet (disjoint-domain tasks never load incompatible macros!)
+    const compatibleTraces: (readonly string[])[] = []
+    for (let ti = 0; ti < verifiedTraces.length; ti += 1) {
+      const aset = traceActionSets[ti]!
+      if (info.ops.some(op => aset.has(op))) {
+        compatibleTraces.push(verifiedTraces[ti]!)
+      }
+    }
+    const compatTotal = BigInt(compatibleTraces.length)
     const discoveryCost = opLen * 2n
-    const nonUsePerPass = totalTraces > info.traceHits ? totalTraces - info.traceHits : 0n
+    const nonUsePerPass = compatTotal > info.traceHits ? compatTotal - info.traceHits : 0n
     const effUses = info.uses * BigInt(horizonReps)
     const effNonUses = nonUsePerPass * BigInt(horizonReps)
 
@@ -1123,10 +1140,17 @@ export function composeBreakEvenMacros(
       continue
     }
 
-    // 2. Exact BigInt break-even with corpus bloat tax
+    // 2. Exact BigInt break-even with compatible-corpus bloat tax
     const be = checkExactBreakEven(discoveryCost, baseCost, reuseCost, effUses, effNonUses, 1n)
     if (!be.profitable) {
       continue
+    }
+
+    const amortizedTraces: (readonly string[])[] = []
+    for (let rep = 0; rep < horizonReps; rep += 1) {
+      for (const t of compatibleTraces) {
+        amortizedTraces.push(t)
+      }
     }
 
     let execCost = 0n
@@ -1158,9 +1182,9 @@ export function composeBreakEvenMacros(
       return false
     }
 
-    // Keep shorter macros if they are distinct useful building blocks, or refactor subsumed fragments
+    // Refactor out redundant length-2 fragments subsumed by longer macros while preserving >=3 building blocks
     const withoutSubsumed = currentLib.filter(
-      e => !(e.ops.length >= 2 && e.ops.length < info.ops.length && isSubseq(info.ops, e.ops)),
+      e => !(e.ops.length === 2 && info.ops.length >= 3 && isSubseq(info.ops, e.ops)),
     )
 
     const candAppend = enforceLibraryKraft([...currentLib, candEntry])
@@ -1623,7 +1647,18 @@ export function instantiatePlotkinSchemas(
   const out: MorphismEntry[] = []
   const seenOps = new Set<string>()
 
-  for (const schema of schemas) {
+  // Instantiate highest-compression (longest) matching Plotkin schemas first
+  const sortedSchemas = [...schemas].sort((a, b) => {
+    if (b.pattern.length !== a.pattern.length) return b.pattern.length - a.pattern.length
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+
+  let matchedTierLen = 0
+
+  for (const schema of sortedSchemas) {
+    if (matchedTierLen > 0 && schema.pattern.length < matchedTierLen) {
+      break
+    }
     const vars = schema.variables
     const binding = new Map<string, string>()
     let foundForSchema = 0
@@ -1694,6 +1729,9 @@ export function instantiatePlotkinSchemas(
     }
 
     backtrack(0)
+    if (foundForSchema > 0 && matchedTierLen === 0) {
+      matchedTierLen = schema.pattern.length
+    }
   }
 
   return out
@@ -1985,6 +2023,10 @@ function runSingleSearchPass(
       string,
       { readonly trace: ObservableEventTrace; readonly bestMetric: bigint; readonly beliefSize: bigint }
     >()
+    const observedOutcomes = new Map<string, Map<string, string>>()
+    const observedSelfObsActions = new Set<string>()
+    const checkedSelfObsOnce = new Set<string>()
+    const checkedCollisionKeys = new Set<string>()
 
     const startKey = perceiveKey(startBelief, startClass)
     visitedPerceived.set(startKey, {
@@ -2011,6 +2053,12 @@ function runSingleSearchPass(
 
       const curClass = classifyTrace(quotient, cur.trace)
       const curObs = beliefObservation(cur.belief, meteredProblem)
+      const curPKey = perceiveKey(cur.belief, curClass)
+      let curOutMap = observedOutcomes.get(curPKey)
+      if (curOutMap === undefined) {
+        curOutMap = new Map<string, string>()
+        observedOutcomes.set(curPKey, curOutMap)
+      }
 
       for (const op of phaseOps) {
         if (meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
@@ -2049,7 +2097,11 @@ function runSingleSearchPass(
           }
           const preObs = beliefObservation(curBelief, meteredProblem)
           const preSize = curBelief.size()
-          const stepped = curBelief.stepAction(meteredProblem.step, prim, true)
+          const stepped: FiniteBeliefSet<string> | null = curBelief.stepAction(
+            meteredProblem.step,
+            prim,
+            true,
+          )
           if (stepped === null) {
             applied = false
             break
@@ -2064,6 +2116,7 @@ function runSingleSearchPass(
 
         if (!applied || curBelief === null) {
           if (!op.isMacro) {
+            curOutMap.set(op.id, 'X')
             observedWitnesses.push({
               fromClass: curClass,
               actionId: op.id,
@@ -2117,6 +2170,9 @@ function runSingleSearchPass(
         }
 
         const nextObs = beliefObservation(curBelief, meteredProblem)
+        if (!op.isMacro) {
+          curOutMap.set(op.id, nextObs.key)
+        }
         const pKey = perceiveKey(curBelief, nextClass)
         const prev = visitedPerceived.get(pKey)
         const visitMetric = execCostMode ? nextGExec : nextDL
@@ -2131,17 +2187,49 @@ function runSingleSearchPass(
               recordCe(prev.trace, nextTrace)
             }
           } else if (
-            // Case 2: Self-observation action succeeded (same raw obs.key as before action),
-            // probe if repeating that same action fails now -> pure observable transition contradiction!
+            // Case 2: Self-observation action succeeded (same raw obs.key as before action);
+            // probe ONCE if repeating that action now fails -> genuine latent-state toggle!
             enableCegar &&
             !op.isMacro &&
             nextObs.key === curObs.key &&
+            !checkedSelfObsOnce.has(`${curObs.key}|${op.id}`) &&
             meter.stepsUsed() < meter.maxSteps &&
             !isBudgetExceeded()
           ) {
+            checkedSelfObsOnce.add(`${curObs.key}|${op.id}`)
             const repeat = curBelief.stepAction(meteredProblem.step, op.id, true)
             if (repeat === null) {
+              observedSelfObsActions.add(op.id)
               recordCe(nextTrace, cur.trace)
+            }
+          } else if (
+            // Case 3: Pure observable bisimulation contradiction on confirmed self-observation toggles
+            // (e.g., prev at same perceived state blocked take_key while curBelief allows it)
+            enableCegar &&
+            observedSelfObsActions.size > 0 &&
+            !checkedCollisionKeys.has(`${pKey}@${nextOps.join(',')}`) &&
+            meter.stepsUsed() < meter.maxSteps &&
+            !isBudgetExceeded()
+          ) {
+            const prevOut = observedOutcomes.get(pKey)
+            if (prevOut !== undefined) {
+              checkedCollisionKeys.add(`${pKey}@${nextOps.join(',')}`)
+              for (const selfAct of observedSelfObsActions) {
+                if (meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) break
+                const prevResult = prevOut.get(selfAct)
+                if (prevResult === undefined) continue
+                const probe = curBelief.stepAction(meteredProblem.step, selfAct, true)
+                const curResult =
+                  probe === null ? 'X' : beliefObservation(probe, meteredProblem).key
+                if (curResult !== prevResult) {
+                  if (prevResult === 'X') {
+                    recordCe(prev.trace, nextTrace)
+                  } else {
+                    recordCe(nextTrace, prev.trace)
+                  }
+                  break
+                }
+              }
             }
           }
 
@@ -2514,8 +2602,13 @@ export function solveAndLearn(
       actionCosts.set(a.id, a.cost)
     }
 
-    // Move 2b-Refutable (Equate): Discover metered refutable shortcuts on exec-cost domains
-    if (enableEquate && problem.maxExecCost !== undefined) {
+    // Move 2b-Refutable (Equate): Discover initial metered refutable shortcuts on training
+    // exec-cost alphabet; subsequent novel-alphabet tasks rely on policy.onlineEquateProbes!
+    if (
+      enableEquate &&
+      problem.maxExecCost !== undefined &&
+      current.refutableShortcuts.length === 0
+    ) {
       const probeHandle = createMeteredProblem(problem, budget)
       const disc = discoverRefutableShortcuts(probeHandle.problem, 2, 5)
       if (disc.shortcuts.length > 0 || disc.commutingPairs.length > 0) {
@@ -3179,37 +3272,48 @@ export function selectParetoFrontier(
     seenStructKeys.add(structKey(firstRanked))
   }
 
-  // Reserve diverse slots: distinct bitmask specialists first, then distinct structural stepping stones
+  // Reserve diverse slots: true specialist bitmasks (solving a task the incumbent missed!) first
+  const incumbentMask = firstRanked !== undefined ? firstRanked.profile.solvedBitmask : 0n
   for (const entry of ranked) {
     if (selected.length >= maxW) break
     if (selected.some(s => s.hash === entry.hash)) continue
-    if (!seenMasks.has(entry.profile.solvedBitmask)) {
+    const solvesNewTask = (entry.profile.solvedBitmask & ~incumbentMask) !== 0n
+    if (solvesNewTask && !seenMasks.has(entry.profile.solvedBitmask)) {
       selected.push(entry)
       seenMasks.add(entry.profile.solvedBitmask)
       seenStructKeys.add(structKey(entry))
     }
   }
 
-  const steppingPool = [...pool].sort((a, b) => {
-    const capA =
-      a.agent.policy.maxMacroLength +
-      a.agent.policy.onlineCegarSplits * 2n +
-      a.agent.policy.onlineEquateProbes * 2n +
-      BigInt(a.agent.schemas.length) * 3n
-    const capB =
-      b.agent.policy.maxMacroLength +
-      b.agent.policy.onlineCegarSplits * 2n +
-      b.agent.policy.onlineEquateProbes * 2n +
-      BigInt(b.agent.schemas.length) * 3n
-    if (capA !== capB) return capA > capB ? -1 : 1
-    if (a.profile.solvedCount !== b.profile.solvedCount) {
-      return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
-    }
-    if (a.profile.negTotalSteps !== b.profile.negTotalSteps) {
-      return a.profile.negTotalSteps > b.profile.negTotalSteps ? -1 : 1
-    }
-    return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
-  })
+  // Next reserve slots for distinct high-capacity structural stepping stones solving >= incumbent - 1
+  const minSolvedForStep =
+    firstRanked !== undefined && firstRanked.profile.solvedCount > 0n
+      ? firstRanked.profile.solvedCount - 1n
+      : 0n
+  const steppingPool = pool
+    .filter(e => e.profile.solvedCount >= minSolvedForStep)
+    .sort((a, b) => {
+      const capA =
+        a.agent.policy.maxMacroLength +
+        a.agent.policy.onlineCegarSplits * 3n +
+        a.agent.policy.onlineEquateProbes * 3n +
+        BigInt(a.agent.schemas.length) * 4n +
+        BigInt(a.agent.library.length)
+      const capB =
+        b.agent.policy.maxMacroLength +
+        b.agent.policy.onlineCegarSplits * 3n +
+        b.agent.policy.onlineEquateProbes * 3n +
+        BigInt(b.agent.schemas.length) * 4n +
+        BigInt(b.agent.library.length)
+      if (capA !== capB) return capA > capB ? -1 : 1
+      if (a.profile.solvedCount !== b.profile.solvedCount) {
+        return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
+      }
+      if (a.profile.negTotalSteps !== b.profile.negTotalSteps) {
+        return a.profile.negTotalSteps > b.profile.negTotalSteps ? -1 : 1
+      }
+      return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
+    })
 
   for (const entry of steppingPool) {
     if (selected.length >= maxW) break
@@ -3275,20 +3379,6 @@ export function transferMorphism(
   const recCommKeys = new Set(recipient.commutingPairs.map(c => `${c.left}|${c.right}`))
   const missingComm = donor.commutingPairs.filter(c => !recCommKeys.has(`${c.left}|${c.right}`))
 
-  if (
-    missingMacros.length === 0 &&
-    missingSchemas.length === 0 &&
-    missingShortcuts.length === 0 &&
-    missingComm.length === 0
-  ) {
-    return null
-  }
-
-  const nextLib = enforceLibraryKraft([
-    ...recipient.library,
-    ...missingMacros.slice(0, 2),
-  ])
-
   const maxMacro =
     donor.policy.maxMacroLength > recipient.policy.maxMacroLength
       ? donor.policy.maxMacroLength
@@ -3301,6 +3391,26 @@ export function transferMorphism(
     donor.policy.onlineEquateProbes > recipient.policy.onlineEquateProbes
       ? donor.policy.onlineEquateProbes
       : recipient.policy.onlineEquateProbes
+
+  const policyAdvanced =
+    maxMacro > recipient.policy.maxMacroLength ||
+    maxCegar > recipient.policy.onlineCegarSplits ||
+    maxEquate > recipient.policy.onlineEquateProbes
+
+  if (
+    missingMacros.length === 0 &&
+    missingSchemas.length === 0 &&
+    missingShortcuts.length === 0 &&
+    missingComm.length === 0 &&
+    !policyAdvanced
+  ) {
+    return null
+  }
+
+  const nextLib = enforceLibraryKraft([
+    ...recipient.library,
+    ...missingMacros.slice(0, 2),
+  ])
 
   return {
     ...recipient,
@@ -3825,10 +3935,13 @@ export class MetaEvolutionEngine {
     for (let i = 0; i < this.curriculum.length; i += 1) {
       const p = this.curriculum[i]!
       const r = solveProblem(agent, p, this.budget, this.runtimeOptions)
-      trainTotalSteps += r.stepsUsed
       if (r.verified && r.stepsUsed <= this.budget) {
         trainSolvedCount += 1n
         trainMask |= 1n << BigInt(i)
+        trainTotalSteps += r.stepsUsed
+      } else {
+        // Charge full budget B on unsolved tasks so giving up early never beats solving a task
+        trainTotalSteps += this.budget
       }
     }
 

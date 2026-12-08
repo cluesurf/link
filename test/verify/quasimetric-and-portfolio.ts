@@ -17,7 +17,7 @@
  *   7. Live negative-control mutants (corrupt transition, inadmissible heuristics,
  *      tight operation/interaction/memory budgets, unreachable goals, invalid inputs).
  *
- * Strictly discrete and 100% deterministic: zero floats, zero PRNGs, zero wall-clock gating.
+ * Strictly discrete and 100% deterministic: zero floats, zero random numbers, zero wall-clock gating.
  */
 
 import assert from 'node:assert/strict'
@@ -795,12 +795,35 @@ function main(): void {
     makeTrajectory(corridorGraph, ['n3', 'n4', 'w1', 'w2']),
     makeTrajectory(corridorGraph, ['w2', 'w1', 'n4', 'n3']),
   ]
-  const trajReport = trainTropicalPotentialFromTrajectories(corridorTrajectories, { anchorCount: 4 })
+  const trajReport = trainTropicalPotentialFromTrajectories(corridorTrajectories, {
+    anchorKeys: ['n0', 'n4', 'n7', 'w2'],
+  })
   assert.equal(trajReport.relaxation.converged, true)
   assert.equal(trajReport.relaxation.isBellmanFixedPoint, true)
   assert.equal(trajReport.model.verifyAxioms().passed, true)
   const trajAudit = trajReport.model.verifyAdmissibility(exactCorridor)
   assert.equal(trajAudit.admissible, true, 'Trajectory-trained TropicalPotentialQuasimetric must be strictly admissible')
+  // Held-out cross-trajectory stitching (no single trajectory connects n0..n7 or n0..w2)
+  assert.equal(
+    costEq(trajReport.model.distance('n0', 'n7'), c(7n)),
+    true,
+    'Bellman-Ford stitches overlapping trajectories to exact held-out d(n0, n7) = 7',
+  )
+  assert.equal(
+    costEq(trajReport.model.distance('n7', 'n0'), c(92n)),
+    true,
+    'Bellman-Ford stitches overlapping trajectories to exact held-out d(n7, n0) = 92',
+  )
+  assert.equal(
+    costEq(trajReport.model.distance('n0', 'w2'), c(8n)),
+    true,
+    'Bellman-Ford stitches overlapping trajectories to exact held-out d(n0, w2) = 8',
+  )
+  assert.equal(
+    costEq(trajReport.model.distance('w2', 'n0'), c(89n)),
+    true,
+    'Bellman-Ford stitches overlapping trajectories to exact held-out d(w2, n0) = 89',
+  )
   assert.equal(
     costLt(trajReport.model.distance('n0', 'n7'), trajReport.model.distance('n7', 'n0')),
     true,

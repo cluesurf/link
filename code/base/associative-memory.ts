@@ -1,7 +1,7 @@
 /**
  * Pure-discrete associative memory and reversible ternary computation primitives:
  * - Exact BigInt inner product, squared norm, and Hamming distance
- * - Exact-integer margin-weighted discrete associative recall (ExactRatio simplex weights, zero Math.exp)
+ * - Exact-integer margin-weighted discrete associative recall (ExactRatio simplex weights, zero transcendental math)
  * - Exact-integer discrete associative Lyapunov energy & provably monotonic finite-step descent
  * - Exact order-3 reversible ternary associative embedding U_R(x, y) = (x, (y + R(x)) mod 3)
  * - Fixed-law tripartite learning s = (x, m, w) under one immutable global bijection F

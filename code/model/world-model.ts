@@ -1113,7 +1113,7 @@ export interface StreamEvent {
 
 export interface DiscreteCssrOptions {
   readonly maxHistoryLength: number
-  /** Exact rational L1 equivalence threshold (default 2/25 = 0.08). */
+  /** Exact rational L1 equivalence threshold (default 2/25). */
   readonly l1Threshold?: ExactRatio
   /** Exact rational MDL parameter penalty multiplier (default 2/1). */
   readonly mdlPenaltyScale?: ExactRatio
@@ -1953,7 +1953,13 @@ export class CoinductiveBisimulationReducer {
       }
     }
     const sortedKeys = [...byKey.keys()].sort()
-    const uniqueStates = sortedKeys.map(k => byKey.get(k)!)
+    const uniqueStates: S[] = []
+    for (const k of sortedKeys) {
+      const s = byKey.get(k)
+      if (s !== undefined) {
+        uniqueStates.push(s)
+      }
+    }
 
     const goalPreds: readonly ((state: S) => boolean)[] =
       lts.goalPredicates !== undefined && lts.goalPredicates.length > 0
@@ -1990,7 +1996,7 @@ export class CoinductiveBisimulationReducer {
     const primaryGoal = (state: S): boolean => goalPreds[0]?.(state) ?? false
 
     // Canonical delegation to StateQuotient.convergeToMinimalBisimulation
-    const quotient = StateQuotient.trivial(uniqueStates, lts.keyOf)
+    const quotient = StateQuotient.trivial<S>(uniqueStates, lts.keyOf)
     const convergenceReport = quotient.convergeToMinimalBisimulation(
       augActions,
       augTransition,

@@ -8,6 +8,10 @@
 
 import assert from 'node:assert/strict'
 import {
+  ReversibleTernaryEmbedding,
+  type Trit,
+} from '../../code/base/associative-memory'
+import {
   CyclicCoordQuasimetric,
   INF_COST,
   ImmutableBoundary,
@@ -46,6 +50,10 @@ import {
   type DiscreteProblem,
   type ObservableEventTrace,
 } from '../../code/base/minimal-kernel'
+import {
+  computeExactDiscreteQuasimetric,
+  verifyL1ZeroCurlObstruction,
+} from '../../code/metric/quasimetric'
 
 interface SuiteResult {
   readonly name: string
@@ -166,6 +174,15 @@ function verifyLawvereYonedaExactness(): SuiteResult {
 // ============================================================================
 
 function verifyL1ZeroCurlVsCyclicAndTropical(): SuiteResult {
+  // Directly exercise production verifyL1ZeroCurlObstruction + computeExactDiscreteQuasimetric from code/metric/quasimetric.ts
+  const report12 = verifyL1ZeroCurlObstruction(12n)
+  assert.equal(report12.allTestedPotentialsZeroCurl, true)
+  assert.equal(report12.cyclicCoordinateCount, 1n)
+  assert.equal(report12.cyclicExactAllPairs, true)
+  assert.equal(report12.tropicalFusedExactAllPairs, true)
+  assert.equal(report12.cyclicForwardCycleSum, 12n)
+  assert.equal(report12.cyclicBackwardCycleSum, 132n)
+
   const n = 12
   const keys = Array.from({ length: n }, (_, i) => `c${i}`)
   const edges = keys.map((k, i) => ({
@@ -214,23 +231,15 @@ function verifyL1ZeroCurlVsCyclicAndTropical(): SuiteResult {
   assert.equal(cyc.coordinateCount(), 1n)
   assert.equal(cyc.verifyAxioms().passed, true)
 
-  const exactMorphisms: DiscreteMorphism<string, string>[] = edges.map(e => ({
-    id: `${e.from}_${e.to}`,
-    name: `${e.from}_${e.to}`,
-    steps: [`${e.from}_${e.to}`],
-    cost: e.cost,
-    descriptionLength: 1n,
-    apply: s => (s === e.from ? e.to : null),
-  }))
-  const exactQm = computeDiscreteQuasimetric(keys, s => s, exactMorphisms)
+  const exactQm = computeExactDiscreteQuasimetric({ states: keys, edges })
 
   let fwdCycSum = ZERO_COST
   let bwdCycSum = ZERO_COST
   for (let i = 0; i < n; i += 1) {
     const a = keys[i]!
     const b = keys[(i + 1) % n]!
-    assert.equal(costEq(cyc.distanceByKey(a, b), exactQm.distanceByKey(a, b)), true)
-    assert.equal(costEq(cyc.distanceByKey(b, a), exactQm.distanceByKey(b, a)), true)
+    assert.equal(costEq(cyc.distanceByKey(a, b), exactQm.distance(a, b)), true)
+    assert.equal(costEq(cyc.distanceByKey(b, a), exactQm.distance(b, a)), true)
     fwdCycSum = costAdd(fwdCycSum, cyc.distanceByKey(a, b))
     bwdCycSum = costAdd(bwdCycSum, cyc.distanceByKey(b, a))
   }
@@ -243,7 +252,7 @@ function verifyL1ZeroCurlVsCyclicAndTropical(): SuiteResult {
     const raw = i >= j ? i - j : j - i
     return BigInt(raw < n - raw ? raw : n - raw)
   }
-  const mutantCaught = !costEq(finiteCost(symDist(1, 0)), exactQm.distanceByKey('c1', 'c0'))
+  const mutantCaught = !costEq(finiteCost(symDist(1, 0)), exactQm.distance('c1', 'c0'))
   assert.equal(mutantCaught, true)
 
   return {
@@ -589,6 +598,13 @@ function verifyImmutableBoundaryAndLadder(): SuiteResult {
 // ============================================================================
 
 function verifyReversibleTernaryBijection(): SuiteResult {
+  // Directly verify production ReversibleTernaryEmbedding from code/base/associative-memory.ts
+  const nonInjectiveR = (x: readonly Trit[]): readonly Trit[] => [
+    ((x[0] ?? 0) === (x[1] ?? 0) ? 1 : 0) as Trit,
+    ((((x[0] ?? 0) + (x[1] ?? 0)) % 2) as Trit),
+    ((x[0] ?? 0) === 2 ? 2 : 1) as Trit,
+  ]
+  const emb = new ReversibleTernaryEmbedding(nonInjectiveR)
   const mod3 = (v: bigint): bigint => ((v % 3n) + 3n) % 3n
   const encode = (vec: readonly bigint[]): bigint => {
     let acc = 0n
@@ -606,6 +622,25 @@ function verifyReversibleTernaryBijection(): SuiteResult {
     }
     return out
   }
+
+  // Verify ReversibleTernaryEmbedding order-3 bijection on all 3^2 * 3^3 = 243 states
+  const prodImages = new Set<string>()
+  for (let xIdx = 0n; xIdx < 9n; xIdx += 1n) {
+    const xTrits = decode(xIdx, 2).map(v => Number(v) as Trit)
+    for (let yIdx = 0n; yIdx < 27n; yIdx += 1n) {
+      const yTrits = decode(yIdx, 3).map(v => Number(v) as Trit)
+      const s1 = emb.forward(xTrits, yTrits)
+      const back = emb.inverse(s1.x, s1.y)
+      assert.deepEqual(back.x, xTrits)
+      assert.deepEqual(back.y, yTrits)
+      const s2 = emb.forward(s1.x, s1.y)
+      const s3 = emb.forward(s2.x, s2.y)
+      assert.deepEqual(s3.x, xTrits)
+      assert.deepEqual(s3.y, yTrits)
+      prodImages.add(`${s1.x.join('')}:${s1.y.join('')}`)
+    }
+  }
+  assert.equal(prodImages.size, 243)
 
   const checkNonInjective = (xSize: bigint, m: number, f: (x: bigint) => readonly bigint[]): bigint => {
     const ySize = bigintPow(3n, BigInt(m))
@@ -645,7 +680,7 @@ function verifyReversibleTernaryBijection(): SuiteResult {
   return {
     name: 'Suite 9: Exact Reversible Ternary Bijection Bridge (U_f^3 = I)',
     passed: true,
-    summary: `Exhaustive BigInt verification over ${(s1 + s2).toString()} states: exact bijection & order-3`,
+    summary: `Exhaustive BigInt verification over ${(s1 + s2).toString()} + 243 states: exact bijection & order-3`,
     mutantCaught,
   }
 }

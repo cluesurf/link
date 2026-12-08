@@ -14,6 +14,7 @@
  */
 
 import {
+  BinaryMinHeap,
   KRAFT_DENOM,
   KRAFT_SCALE_BITS,
   ONE_RATIO,
@@ -2100,31 +2101,43 @@ export function exprToPattern(expr: Expr, holeNames: ReadonlySet<string>): Patte
 }
 
 /**
- * Induces a generalized E-Graph `RewriteRule` directly from two observed concrete term
- * rewrite examples `(lhs1 -> rhs1)` and `(lhs2 -> rhs2)` using joint Plotkin anti-unification.
+ * Induces a generalized E-Graph `RewriteRule` from two or more observed concrete term
+ * rewrite examples using multi-example Plotkin anti-unification (iterated LGG fold).
  * Guarantees every pattern variable appearing on the RHS is bound on the LHS.
  */
-export function induceRewriteRuleFromExamples(
+export function induceRewriteRuleFromExampleList(
   name: string,
-  lhs1: Expr,
-  rhs1: Expr,
-  lhs2: Expr,
-  rhs2: Expr,
+  examples: readonly (readonly [Expr, Expr])[],
 ): RewriteRule | null {
-  const pair1 = exprApply('__rw', [lhs1, rhs1])
-  const pair2 = exprApply('__rw', [lhs2, rhs2])
-  const au = antiUnify(pair1, pair2)
-  if (au.pattern.kind !== 'apply' || au.pattern.op !== '__rw' || au.pattern.args.length !== 2) {
+  const first = examples[0]
+  if (first === undefined) {
     return null
   }
-  const genLhs = au.pattern.args[0]
-  const genRhs = au.pattern.args[1]
+  let genPair: Expr = exprApply('__rw', [first[0], first[1]])
+  const holeSet = new Set<string>()
+  for (let i = 1; i < examples.length; i += 1) {
+    const ex = examples[i]
+    if (ex === undefined) {
+      continue
+    }
+    const curPair = exprApply('__rw', [ex[0], ex[1]])
+    const au = antiUnify(genPair, curPair)
+    genPair = au.pattern
+    holeSet.clear()
+    for (const h of au.holes) {
+      holeSet.add(h)
+    }
+  }
+  if (genPair.kind !== 'apply' || genPair.op !== '__rw' || genPair.args.length !== 2) {
+    return null
+  }
+  const genLhs = genPair.args[0]
+  const genRhs = genPair.args[1]
   if (genLhs === undefined || genRhs === undefined) {
     return null
   }
-  const holeSet = new Set<string>(au.holes)
   if (genLhs.kind === 'variable' && holeSet.has(genLhs.name)) {
-    return null // Never induce a trivial bare-variable LHS rule
+    return null
   }
 
   const collectHoles = (e: Expr, out: Set<string>): void => {
@@ -2172,7 +2185,7 @@ export function induceRewriteRuleFromExamples(
   collectHoles(genRhs, rhsHoles)
   for (const rh of rhsHoles) {
     if (!lhsHoles.has(rh)) {
-      return null // Unbound variable on RHS
+      return null
     }
   }
 
@@ -2181,6 +2194,19 @@ export function induceRewriteRuleFromExamples(
     lhs: exprToPattern(genLhs, holeSet),
     rhs: exprToPattern(genRhs, holeSet),
   }
+}
+
+export function induceRewriteRuleFromExamples(
+  name: string,
+  lhs1: Expr,
+  rhs1: Expr,
+  lhs2: Expr,
+  rhs2: Expr,
+): RewriteRule | null {
+  return induceRewriteRuleFromExampleList(name, [
+    [lhs1, rhs1],
+    [lhs2, rhs2],
+  ])
 }
 
 // ---------------------------------------------------------------------------
@@ -2409,8 +2435,9 @@ function countNonOverlapping(
 }
 
 /**
- * Pure exact-BigInt search effort model coupling depth reduction against macro branching tax:
- *   C_search = sum_{seq} (b + |M|)^{min(6, ceil(|seq| / 2))}
+ * Pure exact-BigInt search effort model coupling depth reduction against fractional (1/4)
+ * macro branching dispatch tax:
+ *   C_search = sum_{seq} floor( (4*b + |M|)^d / 4^d ),  d = min(6, ceil(|seq| / 2))
  * Zero Math.pow, zero floats.
  */
 function defaultSearchCost(
@@ -2418,15 +2445,89 @@ function defaultSearchCost(
   branchingFactor: bigint,
   macroCount: bigint,
 ): bigint {
-  const effBranch = (branchingFactor < 2n ? 2n : branchingFactor) + macroCount
+  const baseB = branchingFactor < 2n ? 2n : branchingFactor
+  const effNum = 4n * baseB + macroCount
   let total = 0n
   for (const seq of rewrittenTraces) {
     const len = BigInt(seq.length)
     const halfDepth = len <= 1n ? len : (len + 1n) / 2n
     const cappedExp = halfDepth > 6n ? 6n : halfDepth
-    total += bigintPow(effBranch, cappedExp)
+    const num = bigintPow(effNum, cappedExp)
+    const den = bigintPow(4n, cappedExp)
+    const term = num / den
+    total += term > 0n ? term : 1n
   }
   return total
+}
+
+/**
+ * Deterministic exact-BigInt Huffman prefix-free integer code lengths.
+ * For any alphabet of size >= 2, produces provably optimal integer bit lengths satisfying
+ * exact Kraft equality `sum_{s} 2^{-dl(s)} === 1/1` with zero power-of-2 cliff jumps.
+ */
+export function computeHuffmanCodeLengths(
+  symbolWeights: ReadonlyMap<string, bigint>,
+): Map<string, bigint> {
+  const entries = [...symbolWeights.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))
+  const result = new Map<string, bigint>()
+  if (entries.length === 0) {
+    return result
+  }
+  if (entries.length === 1) {
+    result.set(entries[0]![0], 1n)
+    return result
+  }
+
+  interface HNode {
+    readonly weight: bigint
+    readonly minLabel: string
+    readonly leaves: readonly string[]
+    readonly left?: HNode
+    readonly right?: HNode
+  }
+
+  const heap = new BinaryMinHeap<HNode>((a, b) => {
+    if (a.weight !== b.weight) {
+      return a.weight < b.weight ? -1 : 1
+    }
+    return a.minLabel < b.minLabel ? -1 : a.minLabel > b.minLabel ? 1 : 0
+  })
+
+  for (const [sym, rawW] of entries) {
+    const w = rawW < 1n ? 1n : rawW
+    heap.push({ weight: w, minLabel: sym, leaves: [sym] })
+  }
+
+  while (heap.size() > 1) {
+    const a = heap.pop()!
+    const b = heap.pop()!
+    const minLabel = a.minLabel < b.minLabel ? a.minLabel : b.minLabel
+    heap.push({
+      weight: a.weight + b.weight,
+      minLabel,
+      leaves: [...a.leaves, ...b.leaves],
+      left: a,
+      right: b,
+    })
+  }
+
+  const root = heap.pop()
+  const assign = (node: HNode | undefined, depth: bigint): void => {
+    if (node === undefined) {
+      return
+    }
+    if (node.left === undefined && node.right === undefined) {
+      const sym = node.leaves[0]
+      if (sym !== undefined) {
+        result.set(sym, depth < 1n ? 1n : depth)
+      }
+      return
+    }
+    assign(node.left, depth + 1n)
+    assign(node.right, depth + 1n)
+  }
+  assign(root, 0n)
+  return result
 }
 
 export function compressOperatorLibrary(
@@ -2454,37 +2555,55 @@ export function compressOperatorLibrary(
   const sortedBaseVocab = [...baseVocab].sort()
   const baseVocabSize = BigInt(sortedBaseVocab.length < 2 ? 2 : sortedBaseVocab.length)
 
-  const buildCodeLengths = (macros: readonly LearnedMacro[]): Map<string, bigint> => {
-    const totalSymbols = BigInt(sortedBaseVocab.length + macros.length)
-    const bits = exactUniformCodeBits(totalSymbols)
-    const map = new Map<string, bigint>()
+  const buildCodeLengths = (
+    macros: readonly LearnedMacro[],
+    seqs: readonly (readonly string[])[],
+  ): Map<string, bigint> => {
+    const weights = new Map<string, bigint>()
     for (const sym of sortedBaseVocab) {
-      map.set(sym, bits)
+      weights.set(sym, 1n)
     }
     for (const m of macros) {
-      map.set(m.name, bits)
+      weights.set(m.name, 1n)
+      for (const tok of m.body) {
+        weights.set(tok, (weights.get(tok) ?? 1n) + 1n)
+      }
     }
-    return map
+    for (const seq of seqs) {
+      for (const tok of seq) {
+        weights.set(tok, (weights.get(tok) ?? 1n) + 1n)
+      }
+    }
+    return computeHuffmanCodeLengths(weights)
   }
 
-  const computeLibraryDL = (macros: readonly LearnedMacro[]): bigint => {
+  const computeLibraryDL = (
+    macros: readonly LearnedMacro[],
+    codes: ReadonlyMap<string, bigint>,
+  ): bigint => {
     let bits = baseVocabSize * 2n
-    let vocabCursor = baseVocabSize
+    const fallbackBits = exactUniformCodeBits(baseVocabSize + BigInt(macros.length))
     for (const m of macros) {
-      bits += headerBitsPerMacro + BigInt(m.body.length) * exactUniformCodeBits(vocabCursor)
-      vocabCursor += 1n
+      bits += headerBitsPerMacro
+      for (const tok of m.body) {
+        bits += codes.get(tok) ?? fallbackBits
+      }
     }
     return bits
   }
 
   const computeProgramsDL = (
     seqs: readonly (readonly string[])[],
+    codes: ReadonlyMap<string, bigint>,
     vocabSize: bigint,
   ): bigint => {
-    const bitsPerTok = exactUniformCodeBits(vocabSize)
+    const fallbackBits = exactUniformCodeBits(vocabSize)
     let total = 0n
     for (const s of seqs) {
-      total += 1n + BigInt(s.length) * bitsPerTok
+      total += 1n
+      for (const tok of s) {
+        total += codes.get(tok) ?? fallbackBits
+      }
     }
     return total
   }
@@ -2543,8 +2662,9 @@ export function compressOperatorLibrary(
 
   const initialSeqs = traces.map(t => [...t.actions])
   const emptyMacroTable = new Map<string, readonly string[]>()
-  const dlLibraryBefore = computeLibraryDL([])
-  const dlProgramsBefore = computeProgramsDL(initialSeqs, baseVocabSize)
+  const initialCodes = buildCodeLengths([], initialSeqs)
+  const dlLibraryBefore = computeLibraryDL([], initialCodes)
+  const dlProgramsBefore = computeProgramsDL(initialSeqs, initialCodes, baseVocabSize)
   const dlTotalBefore = dlLibraryBefore + dlProgramsBefore
   const searchCostBefore = options.searchCostEvaluator
     ? options.searchCostEvaluator([], initialSeqs)
@@ -2601,25 +2721,25 @@ export function compressOperatorLibrary(
       const macroName = `macro_${learnedMacros.length + 1}`
       const primitiveExpansion = expandMacrosToPrimitives(body, macroTable)
       const trialVocab = baseVocabSize + BigInt(learnedMacros.length + 1)
-      const codeBits = exactUniformCodeBits(trialVocab)
       const draftMacro: LearnedMacro = {
         name: macroName,
         body,
         primitiveExpansion,
         occurrences: occ,
         dlGainBits: 0n,
-        codeLengthBits: codeBits,
+        codeLengthBits: exactUniformCodeBits(trialVocab),
       }
       const trialMacros = [...learnedMacros, draftMacro]
-      const trialCodes = buildCodeLengths(trialMacros)
+      const trialSeqs = currentSeqs.map(seq => rewriteSequenceWithMacros(seq, [draftMacro]))
+      const trialCodes = buildCodeLengths(trialMacros, trialSeqs)
       const trialKraft = verifySymbolKraftInequality(trialCodes)
       if (!trialKraft.valid) {
         continue
       }
 
-      const trialSeqs = currentSeqs.map(seq => rewriteSequenceWithMacros(seq, [draftMacro]))
-      const trialDlLib = computeLibraryDL(trialMacros)
-      const trialDlProg = computeProgramsDL(trialSeqs, trialVocab)
+      const codeBits = trialCodes.get(macroName) ?? exactUniformCodeBits(trialVocab)
+      const trialDlLib = computeLibraryDL(trialMacros, trialCodes)
+      const trialDlProg = computeProgramsDL(trialSeqs, trialCodes, trialVocab)
       const trialDlTotal = trialDlLib + trialDlProg
 
       const trialSearch = options.searchCostEvaluator
@@ -2641,8 +2761,12 @@ export function compressOperatorLibrary(
       }
 
       // Check 2-competitive deterministic Online Ski-Rental amortization across traces
-      const discoveryBits = headerBitsPerMacro + BigInt(body.length) * codeBits
-      const savingsPerUse = BigInt(body.length - 1) * codeBits
+      let bodyBits = 0n
+      for (const tok of body) {
+        bodyBits += trialCodes.get(tok) ?? codeBits
+      }
+      const discoveryBits = headerBitsPerMacro + bodyBits
+      const savingsPerUse = bodyBits > codeBits ? bodyBits - codeBits : 0n
       if (savingsPerUse <= 0n) {
         continue
       }
@@ -2674,7 +2798,7 @@ export function compressOperatorLibrary(
 
       if (isBetter) {
         bestCandidate = {
-          macro: { ...draftMacro, dlGainBits: dlGain },
+          macro: { ...draftMacro, dlGainBits: dlGain, codeLengthBits: codeBits },
           nextSeqs: trialSeqs,
           nextDlTotal: trialDlTotal,
           nextObjective: trialObjective,
@@ -2738,14 +2862,14 @@ export function compressOperatorLibrary(
   }
 
   const finalVocab = baseVocabSize + BigInt(learnedMacros.length)
-  const symbolCodeLengths = buildCodeLengths(learnedMacros)
+  const symbolCodeLengths = buildCodeLengths(learnedMacros, currentSeqs)
   const kraftReport = verifySymbolKraftInequality(symbolCodeLengths)
   if (!kraftReport.valid) {
     throw new Error('Library compression violated Kraft prefix-code inequality')
   }
 
-  const dlLibraryAfter = computeLibraryDL(learnedMacros)
-  const dlProgramsAfter = computeProgramsDL(currentSeqs, finalVocab)
+  const dlLibraryAfter = computeLibraryDL(learnedMacros, symbolCodeLengths)
+  const dlProgramsAfter = computeProgramsDL(currentSeqs, symbolCodeLengths, finalVocab)
   const dlTotalAfter = dlLibraryAfter + dlProgramsAfter
   const searchCostAfter = options.searchCostEvaluator
     ? options.searchCostEvaluator(learnedMacros, currentSeqs)

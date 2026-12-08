@@ -6,7 +6,7 @@
  * Bitwise XOR Predicate CEGAR (where unary single-channel CEGAR fails), Exact-Rational
  * Curriculum / VOC / I_B(A, D), and Fail-Closed Ablation Mutants.
  *
- * Strictly discrete and deterministic: zero floats, zero Math.random, zero performance.now.
+ * Strictly discrete and deterministic: zero floats, zero PRNGs, zero wall-clock gating.
  */
 
 import assert from 'node:assert/strict'
@@ -38,6 +38,22 @@ import {
   runAutonomousRepresentationSolver,
   valueOfComputation,
 } from '../../code/base/autonomous-representation'
+
+function astContainsKind(
+  ast: DiscretePredicateAst,
+  targetKind: DiscretePredicateAst['kind'],
+): boolean {
+  if (ast.kind === targetKind) {
+    return true
+  }
+  if (ast.kind === 'not') {
+    return astContainsKind(ast.inner, targetKind)
+  }
+  if (ast.kind === 'and') {
+    return astContainsKind(ast.left, targetKind) || astContainsKind(ast.right, targetKind)
+  }
+  return false
+}
 
 function verifyUnaryCegarFailsOnXor(
   positives: readonly ObservableEventTrace[],
@@ -156,9 +172,10 @@ function main(): void {
     enableTransfer: false,
   })
   assert.equal(latchReport.solved, true, 'Solver must solve unobservable LatentLatchWorld end-to-end')
+  assert.ok(latchReport.solutionSteps >= 5n, 'Live LatentLatchWorld solution must visit hidden switch tile 5 before unlocking door')
   assert.equal(latchReport.transitionContradictionsAfterSplit, 0n, 'Temporal latch CEGAR must eliminate all contradictions')
   assert.equal(
-    latchReport.splitPredicates.some(p => p.kind === 'temporal_latch'),
+    latchReport.splitPredicates.some(p => astContainsKind(p, 'temporal_latch')),
     true,
     `P_DSL CEGAR must synthesize a temporal_latch predicate from ObservableEventTrace.history (got: ${latchReport.splitPredicateFormulas.join(', ')})`,
   )
@@ -205,9 +222,10 @@ function main(): void {
   assert.equal(xorReport.solved, true, 'Solver must solve XorLockWorld via P_DSL xor_eq CEGAR')
   assert.equal(xorReport.transitionContradictionsAfterSplit, 0n, 'XorLockWorld contradictions must reach 0n')
   assert.equal(
-    xorReport.splitPredicates.some(
-      p => p.kind === 'xor_eq' && p.left === 0 && p.right === 1 && p.value === 1n,
-    ),
+    xorReport.splitPredicates.some(p => {
+      const inner = p.kind === 'not' ? p.inner : p
+      return inner.kind === 'xor_eq' && inner.left === 0 && inner.right === 1 && inner.value === 1n
+    }),
     true,
     `XorLockWorld must discover (ch[0]^ch[1])==1 via CEGAR (got: ${xorReport.splitPredicateFormulas.join(', ')})`,
   )

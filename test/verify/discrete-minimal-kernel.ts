@@ -272,7 +272,7 @@ function verifyBeliefNoiseAndActiveSensing(): {
   // Falsification Test 5: Single-Bit-Flip Noisy Sensor Test
   // 6 corridor states 0..5, each emitting a 3-bit observation codeword with Hamming distance >= 2
   const codewords: readonly bigint[] = [0b000n, 0b011n, 0b101n, 0b110n, 0b111n, 0b001n]
-  const corridorStates = [0, 1, 2, 3, 4, 5] as const
+  const corridorStates: readonly number[] = [0, 1, 2, 3, 4, 5]
   const keyCorridor = (s: number): string => `pos_${s}`
   const hamming3 = (a: bigint, b: bigint): bigint => {
     let x = a ^ b
@@ -291,10 +291,10 @@ function verifyBeliefNoiseAndActiveSensing(): {
     corridorStates,
     keyCorridor,
   ).filterByObservation(cleanObs, cleanObs(0))
-  let ranked = RankedBelief.fromUniformStates(corridorStates, keyCorridor).filterWithObservationCost(
-    cleanObs(0),
-    (s, obs) => finiteCost(hamming3(cleanObs(s), obs)),
-  ).belief
+  let ranked: RankedBelief<number> = RankedBelief.fromUniformStates(
+    corridorStates,
+    keyCorridor,
+  ).filterWithObservationCost(cleanObs(0), (s, obs) => finiteCost(hamming3(cleanObs(s), obs))).belief
 
   const observations: readonly bigint[] = [
     cleanObs(1),
@@ -309,7 +309,7 @@ function verifyBeliefNoiseAndActiveSensing(): {
     if (powBelief !== null && !powBelief.isEmpty()) {
       powBelief = powBelief.stepWithObservation(stepCorridor, 'fwd', cleanObs, obs)
     }
-    const upd = ranked.stepWithDiscrepancy(
+    const upd = ranked.stepWithDiscrepancy<'fwd', bigint>(
       'fwd',
       (s, a) => [{ next: stepCorridor(s, a), transCost: ZERO_COST }],
       obs,
@@ -396,13 +396,21 @@ function verifyBeliefNoiseAndActiveSensing(): {
     maxDepth: 4n,
   })
   assert.equal(contingentPlan.found, true, 'Test 8: ContingentPolicyTree must solve Two-Curtain')
-  assert.ok(contingentPlan.policy !== null && contingentPlan.policy.kind === 'branch')
-  assert.equal(contingentPlan.policy.action, 'peek')
+  const policyTree = contingentPlan.policy
+  if (policyTree === null || policyTree.kind !== 'branch') {
+    throw new Error('Test 8: ContingentPolicyTree must return a branching policy')
+  }
+  assert.equal(policyTree.action, 'peek')
   assert.equal(costEq(contingentPlan.worstCaseCost, finiteCost(2n)), true)
 
   for (const initState of curtainInitStates) {
-    const exec = executeContingentPolicy(
-      contingentPlan.policy,
+    const exec: {
+      readonly solved: boolean
+      readonly finalState: CurtainState
+      readonly actionsTaken: readonly CurtainAction[]
+      readonly totalCost: DiscreteCost
+    } = executeContingentPolicy<CurtainState, CurtainAction, string>(
+      policyTree,
       initState,
       curtainStep,
       curtainObs,

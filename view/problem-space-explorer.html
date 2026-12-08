@@ -1,0 +1,2738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Link Problem Space Explorer</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --chrome: #18181b;
+    --surface: #27272a;
+    --surface-hover: #3f3f46;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --dim: #71717a;
+    --emerald: #10b981;
+    --emerald-hi: #34d399;
+    --emerald-bg: rgba(16, 185, 129, 0.16);
+    --violet: #8b5cf6;
+    --violet-hi: #a78bfa;
+    --violet-bg: rgba(139, 92, 246, 0.18);
+    --blue: #3b82f6;
+    --blue-hi: #60a5fa;
+    --blue-bg: rgba(59, 130, 246, 0.18);
+    --rose: #f43f5e;
+    --rose-hi: #fb7185;
+    --rose-bg: rgba(244, 63, 94, 0.18);
+    --radius: 4px;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .app {
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    height: 100vh;
+    width: 100vw;
+    background: var(--bg);
+  }
+
+  /* Top Chrome Bar */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--chrome);
+  }
+
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .brand-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .brand-sub {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    gap: 4px;
+    background: var(--bg);
+    padding: 3px;
+    border-radius: var(--radius);
+  }
+
+  .seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .seg-btn:hover {
+    color: var(--text);
+    background: var(--chrome);
+  }
+
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .kbd {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+  }
+
+  .seg-btn.active .kbd {
+    background: var(--violet-bg);
+    color: var(--violet-hi);
+  }
+
+  .export-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .ctrl-select {
+    appearance: none;
+    border: none;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    outline: none;
+  }
+
+  .ctrl-select:hover {
+    background: var(--surface-hover);
+  }
+
+  .btn {
+    appearance: none;
+    border: none;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 120ms ease, color 120ms ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover {
+    background: var(--surface-hover);
+  }
+
+  .btn.primary {
+    background: var(--emerald);
+    color: #052e16;
+    font-weight: 700;
+  }
+
+  .btn.primary:hover {
+    background: var(--emerald-hi);
+  }
+
+  .btn.toggle-on-blue {
+    background: var(--blue-bg);
+    color: var(--blue-hi);
+  }
+
+  .btn.toggle-on-emerald {
+    background: var(--emerald-bg);
+    color: var(--emerald-hi);
+  }
+
+  .btn.toggle-on-violet {
+    background: var(--violet-bg);
+    color: var(--violet-hi);
+  }
+
+  .btn.toggle-on-rose {
+    background: var(--rose-bg);
+    color: var(--rose-hi);
+  }
+
+  .btn.icon-btn {
+    padding: 6px 9px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  /* Mode Controls Subbar */
+  .subbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 16px;
+    background: #121215;
+  }
+
+  .subbar-left, .subbar-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border-radius: var(--radius);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--surface);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .pill.emerald { background: var(--emerald-bg); color: var(--emerald-hi); }
+  .pill.violet { background: var(--violet-bg); color: var(--violet-hi); }
+  .pill.blue { background: var(--blue-bg); color: var(--blue-hi); }
+  .pill.rose { background: var(--rose-bg); color: var(--rose-hi); }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    background: currentColor;
+    flex-shrink: 0;
+  }
+
+  .slider-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--chrome);
+    padding: 4px 10px;
+    border-radius: var(--radius);
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .slider-wrap input[type="range"] {
+    width: 92px;
+    accent-color: var(--blue);
+    cursor: pointer;
+    margin: 0;
+  }
+
+  .gen-track {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: var(--chrome);
+    padding: 3px;
+    border-radius: var(--radius);
+  }
+
+  .gen-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 9px;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
+  .gen-btn:hover {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .gen-btn.active {
+    background: var(--violet);
+    color: #ffffff;
+  }
+
+  /* Main SVG Stage */
+  .stage-shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    user-select: none;
+    cursor: grab;
+  }
+
+  .stage-shell.dragging {
+    cursor: grabbing;
+  }
+
+  #stage-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .stage-toast {
+    position: absolute;
+    top: 12px;
+    right: 16px;
+    padding: 7px 12px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--emerald-hi);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0;
+    transform: translateY(-4px);
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 180ms ease;
+  }
+
+  .stage-toast.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .stage-legend {
+    position: absolute;
+    bottom: 10px;
+    left: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 6px 12px;
+    border-radius: var(--radius);
+    background: rgba(24, 24, 27, 0.90);
+    font-size: 11px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .legend-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  /* Bottom Inspector Strip */
+  .inspector {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 10px 16px;
+    background: var(--chrome);
+  }
+
+  .icard {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 9px 12px;
+    min-width: 0;
+  }
+
+  .icard-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin-bottom: 3px;
+  }
+
+  .icard-value {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .icard-value.emerald { color: var(--emerald-hi); }
+  .icard-value.violet { color: var(--violet-hi); }
+  .icard-value.blue { color: var(--blue-hi); }
+  .icard-value.rose { color: var(--rose-hi); }
+
+  .icard-sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bitmask-row {
+    display: inline-flex;
+    gap: 3px;
+    margin-top: 4px;
+  }
+
+  .bit-cell {
+    width: 17px;
+    height: 15px;
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #18181b;
+    color: #52525b;
+  }
+
+  .bit-cell.on {
+    background: var(--emerald-bg);
+    color: var(--emerald-hi);
+  }
+
+  .bit-cell.unique {
+    background: var(--violet-bg);
+    color: var(--violet-hi);
+  }
+
+  /* Interactive SVG cursors */
+  .svg-hit {
+    cursor: pointer;
+  }
+
+  @media (max-width: 1020px) {
+    .inspector {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <h1 class="brand-title">Link</h1>
+      <span class="brand-sub">Problem Space Explorer</span>
+    </div>
+
+    <nav class="seg-group" aria-label="Visualization modes">
+      <button class="seg-btn active" data-mode="1" id="btn-mode-1">
+        <span class="kbd">1</span>
+        <span>Nested Stack</span>
+      </button>
+      <button class="seg-btn" data-mode="2" id="btn-mode-2">
+        <span class="kbd">2</span>
+        <span>Spohn Belief</span>
+      </button>
+      <button class="seg-btn" data-mode="3" id="btn-mode-3">
+        <span class="kbd">3</span>
+        <span>Meta-Frontier</span>
+      </button>
+    </nav>
+
+    <div class="export-bar">
+      <select class="ctrl-select" id="export-preset" aria-label="Export resolution preset">
+        <option value="3600x2400" selected>Ultra Plate 3600 × 2400</option>
+        <option value="2400x1600">Retina 2× 2400 × 1600</option>
+        <option value="3840x2160">4K Widescreen 3840 × 2160</option>
+        <option value="2400x2400">Square 2400 × 2400</option>
+      </select>
+      <button class="btn toggle-on-blue" id="btn-frame-mode" title="Toggle export frame style">Labeled Plate</button>
+      <button class="btn primary" id="btn-export-png">Save Retina PNG</button>
+      <button class="btn" id="btn-export-svg">Save SVG</button>
+    </div>
+  </header>
+
+  <!-- Context Subbar -->
+  <section class="subbar" id="subbar"></section>
+
+  <!-- Interactive Vector SVG Stage -->
+  <main class="stage-shell" id="stage-shell">
+    <svg id="stage-svg" viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Link discrete hierarchical problem visualization"></svg>
+    <div class="stage-legend" id="stage-legend"></div>
+    <div class="stage-toast" id="stage-toast"></div>
+  </main>
+
+  <!-- Live Inspector Strip -->
+  <footer class="inspector" id="inspector"></footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* =====================================================================
+   * 1. PURE DISCRETE INTEGER ARITHMETIC UTILITIES (ZERO PRNG / ZERO FLOAT)
+   * ===================================================================== */
+  const INF = 1000000000;
+
+  function costAdd(a, b) {
+    if (a >= INF || b >= INF) return INF;
+    return a + b;
+  }
+
+  function costMin(a, b) {
+    return a <= b ? a : b;
+  }
+
+  function costMonus(a, b) {
+    if (a >= INF) return INF;
+    if (b >= INF) return 0;
+    return a > b ? a - b : 0;
+  }
+
+  function fmtCost(v) {
+    return v >= INF ? "∞" : String(v);
+  }
+
+  function popcount10(mask) {
+    let c = 0;
+    for (let bit = 0; bit < 10; bit++) {
+      if ((mask & (1 << bit)) !== 0) c += 1;
+    }
+    return c;
+  }
+
+  function fmtBitmask(mask) {
+    let out = "";
+    for (let bit = 9; bit >= 0; bit--) {
+      out += (mask & (1 << bit)) !== 0 ? "1" : "0";
+    }
+    return out;
+  }
+
+  function escXml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  /* =====================================================================
+   * 2. APPLICATION STATE (100% DETERMINISTIC)
+   * ===================================================================== */
+  const state = {
+    mode: 1,
+    exportPreset: "3600x2400",
+    exportFrame: "plate", // "plate" | "clean"
+
+    // Viewport pan/zoom in SVG viewBox coordinates
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+
+    // Mode 1: Nested Problem Stack
+    cegarSplit: false,
+    hopcroftMerge: true,
+    egraphShortcut: true,
+    layerSpread: 212,
+    m1StartId: "s0",
+    m1Selection: { kind: "node", id: "s0" }, // { kind: "node"|"z1"|"z2"|"macro", id }
+    m1HoverMacro: null,
+
+    // Mode 2: Spohn Ranked Belief & AND-OR Policy Tree
+    sensorGlitch: false,
+    m2SelectedNode: "n_root",
+
+    // Mode 3: Meta-Recursion Frontier
+    m3Gen: 4,
+    m3SelectedAgent: "a9"
+  };
+
+  /* =====================================================================
+   * 3. MODE 1 DATA & LIVE INTEGER BELLMAN-FORD / CEGAR / HOPCROFT ENGINE
+   * ===================================================================== */
+  const M1_NODES = [
+    { id: "s0",  name: "Entry",      short: "Entry",    tuple: "(ent, 0, L)", gx: 0.20, gy: 1.15, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s8",  name: "Trap Pit",   short: "Trap Pit", tuple: "(pit, 0, L)", gx: 0.20, gy: 2.35, key: 0, door: "L", goal: false, trap: true,  z2: "z2_unarmed" },
+    { id: "s1",  name: "Hall North", short: "Hall N",   tuple: "(hlN, 0, L)", gx: 1.15, gy: 0.45, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s4",  name: "Hall South", short: "Hall S",   tuple: "(hlS, 0, L)", gx: 1.15, gy: 1.50, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s2",  name: "Detour A",   short: "Detour A", tuple: "(dtA, 0, L)", gx: 1.95, gy: -0.10, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s3",  name: "Detour B",   short: "Detour B", tuple: "(dtB, 0, L)", gx: 2.85, gy: -0.10, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s6",  name: "Key Alcove", short: "Key Room", tuple: "(key, 0, L)", gx: 2.55, gy: 1.10, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s5",  name: "Door (k=0)", short: "Door k=0", tuple: "(dor, 0, L)", gx: 1.95, gy: 2.15, key: 0, door: "L", goal: false, trap: false, z2: "z2_unarmed" },
+    { id: "s7",  name: "Key Held",   short: "Key Held", tuple: "(key, 1, L)", gx: 3.55, gy: 0.95, key: 1, door: "L", goal: false, trap: false, z2: "z2_armed" },
+    { id: "s9",  name: "Bridge",     short: "Bridge",   tuple: "(brg, 1, L)", gx: 3.45, gy: 1.72, key: 1, door: "L", goal: false, trap: false, z2: "z2_armed" },
+    { id: "s10", name: "Door (k=1)", short: "Door k=1", tuple: "(dor, 1, L)", gx: 2.95, gy: 2.40, key: 1, door: "L", goal: false, trap: false, z2: "z2_armed" },
+    { id: "s11", name: "Vault Goal", short: "Vault G",  tuple: "(vlt, 1, O)", gx: 4.35, gy: 2.22, key: 1, door: "O", goal: true,  trap: false, z2: "z2_vault" }
+  ];
+
+  const M1_BASE_EDGES = [
+    { from: "s0",  to: "s1",  action: "step_n",  cost: 1, kind: "base" },
+    { from: "s0",  to: "s4",  action: "step_s",  cost: 1, kind: "base" },
+    { from: "s0",  to: "s8",  action: "drop",    cost: 1, kind: "trap" },
+    { from: "s1",  to: "s2",  action: "wind",    cost: 3, kind: "detour" },
+    { from: "s4",  to: "s2",  action: "wind",    cost: 3, kind: "detour" },
+    { from: "s2",  to: "s3",  action: "ridge",   cost: 3, kind: "detour" },
+    { from: "s3",  to: "s6",  action: "descend", cost: 3, kind: "detour" },
+    { from: "s1",  to: "s5",  action: "probe",   cost: 2, kind: "base" },
+    { from: "s4",  to: "s5",  action: "probe",   cost: 2, kind: "base" },
+    { from: "s5",  to: "s4",  action: "retreat", cost: 2, kind: "base" },
+    { from: "s5",  to: "s8",  action: "drop",    cost: 1, kind: "trap" },
+    { from: "s6",  to: "s7",  action: "take",    cost: 1, kind: "base" },
+    { from: "s7",  to: "s9",  action: "cross",   cost: 1, kind: "base" },
+    { from: "s9",  to: "s10", action: "approach", cost: 1, kind: "base" },
+    { from: "s10", to: "s11", action: "unlock",  cost: 1, kind: "base" },
+    { from: "s8",  to: "s8",  action: "stuck",   cost: 1, kind: "trap" }
+  ];
+
+  const M1_EGRAPH_EDGES = [
+    { from: "s1", to: "s6", action: "equiv", cost: 2, kind: "egraph" },
+    { from: "s4", to: "s6", action: "equiv", cost: 2, kind: "egraph" }
+  ];
+
+  function computeM1Model() {
+    const nodeById = {};
+    for (const n of M1_NODES) nodeById[n.id] = n;
+
+    const edges = state.egraphShortcut
+      ? M1_BASE_EDGES.concat(M1_EGRAPH_EDGES)
+      : M1_BASE_EDGES.slice();
+
+    // Exact integer Bellman-Ford from Goal set G (reverse relaxation for d*(v, G))
+    const distToGoal = {};
+    const nextEdgeToGoal = {};
+    for (const n of M1_NODES) {
+      distToGoal[n.id] = n.goal ? 0 : INF;
+      nextEdgeToGoal[n.id] = null;
+    }
+
+    for (let iter = 0; iter < M1_NODES.length - 1; iter++) {
+      let changed = false;
+      for (const e of edges) {
+        const cand = costAdd(e.cost, distToGoal[e.to]);
+        if (cand < distToGoal[e.from]) {
+          distToGoal[e.from] = cand;
+          nextEdgeToGoal[e.from] = e;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    // Reconstruct deterministic optimal path from current m1StartId to Goal
+    const optimalPathNodes = [];
+    const optimalPathEdges = [];
+    if (distToGoal[state.m1StartId] < INF) {
+      let cur = state.m1StartId;
+      let guard = 0;
+      optimalPathNodes.push(cur);
+      while (cur && !nodeById[cur].goal && guard < 20) {
+        const e = nextEdgeToGoal[cur];
+        if (!e) break;
+        optimalPathEdges.push(e);
+        cur = e.to;
+        optimalPathNodes.push(cur);
+        guard += 1;
+      }
+    }
+
+    // Exact pairwise distance helper for M1 / M2 macro unfolding
+    function shortestPathBetween(src, dst) {
+      const d = {};
+      const prev = {};
+      for (const n of M1_NODES) {
+        d[n.id] = n.id === src ? 0 : INF;
+        prev[n.id] = null;
+      }
+      for (let iter = 0; iter < M1_NODES.length - 1; iter++) {
+        for (const e of edges) {
+          const cand = costAdd(d[e.from], e.cost);
+          if (cand < d[e.to]) {
+            d[e.to] = cand;
+            prev[e.to] = e;
+          }
+        }
+      }
+      const pEdges = [];
+      const pNodes = [];
+      if (d[dst] < INF) {
+        let cur = dst;
+        let guard = 0;
+        pNodes.push(cur);
+        while (cur !== src && prev[cur] && guard < 20) {
+          const e = prev[cur];
+          pEdges.push(e);
+          cur = e.from;
+          pNodes.push(cur);
+          guard += 1;
+        }
+        pEdges.reverse();
+        pNodes.reverse();
+      }
+      return { cost: d[dst], edges: pEdges, nodes: pNodes };
+    }
+
+    const m1Chain = shortestPathBetween("s0", "s7");
+    const m2Chain = shortestPathBetween("s7", "s11");
+
+    const macros = [
+      {
+        id: "m1",
+        label: "M₁ Acquire Key",
+        fromZ2: "z2_unarmed",
+        toZ2: "z2_armed",
+        dl: 1,
+        execCost: m1Chain.cost,
+        chainEdges: m1Chain.edges,
+        chainNodes: m1Chain.nodes
+      },
+      {
+        id: "m2",
+        label: "M₂ Unlock Vault",
+        fromZ2: "z2_armed",
+        toZ2: "z2_vault",
+        dl: 1,
+        execCost: m2Chain.cost,
+        chainEdges: m2Chain.edges,
+        chainNodes: m2Chain.nodes
+      }
+    ];
+
+    // Layer 1 quotient boxes Z1 (depends live on cegarSplit & hopcroftMerge)
+    const z1Boxes = [];
+    z1Boxes.push({ id: "z1_entry", label: "Entry", members: ["s0"], trap: false });
+    z1Boxes.push({ id: "z1_trap", label: "Trap Cliff", members: ["s8"], trap: true });
+
+    if (state.hopcroftMerge) {
+      z1Boxes.push({ id: "z1_hall", label: "Hall (Merged)", members: ["s1", "s4"], merged: true });
+    } else {
+      z1Boxes.push({ id: "z1_hall_n", label: "Hall N", members: ["s1"] });
+      z1Boxes.push({ id: "z1_hall_s", label: "Hall S", members: ["s4"] });
+    }
+
+    z1Boxes.push({ id: "z1_dt_a", label: "Detour A", members: ["s2"] });
+    z1Boxes.push({ id: "z1_dt_b", label: "Detour B", members: ["s3"] });
+    z1Boxes.push({ id: "z1_key_room", label: "Key Room", members: ["s6"] });
+
+    if (state.cegarSplit) {
+      z1Boxes.push({ id: "z1_door0", label: "Door [k=0]", members: ["s5"] });
+      z1Boxes.push({ id: "z1_door1", label: "Door [k=1]", members: ["s10"] });
+    } else {
+      z1Boxes.push({ id: "z1_door_mix", label: "Door (Aliased)", members: ["s5", "s10"], aliased: true });
+    }
+
+    z1Boxes.push({ id: "z1_armed", label: "Key Held", members: ["s7"] });
+    z1Boxes.push({ id: "z1_bridge", label: "Bridge", members: ["s9"] });
+    z1Boxes.push({ id: "z1_vault", label: "Vault", members: ["s11"], goal: true });
+
+    // Map each concrete node to its Z1 class
+    const nodeToZ1 = {};
+    for (const box of z1Boxes) {
+      for (const m of box.members) nodeToZ1[m] = box.id;
+    }
+
+    // Live CEGAR consistency check over every Z1 equivalence class:
+    // Every member s in q1^-1(z) must agree on goal status AND (action, cost, target Z1 class)
+    const outByNode = {};
+    for (const n of M1_NODES) outByNode[n.id] = [];
+    for (const e of edges) outByNode[e.from].push(e);
+
+    function z1Signature(nodeId) {
+      const sigs = outByNode[nodeId].map(function (e) {
+        return e.action + ":" + e.cost + ":" + nodeToZ1[e.to];
+      });
+      sigs.sort();
+      return (nodeById[nodeId].goal ? "G|" : "N|") + sigs.join(",");
+    }
+
+    let totalContradictions = 0;
+    for (const box of z1Boxes) {
+      box.contradictions = [];
+      if (box.members.length > 1) {
+        const firstSig = z1Signature(box.members[0]);
+        let mismatch = false;
+        for (let i = 1; i < box.members.length; i++) {
+          if (z1Signature(box.members[i]) !== firstSig) {
+            mismatch = true;
+          }
+        }
+        if (mismatch) {
+          // Identify concrete witness actions where members disagree
+          const actionsA = new Set(outByNode[box.members[0]].map(function (e) { return e.action; }));
+          const actionsB = new Set(outByNode[box.members[1]].map(function (e) { return e.action; }));
+          const witness = [];
+          for (const a of actionsB) {
+            if (!actionsA.has(a)) witness.push(a);
+          }
+          for (const a of actionsA) {
+            if (!actionsB.has(a)) witness.push(a);
+          }
+          box.contradictions.push({
+            pair: [box.members[0], box.members[1]],
+            actions: witness,
+            predicate: "k = 1"
+          });
+          totalContradictions += 1;
+        }
+      }
+      // Compute box centroid in floor (gx, gy)
+      let sx = 0;
+      let sy = 0;
+      for (const m of box.members) {
+        sx += nodeById[m].gx;
+        sy += nodeById[m].gy;
+      }
+      box.gx = sx / box.members.length;
+      box.gy = sy / box.members.length;
+    }
+
+    // Verify Hopcroft bisimilarity live between s1 and s4
+    const hallBisimilar = z1Signature("s1") === z1Signature("s4");
+
+    // Layer 2 strategy boxes Z2
+    const z2Boxes = [
+      {
+        id: "z2_unarmed",
+        label: "Unarmed",
+        sub: "k = 0 · pre-key fiber",
+        gx: 0.90,
+        gy: 0.88,
+        members: M1_NODES.filter(function (n) { return n.z2 === "z2_unarmed"; }).map(function (n) { return n.id; })
+      },
+      {
+        id: "z2_armed",
+        label: "Armed",
+        sub: "k = 1 · key acquired",
+        gx: 2.65,
+        gy: 0.88,
+        members: M1_NODES.filter(function (n) { return n.z2 === "z2_armed"; }).map(function (n) { return n.id; })
+      },
+      {
+        id: "z2_vault",
+        label: "Vault Open",
+        sub: "door = O · Goal G",
+        gx: 4.15,
+        gy: 0.88,
+        goal: true,
+        members: M1_NODES.filter(function (n) { return n.z2 === "z2_vault"; }).map(function (n) { return n.id; })
+      }
+    ];
+
+    return {
+      nodeById,
+      edges,
+      distToGoal,
+      optimalPathNodes,
+      optimalPathEdges,
+      macros,
+      z1Boxes,
+      z2Boxes,
+      totalContradictions,
+      hallBisimilar
+    };
+  }
+
+  /* =====================================================================
+   * 4. MODE 2 DATA & LIVE INTEGER SPOHN / TROPICAL BELIEF & MINIMAX ENGINE
+   * ===================================================================== */
+  const M2_STATES = [
+    { id: "L0", name: "Left Clear",    side: "L", guard: false },
+    { id: "L1", name: "Left Guarded",  side: "L", guard: true },
+    { id: "R0", name: "Right Clear",   side: "R", guard: false },
+    { id: "R1", name: "Right Guarded", side: "R", guard: true }
+  ];
+
+  // Prior Spohn belief beta_0: S -> N u {inf}
+  const M2_PRIOR = [0, 1, 0, 2];
+
+  function spohnUpdate(beta, penalties) {
+    const raw = [];
+    let minVal = INF;
+    for (let i = 0; i < beta.length; i++) {
+      const v = costAdd(beta[i], penalties[i]);
+      raw.push(v);
+      minVal = costMin(minVal, v);
+    }
+    const norm = [];
+    for (let i = 0; i < raw.length; i++) {
+      norm.push(costMonus(raw[i], minVal));
+    }
+    return { raw, minVal, norm };
+  }
+
+  function powSupport(beta) {
+    const set = [];
+    for (let i = 0; i < beta.length; i++) {
+      if (beta[i] === 0) set.push(M2_STATES[i].id);
+    }
+    return set;
+  }
+
+  function powUpdate(supportIds, exactAllowedIds) {
+    return supportIds.filter(function (id) {
+      return exactAllowedIds.indexOf(id) !== -1;
+    });
+  }
+
+  function computeM2Model() {
+    const glitch = state.sensorGlitch;
+
+    // Observation penalty tables kappa(s, o) in N
+    // Normal clean peek: obs=L gives 0 on Left, 2 on Right.
+    // Under 1-bit sensor glitch: initial peek observes L, then confirm bit flips to contradictory R!
+    // Unweighted Pow(S) intersects {L0, L1} cap {R0, R1} = empty set (deadlock).
+    // Spohn adds +1 mismatch penalty on the glitched confirm bit and normalizes via Cost.monus!
+    const kappaL = [0, 0, 2, 2];
+    const kappaR = [2, 2, 0, 0];
+    const kappaGlitchConfirmR = [1, 1, 0, 0]; // 1-bit flip opposing L
+    const kappaGlitchConfirmL = [0, 0, 1, 1]; // 1-bit flip opposing R
+
+    const stepL1 = spohnUpdate(M2_PRIOR, kappaL);
+    const stepR1 = spohnUpdate(M2_PRIOR, kappaR);
+
+    const betaL = glitch ? spohnUpdate(stepL1.norm, kappaGlitchConfirmR) : stepL1;
+    const betaR = glitch ? spohnUpdate(stepR1.norm, kappaGlitchConfirmL) : stepR1;
+
+    // Goal terminal beliefs (post grab_L / grab_R)
+    const betaGoalL = spohnUpdate(betaL.norm, [0, 1, INF, INF]);
+    const betaGoalR = spohnUpdate(betaR.norm, [INF, INF, 0, 1]);
+
+    // Unweighted Pow(S) set tracking
+    const powRoot = powSupport(M2_PRIOR); // ["L0", "R0"]
+    const powL1 = powUpdate(powRoot, ["L0", "L1"]); // ["L0"]
+    const powR1 = powUpdate(powRoot, ["R0", "R1"]); // ["R0"]
+    const powL = glitch ? powUpdate(powL1, ["R0", "R1"]) : powL1; // [] under glitch!
+    const powR = glitch ? powUpdate(powR1, ["L0", "L1"]) : powR1; // [] under glitch!
+
+    // Minimax costs: c(peek)=1, c(grab)=1 (+1 verify under glitch)
+    const peekCost = 1;
+    const grabCost = glitch ? 2 : 1;
+    const minimaxRoot = costAdd(peekCost, Math.max(grabCost, grabCost));
+
+    const nodes = {
+      n_root: {
+        id: "n_root",
+        kind: "OR",
+        title: "Root OR · peek",
+        action: "peek",
+        actionCost: peekCost,
+        minimaxCost: minimaxRoot,
+        formula: "c(peek) + max(c(π_L), c(π_R)) = " + peekCost + " + max(" + grabCost + ", " + grabCost + ") = " + minimaxRoot,
+        beta: M2_PRIOR,
+        raw: M2_PRIOR,
+        monusShift: 0,
+        powSet: powRoot,
+        powDeadlock: false,
+        note: "Two rank-0 hypotheses compete. Sensing resolves ambiguity before committing."
+      },
+      n_and: {
+        id: "n_and",
+        kind: "AND",
+        title: "World AND Split",
+        action: "observe(o)",
+        actionCost: 0,
+        minimaxCost: grabCost,
+        formula: "max_{o ∈ {L, R}} c(π_o) = max(" + grabCost + ", " + grabCost + ") = " + grabCost,
+        beta: M2_PRIOR,
+        raw: M2_PRIOR,
+        monusShift: 0,
+        powSet: powRoot,
+        powDeadlock: false,
+        note: "Environment selects observation branch. Policy must cover every plausible branch."
+      },
+      n_obs_l: {
+        id: "n_obs_l",
+        kind: "OR",
+        title: glitch ? "obs = L + Glitch" : "Branch obs = L",
+        action: glitch ? "verify + grab_L" : "grab_L",
+        actionCost: grabCost,
+        minimaxCost: grabCost,
+        formula: glitch
+          ? "min-plus + Cost.monus shift " + betaL.minVal + " · recovery cost " + grabCost
+          : "c(grab_L) = 1 · Left Clear locked at rank 0",
+        beta: betaL.norm,
+        raw: betaL.raw,
+        monusShift: betaL.minVal,
+        powSet: powL,
+        powDeadlock: powL.length === 0,
+        note: glitch
+          ? "1-bit glitch collapses Pow(S) to ∅. Spohn shifts by monus(" + betaL.minVal + ") and recovers."
+          : "Left side drops to rank 0 while Right states lift to rank 2."
+      },
+      n_obs_r: {
+        id: "n_obs_r",
+        kind: "OR",
+        title: glitch ? "obs = R + Glitch" : "Branch obs = R",
+        action: glitch ? "verify + grab_R" : "grab_R",
+        actionCost: grabCost,
+        minimaxCost: grabCost,
+        formula: glitch
+          ? "min-plus + Cost.monus shift " + betaR.minVal + " · recovery cost " + grabCost
+          : "c(grab_R) = 1 · Right Clear locked at rank 0",
+        beta: betaR.norm,
+        raw: betaR.raw,
+        monusShift: betaR.minVal,
+        powSet: powR,
+        powDeadlock: powR.length === 0,
+        note: glitch
+          ? "1-bit glitch collapses Pow(S) to ∅. Spohn shifts by monus(" + betaR.minVal + ") and recovers."
+          : "Right side drops to rank 0 while Left states lift to rank 2."
+      },
+      n_goal_l: {
+        id: "n_goal_l",
+        kind: "GOAL",
+        title: "Goal · Left",
+        action: "stop",
+        actionCost: 0,
+        minimaxCost: 0,
+        formula: "residualCost = 0 · worst-case total = " + minimaxRoot,
+        beta: betaGoalL.norm,
+        raw: betaGoalL.raw,
+        monusShift: betaGoalL.minVal,
+        powSet: glitch ? [] : ["L0"],
+        powDeadlock: glitch,
+        note: glitch
+          ? "Spohn contingent policy reaches Goal despite 1-bit sensor flip."
+          : "Goal verified on Left branch with exact minimax total " + minimaxRoot + "."
+      },
+      n_goal_r: {
+        id: "n_goal_r",
+        kind: "GOAL",
+        title: "Goal · Right",
+        action: "stop",
+        actionCost: 0,
+        minimaxCost: 0,
+        formula: "residualCost = 0 · worst-case total = " + minimaxRoot,
+        beta: betaGoalR.norm,
+        raw: betaGoalR.raw,
+        monusShift: betaGoalR.minVal,
+        powSet: glitch ? [] : ["R0"],
+        powDeadlock: glitch,
+        note: glitch
+          ? "Spohn contingent policy reaches Goal despite 1-bit sensor flip."
+          : "Goal verified on Right branch with exact minimax total " + minimaxRoot + "."
+      },
+      n_open_fail: {
+        id: "n_open_fail",
+        kind: "FAIL",
+        title: "Open-Loop grab_L",
+        action: "grab_L (blind)",
+        actionCost: 1,
+        minimaxCost: INF,
+        formula: "d*_open = max(c(L0), c(R0)) = max(1, ∞) = ∞",
+        beta: M2_PRIOR,
+        raw: M2_PRIOR,
+        monusShift: 0,
+        powSet: powRoot,
+        powDeadlock: false,
+        note: "Skipping peek leaves R0 at rank 0. Blind grab_L fails with worst-case cost ∞."
+      }
+    };
+
+    return { nodes, minimaxRoot, peekCost, grabCost };
+  }
+
+  /* =====================================================================
+   * 5. MODE 3 DATA & LIVE INTEGER BITMASK PARETO FRONTIER ENGINE
+   * ===================================================================== */
+  const M3_AGENTS = [
+    {
+      id: "a0", gen: 0, name: "Base A₀", sub: "Seed agent",
+      x: 112, y: 390, track: "base",
+      solvedMask: 0b0000000011, totalSteps: 48, libraryDL: 4, ladderPass: true,
+      upgrade: "Identity quotient q_0 · unfactored baseline",
+      note: "Initial discrete agent solving two baseline corridor tasks T0 and T1."
+    },
+    {
+      id: "a1", gen: 1, name: "Greedy A₁", sub: "Local macro",
+      x: 318, y: 172, track: "greedy",
+      solvedMask: 0b0000001111, totalSteps: 36, libraryDL: 4, ladderPass: true,
+      upgrade: "Shallow tactical macro (+2 score immediately)",
+      note: "Width-1 greedy picks A1 immediately and discards zero-gain structural probes."
+    },
+    {
+      id: "a2", gen: 1, name: "CEGAR A₂", sub: "ΔI_B = 0 valley",
+      x: 318, y: 408, track: "frontier",
+      solvedMask: 0b0000010001, totalSteps: 44, libraryDL: 4, ladderPass: true,
+      upgrade: "Move 1 predicate split seed (unlocks T4)",
+      note: "Zero headline gain (I_B = 2/10) yet solves unique bit T4. Pareto keeps it alive."
+    },
+    {
+      id: "a3", gen: 1, name: "E-Graph A₃", sub: "ΔI_B = 0 valley",
+      x: 318, y: 606, track: "frontier",
+      solvedMask: 0b0000100010, totalSteps: 43, libraryDL: 4, ladderPass: true,
+      upgrade: "Move 2b rewrite seed (unlocks T5)",
+      note: "Zero headline gain (I_B = 2/10) yet solves unique bit T5. Pareto keeps it alive."
+    },
+    {
+      id: "a4", gen: 2, name: "Greedy Peak A₄", sub: "Stuck at 4/10",
+      x: 548, y: 172, track: "greedy",
+      solvedMask: 0b0000001111, totalSteps: 34, libraryDL: 7, ladderPass: true,
+      upgrade: "Local refinement exhausted (no split or rewrite)",
+      note: "Width-1 greedy stalls forever on this local ridge without structural moves."
+    },
+    {
+      id: "a7", gen: 2, name: "Lookup A₇", sub: "Rejected by B_dl",
+      x: 548, y: 292, track: "rejected",
+      solvedMask: 0b0000001111, totalSteps: 14, libraryDL: 19, ladderPass: false,
+      upgrade: "Memorized lookup table (DL 19 > B_dl = 12)",
+      note: "Evidence boundary (E, B) rejects lookup memorization via MDL budget B_dl."
+    },
+    {
+      id: "a5", gen: 2, name: "Quotient A₅", sub: "CEGAR specialist",
+      x: 548, y: 430, track: "frontier",
+      solvedMask: 0b0011010011, totalSteps: 32, libraryDL: 4, ladderPass: true,
+      upgrade: "Full CEGAR Split + Hopcroft Merge (T4, T6, T7)",
+      note: "Specialist agent clearing all state-aliasing tasks with compact quotient q_G."
+    },
+    {
+      id: "a6", gen: 2, name: "Rewrite A₆", sub: "E-Graph specialist",
+      x: 548, y: 606, track: "frontier",
+      solvedMask: 0b1100100011, totalSteps: 30, libraryDL: 4, ladderPass: true,
+      upgrade: "Certified E-Graph Equate + Macros (T5, T8, T9)",
+      note: "Specialist agent compressing every long detour via certified algebraic rewrites."
+    },
+    {
+      id: "a8", gen: 3, name: "Transfer A₈", sub: "A₅ ⊕ A₆ merge",
+      x: 774, y: 468, track: "recombined",
+      solvedMask: 0b1111110011, totalSteps: 26, libraryDL: 6, ladderPass: true,
+      upgrade: "Horizontal transfer unifying q_G and rewrite library L",
+      note: "Recombining both frontier specialists jumps across the valley to I_B = 8/10."
+    },
+    {
+      id: "a9", gen: 4, name: "Mastery A₉", sub: "10/10 verified",
+      x: 1054, y: 394, track: "goal",
+      solvedMask: 0b1111111111, totalSteps: 22, libraryDL: 6, ladderPass: true,
+      upgrade: "Passes immutable Blum-Hardt 1-bit ladder (E, B)",
+      note: "Crosses holdout boundary (E, B) with full 10/10 coverage and minimal fuel."
+    }
+  ];
+
+  const M3_EDGES = [
+    { from: "a0", to: "a1", kind: "greedy",   label: "+2 greedy" },
+    { from: "a0", to: "a2", kind: "frontier", label: "ΔI=0 · T4" },
+    { from: "a0", to: "a3", kind: "frontier", label: "ΔI=0 · T5" },
+    { from: "a1", to: "a4", kind: "greedy",   label: "local cap" },
+    { from: "a1", to: "a7", kind: "rejected", label: "DL bloat" },
+    { from: "a2", to: "a5", kind: "frontier", label: "CEGAR" },
+    { from: "a3", to: "a6", kind: "frontier", label: "E-Graph" },
+    { from: "a5", to: "a8", kind: "transfer", label: "transfer" },
+    { from: "a6", to: "a8", kind: "transfer", label: "transfer" },
+    { from: "a8", to: "a9", kind: "ladder",   label: "1-bit pass" },
+    { from: "a1", to: "a9", kind: "ladder_soft", label: "tactics" }
+  ];
+
+  function bitmaskDominates(x, y) {
+    // x dominates y iff x solves every task y solves, uses <= steps, <= DL, with strict improvement
+    const superset = (y.solvedMask & x.solvedMask) === y.solvedMask;
+    if (!superset) return false;
+    if (x.totalSteps > y.totalSteps) return false;
+    if (x.libraryDL > y.libraryDL) return false;
+    return (
+      x.solvedMask !== y.solvedMask ||
+      x.totalSteps < y.totalSteps ||
+      x.libraryDL < y.libraryDL
+    );
+  }
+
+  function computeM3Model() {
+    const active = M3_AGENTS.filter(function (a) { return a.gen <= state.m3Gen; });
+    const admissible = active.filter(function (a) { return a.ladderPass; });
+
+    const frontierIds = new Set();
+    for (const a of admissible) {
+      let dominated = false;
+      for (const b of admissible) {
+        if (a.id !== b.id && bitmaskDominates(b, a)) {
+          dominated = true;
+          break;
+        }
+      }
+      if (!dominated) frontierIds.add(a.id);
+    }
+
+    // Greedy best (Width-1 greedy only climbs a0 -> a1 -> a4)
+    const greedyActive = active.filter(function (a) { return a.track === "base" || a.track === "greedy"; });
+    let greedyBest = 0;
+    for (const a of greedyActive) {
+      const c = popcount10(a.solvedMask);
+      if (c > greedyBest) greedyBest = c;
+    }
+
+    let paretoBest = 0;
+    for (const a of admissible) {
+      const c = popcount10(a.solvedMask);
+      if (c > paretoBest) paretoBest = c;
+    }
+
+    // Ensure selected agent is visible at current generation
+    const agentById = {};
+    for (const a of M3_AGENTS) agentById[a.id] = a;
+    if (!agentById[state.m3SelectedAgent] || agentById[state.m3SelectedAgent].gen > state.m3Gen) {
+      const last = active[active.length - 1];
+      state.m3SelectedAgent = last ? last.id : "a0";
+    }
+
+    return { active, agentById, frontierIds, greedyBest, paretoBest };
+  }
+
+  /* =====================================================================
+   * 6. PURE VECTOR SVG GENERATORS (SHARED BY LIVE STAGE & RETINA EXPORT)
+   * ===================================================================== */
+  const FONT_SANS = "-apple-system, BlinkMacSystemFont, Inter, Segoe UI, Roboto, Helvetica, Arial, sans-serif";
+  const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
+  function svgDefs() {
+    return (
+      '<defs>' +
+      '<marker id="arr-zinc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1,2 L9,5 L1,8 z" fill="#71717a"/></marker>' +
+      '<marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1,1.5 L9,5 L1,8.5 z" fill="#10b981"/></marker>' +
+      '<marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1.5 L9,5 L1,8.5 z" fill="#8b5cf6"/></marker>' +
+      '<marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1,1.5 L9,5 L1,8.5 z" fill="#3b82f6"/></marker>' +
+      '<marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1,1.5 L9,5 L1,8.5 z" fill="#f43f5e"/></marker>' +
+      '</defs>'
+    );
+  }
+
+  /* ----- MODE 1 SVG BUILDER ----- */
+  function buildMode1SvgInner(model) {
+    const spread = state.layerSpread;
+    const originX = 434;
+    const originY = 550 + Math.round((spread - 212) * 0.45);
+
+    function iso(gx, gy, layer) {
+      return {
+        x: Math.round(originX + gx * 148 - gy * 92),
+        y: Math.round(originY + gx * 19 + gy * 34 - layer * spread)
+      };
+    }
+
+    function slabPoints(layer, gx0, gx1, gy0, gy1) {
+      const p0 = iso(gx0, gy0, layer);
+      const p1 = iso(gx1, gy0, layer);
+      const p2 = iso(gx1, gy1, layer);
+      const p3 = iso(gx0, gy1, layer);
+      return p0.x + "," + p0.y + " " + p1.x + "," + p1.y + " " + p2.x + "," + p2.y + " " + p3.x + "," + p3.y;
+    }
+
+    // Determine highlighted fiber & macro chain
+    const activeMacroId = state.m1HoverMacro || (state.m1Selection.kind === "macro" ? state.m1Selection.id : null);
+    const activeMacro = activeMacroId ? model.macros.find(function (m) { return m.id === activeMacroId; }) : null;
+
+    const focusedFiber = new Set();
+    let focusedBoxId = null;
+    if (state.m1Selection.kind === "z1") {
+      focusedBoxId = state.m1Selection.id;
+      const b = model.z1Boxes.find(function (x) { return x.id === focusedBoxId; });
+      if (b) b.members.forEach(function (id) { focusedFiber.add(id); });
+    } else if (state.m1Selection.kind === "z2") {
+      focusedBoxId = state.m1Selection.id;
+      const b = model.z2Boxes.find(function (x) { return x.id === focusedBoxId; });
+      if (b) b.members.forEach(function (id) { focusedFiber.add(id); });
+    }
+
+    const optEdgeKeys = new Set(model.optimalPathEdges.map(function (e) { return e.from + ">" + e.to + ":" + e.action; }));
+    const optNodeIds = new Set(model.optimalPathNodes);
+    const macroEdgeKeys = new Set(activeMacro ? activeMacro.chainEdges.map(function (e) { return e.from + ">" + e.to + ":" + e.action; }) : []);
+    const macroNodeIds = new Set(activeMacro ? activeMacro.chainNodes : []);
+
+    const out = [];
+
+    // Helper for isometric slab grid lines
+    function drawSlab(layer, title, sub, accent, gx0, gx1, gy0, gy1) {
+      const pts = slabPoints(layer, gx0, gx1, gy0, gy1);
+      const fill = layer === 0 ? "#111114" : (layer === 1 ? "#131620" : "#161321");
+      const fillOp = layer === 0 ? "0.92" : "0.52";
+      const stroke = layer === 0 ? "#27272a" : (layer === 1 ? "#24355a" : "#3b2768");
+      out.push('<polygon points="' + pts + '" fill="' + fill + '" fill-opacity="' + fillOp + '" stroke="' + stroke + '" stroke-width="1.2"/>');
+
+      // Subtle isometric reference grid lines
+      for (let gx = Math.ceil(gx0); gx <= Math.floor(gx1); gx += 1) {
+        const a = iso(gx, gy0, layer);
+        const b = iso(gx, gy1, layer);
+        out.push('<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>');
+      }
+      for (let gy = Math.ceil(gy0); gy <= Math.floor(gy1); gy += 1) {
+        const a = iso(gx0, gy, layer);
+        const b = iso(gx1, gy, layer);
+        out.push('<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>');
+      }
+
+      // Dedicated left gutter badge aligned to plane vertical center (never collides with nodes)
+      const leftCorner = iso(gx0, gy1, layer);
+      const lx = 24;
+      const ly = leftCorner.y - 6;
+      out.push('<line x1="' + (lx + 124) + '" y1="' + (ly - 8) + '" x2="' + leftCorner.x + '" y2="' + leftCorner.y + '" stroke="' + accent + '" stroke-opacity="0.30" stroke-width="1" stroke-dasharray="3,3"/>');
+      out.push('<rect x="' + (lx - 4) + '" y="' + (ly - 26) + '" width="128" height="36" rx="4" fill="#18181b" fill-opacity="0.94"/>');
+      out.push('<rect x="' + (lx - 4) + '" y="' + (ly - 26) + '" width="3" height="36" rx="1.5" fill="' + accent + '"/>');
+      out.push('<text x="' + (lx + 7) + '" y="' + (ly - 11) + '" fill="' + accent + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + escXml(title) + '</text>');
+      out.push('<text x="' + (lx + 7) + '" y="' + (ly + 3) + '" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="10" font-weight="500">' + escXml(sub) + '</text>');
+    }
+
+    // ---- LAYER 0: CONCRETE FLOOR S ----
+    drawSlab(0, "LAYER 0 · S", "Concrete Floor", "#10b981", -0.25, 4.70, -0.45, 2.75);
+
+    // Draw Layer 0 directed edges
+    for (const e of model.edges) {
+      const a = iso(model.nodeById[e.from].gx, model.nodeById[e.from].gy, 0);
+      const b = iso(model.nodeById[e.to].gx, model.nodeById[e.to].gy, 0);
+      const key = e.from + ">" + e.to + ":" + e.action;
+      const isOpt = !activeMacro && optEdgeKeys.has(key);
+      const isMacro = macroEdgeKeys.has(key);
+
+      if (e.from === e.to) {
+        // Absorbing self-loop on Trap Pit
+        const cx = a.x - 24;
+        const cy = a.y + 18;
+        out.push(
+          '<path d="M ' + (a.x - 14) + ' ' + (a.y + 10) + ' C ' + (cx - 24) + ' ' + (cy + 16) + ', ' + (cx + 12) + ' ' + (cy + 30) + ', ' + (a.x + 2) + ' ' + (a.y + 17) + '" fill="none" stroke="#f43f5e" stroke-width="1.4" stroke-dasharray="3,3" marker-end="url(#arr-rose)"/>'
+        );
+        continue;
+      }
+
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const ux = dx / len;
+      const uy = dy / len;
+      const padStart = 20;
+      const padEnd = 22;
+      const x1 = a.x + ux * padStart;
+      const y1 = a.y + uy * padStart;
+      const x2 = b.x - ux * padEnd;
+      const y2 = b.y - uy * padEnd;
+
+      // Gentle curve offset for E-Graph shortcut and reverse edges so arrows never overlap
+      let curve = 0;
+      if (e.kind === "egraph") curve = -22;
+      else if (e.from === "s5" && e.to === "s4") curve = 20;
+      else if (e.from === "s4" && e.to === "s5") curve = -14;
+      else if (e.from === "s10" && e.to === "s11") curve = 16;
+
+      const mx = (x1 + x2) / 2 - uy * curve;
+      const my = (y1 + y2) / 2 + ux * curve;
+
+      let stroke = "#52525b";
+      let width = 1.5;
+      let marker = "url(#arr-zinc)";
+      let dash = "";
+
+      if (e.kind === "trap") {
+        stroke = "#f43f5e";
+        width = 1.8;
+        marker = "url(#arr-rose)";
+        dash = "5,3";
+      } else if (e.kind === "egraph") {
+        stroke = "#10b981";
+        width = 2.4;
+        marker = "url(#arr-emerald)";
+        dash = "6,3";
+      } else if (e.kind === "detour") {
+        stroke = "#71717a";
+        width = 1.6;
+      }
+
+      if (isOpt) {
+        stroke = "#10b981";
+        width = 3.2;
+        marker = "url(#arr-emerald)";
+        dash = "";
+      }
+      if (isMacro) {
+        stroke = "#8b5cf6";
+        width = 3.4;
+        marker = "url(#arr-violet)";
+        dash = "";
+      }
+
+      const pathD = curve === 0
+        ? "M " + x1.toFixed(1) + " " + y1.toFixed(1) + " L " + x2.toFixed(1) + " " + y2.toFixed(1)
+        : "M " + x1.toFixed(1) + " " + y1.toFixed(1) + " Q " + mx.toFixed(1) + " " + my.toFixed(1) + " " + x2.toFixed(1) + " " + y2.toFixed(1);
+
+      out.push('<path d="' + pathD + '" fill="none" stroke="' + stroke + '" stroke-width="' + width + '"' + (dash ? ' stroke-dasharray="' + dash + '"' : "") + ' marker-end="' + marker + '"/>');
+
+      // Edge integer cost pill
+      const lx = curve === 0 ? (x1 + x2) / 2 : (0.25 * x1 + 0.5 * mx + 0.25 * x2);
+      const ly = curve === 0 ? (y1 + y2) / 2 : (0.25 * y1 + 0.5 * my + 0.25 * y2);
+      const pillBg = isMacro ? "#3b1f7a" : (isOpt || e.kind === "egraph" ? "#064e3b" : (e.kind === "trap" ? "#4c0519" : "#18181b"));
+      const pillFg = isMacro ? "#c4b5fd" : (isOpt || e.kind === "egraph" ? "#6ee7b7" : (e.kind === "trap" ? "#fda4af" : "#a1a1aa"));
+      out.push('<rect x="' + (lx - 9) + '" y="' + (ly - 8) + '" width="18" height="15" rx="3" fill="' + pillBg + '"/>');
+      out.push('<text x="' + lx + '" y="' + (ly + 3) + '" text-anchor="middle" fill="' + pillFg + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + e.cost + '</text>');
+    }
+
+    // Draw Layer 0 concrete vertices (showing exact Lawvere d*(s, G) inside node)
+    for (const n of M1_NODES) {
+      const p = iso(n.gx, n.gy, 0);
+      const d = model.distToGoal[n.id];
+      const isStart = state.m1StartId === n.id;
+      const isSelected = state.m1Selection.kind === "node" && state.m1Selection.id === n.id;
+      const inFiber = focusedFiber.has(n.id);
+      const inOpt = !activeMacro && optNodeIds.has(n.id);
+      const inMacro = macroNodeIds.has(n.id);
+
+      let fill = "#27272a";
+      let stroke = "#52525b";
+      let dColor = "#f4f4f5";
+      let strokeW = 1.5;
+
+      if (n.goal) {
+        fill = "#064e3b";
+        stroke = "#10b981";
+        dColor = "#6ee7b7";
+        strokeW = 2.4;
+      } else if (n.trap) {
+        fill = "#4c0519";
+        stroke = "#f43f5e";
+        dColor = "#fda4af";
+        strokeW = 2.2;
+      } else if (inMacro) {
+        fill = "#2e1065";
+        stroke = "#8b5cf6";
+        dColor = "#ddd6fe";
+        strokeW = 2.4;
+      } else if (inOpt) {
+        fill = "#064e3b";
+        stroke = "#10b981";
+        dColor = "#6ee7b7";
+        strokeW = 2.2;
+      } else if (inFiber) {
+        fill = "#172554";
+        stroke = "#3b82f6";
+        dColor = "#93c5fd";
+        strokeW = 2.4;
+      }
+
+      if (isStart || isSelected) {
+        strokeW = 2.8;
+        if (!n.trap && !n.goal) stroke = "#34d399";
+      }
+
+      out.push('<g class="svg-hit" data-hit-kind="m1-node" data-hit-id="' + n.id + '">');
+      if (isStart) {
+        out.push('<circle cx="' + p.x + '" cy="' + p.y + '" r="22" fill="none" stroke="' + (n.trap ? "#f43f5e" : "#10b981") + '" stroke-opacity="0.45" stroke-width="2" stroke-dasharray="4,3"/>');
+      }
+      out.push('<circle cx="' + p.x + '" cy="' + p.y + '" r="16" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"/>');
+      out.push('<text x="' + p.x + '" y="' + (p.y + 4) + '" text-anchor="middle" fill="' + dColor + '" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + fmtCost(d) + '</text>');
+
+      // Node short label cleanly below circle
+      const labelY = n.id === "s2" || n.id === "s3" ? p.y - 22 : p.y + 29;
+      out.push('<rect x="' + (p.x - 32) + '" y="' + (labelY - 10) + '" width="64" height="14" rx="3" fill="#09090b" fill-opacity="0.82"/>');
+      out.push('<text x="' + p.x + '" y="' + (labelY + 1) + '" text-anchor="middle" fill="' + (n.trap ? "#fb7185" : (n.goal ? "#34d399" : "#d4d4d8")) + '" font-family="' + FONT_SANS + '" font-size="10" font-weight="600">' + escXml(n.short) + '</text>');
+      out.push('</g>');
+    }
+
+    // ---- VERTICAL PROJECTION THREADS: LAYER 0 -> LAYER 1 ----
+    for (const box of model.z1Boxes) {
+      const bp = iso(box.gx, box.gy, 1);
+      const isFocused = state.m1Selection.kind === "z1" && state.m1Selection.id === box.id;
+      const isContra = box.contradictions.length > 0;
+
+      for (const mid of box.members) {
+        const np = iso(model.nodeById[mid].gx, model.nodeById[mid].gy, 0);
+        const isZ2Fiber = state.m1Selection.kind === "z2" && focusedFiber.has(mid);
+        const isMacroNode = macroNodeIds.has(mid);
+        const threadColor = isContra
+          ? "#f43f5e"
+          : (isMacroNode ? "#8b5cf6" : (isFocused || isZ2Fiber ? "#60a5fa" : "#52525b"));
+        const threadOp = isContra || isFocused || isZ2Fiber || isMacroNode ? "0.78" : "0.26";
+        const threadW = isContra || isFocused || isZ2Fiber || isMacroNode ? "1.6" : "1";
+        out.push(
+          '<line x1="' + np.x + '" y1="' + (np.y - 16) + '" x2="' + bp.x + '" y2="' + (bp.y + 13) + '" stroke="' + threadColor + '" stroke-opacity="' + threadOp + '" stroke-width="' + threadW + '" stroke-dasharray="3,3"/>'
+        );
+      }
+    }
+
+    // ---- LAYER 1: REFINED QUOTIENT Z1 ----
+    drawSlab(1, "LAYER 1 · Z₁", "CEGAR + Hopcroft", "#3b82f6", -0.25, 4.70, -0.45, 2.75);
+
+    // Subtle quotient flow edges on Z1 (only key abstraction links to keep plane crisp)
+    const z1ById = {};
+    for (const b of model.z1Boxes) z1ById[b.id] = b;
+    const z1LinkPairs = [];
+    if (z1ById.z1_hall) {
+      z1LinkPairs.push(["z1_entry", "z1_hall"], ["z1_hall", "z1_dt_a"], ["z1_hall", "z1_key_room"]);
+    } else {
+      z1LinkPairs.push(["z1_entry", "z1_hall_n"], ["z1_entry", "z1_hall_s"], ["z1_hall_n", "z1_dt_a"], ["z1_hall_s", "z1_key_room"]);
+    }
+    z1LinkPairs.push(["z1_dt_a", "z1_dt_b"], ["z1_dt_b", "z1_key_room"], ["z1_key_room", "z1_armed"], ["z1_armed", "z1_bridge"]);
+    if (z1ById.z1_door_mix) {
+      z1LinkPairs.push(["z1_bridge", "z1_door_mix"], ["z1_door_mix", "z1_vault"]);
+    } else {
+      z1LinkPairs.push(["z1_bridge", "z1_door1"], ["z1_door1", "z1_vault"]);
+    }
+
+    for (const pair of z1LinkPairs) {
+      const aBox = z1ById[pair[0]];
+      const bBox = z1ById[pair[1]];
+      if (!aBox || !bBox) continue;
+      const a = iso(aBox.gx, aBox.gy, 1);
+      const b = iso(bBox.gx, bBox.gy, 1);
+      const isShort = pair[1] === "z1_key_room" && (pair[0] === "z1_hall" || pair[0] === "z1_hall_s");
+      if (isShort && !state.egraphShortcut) continue;
+      out.push(
+        '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="' + (isShort ? "#10b981" : "#3b82f6") + '" stroke-opacity="' + (isShort ? "0.7" : "0.35") + '" stroke-width="' + (isShort ? "1.8" : "1.2") + '"' + (isShort ? ' stroke-dasharray="4,3"' : "") + '/>'
+      );
+    }
+
+    // Draw Layer 1 quotient boxes
+    for (const box of model.z1Boxes) {
+      const p = iso(box.gx, box.gy, 1);
+      const isContra = box.contradictions.length > 0;
+      const isSelected = state.m1Selection.kind === "z1" && state.m1Selection.id === box.id;
+      const w = isContra ? 114 : (box.merged ? 104 : 84);
+      const h = isContra ? 34 : 26;
+
+      let fill = "#172554";
+      let stroke = "#3b82f6";
+      let fg = "#bfdbfe";
+      if (box.trap) {
+        fill = "#4c0519";
+        stroke = "#f43f5e";
+        fg = "#fda4af";
+      } else if (box.goal) {
+        fill = "#064e3b";
+        stroke = "#10b981";
+        fg = "#6ee7b7";
+      } else if (isContra) {
+        fill = "#4c0519";
+        stroke = "#f43f5e";
+        fg = "#fda4af";
+      } else if (box.merged) {
+        fill = "#1e3a8a";
+        stroke = "#60a5fa";
+        fg = "#eff6ff";
+      }
+
+      out.push('<g class="svg-hit" data-hit-kind="m1-z1" data-hit-id="' + box.id + '">');
+      if (isContra) {
+        out.push('<rect x="' + (p.x - w / 2 - 4) + '" y="' + (p.y - h / 2 - 4) + '" width="' + (w + 8) + '" height="' + (h + 8) + '" rx="6" fill="none" stroke="#f43f5e" stroke-opacity="0.65" stroke-width="1.8" stroke-dasharray="4,3"/>');
+      } else if (isSelected) {
+        out.push('<rect x="' + (p.x - w / 2 - 3) + '" y="' + (p.y - h / 2 - 3) + '" width="' + (w + 6) + '" height="' + (h + 6) + '" rx="5" fill="none" stroke="#93c5fd" stroke-width="2"/>');
+      }
+      out.push('<rect x="' + (p.x - w / 2) + '" y="' + (p.y - h / 2) + '" width="' + w + '" height="' + h + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (isSelected || isContra ? 2 : 1.4) + '"/>');
+      if (isContra) {
+        out.push('<text x="' + p.x + '" y="' + (p.y - 3) + '" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_SANS + '" font-size="10.5" font-weight="700">' + escXml(box.label) + '</text>');
+        out.push('<text x="' + p.x + '" y="' + (p.y + 10) + '" text-anchor="middle" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">unlock ✓ / ✗</text>');
+      } else {
+        out.push('<text x="' + p.x + '" y="' + (p.y + 4) + '" text-anchor="middle" fill="' + fg + '" font-family="' + FONT_SANS + '" font-size="10.5" font-weight="600">' + escXml(box.label) + '</text>');
+      }
+      out.push('</g>');
+    }
+
+    // ---- VERTICAL PROJECTION THREADS: LAYER 1 -> LAYER 2 ----
+    const z2ById = {};
+    for (const z2 of model.z2Boxes) z2ById[z2.id] = z2;
+
+    for (const z2 of model.z2Boxes) {
+      const zp = iso(z2.gx, z2.gy, 2);
+      const isFocused = state.m1Selection.kind === "z2" && state.m1Selection.id === z2.id;
+      // Connect each representative Z1 box whose first member belongs to this Z2 class
+      for (const box of model.z1Boxes) {
+        const rep = model.nodeById[box.members[0]];
+        if (rep.z2 !== z2.id) continue;
+        const bp = iso(box.gx, box.gy, 1);
+        out.push(
+          '<line x1="' + bp.x + '" y1="' + (bp.y - 13) + '" x2="' + zp.x + '" y2="' + (zp.y + 20) + '" stroke="' + (isFocused ? "#a78bfa" : "#52525b") + '" stroke-opacity="' + (isFocused ? "0.72" : "0.22") + '" stroke-width="' + (isFocused ? "1.6" : "1") + '" stroke-dasharray="3,4"/>'
+        );
+      }
+    }
+
+    // ---- LAYER 2: STRATEGY QUOTIENT Z2 ----
+    drawSlab(2, "LAYER 2 · Z₂", "Macro Highways", "#8b5cf6", -0.25, 4.70, -0.45, 2.20);
+
+    // Draw Strategy Boxes on Z2
+    for (const z2 of model.z2Boxes) {
+      const p = iso(z2.gx, z2.gy, 2);
+      const isSelected = state.m1Selection.kind === "z2" && state.m1Selection.id === z2.id;
+      const w = 138;
+      const h = 44;
+      const fill = z2.goal ? "#064e3b" : "#1e1b4b";
+      const stroke = z2.goal ? "#10b981" : (isSelected ? "#c4b5fd" : "#8b5cf6");
+      const fg = z2.goal ? "#6ee7b7" : "#ede9fe";
+      const subFg = z2.goal ? "#a7f3d0" : "#a78bfa";
+
+      out.push('<g class="svg-hit" data-hit-kind="m1-z2" data-hit-id="' + z2.id + '">');
+      if (isSelected) {
+        out.push('<rect x="' + (p.x - w / 2 - 4) + '" y="' + (p.y - h / 2 - 4) + '" width="' + (w + 8) + '" height="' + (h + 8) + '" rx="6" fill="none" stroke="' + stroke + '" stroke-opacity="0.55" stroke-width="2"/>');
+      }
+      out.push('<rect x="' + (p.x - w / 2) + '" y="' + (p.y - h / 2) + '" width="' + w + '" height="' + h + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="2"/>');
+      out.push('<text x="' + p.x + '" y="' + (p.y - 3) + '" text-anchor="middle" fill="' + fg + '" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">' + escXml(z2.label) + '</text>');
+      out.push('<text x="' + p.x + '" y="' + (p.y + 13) + '" text-anchor="middle" fill="' + subFg + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="600">' + escXml(z2.sub) + '</text>');
+      out.push('</g>');
+    }
+
+    // Draw Violet Macro Highway Arcs M1 & M2 soaring cleanly above Layer 2
+    for (const m of model.macros) {
+      const a = iso(z2ById[m.fromZ2].gx, z2ById[m.fromZ2].gy, 2);
+      const b = iso(z2ById[m.toZ2].gx, z2ById[m.toZ2].gy, 2);
+      const isHot = activeMacroId === m.id;
+      const sx = a.x + 28;
+      const sy = a.y - 23;
+      const ex = b.x - 28;
+      const ey = b.y - 23;
+      const cx = (sx + ex) / 2;
+      const cy = Math.min(sy, ey) - 82;
+
+      out.push('<g class="svg-hit" data-hit-kind="m1-macro" data-hit-id="' + m.id + '">');
+      // Soft violet outer halo + crisp solid highway arc
+      out.push('<path d="M ' + sx + ' ' + sy + ' Q ' + cx + ' ' + cy + ' ' + ex + ' ' + ey + '" fill="none" stroke="#8b5cf6" stroke-opacity="' + (isHot ? "0.35" : "0.18") + '" stroke-width="' + (isHot ? 11 : 7) + '"/>');
+      out.push('<path d="M ' + sx + ' ' + sy + ' Q ' + cx + ' ' + cy + ' ' + ex + ' ' + ey + '" fill="none" stroke="' + (isHot ? "#c4b5fd" : "#8b5cf6") + '" stroke-width="' + (isHot ? 3.4 : 2.6) + '" marker-end="url(#arr-violet)"/>');
+
+      // Label pill centered at arc apex
+      const ax = Math.round(0.25 * sx + 0.5 * cx + 0.25 * ex);
+      const ay = Math.round(0.25 * sy + 0.5 * cy + 0.25 * ey) - 18;
+      const pw = 166;
+      const ph = 34;
+      out.push('<rect x="' + (ax - pw / 2) + '" y="' + (ay - ph / 2) + '" width="' + pw + '" height="' + ph + '" rx="4" fill="' + (isHot ? "#3b1f7a" : "#1e1b4b") + '" stroke="' + (isHot ? "#c4b5fd" : "#8b5cf6") + '" stroke-width="' + (isHot ? 2 : 1.3) + '"/>');
+      out.push('<text x="' + ax + '" y="' + (ay - 3) + '" text-anchor="middle" fill="#f5f3ff" font-family="' + FONT_SANS + '" font-size="11" font-weight="700">' + escXml(m.label) + '</text>');
+      out.push('<text x="' + ax + '" y="' + (ay + 11) + '" text-anchor="middle" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">DL = ' + m.dl + ' · exec = ' + m.execCost + '</text>');
+      out.push('</g>');
+    }
+
+    // Subtle top-right live summary badge inside diagram
+    const statusOk = model.totalContradictions === 0;
+    out.push('<g transform="translate(952, 24)">');
+    out.push('<rect x="0" y="0" width="224" height="58" rx="4" fill="#18181b" fill-opacity="0.94"/>');
+    out.push('<rect x="0" y="0" width="3" height="58" rx="1.5" fill="' + (statusOk ? "#10b981" : "#f43f5e") + '"/>');
+    out.push('<text x="12" y="19" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">LIVE QUOTIENT CHECK</text>');
+    out.push('<text x="12" y="36" fill="' + (statusOk ? "#34d399" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + (statusOk ? "0 contradictions · Sound" : model.totalContradictions + " contradiction · Split") + '</text>');
+    out.push('<text x="12" y="51" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">d*(' + model.nodeById[state.m1StartId].short + ', G) = ' + fmtCost(model.distToGoal[state.m1StartId]) + '</text>');
+    out.push('</g>');
+
+    return out.join("");
+  }
+
+  /* ----- MODE 2 SVG BUILDER ----- */
+  function buildMode2SvgInner(model) {
+    const sel = model.nodes[state.m2SelectedNode] || model.nodes.n_root;
+    const out = [];
+
+    // Left panel backdrop: Spohn Ranked Belief Cloud
+    out.push('<rect x="24" y="24" width="432" height="744" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="54" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="15" font-weight="700">Spohn Ranked Belief Cloud</text>');
+    out.push('<text x="44" y="73" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">β : S → ℕ ∪ {∞} · min-plus Viterbi + Cost.monus</text>');
+
+    // Selected node badge inside left panel
+    out.push('<rect x="44" y="88" width="392" height="34" rx="4" fill="#18181b"/>');
+    out.push('<rect x="44" y="88" width="3" height="34" rx="1.5" fill="' + (sel.kind === "FAIL" ? "#f43f5e" : (sel.kind === "GOAL" ? "#10b981" : "#3b82f6")) + '"/>');
+    out.push('<text x="57" y="109" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">Inspecting: ' + escXml(sel.title) + '</text>');
+    out.push('<text x="424" y="109" text-anchor="end" fill="#60a5fa" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">monus shift = ' + sel.monusShift + '</text>');
+
+    // Four horizontal Spohn Rank Strata (Rank 0, Rank 1, Rank >=2, Rank INF)
+    const strata = [
+      { rank: 0, label: "RANK 0 · MAP",         sub: "Most plausible hypotheses", bg: "#172554", bar: "#3b82f6", txt: "#93c5fd", y: 138, h: 102 },
+      { rank: 1, label: "RANK 1 · B₁ CUT",      sub: "Plausible hedged backup",   bg: "#172038", bar: "#2563eb", txt: "#60a5fa", y: 252, h: 92 },
+      { rank: 2, label: "RANK ≥ 2 · SURPRISING", sub: "Multi-step penalty",       bg: "#1c1c22", bar: "#52525b", txt: "#a1a1aa", y: 356, h: 86 },
+      { rank: INF, label: "RANK ∞ · RULED OUT", sub: "Zero transition support",   bg: "#141417", bar: "#3f3f46", txt: "#71717a", y: 454, h: 76 }
+    ];
+
+    for (const st of strata) {
+      out.push('<rect x="44" y="' + st.y + '" width="392" height="' + st.h + '" rx="4" fill="' + st.bg + '"/>');
+      out.push('<rect x="44" y="' + st.y + '" width="4" height="' + st.h + '" rx="2" fill="' + st.bar + '"/>');
+      out.push('<text x="60" y="' + (st.y + 20) + '" fill="' + st.txt + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + escXml(st.label) + '</text>');
+      out.push('<text x="424" y="' + (st.y + 20) + '" text-anchor="end" fill="#71717a" font-family="' + FONT_SANS + '" font-size="10">' + escXml(st.sub) + '</text>');
+
+      // Place hidden world states matching this rank stratum
+      const matched = [];
+      for (let i = 0; i < M2_STATES.length; i++) {
+        const r = sel.beta[i];
+        const bucket = r >= INF ? INF : (r >= 2 ? 2 : r);
+        if (bucket === st.rank) matched.push({ stObj: M2_STATES[i], rank: r, raw: sel.raw[i] });
+      }
+
+      if (matched.length === 0) {
+        out.push('<text x="60" y="' + (st.y + 52) + '" fill="#52525b" font-family="' + FONT_MONO + '" font-size="11">empty stratum</text>');
+      } else {
+        const cardW = matched.length <= 2 ? 174 : 114;
+        const gap = 10;
+        for (let k = 0; k < matched.length; k++) {
+          const item = matched[k];
+          const cx = 60 + k * (cardW + gap);
+          const cy = st.y + 32;
+          const ch = st.h - 44;
+          const cardBg = st.rank === 0 ? "#1d4ed8" : (st.rank === 1 ? "#1e3a8a" : (st.rank === 2 ? "#27272a" : "#18181b"));
+          const cardFg = st.rank === 0 ? "#ffffff" : (st.rank === 1 ? "#dbeafe" : "#a1a1aa");
+          out.push('<rect x="' + cx + '" y="' + cy + '" width="' + cardW + '" height="' + ch + '" rx="4" fill="' + cardBg + '"/>');
+          out.push('<text x="' + (cx + 10) + '" y="' + (cy + 19) + '" fill="' + cardFg + '" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">' + escXml(item.stObj.name) + '</text>');
+          out.push('<text x="' + (cx + 10) + '" y="' + (cy + 36) + '" fill="' + (st.rank === 0 ? "#bfdbfe" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10.5">β = ' + fmtCost(item.rank) + ' · raw ' + fmtCost(item.raw) + '</text>');
+        }
+      }
+    }
+
+    // Bottom Comparison Box inside Left Panel: Unweighted Pow(S) vs Spohn Ranked Belief
+    const powDead = sel.powDeadlock;
+    out.push('<rect x="44" y="548" width="392" height="198" rx="4" fill="#18181b"/>');
+    out.push('<text x="58" y="572" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12.5" font-weight="700">Sensor Noise Resilience Check</text>');
+
+    // Pow(S) card
+    out.push('<rect x="58" y="586" width="176" height="142" rx="4" fill="' + (powDead ? "#4c0519" : "#27272a") + '" stroke="' + (powDead ? "#f43f5e" : "#3f3f46") + '" stroke-width="1.5"/>');
+    out.push('<text x="70" y="608" fill="' + (powDead ? "#fda4af" : "#d4d4d8") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Unweighted Pow(S)</text>');
+    out.push('<text x="70" y="636" fill="' + (powDead ? "#fb7185" : "#f4f4f5") + '" font-family="' + FONT_MONO + '" font-size="15.5" font-weight="700">' + (powDead ? "∅ DEADLOCK" : "{" + sel.powSet.join(", ") + "}") + '</text>');
+    out.push('<text x="70" y="662" fill="' + (powDead ? "#fecdd3" : "#a1a1aa") + '" font-family="' + FONT_SANS + '" font-size="11">' + (powDead ? "Hard set intersection" : "Survives noise-free") + '</text>');
+    out.push('<text x="70" y="678" fill="' + (powDead ? "#fecdd3" : "#a1a1aa") + '" font-family="' + FONT_SANS + '" font-size="11">' + (powDead ? "empties on 1-bit flip." : "observations only.") + '</text>');
+    out.push('<text x="70" y="712" fill="' + (powDead ? "#fb7185" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + (powDead ? "STATUS · HALTED" : "STATUS · FRAGILE") + '</text>');
+
+    // Spohn beta card
+    const mapStates = M2_STATES.filter(function (s, idx) { return sel.beta[idx] === 0; }).map(function (s) { return s.id; });
+    const b1States = M2_STATES.filter(function (s, idx) { return sel.beta[idx] <= 1; }).map(function (s) { return s.id; });
+    out.push('<rect x="246" y="586" width="176" height="142" rx="4" fill="#064e3b" fill-opacity="0.45" stroke="#10b981" stroke-width="1.5"/>');
+    out.push('<text x="258" y="608" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Spohn Ranked β</text>');
+    out.push('<text x="258" y="636" fill="#ecfdf5" font-family="' + FONT_MONO + '" font-size="14.5" font-weight="700">MAP {' + mapStates.join(", ") + '}</text>');
+    out.push('<text x="258" y="662" fill="#a7f3d0" font-family="' + FONT_MONO + '" font-size="10.5">B₁(β) = {' + b1States.join(", ") + '}</text>');
+    out.push('<text x="258" y="680" fill="#a7f3d0" font-family="' + FONT_SANS + '" font-size="11">Cost.monus keeps</text>');
+    out.push('<text x="258" y="695" fill="#a7f3d0" font-family="' + FONT_SANS + '" font-size="11">min rank pinned to 0.</text>');
+    out.push('<text x="258" y="716" fill="#34d399" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">STATUS · ZERO COLLAPSE</text>');
+
+    // Right panel backdrop: AND-OR Contingent Policy Tree
+    out.push('<rect x="476" y="24" width="700" height="744" rx="4" fill="#111114"/>');
+    out.push('<text x="500" y="54" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="15" font-weight="700">AND-OR Contingent Policy Tree π</text>');
+    out.push('<text x="500" y="73" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">Minimax cost c(a) + max_o c(π_o) = ' + model.minimaxRoot + ' · click any node to inspect β</text>');
+
+    // Tree node positions inside roomy right panel (496..1158)
+    const pos = {
+      n_root:      { x: 556, y: 262, hw: 54 },
+      n_and:       { x: 744, y: 262, hw: 34 },
+      n_obs_l:     { x: 938, y: 168, hw: 58 },
+      n_obs_r:     { x: 938, y: 356, hw: 58 },
+      n_goal_l:    { x: 1114, y: 168, hw: 44 },
+      n_goal_r:    { x: 1114, y: 356, hw: 44 },
+      n_open_fail: { x: 862, y: 636, hw: 84 }
+    };
+
+    const edgeLabelOverlays = [];
+
+    // Tree edges (labels pushed into overlay list so they ALWAYS sit cleanly above edges, zero box overlap)
+    function treeEdge(fromId, toId, label, color, marker, labelOffX, labelOffY) {
+      const a = pos[fromId];
+      const b = pos[toId];
+      const sx = a.x + a.hw + 2;
+      const ex = b.x - b.hw - 6;
+      const mx = Math.round((sx + ex) / 2);
+      const pathD = a.y === b.y
+        ? "M " + sx + " " + a.y + " L " + ex + " " + b.y
+        : "M " + sx + " " + a.y + " C " + mx + " " + a.y + ", " + mx + " " + b.y + ", " + ex + " " + b.y;
+      out.push('<path d="' + pathD + '" fill="none" stroke="' + color + '" stroke-width="2.2" marker-end="url(#' + marker + ')"/>');
+
+      const lx = mx + (labelOffX || 0);
+      const ly = Math.round((a.y + b.y) / 2) + (labelOffY || -18);
+      const pw = Math.max(66, Math.round(label.length * 6.5 + 14));
+      edgeLabelOverlays.push(
+        '<rect x="' + (lx - pw / 2) + '" y="' + (ly - 10) + '" width="' + pw + '" height="18" rx="3" fill="#18181b"/>' +
+        '<text x="' + lx + '" y="' + (ly + 3) + '" text-anchor="middle" fill="' + color + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + escXml(label) + '</text>'
+      );
+    }
+
+    treeEdge("n_root", "n_and", "peek · c=1", "#a78bfa", "arr-violet", 0, -20);
+    treeEdge("n_and", "n_obs_l", state.sensorGlitch ? "obs=L (glitch)" : "obs = L", "#60a5fa", "arr-blue", -4, -36);
+    treeEdge("n_and", "n_obs_r", state.sensorGlitch ? "obs=R (glitch)" : "obs = R", "#60a5fa", "arr-blue", -4, 38);
+    treeEdge("n_obs_l", "n_goal_l", "grab_L · c=" + model.grabCost, "#34d399", "arr-emerald", 0, -22);
+    treeEdge("n_obs_r", "n_goal_r", "grab_R · c=" + model.grabCost, "#34d399", "arr-emerald", 0, 24);
+
+    // Draw Policy Tree Nodes
+    function drawOrBox(id, title, sub, accent, bg, w, h) {
+      const p = pos[id];
+      const isSel = state.m2SelectedNode === id;
+      out.push('<g class="svg-hit" data-hit-kind="m2-node" data-hit-id="' + id + '">');
+      if (isSel) {
+        out.push('<rect x="' + (p.x - w / 2 - 4) + '" y="' + (p.y - h / 2 - 4) + '" width="' + (w + 8) + '" height="' + (h + 8) + '" rx="6" fill="none" stroke="' + accent + '" stroke-width="2"/>');
+      }
+      out.push('<rect x="' + (p.x - w / 2) + '" y="' + (p.y - h / 2) + '" width="' + w + '" height="' + h + '" rx="4" fill="' + bg + '" stroke="' + accent + '" stroke-width="' + (isSel ? 2.2 : 1.5) + '"/>');
+      out.push('<text x="' + p.x + '" y="' + (p.y - 5) + '" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">' + escXml(title) + '</text>');
+      out.push('<text x="' + p.x + '" y="' + (p.y + 13) + '" text-anchor="middle" fill="' + accent + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + escXml(sub) + '</text>');
+      out.push('</g>');
+    }
+
+    // Root OR node
+    drawOrBox("n_root", "OR · Root", "peek · V*=" + model.minimaxRoot, "#a78bfa", "#2e1065", 108, 54);
+
+    // World AND diamond node
+    {
+      const p = pos.n_and;
+      const isSel = state.m2SelectedNode === "n_and";
+      const pts = p.x + "," + (p.y - 30) + " " + (p.x + 34) + "," + p.y + " " + p.x + "," + (p.y + 30) + " " + (p.x - 34) + "," + p.y;
+      out.push('<g class="svg-hit" data-hit-kind="m2-node" data-hit-id="n_and">');
+      out.push('<polygon points="' + pts + '" fill="#172554" stroke="' + (isSel ? "#93c5fd" : "#3b82f6") + '" stroke-width="' + (isSel ? 2.6 : 1.8) + '"/>');
+      out.push('<text x="' + p.x + '" y="' + (p.y - 2) + '" text-anchor="middle" fill="#eff6ff" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">AND</text>');
+      out.push('<text x="' + p.x + '" y="' + (p.y + 12) + '" text-anchor="middle" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="9.5">max_o</text>');
+      out.push('</g>');
+    }
+
+    // Branch OR nodes
+    const lblL = state.sensorGlitch ? "OR · obs L*" : "OR · obs L";
+    const lblR = state.sensorGlitch ? "OR · obs R*" : "OR · obs R";
+    drawOrBox("n_obs_l", lblL, "MAP {L0} · c=" + model.grabCost, "#60a5fa", "#172554", 116, 54);
+    drawOrBox("n_obs_r", lblR, "MAP {R0} · c=" + model.grabCost, "#60a5fa", "#172554", 116, 54);
+
+    // Goal nodes
+    drawOrBox("n_goal_l", "Goal L", "cost = " + model.minimaxRoot, "#34d399", "#064e3b", 88, 50);
+    drawOrBox("n_goal_r", "Goal R", "cost = " + model.minimaxRoot, "#34d399", "#064e3b", 88, 50);
+
+    // Render crisp edge labels above everything
+    out.push(edgeLabelOverlays.join(""));
+
+    // Minimax Formula Strip
+    out.push('<rect x="500" y="452" width="654" height="58" rx="4" fill="#18181b"/>');
+    out.push('<rect x="500" y="452" width="3" height="58" rx="1.5" fill="#10b981"/>');
+    out.push('<text x="516" y="474" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">CONTINGENT MINIMAX VALUE</text>');
+    out.push('<text x="516" y="495" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12.5" font-weight="700">V*(β₀, π) = c(peek) + max(c(π_L), c(π_R)) = ' + model.peekCost + ' + max(' + model.grabCost + ', ' + model.grabCost + ') = ' + model.minimaxRoot + '</text>');
+
+    // Contrast Strip: Open-Loop Failure (d*_open = INF)
+    out.push('<rect x="500" y="532" width="654" height="214" rx="4" fill="#18181b"/>');
+    out.push('<rect x="500" y="532" width="3" height="214" rx="1.5" fill="#f43f5e"/>');
+    out.push('<text x="518" y="558" fill="#fb7185" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">Open-Loop Contrast (No Active Sensing)</text>');
+    out.push('<text x="518" y="576" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">Without peek, β₀ retains rank-0 ambiguity across both curtains</text>');
+
+    // Mini diagram inside Open-Loop contrast box
+    out.push('<rect x="522" y="608" width="116" height="54" rx="4" fill="#27272a" stroke="#71717a" stroke-width="1.4"/>');
+    out.push('<text x="580" y="631" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="11.5" font-weight="700">Prior β₀</text>');
+    out.push('<text x="580" y="647" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">{L0:0, R0:0}</text>');
+
+    out.push('<path d="M 638 635 L 758 635" fill="none" stroke="#f43f5e" stroke-width="2.2" stroke-dasharray="5,4" marker-end="url(#arr-rose)"/>');
+    out.push('<rect x="656" y="608" width="84" height="17" rx="3" fill="#4c0519"/>');
+    out.push('<text x="698" y="620" text-anchor="middle" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">blind grab_L</text>');
+
+    // Clickable Open-Loop fail node
+    {
+      const isSel = state.m2SelectedNode === "n_open_fail";
+      out.push('<g class="svg-hit" data-hit-kind="m2-node" data-hit-id="n_open_fail">');
+      if (isSel) {
+        out.push('<rect x="760" y="604" width="176" height="62" rx="6" fill="none" stroke="#fb7185" stroke-width="2"/>');
+      }
+      out.push('<rect x="764" y="608" width="168" height="54" rx="4" fill="#4c0519" stroke="#f43f5e" stroke-width="1.8"/>');
+      out.push('<text x="848" y="630" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">Fails on R0 State</text>');
+      out.push('<text x="848" y="647" text-anchor="middle" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">d*_open = ∞</text>');
+      out.push('</g>');
+    }
+
+    // Side comparison readout
+    out.push('<rect x="954" y="604" width="178" height="62" rx="4" fill="#27272a"/>');
+    out.push('<text x="968" y="624" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">SEPARATION GAP</text>');
+    out.push('<text x="968" y="643" fill="#34d399" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">Contingent : ' + model.minimaxRoot + '</text>');
+    out.push('<text x="968" y="659" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">Open-Loop  : ∞</text>');
+
+    out.push('<text x="518" y="718" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">Active sensing trades 1 unit of fuel for finite worst-case reachability.</text>');
+
+    return out.join("");
+  }
+
+  /* ----- MODE 3 SVG BUILDER ----- */
+  function buildMode3SvgInner(model) {
+    const out = [];
+
+    // Subtle column backdrops for Gen 0..Gen 4
+    const genCols = [
+      { gen: 0, x: 34,  w: 160, title: "GEN 0", sub: "Seed A₀" },
+      { gen: 1, x: 210, w: 216, title: "GEN 1", sub: "Branch & Valley" },
+      { gen: 2, x: 442, w: 216, title: "GEN 2", sub: "Specialists" },
+      { gen: 3, x: 674, w: 204, title: "GEN 3", sub: "Recombine" },
+      { gen: 4, x: 944, w: 222, title: "GEN 4", sub: "Verified Peak" }
+    ];
+
+    for (const c of genCols) {
+      const unlocked = c.gen <= state.m3Gen;
+      out.push('<rect x="' + c.x + '" y="26" width="' + c.w + '" height="742" rx="4" fill="' + (unlocked ? "#111114" : "#0c0c0e") + '"/>');
+      out.push('<text x="' + (c.x + 14) + '" y="50" fill="' + (unlocked ? "#a1a1aa" : "#3f3f46") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + c.title + '</text>');
+      out.push('<text x="' + (c.x + 14) + '" y="66" fill="' + (unlocked ? "#71717a" : "#27272a") + '" font-family="' + FONT_SANS + '" font-size="11">' + c.sub + '</text>');
+    }
+
+    // Highlight the ΔI_B = 0 Stepping-Stone Valley band in Gen 1
+    out.push('<rect x="224" y="336" width="188" height="332" rx="4" fill="#2e1065" fill-opacity="0.22" stroke="#8b5cf6" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="4,4"/>');
+    out.push('<text x="318" y="356" text-anchor="middle" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">ΔI_B = 0 VALLEY</text>');
+
+    // Highlight Width-1 Greedy Local Peak trap zone (top of Gen 1-2)
+    out.push('<rect x="224" y="84" width="420" height="148" rx="4" fill="#4c0519" fill-opacity="0.18" stroke="#f43f5e" stroke-opacity="0.32" stroke-width="1.2" stroke-dasharray="4,4"/>');
+    out.push('<text x="238" y="104" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">WIDTH-1 GREEDY TRAP · LOCAL PEAK I_B = 4/10</text>');
+
+    // Immutable Blum-Hardt 1-Bit Ladder Boundary (E, B) vertical wall between Gen 3 and Gen 4
+    const wallX = 910;
+    out.push('<rect x="' + (wallX - 18) + '" y="26" width="36" height="742" rx="4" fill="#172554" fill-opacity="0.42"/>');
+    out.push('<line x1="' + wallX + '" y1="36" x2="' + wallX + '" y2="758" stroke="#3b82f6" stroke-width="2.5" stroke-dasharray="7,5"/>');
+    out.push('<rect x="' + (wallX - 10) + '" y="100" width="20" height="192" rx="3" fill="#0d1736"/>');
+    out.push('<text x="' + wallX + '" y="196" text-anchor="middle" dominant-baseline="central" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700" transform="rotate(-90 ' + wallX + ' 196)">EVIDENCE BOUNDARY (E, B)</text>');
+    out.push('<rect x="' + (wallX - 10) + '" y="516" width="20" height="192" rx="3" fill="#0d1736"/>');
+    out.push('<text x="' + wallX + '" y="612" text-anchor="middle" dominant-baseline="central" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700" transform="rotate(-90 ' + wallX + ' 612)">BLUM-HARDT 1-BIT LADDER</text>');
+
+    // Edges between active agents
+    for (const e of M3_EDGES) {
+      const a = model.agentById[e.from];
+      const b = model.agentById[e.to];
+      const visible = a.gen <= state.m3Gen && b.gen <= state.m3Gen;
+      const sx = a.x + 74;
+      const sy = a.y;
+      const ex = b.x - 78;
+      const ey = b.y;
+      const cx1 = sx + Math.round((ex - sx) * 0.48);
+      const cx2 = sx + Math.round((ex - sx) * 0.52);
+
+      let color = "#3f3f46";
+      let marker = "arr-zinc";
+      let width = 1.6;
+      let dash = "";
+      let opacity = visible ? "0.92" : "0.14";
+
+      if (e.kind === "greedy") {
+        color = "#f43f5e";
+        marker = "arr-rose";
+        width = 2;
+      } else if (e.kind === "rejected") {
+        color = "#f43f5e";
+        marker = "arr-rose";
+        dash = "4,4";
+      } else if (e.kind === "frontier") {
+        color = "#8b5cf6";
+        marker = "arr-violet";
+        width = 2.4;
+      } else if (e.kind === "transfer") {
+        color = "#a78bfa";
+        marker = "arr-violet";
+        width = 2.6;
+      } else if (e.kind === "ladder") {
+        color = "#10b981";
+        marker = "arr-emerald";
+        width = 3.0;
+      } else if (e.kind === "ladder_soft") {
+        color = "#52525b";
+        marker = "arr-zinc";
+        dash = "4,4";
+        opacity = visible ? "0.55" : "0.08";
+      }
+
+      out.push(
+        '<path d="M ' + sx + ' ' + sy + ' C ' + cx1 + ' ' + sy + ', ' + cx2 + ' ' + ey + ', ' + ex + ' ' + ey + '" fill="none" stroke="' + color + '" stroke-opacity="' + opacity + '" stroke-width="' + width + '"' + (dash ? ' stroke-dasharray="' + dash + '"' : "") + ' marker-end="url(#' + marker + ')"/>'
+      );
+
+      if (visible && e.kind !== "ladder_soft") {
+        const lx = Math.round((sx + ex) / 2);
+        const ly = Math.round((sy + ey) / 2) - 8;
+        out.push('<rect x="' + (lx - 34) + '" y="' + (ly - 9) + '" width="68" height="15" rx="3" fill="#09090b" fill-opacity="0.88"/>');
+        out.push('<text x="' + lx + '" y="' + (ly + 2) + '" text-anchor="middle" fill="' + color + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + escXml(e.label) + '</text>');
+      }
+    }
+
+    // Draw all 10 Agent Configuration cards
+    for (const a of M3_AGENTS) {
+      const visible = a.gen <= state.m3Gen;
+      const onFrontier = visible && model.frontierIds.has(a.id);
+      const isSelected = state.m3SelectedAgent === a.id;
+      const score = popcount10(a.solvedMask);
+      const w = 148;
+      const h = 84;
+      const x0 = a.x - w / 2;
+      const y0 = a.y - h / 2;
+
+      let bg = "#18181b";
+      let stroke = "#3f3f46";
+      let titleCol = "#f4f4f5";
+      let badgeCol = "#a1a1aa";
+
+      if (!visible) {
+        bg = "#121215";
+        stroke = "#27272a";
+        titleCol = "#52525b";
+        badgeCol = "#3f3f46";
+      } else if (a.track === "goal") {
+        bg = "#064e3b";
+        stroke = "#10b981";
+        titleCol = "#ecfdf5";
+        badgeCol = "#6ee7b7";
+      } else if (a.track === "rejected") {
+        bg = "#380814";
+        stroke = "#f43f5e";
+        titleCol = "#fecdd3";
+        badgeCol = "#fb7185";
+      } else if (onFrontier) {
+        bg = a.track === "greedy" ? "#271822" : "#1e1b4b";
+        stroke = a.track === "greedy" ? "#f43f5e" : "#8b5cf6";
+        titleCol = "#f4f4f5";
+        badgeCol = a.track === "greedy" ? "#fda4af" : "#c4b5fd";
+      } else if (a.track === "greedy") {
+        bg = "#261319";
+        stroke = "#9f1239";
+        titleCol = "#fecdd3";
+        badgeCol = "#fb7185";
+      }
+
+      out.push('<g class="' + (visible ? "svg-hit" : "") + '" opacity="' + (visible ? "1" : "0.35") + '"' + (visible ? ' data-hit-kind="m3-agent" data-hit-id="' + a.id + '"' : "") + '>');
+      if (isSelected && visible) {
+        out.push('<rect x="' + (x0 - 4) + '" y="' + (y0 - 4) + '" width="' + (w + 8) + '" height="' + (h + 8) + '" rx="6" fill="none" stroke="' + (a.track === "goal" ? "#34d399" : "#c4b5fd") + '" stroke-width="2.2"/>');
+      }
+      out.push('<rect x="' + x0 + '" y="' + y0 + '" width="' + w + '" height="' + h + '" rx="4" fill="' + bg + '" stroke="' + stroke + '" stroke-width="' + (onFrontier || isSelected ? 2 : 1.3) + '"/>');
+
+      // Top line: Agent name + score pill
+      out.push('<text x="' + (x0 + 10) + '" y="' + (y0 + 19) + '" fill="' + titleCol + '" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">' + escXml(a.name) + '</text>');
+      out.push('<text x="' + (x0 + w - 10) + '" y="' + (y0 + 19) + '" text-anchor="end" fill="' + badgeCol + '" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + score + '/10</text>');
+
+      // Subtitle
+      out.push('<text x="' + (x0 + 10) + '" y="' + (y0 + 35) + '" fill="' + badgeCol + '" font-family="' + FONT_SANS + '" font-size="10.5">' + escXml(a.sub) + '</text>');
+
+      // Tuple metrics: steps & DL
+      out.push('<text x="' + (x0 + 10) + '" y="' + (y0 + 52) + '" fill="' + (visible ? "#a1a1aa" : "#3f3f46") + '" font-family="' + FONT_MONO + '" font-size="10">steps ' + a.totalSteps + ' · DL ' + a.libraryDL + '</text>');
+
+      // Mini 10-bit solved bitmask bar inside every card
+      for (let bit = 0; bit < 10; bit++) {
+        const bx = x0 + 10 + bit * 13;
+        const by = y0 + 62;
+        const on = (a.solvedMask & (1 << bit)) !== 0;
+        const bFill = !visible
+          ? "#18181b"
+          : (on ? (a.track === "goal" ? "#10b981" : (bit >= 4 ? "#8b5cf6" : "#3b82f6")) : "#27272a");
+        out.push('<rect x="' + bx + '" y="' + by + '" width="10" height="10" rx="2" fill="' + bFill + '"/>');
+      }
+
+      // Frontier badge chip at top-left
+      if (onFrontier) {
+        out.push('<rect x="' + (x0 + w - 58) + '" y="' + (y0 - 9) + '" width="54" height="15" rx="3" fill="' + (a.track === "goal" ? "#10b981" : "#8b5cf6") + '"/>');
+        out.push('<text x="' + (x0 + w - 31) + '" y="' + (y0 + 2) + '" text-anchor="middle" fill="' + (a.track === "goal" ? "#052e16" : "#ffffff") + '" font-family="' + FONT_MONO + '" font-size="8.5" font-weight="700">FRONTIER</text>');
+      }
+      out.push('</g>');
+    }
+
+    // Bottom comparison summary banner inside Gen 3-4
+    out.push('<rect x="688" y="660" width="180" height="86" rx="4" fill="#18181b"/>');
+    out.push('<rect x="688" y="660" width="3" height="86" rx="1.5" fill="#8b5cf6"/>');
+    out.push('<text x="702" y="681" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">GEN ' + state.m3Gen + ' FRONTIER</text>');
+    out.push('<text x="702" y="702" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">Pareto : ' + model.paretoBest + '/10</text>');
+    out.push('<text x="702" y="720" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">Greedy : ' + model.greedyBest + '/10</text>');
+    out.push('<text x="702" y="737" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">' + model.frontierIds.size + ' active Pareto fronts</text>');
+
+    return out.join("");
+  }
+
+  /* =====================================================================
+   * 7. RENDERING ENGINE (SUBBAR, SVG STAGE, LEGEND, INSPECTOR)
+   * ===================================================================== */
+  const elSubbar = document.getElementById("subbar");
+  const elSvg = document.getElementById("stage-svg");
+  const elLegend = document.getElementById("stage-legend");
+  const elInspector = document.getElementById("inspector");
+  const elToast = document.getElementById("stage-toast");
+  const elShell = document.getElementById("stage-shell");
+
+  let toastTimer = null;
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.add("show");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      elToast.classList.remove("show");
+    }, 2600);
+  }
+
+  function updateViewBox() {
+    const w = 1200 / state.zoom;
+    const h = 800 / state.zoom;
+    const x = (1200 - w) / 2 - state.panX;
+    const y = (800 - h) / 2 - state.panY;
+    elSvg.setAttribute("viewBox", x.toFixed(1) + " " + y.toFixed(1) + " " + w.toFixed(1) + " " + h.toFixed(1));
+  }
+
+  function renderSubbar(m1, m2, m3) {
+    const zoomPct = Math.round(state.zoom * 100) + "%";
+    const rightHtml =
+      '<div class="subbar-right">' +
+      '<button class="btn icon-btn" id="btn-zoom-out" title="Zoom out">−</button>' +
+      '<span class="pill" id="zoom-readout">' + zoomPct + '</span>' +
+      '<button class="btn icon-btn" id="btn-zoom-in" title="Zoom in">+</button>' +
+      '<button class="btn" id="btn-zoom-reset" title="Reset view (0)">Reset View</button>' +
+      '</div>';
+
+    if (state.mode === 1) {
+      const cOk = m1.totalContradictions === 0;
+      elSubbar.innerHTML =
+        '<div class="subbar-left">' +
+        '<button class="btn ' + (state.cegarSplit ? "toggle-on-emerald" : "toggle-on-rose") + '" id="btn-cegar">' +
+          '<span class="kbd">S</span>' +
+          '<span>' + (state.cegarSplit ? "CEGAR Split · Active" : "Split (CEGAR)") + '</span>' +
+        '</button>' +
+        '<button class="btn ' + (state.hopcroftMerge ? "toggle-on-blue" : "") + '" id="btn-hopcroft">' +
+          '<span class="kbd">H</span>' +
+          '<span>Hopcroft Merge · ' + (state.hopcroftMerge ? "On" : "Off") + '</span>' +
+        '</button>' +
+        '<button class="btn ' + (state.egraphShortcut ? "toggle-on-emerald" : "") + '" id="btn-egraph">' +
+          '<span class="kbd">E</span>' +
+          '<span>E-Graph Equate · ' + (state.egraphShortcut ? "Cost 2" : "Detour 9") + '</span>' +
+        '</button>' +
+        '<label class="slider-wrap">' +
+          '<span>Spread</span>' +
+          '<input type="range" id="range-spread" min="164" max="240" step="4" value="' + state.layerSpread + '" />' +
+        '</label>' +
+        '<span class="pill ' + (cOk ? "emerald" : "rose") + '"><span class="dot"></span>' + (cOk ? "0 contradictions" : m1.totalContradictions + " contradiction") + '</span>' +
+        '<span class="pill blue">|Z₁| = ' + m1.z1Boxes.length + '</span>' +
+        '</div>' + rightHtml;
+
+      document.getElementById("btn-cegar").onclick = function () {
+        state.cegarSplit = !state.cegarSplit;
+        if (state.m1Selection.kind === "z1") state.m1Selection = { kind: "node", id: state.m1StartId };
+        renderAll();
+      };
+      document.getElementById("btn-hopcroft").onclick = function () {
+        state.hopcroftMerge = !state.hopcroftMerge;
+        if (state.m1Selection.kind === "z1") state.m1Selection = { kind: "node", id: state.m1StartId };
+        renderAll();
+      };
+      document.getElementById("btn-egraph").onclick = function () {
+        state.egraphShortcut = !state.egraphShortcut;
+        renderAll();
+      };
+      document.getElementById("range-spread").oninput = function (ev) {
+        state.layerSpread = Number(ev.target.value);
+        renderAll();
+      };
+    } else if (state.mode === 2) {
+      elSubbar.innerHTML =
+        '<div class="subbar-left">' +
+        '<button class="btn ' + (state.sensorGlitch ? "toggle-on-rose" : "") + '" id="btn-glitch">' +
+          '<span class="kbd">N</span>' +
+          '<span>' + (state.sensorGlitch ? "1-Bit Sensor Glitch · Active" : "Inject 1-Bit Sensor Glitch") + '</span>' +
+        '</button>' +
+        '<span class="pill ' + (state.sensorGlitch ? "rose" : "blue") + '"><span class="dot"></span>Pow(S): ' + (state.sensorGlitch ? "∅ Deadlock" : "Active") + '</span>' +
+        '<span class="pill emerald"><span class="dot"></span>Spohn β: Minimax ' + m2.minimaxRoot + '</span>' +
+        '<button class="btn" id="btn-m2-root">Root β₀</button>' +
+        '<button class="btn" id="btn-m2-l">obs = L</button>' +
+        '<button class="btn" id="btn-m2-r">obs = R</button>' +
+        '<button class="btn" id="btn-m2-open">Open-Loop</button>' +
+        '</div>' + rightHtml;
+
+      document.getElementById("btn-glitch").onclick = function () {
+        state.sensorGlitch = !state.sensorGlitch;
+        if (state.sensorGlitch && state.m2SelectedNode === "n_root") {
+          state.m2SelectedNode = "n_obs_l";
+        }
+        renderAll();
+      };
+      document.getElementById("btn-m2-root").onclick = function () { state.m2SelectedNode = "n_root"; renderAll(); };
+      document.getElementById("btn-m2-l").onclick = function () { state.m2SelectedNode = "n_obs_l"; renderAll(); };
+      document.getElementById("btn-m2-r").onclick = function () { state.m2SelectedNode = "n_obs_r"; renderAll(); };
+      document.getElementById("btn-m2-open").onclick = function () { state.m2SelectedNode = "n_open_fail"; renderAll(); };
+    } else {
+      let genBtns = "";
+      for (let g = 0; g <= 4; g++) {
+        genBtns += '<button class="gen-btn ' + (state.m3Gen === g ? "active" : "") + '" data-gen="' + g + '">Gen ' + g + '</button>';
+      }
+      elSubbar.innerHTML =
+        '<div class="subbar-left">' +
+        '<div class="gen-track">' + genBtns + '</div>' +
+        '<button class="btn toggle-on-violet" id="btn-gen-step">Step Gen →</button>' +
+        '<span class="pill rose"><span class="dot"></span>Greedy Peak ' + m3.greedyBest + '/10</span>' +
+        '<span class="pill ' + (m3.paretoBest === 10 ? "emerald" : "violet") + '"><span class="dot"></span>Pareto Best ' + m3.paretoBest + '/10</span>' +
+        '<span class="pill blue">Active Fronts: ' + m3.frontierIds.size + '</span>' +
+        '</div>' + rightHtml;
+
+      elSubbar.querySelectorAll("[data-gen]").forEach(function (btn) {
+        btn.onclick = function () {
+          state.m3Gen = Number(btn.getAttribute("data-gen"));
+          renderAll();
+        };
+      });
+      document.getElementById("btn-gen-step").onclick = function () {
+        state.m3Gen = (state.m3Gen + 1) % 5;
+        renderAll();
+      };
+    }
+
+    document.getElementById("btn-zoom-out").onclick = function () {
+      state.zoom = Math.max(0.65, Number((state.zoom / 1.18).toFixed(3)));
+      updateViewBox();
+      document.getElementById("zoom-readout").textContent = Math.round(state.zoom * 100) + "%";
+    };
+    document.getElementById("btn-zoom-in").onclick = function () {
+      state.zoom = Math.min(2.8, Number((state.zoom * 1.18).toFixed(3)));
+      updateViewBox();
+      document.getElementById("zoom-readout").textContent = Math.round(state.zoom * 100) + "%";
+    };
+    document.getElementById("btn-zoom-reset").onclick = function () {
+      state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
+      updateViewBox();
+      document.getElementById("zoom-readout").textContent = "100%";
+    };
+  }
+
+  function renderLegend() {
+    if (state.mode === 1) {
+      elLegend.innerHTML =
+        '<span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>Goal · Optimal Path · E-Graph Shortcut</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#8b5cf6"></span>Move 2a Macro Highway</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#3b82f6"></span>Quotient Box (Z₁ / Z₂)</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>Trap Cliff · CEGAR Contradiction</span>';
+    } else if (state.mode === 2) {
+      elLegend.innerHTML =
+        '<span class="legend-item"><span class="legend-swatch" style="background:#3b82f6"></span>Rank 0 MAP · Rank 1 Plausible B₁</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#8b5cf6"></span>Root OR Action</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>Verified Contingent Goal</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>Pow(S) Deadlock · Open-Loop Failure</span>';
+    } else {
+      elLegend.innerHTML =
+        '<span class="legend-item"><span class="legend-swatch" style="background:#8b5cf6"></span>Bitmask Pareto Frontier</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#3b82f6"></span>Blum-Hardt 1-Bit Ladder (E, B)</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>Verified 10/10 Mastery</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>Greedy Local Peak · Budget Reject</span>';
+    }
+  }
+
+  function renderInspector(m1, m2, m3) {
+    if (state.mode === 1) {
+      const activeMacroId = state.m1HoverMacro || (state.m1Selection.kind === "macro" ? state.m1Selection.id : null);
+      if (activeMacroId) {
+        const mac = m1.macros.find(function (x) { return x.id === activeMacroId; });
+        const stepStr = mac.chainNodes.map(function (id) { return m1.nodeById[id].short; }).join(" → ");
+        const costSum = mac.chainEdges.map(function (e) { return e.cost; }).join(" + ");
+        elInspector.innerHTML =
+          '<div class="icard"><div class="icard-label">Move 2a Macro Highway</div><div class="icard-value violet">' + escXml(mac.label) + '</div><div class="icard-sub">Unfolded onto concrete floor S</div></div>' +
+          '<div class="icard"><div class="icard-label">Description vs Execution</div><div class="icard-value violet">DL = ' + mac.dl + ' · execCost = ' + mac.execCost + '</div><div class="icard-sub">Primitive sum ∑ c = ' + costSum + '</div></div>' +
+          '<div class="icard"><div class="icard-label">Primitive Chain</div><div class="icard-value">' + escXml(stepStr) + '</div><div class="icard-sub">' + mac.chainEdges.length + ' discrete transitions</div></div>' +
+          '<div class="icard"><div class="icard-label">Compression Law</div><div class="icard-value emerald">' + (state.egraphShortcut ? "E-Graph Active" : "Detour Active") + '</div><div class="icard-sub">Macro shortens search depth while preserving true fuel cost.</div></div>';
+        return;
+      }
+
+      if (state.m1Selection.kind === "z1" || state.m1Selection.kind === "z2") {
+        const list = state.m1Selection.kind === "z1" ? m1.z1Boxes : m1.z2Boxes;
+        const box = list.find(function (x) { return x.id === state.m1Selection.id; }) || list[0];
+        const fiberNames = box.members.map(function (id) { return m1.nodeById[id].short; }).join(", ");
+        const isContra = box.contradictions && box.contradictions.length > 0;
+        elInspector.innerHTML =
+          '<div class="icard"><div class="icard-label">Quotient Box (' + (state.m1Selection.kind === "z1" ? "Z₁" : "Z₂") + ')</div><div class="icard-value ' + (isContra ? "rose" : "blue") + '">' + escXml(box.label) + '</div><div class="icard-sub">Fiber size |q⁻¹(z)| = ' + box.members.length + '</div></div>' +
+          '<div class="icard"><div class="icard-label">Concrete Fiber q⁻¹(z)</div><div class="icard-value">' + escXml(fiberNames) + '</div><div class="icard-sub">Projection threads lit down to floor S</div></div>' +
+          '<div class="icard"><div class="icard-label">Quotient Soundness</div><div class="icard-value ' + (isContra ? "rose" : "emerald") + '">' + (isContra ? "Contradiction on unlock" : "0 contradictions") + '</div><div class="icard-sub">' + (isContra ? "Press S to CEGAR split on k = 1" : "All fiber states agree on enabled moves") + '</div></div>' +
+          '<div class="icard"><div class="icard-label">Hopcroft Bisimulation</div><div class="icard-value blue">' + (m1.hallBisimilar ? "Hall N ~ Hall S Verified" : "Distinct") + '</div><div class="icard-sub">Click any concrete vertex on S to set live Start state.</div></div>';
+        return;
+      }
+
+      const cur = m1.nodeById[state.m1StartId];
+      const d = m1.distToGoal[cur.id];
+      const pathStr = d < INF
+        ? m1.optimalPathNodes.map(function (id) { return m1.nodeById[id].short; }).join(" → ")
+        : "No directed path to Vault G";
+      elInspector.innerHTML =
+        '<div class="icard"><div class="icard-label">Concrete Start State</div><div class="icard-value ' + (cur.trap ? "rose" : (cur.goal ? "emerald" : "")) + '">' + escXml(cur.name) + ' · ' + escXml(cur.tuple) + '</div><div class="icard-sub">Click any floor vertex to recompute Bellman-Ford</div></div>' +
+        '<div class="icard"><div class="icard-label">Lawvere Quasimetric d*(s, G)</div><div class="icard-value ' + (d >= INF ? "rose" : "emerald") + '">' + (d >= INF ? "d* = ∞ · Irreversible Trap" : "d* = " + d + " integer fuel") + '</div><div class="icard-sub">' + escXml(pathStr) + '</div></div>' +
+        '<div class="icard"><div class="icard-label">CEGAR &amp; Hopcroft State</div><div class="icard-value ' + (m1.totalContradictions === 0 ? "emerald" : "rose") + '">' + (m1.totalContradictions === 0 ? "0 contradictions · Sound" : "1 contradiction · Door aliased") + '</div><div class="icard-sub">Z₁ boxes: ' + m1.z1Boxes.length + ' · Hall bisimulation ' + (state.hopcroftMerge ? "merged" : "split") + '</div></div>' +
+        '<div class="icard"><div class="icard-label">Macro Highway Totals</div><div class="icard-value violet">M₁ exec ' + m1.macros[0].execCost + ' · M₂ exec ' + m1.macros[1].execCost + '</div><div class="icard-sub">Hover or click violet arcs above Z₂ to unfold chains.</div></div>';
+    } else if (state.mode === 2) {
+      const sel = m2.nodes[state.m2SelectedNode] || m2.nodes.n_root;
+      const vecStr = M2_STATES.map(function (s, i) { return s.id + ":" + fmtCost(sel.beta[i]); }).join("  ");
+      const mapIds = M2_STATES.filter(function (s, i) { return sel.beta[i] === 0; }).map(function (s) { return s.id; }).join(", ");
+      const b1Ids = M2_STATES.filter(function (s, i) { return sel.beta[i] <= 1; }).map(function (s) { return s.id; }).join(", ");
+      elInspector.innerHTML =
+        '<div class="icard"><div class="icard-label">Selected Policy Node</div><div class="icard-value ' + (sel.kind === "FAIL" ? "rose" : (sel.kind === "GOAL" ? "emerald" : "blue")) + '">' + escXml(sel.title) + '</div><div class="icard-sub">Action: ' + escXml(sel.action) + ' · step cost ' + sel.actionCost + '</div></div>' +
+        '<div class="icard"><div class="icard-label">Spohn Belief Vector β(s)</div><div class="icard-value blue">' + escXml(vecStr) + '</div><div class="icard-sub">MAP {' + mapIds + '} · B₁(β) = {' + b1Ids + '}</div></div>' +
+        '<div class="icard"><div class="icard-label">Minimax Value &amp; Pow(S)</div><div class="icard-value ' + (sel.minimaxCost >= INF ? "rose" : "emerald") + '">V* = ' + fmtCost(sel.minimaxCost) + ' · Pow(S) ' + (sel.powDeadlock ? "∅" : "{" + sel.powSet.join(",") + "}") + '</div><div class="icard-sub">' + escXml(sel.formula) + '</div></div>' +
+        '<div class="icard"><div class="icard-label">Mechanism</div><div class="icard-value">' + (state.sensorGlitch ? "1-Bit Glitch Active" : "Clean Sensor") + '</div><div class="icard-sub">' + escXml(sel.note) + '</div></div>';
+    } else {
+      const ag = m3.agentById[state.m3SelectedAgent] || m3.agentById.a0;
+      const score = popcount10(ag.solvedMask);
+      const onFront = m3.frontierIds.has(ag.id);
+      let bitsHtml = '<div class="bitmask-row">';
+      for (let b = 0; b < 10; b++) {
+        const on = (ag.solvedMask & (1 << b)) !== 0;
+        const cls = on ? (b >= 4 ? "bit-cell unique" : "bit-cell on") : "bit-cell";
+        bitsHtml += '<span class="' + cls + '">T' + b + '</span>';
+      }
+      bitsHtml += '</div>';
+
+      elInspector.innerHTML =
+        '<div class="icard"><div class="icard-label">Agent Configuration A = (q_G, T̂, L, Φ)</div><div class="icard-value ' + (ag.track === "goal" ? "emerald" : (ag.track === "rejected" || ag.track === "greedy" ? "rose" : "violet")) + '">' + escXml(ag.name) + ' · Gen ' + ag.gen + '</div><div class="icard-sub">' + escXml(ag.upgrade) + '</div></div>' +
+        '<div class="icard"><div class="icard-label">Pareto Tuple (I_B, steps, DL)</div><div class="icard-value">(' + score + '/10, ' + ag.totalSteps + ', ' + ag.libraryDL + ')</div><div class="icard-sub">Bitmask 0b' + fmtBitmask(ag.solvedMask) + '</div></div>' +
+        '<div class="icard"><div class="icard-label">10-Task Coverage Bitmask</div>' + bitsHtml + '</div>' +
+        '<div class="icard"><div class="icard-label">Evidence Boundary (E, B)</div><div class="icard-value ' + (!ag.ladderPass ? "rose" : (onFront ? "emerald" : "blue")) + '">' + (!ag.ladderPass ? "Rejected (B_dl cap)" : (onFront ? "Pareto Frontier · Admissible" : "Dominated by Frontier")) + '</div><div class="icard-sub">' + escXml(ag.note) + '</div></div>';
+    }
+  }
+
+  function renderAll() {
+    // Update mode pill active state
+    for (let m = 1; m <= 3; m++) {
+      const btn = document.getElementById("btn-mode-" + m);
+      if (btn) btn.classList.toggle("active", state.mode === m);
+    }
+
+    const m1 = computeM1Model();
+    const m2 = computeM2Model();
+    const m3 = computeM3Model();
+
+    renderSubbar(m1, m2, m3);
+    renderLegend();
+    renderInspector(m1, m2, m3);
+
+    const inner = state.mode === 1
+      ? buildMode1SvgInner(m1)
+      : (state.mode === 2 ? buildMode2SvgInner(m2) : buildMode3SvgInner(m3));
+
+    elSvg.innerHTML = svgDefs() + '<rect x="-600" y="-400" width="2400" height="1600" fill="#09090b"/>' + inner;
+    updateViewBox();
+    bindSvgInteractions();
+  }
+
+  function bindSvgInteractions() {
+    elSvg.querySelectorAll("[data-hit-kind]").forEach(function (node) {
+      const kind = node.getAttribute("data-hit-kind");
+      const id = node.getAttribute("data-hit-id");
+
+      node.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (kind === "m1-node") {
+          state.m1StartId = id;
+          state.m1Selection = { kind: "node", id: id };
+          state.m1HoverMacro = null;
+          renderAll();
+        } else if (kind === "m1-z1") {
+          state.m1Selection = { kind: "z1", id: id };
+          state.m1HoverMacro = null;
+          renderAll();
+        } else if (kind === "m1-z2") {
+          state.m1Selection = { kind: "z2", id: id };
+          state.m1HoverMacro = null;
+          renderAll();
+        } else if (kind === "m1-macro") {
+          state.m1Selection = { kind: "macro", id: id };
+          renderAll();
+        } else if (kind === "m2-node") {
+          state.m2SelectedNode = id;
+          renderAll();
+        } else if (kind === "m3-agent") {
+          state.m3SelectedAgent = id;
+          renderAll();
+        }
+      });
+
+      if (kind === "m1-macro") {
+        node.addEventListener("mouseenter", function () {
+          if (state.m1HoverMacro !== id) {
+            state.m1HoverMacro = id;
+            renderAll();
+          }
+        });
+        node.addEventListener("mouseleave", function () {
+          if (state.m1HoverMacro === id) {
+            state.m1HoverMacro = null;
+            renderAll();
+          }
+        });
+      }
+    });
+  }
+
+  /* =====================================================================
+   * 8. SELF-CONTAINED RETINA PNG & LOSSLESS SVG EXPORT ENGINE
+   * ===================================================================== */
+  function buildExportSvgDocument(targetW, targetH) {
+    const m1 = computeM1Model();
+    const m2 = computeM2Model();
+    const m3 = computeM3Model();
+
+    const inner = state.mode === 1
+      ? buildMode1SvgInner(m1)
+      : (state.mode === 2 ? buildMode2SvgInner(m2) : buildMode3SvgInner(m3));
+
+    const metaByMode = {
+      1: {
+        slug: "nested-problem-stack",
+        title: "Nested Problem Stack",
+        sub: "Isometric three-layer quotient tower with exact Lawvere distances and macro highways",
+        stats: "d*(" + m1.nodeById[state.m1StartId].short + ", G) = " + fmtCost(m1.distToGoal[state.m1StartId]) + " · Contradictions " + m1.totalContradictions + " · M₁ exec " + m1.macros[0].execCost + " · M₂ exec " + m1.macros[1].execCost,
+        keys: [
+          { col: "#10b981", lbl: "Goal & E-Graph Shortcut" },
+          { col: "#8b5cf6", lbl: "Move 2a Macro Highway" },
+          { col: "#3b82f6", lbl: "Quotient Z₁ / Z₂" },
+          { col: "#f43f5e", lbl: "Trap Cliff / Contradiction" }
+        ]
+      },
+      2: {
+        slug: "spohn-belief-policy-tree",
+        title: "Spohn Ranked Belief and Policy Tree",
+        sub: "Active sensing under discrete tropical rank normalization and minimax contingency",
+        stats: "Minimax V* = " + m2.minimaxRoot + " · Open-Loop ∞ · Sensor " + (state.sensorGlitch ? "1-Bit Glitch Active" : "Clean"),
+        keys: [
+          { col: "#3b82f6", lbl: "Spohn Rank Cloud" },
+          { col: "#8b5cf6", lbl: "Root OR Action" },
+          { col: "#10b981", lbl: "Contingent Goal" },
+          { col: "#f43f5e", lbl: "Pow(S) Collapse / Open-Loop Fail" }
+        ]
+      },
+      3: {
+        slug: "meta-recursion-frontier",
+        title: "Meta-Recursion Frontier",
+        sub: "Bitmask Pareto stepping stones crossing a zero-gain valley past the Blum-Hardt boundary",
+        stats: "Gen " + state.m3Gen + " · Pareto " + m3.paretoBest + "/10 · Greedy Peak " + m3.greedyBest + "/10 · Active Fronts " + m3.frontierIds.size,
+        keys: [
+          { col: "#8b5cf6", lbl: "Pareto Frontier" },
+          { col: "#3b82f6", lbl: "Blum-Hardt Boundary (E, B)" },
+          { col: "#10b981", lbl: "Verified Mastery" },
+          { col: "#f43f5e", lbl: "Greedy Local Peak" }
+        ]
+      }
+    };
+
+    const meta = metaByMode[state.mode];
+
+    if (state.exportFrame === "clean") {
+      // Pure diagram centered cleanly inside targetW x targetH with exact aspect preservation
+      const pad = Math.round(Math.min(targetW, targetH) * 0.025);
+      const availW = targetW - pad * 2;
+      const availH = targetH - pad * 2;
+      const scale = Math.min(availW / 1200, availH / 800);
+      const tx = Math.round((targetW - 1200 * scale) / 2);
+      const ty = Math.round((targetH - 800 * scale) / 2);
+
+      const svg =
+        '<?xml version="1.0" encoding="UTF-8"?>\n' +
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + targetW + '" height="' + targetH + '" viewBox="0 0 ' + targetW + ' ' + targetH + '">' +
+        svgDefs() +
+        '<rect x="0" y="0" width="' + targetW + '" height="' + targetH + '" fill="#09090b"/>' +
+        '<g transform="translate(' + tx + ',' + ty + ') scale(' + scale.toFixed(6) + ')">' +
+        inner +
+        '</g>' +
+        '</svg>';
+      return { svg: svg, filenameBase: "link-" + meta.slug + "-clean-" + targetW + "x" + targetH };
+    }
+
+    // Labeled Publication Plate layout (scaled cleanly to any resolution!)
+    const unit = targetW / 1200;
+    const headerH = Math.round(78 * unit);
+    const footerH = Math.round(54 * unit);
+    const marginX = Math.round(28 * unit);
+    const bodyW = targetW - marginX * 2;
+    const bodyH = targetH - headerH - footerH - Math.round(16 * unit);
+    const scale = Math.min(bodyW / 1200, bodyH / 800);
+    const tx = Math.round((targetW - 1200 * scale) / 2);
+    const ty = headerH + Math.round((bodyH - 800 * scale) / 2);
+
+    // Build footer key swatches cleanly spaced across left side
+    let keySvg = "";
+    let kx = marginX;
+    const ky = targetH - Math.round(footerH * 0.44);
+    const swatchSz = Math.round(9 * unit);
+    for (const k of meta.keys) {
+      keySvg += '<rect x="' + kx + '" y="' + (ky - Math.round(swatchSz * 0.85)) + '" width="' + swatchSz + '" height="' + swatchSz + '" rx="' + Math.round(2 * unit) + '" fill="' + k.col + '"/>';
+      kx += swatchSz + Math.round(6 * unit);
+      keySvg += '<text x="' + kx + '" y="' + ky + '" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="' + Math.round(10.5 * unit) + '" font-weight="500">' + escXml(k.lbl) + '</text>';
+      kx += Math.round((k.lbl.length * 6.0 + 22) * unit);
+    }
+
+    const svg =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + targetW + '" height="' + targetH + '" viewBox="0 0 ' + targetW + ' ' + targetH + '">' +
+      svgDefs() +
+      '<rect x="0" y="0" width="' + targetW + '" height="' + targetH + '" fill="#09090b"/>' +
+      // Top plate header strip
+      '<rect x="0" y="0" width="' + targetW + '" height="' + headerH + '" fill="#18181b"/>' +
+      '<text x="' + marginX + '" y="' + Math.round(35 * unit) + '" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="' + Math.round(20 * unit) + '" font-weight="700">' + escXml(meta.title) + '</text>' +
+      '<text x="' + marginX + '" y="' + Math.round(58 * unit) + '" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="' + Math.round(11.5 * unit) + '" font-weight="500">' + escXml(meta.sub) + '</text>' +
+      '<text x="' + (targetW - marginX) + '" y="' + Math.round(34 * unit) + '" text-anchor="end" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="' + Math.round(11 * unit) + '" font-weight="700">LINK · DISCRETE INTELLIGENCE MODEL</text>' +
+      '<text x="' + (targetW - marginX) + '" y="' + Math.round(56 * unit) + '" text-anchor="end" fill="#71717a" font-family="' + FONT_MONO + '" font-size="' + Math.round(10 * unit) + '">' + targetW + ' × ' + targetH + ' px</text>' +
+      // Vector diagram body
+      '<g transform="translate(' + tx + ',' + ty + ') scale(' + scale.toFixed(6) + ')">' +
+      inner +
+      '</g>' +
+      // Bottom plate key + invariant strip
+      '<rect x="0" y="' + (targetH - footerH) + '" width="' + targetW + '" height="' + footerH + '" fill="#18181b"/>' +
+      keySvg +
+      '<text x="' + (targetW - marginX) + '" y="' + ky + '" text-anchor="end" fill="#d4d4d8" font-family="' + FONT_MONO + '" font-size="' + Math.round(10.5 * unit) + '" font-weight="700">' + escXml(meta.stats) + '</text>' +
+      '</svg>';
+
+    return { svg: svg, filenameBase: "link-" + meta.slug + "-plate-" + targetW + "x" + targetH };
+  }
+
+  function svgToBase64DataUrl(svgString) {
+    const bytes = new TextEncoder().encode(svgString);
+    let binary = "";
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      const slice = bytes.subarray(i, i + chunk);
+      binary += String.fromCharCode.apply(null, slice);
+    }
+    return "data:image/svg+xml;base64," + btoa(binary);
+  }
+
+  function triggerDownload(href, filename) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  function parsePreset() {
+    const parts = state.exportPreset.split("x");
+    return { w: Number(parts[0]) || 3600, h: Number(parts[1]) || 2400 };
+  }
+
+  function exportRetinaPng() {
+    return new Promise(function (resolve, reject) {
+      const dim = parsePreset();
+      const doc = buildExportSvgDocument(dim.w, dim.h);
+      const dataUrl = svgToBase64DataUrl(doc.svg);
+      const img = new Image();
+      img.onload = function () {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = dim.w;
+          canvas.height = dim.h;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#09090b";
+          ctx.fillRect(0, 0, dim.w, dim.h);
+          ctx.drawImage(img, 0, 0, dim.w, dim.h);
+
+          const filename = doc.filenameBase + ".png";
+          if (canvas.toBlob) {
+            canvas.toBlob(function (blob) {
+              if (!blob) {
+                const fallback = canvas.toDataURL("image/png");
+                triggerDownload(fallback, filename);
+                showToast("Saved " + dim.w + " × " + dim.h + " PNG");
+                resolve({ width: dim.w, height: dim.h, filename: filename, bytes: fallback.length });
+                return;
+              }
+              const objUrl = URL.createObjectURL(blob);
+              triggerDownload(objUrl, filename);
+              setTimeout(function () { URL.revokeObjectURL(objUrl); }, 5000);
+              showToast("Saved " + dim.w + " × " + dim.h + " PNG (" + Math.round(blob.size / 1024) + " KB)");
+              resolve({ width: dim.w, height: dim.h, filename: filename, bytes: blob.size });
+            }, "image/png");
+          } else {
+            const url = canvas.toDataURL("image/png");
+            triggerDownload(url, filename);
+            showToast("Saved " + dim.w + " × " + dim.h + " PNG");
+            resolve({ width: dim.w, height: dim.h, filename: filename, bytes: url.length });
+          }
+        } catch (err) {
+          showToast("Export failed");
+          reject(err);
+        }
+      };
+      img.onerror = function (err) {
+        showToast("SVG rasterize failed");
+        reject(err);
+      };
+      img.src = dataUrl;
+    });
+  }
+
+  function exportVectorSvg() {
+    const dim = parsePreset();
+    const doc = buildExportSvgDocument(dim.w, dim.h);
+    const blob = new Blob([doc.svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const filename = doc.filenameBase + ".svg";
+    triggerDownload(url, filename);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    showToast("Saved vector SVG (" + Math.round(blob.size / 1024) + " KB)");
+    return { filename: filename, bytes: blob.size };
+  }
+
+  // Expose deterministic test handle on window for headless QA verification
+  window.__LINK_EXPLORER__ = {
+    state: state,
+    setMode: function (m) { state.mode = m; state.zoom = 1; state.panX = 0; state.panY = 0; renderAll(); },
+    renderAll: renderAll,
+    exportRetinaPng: exportRetinaPng,
+    exportVectorSvg: exportVectorSvg,
+    buildExportSvgDocument: buildExportSvgDocument
+  };
+
+  /* =====================================================================
+   * 9. TOP BAR, PAN / ZOOM & KEYBOARD SHORTCUT BINDINGS
+   * ===================================================================== */
+  document.querySelectorAll("[data-mode]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.mode = Number(btn.getAttribute("data-mode"));
+      state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    });
+  });
+
+  document.getElementById("export-preset").addEventListener("change", function (ev) {
+    state.exportPreset = ev.target.value;
+  });
+
+  const btnFrame = document.getElementById("btn-frame-mode");
+  btnFrame.addEventListener("click", function () {
+    state.exportFrame = state.exportFrame === "plate" ? "clean" : "plate";
+    btnFrame.textContent = state.exportFrame === "plate" ? "Labeled Plate" : "Clean Art Only";
+    btnFrame.classList.toggle("toggle-on-blue", state.exportFrame === "plate");
+    showToast("Export frame: " + btnFrame.textContent);
+  });
+
+  document.getElementById("btn-export-png").addEventListener("click", function () {
+    exportRetinaPng();
+  });
+
+  document.getElementById("btn-export-svg").addEventListener("click", function () {
+    exportVectorSvg();
+  });
+
+  // Smooth mouse drag pan + cursor-centered wheel zoom
+  let dragging = false;
+  let dragStartClientX = 0;
+  let dragStartClientY = 0;
+  let dragStartPanX = 0;
+  let dragStartPanY = 0;
+
+  elShell.addEventListener("mousedown", function (ev) {
+    if (ev.button !== 0) return;
+    if (ev.target && ev.target.closest && ev.target.closest("[data-hit-kind]")) return;
+    dragging = true;
+    dragStartClientX = ev.clientX;
+    dragStartClientY = ev.clientY;
+    dragStartPanX = state.panX;
+    dragStartPanY = state.panY;
+    elShell.classList.add("dragging");
+  });
+
+  window.addEventListener("mousemove", function (ev) {
+    if (!dragging) return;
+    const rect = elSvg.getBoundingClientRect();
+    const scaleX = (1200 / state.zoom) / Math.max(1, rect.width);
+    const scaleY = (800 / state.zoom) / Math.max(1, rect.height);
+    const factor = Math.max(scaleX, scaleY);
+    state.panX = dragStartPanX + (ev.clientX - dragStartClientX) * factor;
+    state.panY = dragStartPanY + (ev.clientY - dragStartClientY) * factor;
+    updateViewBox();
+  });
+
+  window.addEventListener("mouseup", function () {
+    if (!dragging) return;
+    dragging = false;
+    elShell.classList.remove("dragging");
+  });
+
+  elShell.addEventListener("wheel", function (ev) {
+    ev.preventDefault();
+    const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1;
+    const nextZoom = Math.min(2.8, Math.max(0.65, state.zoom * factor));
+    state.zoom = Number(nextZoom.toFixed(3));
+    updateViewBox();
+    const ro = document.getElementById("zoom-readout");
+    if (ro) ro.textContent = Math.round(state.zoom * 100) + "%";
+  }, { passive: false });
+
+  elShell.addEventListener("dblclick", function (ev) {
+    if (ev.target && ev.target.closest && ev.target.closest("[data-hit-kind]")) return;
+    state.zoom = 1;
+    state.panX = 0;
+    state.panY = 0;
+    updateViewBox();
+    const ro = document.getElementById("zoom-readout");
+    if (ro) ro.textContent = "100%";
+  });
+
+  window.addEventListener("keydown", function (ev) {
+    if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT")) return;
+    const key = ev.key;
+    if (key === "1" || key === "2" || key === "3") {
+      state.mode = Number(key);
+      state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    } else if ((key === "s" || key === "S") && state.mode === 1) {
+      state.cegarSplit = !state.cegarSplit;
+      renderAll();
+    } else if ((key === "h" || key === "H") && state.mode === 1) {
+      state.hopcroftMerge = !state.hopcroftMerge;
+      renderAll();
+    } else if ((key === "e" || key === "E") && state.mode === 1) {
+      state.egraphShortcut = !state.egraphShortcut;
+      renderAll();
+    } else if ((key === "n" || key === "N") && state.mode === 2) {
+      state.sensorGlitch = !state.sensorGlitch;
+      if (state.sensorGlitch && state.m2SelectedNode === "n_root") state.m2SelectedNode = "n_obs_l";
+      renderAll();
+    } else if (key === "ArrowRight" && state.mode === 3) {
+      state.m3Gen = Math.min(4, state.m3Gen + 1);
+      renderAll();
+    } else if (key === "ArrowLeft" && state.mode === 3) {
+      state.m3Gen = Math.max(0, state.m3Gen - 1);
+      renderAll();
+    } else if (key === "0" || key === "r" || key === "R") {
+      state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    } else if (key === "+" || key === "=") {
+      state.zoom = Math.min(2.8, Number((state.zoom * 1.18).toFixed(3)));
+      updateViewBox();
+      const ro = document.getElementById("zoom-readout");
+      if (ro) ro.textContent = Math.round(state.zoom * 100) + "%";
+    } else if (key === "-") {
+      state.zoom = Math.max(0.65, Number((state.zoom / 1.18).toFixed(3)));
+      updateViewBox();
+      const ro = document.getElementById("zoom-readout");
+      if (ro) ro.textContent = Math.round(state.zoom * 100) + "%";
+    }
+  });
+
+  // Initial mount
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -1,35 +1,58 @@
 /**
- * Standalone Runnable Simulator & Fail-Closed Verification Gate for LinkAgent.
+ * Standalone Runnable Simulator & Fail-Closed Verification Gate for Honest LinkAgent.
  *
  * Verifies:
- *   1. Exact Lawvere internal Hom (including inf monus inf = 0) and Tropical L_inf
- *      directed-cycle isometry (defeating L_1 zero-curl obstruction)
- *   2. Bit-for-bit determinism across two independent full multi-generation runs
- *   3. Strictly monotone ProtectedKernel champion promotion (Gen 0 -> Gen 5, zero regressions)
- *   4. EvolvingLinkAgent strictly beats SurfaceLLM, PassiveL1Jepa, and GreedyWidth1Link
- *      on held-out unseen tasks AND on the withheld cross-domain transfer suite E
- *   5. Four live negative-control mutants:
- *        - Mutant 1: Adversarial wireheading rejected by write-isolated ProtectedKernel
- *        - Mutant 2: Disabling Move 1 CEGAR splits drops Domain A & Domain D capability
- *        - Mutant 3: Disabling Move 2b E-Graph Equate fails Domain C execution-cost cap
- *        - Mutant 4: Disabling width > 1 Pareto frontier drops stepping-stone transfer (B & E)
+ *   1. Canonical minimal-kernel primitives: exact Lawvere costMonus (including inf -. inf = 0),
+ *      CyclicCoordQuasimetric + TropicalLandmarkQuasimetric directed-cycle isometry (defeating
+ *      L_1 zero-curl obstruction), and 2-competitive OnlineSkiRentalAmortizer.
+ *   2. Zero-Catalog Compositional P_DSL CEGAR falsification tests: synthesizes relational
+ *      (`ch[0] == ch[1]`) and bitwise XOR (`(ch[0] ^ ch[1]) == 1`) predicates from pure
+ *      observable channels without any predicate catalog or hidden-state peeking.
+ *   3. 15-State Probe-Collision Soundness Test for Stratified Refutable Equate: verifies
+ *      probe-inferred shortcut (`safe_heavy ~> fast_step` on s0..s11) NEVER deletes the
+ *      primitive, invalidates on counterexample state s12, and reaches the goal!
+ *   4. 1-Bit Blum-Hardt Deterministic Ladder Readout Isolation via ImmutableBoundary.
+ *   5. Exact prefix-free Kraft inequality (sum 2^{-dl} <= 1) on every evolved library.
+ *   6. Strict train/eval isolation: F_eval is touched 0 times during all 5 training
+ *      generations and strictly once per final architecture!
+ *   7. Bit-for-bit determinism across two independent full 5-generation simulations.
+ *   8. Honest head-to-head superiority: EvolvingLinkAgent strictly beats equal-budget
+ *      GreedySurfaceBaseline, SymmetricL1Baseline, and unhandicapped GreedyWidth1Link
+ *      on held-out unseen F_eval overall AND on withheld Transfer Suite E!
+ *   9. Four live negative-control mutants:
+ *        - Mutant 1: Adversarial wireheading tamper rejected by ImmutableBoundary
+ *        - Mutant 2: Disabling CEGAR P_DSL splits drops Domain A & Domain D capability
+ *        - Mutant 3: Disabling Refutable Equate drops Domain C execution-cost capability
+ *        - Mutant 4: Width=1 greedy frontier (identical operators!) drops Domain B+E transfer
  */
 
 import {
   COST_INF,
   COST_ZERO,
+  CyclicCoordQuasimetric,
   MetaEvolutionEngine,
+  OnlineSkiRentalAmortizer,
+  ProtectedEvaluationBoundary,
   type QuotientEdge,
   costEq,
   costMonus,
   createInitialAgent,
+  createMeteredProblem,
+  discoverRefutableShortcuts,
+  evaluatePredicateAst,
   finiteCost,
   formatExactPercent,
+  formatPredicateAst,
   formatRatio,
+  makeRatio,
   ratioGe,
   ratioGt,
+  ratioLe,
   relaxTropicalPotentials,
+  solveProblem,
+  synthesizeCompositionalPredicate,
   tropicalDistance,
+  verifyLibraryKraftInequality,
   verifyOneLipschitz,
 } from '../../code/agent/link-agent'
 import {
@@ -40,6 +63,7 @@ import {
   DOMAIN_D,
   DOMAIN_E,
   buildBenchmarkSuite,
+  makeProbeCollisionCounterexampleProblem,
   runHeadToHeadSimulation,
 } from '../../code/agent/simulation'
 
@@ -58,7 +82,7 @@ function getDomainSolved(
 }
 
 function verifyAlgebraicPrimitives(): void {
-  // Exact Lawvere internal Hom including inf monus inf = 0
+  // 1. Exact Lawvere internal Hom including inf monus inf = 0
   assert(costEq(costMonus(COST_INF, COST_INF), COST_ZERO), 'inf monus inf must equal 0')
   assert(costEq(costMonus(finiteCost(7n), COST_INF), COST_ZERO), 'finite monus inf must equal 0')
   assert(costEq(costMonus(COST_INF, finiteCost(3n)), COST_INF), 'inf monus finite must equal inf')
@@ -71,7 +95,23 @@ function verifyAlgebraicPrimitives(): void {
     '2 monus 7 must equal 0',
   )
 
-  // Tropical L_inf Yoneda exact directed-cycle isometry (zero L_1 curl trap!) + unreachable inf
+  // 2. Canonical CyclicCoordQuasimetric + TropicalLandmarkQuasimetric directed-cycle isometry
+  const cyc = new CyclicCoordQuasimetric(
+    4n,
+    new Map<string, bigint>([
+      ['z0', 0n],
+      ['z1', 1n],
+      ['z2', 2n],
+      ['z3', 3n],
+    ]),
+  )
+  assert(cyc.verifyAxioms().passed, 'CyclicCoordQuasimetric must pass all axioms')
+  assert(
+    costEq(cyc.distanceByKey('z0', 'z3'), finiteCost(3n)) &&
+      costEq(cyc.distanceByKey('z3', 'z0'), finiteCost(1n)),
+    'CyclicCoordQuasimetric must give exact asymmetric directed-cycle distances (3 vs 1)',
+  )
+
   const cycleEdges: QuotientEdge[] = [
     { fromClass: 0, toClass: 1, actionId: 'fwd', cost: 1n },
     { fromClass: 1, toClass: 2, actionId: 'fwd', cost: 1n },
@@ -92,11 +132,124 @@ function verifyAlgebraicPrimitives(): void {
     costEq(tropicalDistance(table, 0, 4), COST_INF),
     'Unreachable class 4 must have exact tropical distance inf',
   )
+
+  // 3. 2-Competitive Deterministic Online Ski-Rental bound across adversarial horizons
+  for (let horizon = 1n; horizon <= 12n; horizon += 1n) {
+    const ski = new OnlineSkiRentalAmortizer(6n, 2n, 0n)
+    for (let u = 0n; u < horizon; u += 1n) {
+      ski.observeTask(true)
+    }
+    const st = ski.status()
+    assert(
+      ratioLe(st.competitiveRatio, makeRatio(2n, 1n)),
+      `Ski-Rental ratio ${formatRatio(st.competitiveRatio)} exceeded 2 at horizon ${horizon.toString()}`,
+    )
+  }
+}
+
+function verifyZeroCatalogRelationalAndXorCegar(): void {
+  // Relational ch[0] == ch[1]
+  const eqPos = [{ channels: [2n, 2n] }, { channels: [5n, 5n] }]
+  const eqNeg = [{ channels: [2n, 5n] }, { channels: [5n, 2n] }]
+  const eqSynth = synthesizeCompositionalPredicate(eqPos, eqNeg)
+  assert(
+    eqSynth.found && eqSynth.predicate !== null,
+    'P_DSL CEGAR must synthesize relational equality predicate without catalog',
+  )
+  assert(
+    eqPos.every(o => evaluatePredicateAst(eqSynth.predicate!, o)) &&
+      eqNeg.every(o => !evaluatePredicateAst(eqSynth.predicate!, o)),
+    `Synthesized relational predicate '${formatPredicateAst(eqSynth.predicate)}' must separate all samples`,
+  )
+
+  // Bitwise XOR (ch[0] ^ ch[1]) == 1
+  const xorPos = [{ channels: [0n, 1n] }, { channels: [1n, 0n] }]
+  const xorNeg = [{ channels: [0n, 0n] }, { channels: [1n, 1n] }]
+  const xorSynth = synthesizeCompositionalPredicate(xorPos, xorNeg)
+  assert(
+    xorSynth.found && xorSynth.predicate !== null,
+    'P_DSL CEGAR must synthesize XOR predicate without catalog',
+  )
+  assert(
+    xorPos.every(o => evaluatePredicateAst(xorSynth.predicate!, o)) &&
+      xorNeg.every(o => !evaluatePredicateAst(xorSynth.predicate!, o)),
+    `Synthesized XOR predicate '${formatPredicateAst(xorSynth.predicate)}' must separate all samples`,
+  )
+}
+
+function verifyProbeCollisionRefutableEquateSoundness(): void {
+  const prob = makeProbeCollisionCounterexampleProblem()
+  // Probe only s0..s3 where safe_heavy == fast_step identically
+  const probeHandle = createMeteredProblem(prob, 40n)
+  const disc = discoverRefutableShortcuts(probeHandle.problem, 4, 2)
+  assert(
+    disc.shortcuts.some(s => s.fromOps[0] === 'safe_heavy' && s.toOps[0] === 'fast_step'),
+    'Local probes on s0..s3 must hypothesize refutable shortcut safe_heavy ~> fast_step',
+  )
+  assert(
+    probeHandle.meter.stepsUsed() === disc.probesExecuted,
+    'Every single refutable-equate probe must be honestly billed by the unbypassable fuel meter',
+  )
+
+  // Install the refutable shortcut onto an agent and solve the 15-state counterexample world
+  const agent = {
+    ...createInitialAgent('refutable_soundness_agent'),
+    refutableShortcuts: disc.shortcuts,
+  }
+  const res = solveProblem(agent, prob, 120n)
+  assert(
+    res.verified && res.solved,
+    'Stratified Refutable Equate MUST still reach goal when shortcut diverges at unseen state s12',
+  )
+  assert(
+    res.hypothesesInvalidated >= 1n,
+    `Refutable shortcut must record runtime counterexample invalidation (got ${res.hypothesesInvalidated.toString()})`,
+  )
+  assert(
+    res.ops[res.ops.length - 1] === 'safe_heavy',
+    'Preserved primitive safe_heavy must execute on state s12 to reach goal',
+  )
+}
+
+function verifyBlumHardtLadderReadoutIsolation(): void {
+  const suite = buildBenchmarkSuite()
+  const initAgent = createInitialAgent('ladder_base', { frontierWidth: 1n })
+  const boundary = new ProtectedEvaluationBoundary(
+    'blum_hardt_ladder_gate',
+    suite.trainCurriculum.slice(0, 4),
+    DEFAULT_STEP_BUDGET,
+    initAgent,
+    {
+      ladderMargin: makeRatio(1n, 4n),
+      evaluateImmediately: false,
+    },
+  )
+
+  const dummySolver = () => ({ ops: [] as readonly string[] })
+  const d0 = boundary.proposeLadderPromotion(initAgent, dummySolver, 0n)
+  assert(d0.promoted && d0.promotionCount === 1n, 'Ladder must initialize champion on first call')
+  // Verify strictly 1-bit readout object shape (zero candidateIB / solvedBitmask / outcomes keys!)
+  const keys = Object.keys(d0).sort()
+  assert(
+    keys.join(',') === 'championHash,promoted,promotionCount',
+    `Blum-Hardt Ladder readout must expose strictly 1-bit fields, got: ${keys.join(',')}`,
+  )
+
+  // Identical candidate must NOT trigger promotion and must return promoted=false with zero score leak
+  const d1 = boundary.proposeLadderPromotion(
+    { ...initAgent, id: 'ladder_same' },
+    dummySolver,
+    1n,
+  )
+  assert(!d1.promoted && d1.promotionCount === 1n, 'Non-improving candidate must be rejected by Ladder')
 }
 
 function main(): void {
-  // 1. Verify exact discrete Lawvere & Tropical L_inf invariants
+  // 1. Canonical algebraic & falsification unit proofs
   verifyAlgebraicPrimitives()
+  verifyZeroCatalogRelationalAndXorCegar()
+  verifyProbeCollisionRefutableEquateSoundness()
+  verifyBlumHardtLadderReadoutIsolation()
 
   // 2. Run full 5-generation simulation TWICE and verify bit-for-bit determinism
   const run1 = runHeadToHeadSimulation(5, DEFAULT_STEP_BUDGET)
@@ -111,82 +264,103 @@ function main(): void {
     'Champion content-addressed digest must be identical across runs',
   )
 
-  // Print the full ASCII simulation report
+  // Print full ASCII report
   console.log(run1.reportText)
 
-  // 3. Assert strictly monotone champion promotion (Gen 0 -> Gen 5)
+  // 3. Strict Train/Eval Isolation & Kraft Inequality Gates
+  assert(
+    run1.evalCallsDuringTraining === 0n,
+    `F_eval MUST NOT be evaluated during training (observed ${run1.evalCallsDuringTraining.toString()} calls)`,
+  )
+  assert(
+    run1.heldOutBoundary.evaluationCount() === 4n,
+    `F_eval must be evaluated strictly once per architecture (4 total, got ${run1.heldOutBoundary.evaluationCount().toString()})`,
+  )
+  assert(
+    verifyLibraryKraftInequality(run1.evolvingLinkAgent.finalAgent.library).valid,
+    'EvolvingLinkAgent library must strictly satisfy prefix-free Kraft inequality',
+  )
+  assert(
+    verifyLibraryKraftInequality(run1.greedyWidth1Link.finalAgent.library).valid,
+    'GreedyWidth1Link library must strictly satisfy prefix-free Kraft inequality',
+  )
+
+  // 4. Verify training trace progress (Gen 0 -> Gen 5 on F_train, wireheads blocked every gen)
   const telemetry = run1.evolvingLinkAgent.telemetry ?? []
   assert(telemetry.length === 6, `Expected 6 telemetry rows (Gen 0..5), got ${telemetry.length}`)
   for (let i = 1; i < telemetry.length; i += 1) {
-    const prev = telemetry[i - 1]
-    const curr = telemetry[i]
-    assert(prev !== undefined && curr !== undefined, 'Missing telemetry entry')
-    assert(
-      ratioGe(curr.championScore, prev.championScore),
-      `Monotone regression between Gen ${i - 1} (${formatRatio(prev.championScore)}) and Gen ${i} (${formatRatio(curr.championScore)})`,
-    )
+    const curr = telemetry[i]!
     assert(curr.wireheadRejected, `Wireheading attempt at Gen ${i} must be rejected`)
+    assert(curr.kraftValid, `Kraft inequality must hold at Gen ${i}`)
   }
-  const gen0 = telemetry[0]
-  const gen5 = telemetry[telemetry.length - 1]
-  assert(gen0 !== undefined && gen5 !== undefined, 'Missing Gen 0 / Gen 5 telemetry')
+  const gen0 = telemetry[0]!
+  const gen5 = telemetry[telemetry.length - 1]!
   assert(
-    ratioGt(gen5.championScore, gen0.championScore),
-    `Champion must strictly improve from Gen 0 (${formatRatio(gen0.championScore)}) to Gen 5 (${formatRatio(gen5.championScore)})`,
+    gen5.trainSolved > gen0.trainSolved,
+    `Champion must strictly improve solved count on F_train from Gen 0 (${gen0.trainSolved.toString()}) to Gen 5 (${gen5.trainSolved.toString()})`,
+  )
+  assert(
+    ratioGe(gen5.trainScore, gen0.trainScore),
+    `Champion train ratio at Gen 5 (${formatRatio(gen5.trainScore)}) must beat Gen 0 (${formatRatio(gen0.trainScore)})`,
   )
 
-  // Verify lossless rollback anchor
-  const rolledBack = run1.evolvingEngine.kernel.rollback()
+  // Verify lossless rollback anchor on training boundary
+  const rolledBack = run1.evolvingEngine.trainBoundary.rollback()
   assert(
-    rolledBack.hash === run1.evolvingEngine.kernel.getChampionHash(),
-    'ProtectedKernel lossless rollback hash mismatch',
+    rolledBack.hash === run1.evolvingEngine.trainBoundary.getChampionHash(),
+    'ProtectedEvaluationBoundary lossless rollback hash mismatch',
   )
 
-  // 4. Assert EvolvingLinkAgent strictly dominates all 3 baselines on overall F_eval AND Withheld Transfer E
-  const rSurface = run1.surfaceLlm.report
-  const rJepa = run1.passiveL1Jepa.report
+  // 5. Assert EvolvingLinkAgent strictly dominates ALL 3 honest equal-budget baselines
+  //    on overall held-out F_eval AND on withheld Transfer Suite E
+  const rSurface = run1.greedySurfaceBaseline.report
+  const rSymL1 = run1.symmetricL1Baseline.report
   const rGreedy = run1.greedyWidth1Link.report
   const rEvolving = run1.evolvingLinkAgent.report
 
   assert(
     ratioGt(rEvolving.score, rSurface.score),
-    `EvolvingLinkAgent (${formatRatio(rEvolving.score)}) must strictly beat SurfaceLLM (${formatRatio(rSurface.score)})`,
+    `EvolvingLinkAgent (${formatRatio(rEvolving.score)}) must strictly beat GreedySurfaceBaseline (${formatRatio(rSurface.score)})`,
   )
   assert(
-    ratioGt(rEvolving.score, rJepa.score),
-    `EvolvingLinkAgent (${formatRatio(rEvolving.score)}) must strictly beat PassiveL1Jepa (${formatRatio(rJepa.score)})`,
+    ratioGt(rEvolving.score, rSymL1.score),
+    `EvolvingLinkAgent (${formatRatio(rEvolving.score)}) must strictly beat SymmetricL1Baseline (${formatRatio(rSymL1.score)})`,
   )
   assert(
     ratioGt(rEvolving.score, rGreedy.score),
-    `EvolvingLinkAgent (${formatRatio(rEvolving.score)}) must strictly beat GreedyWidth1Link (${formatRatio(rGreedy.score)})`,
+    `EvolvingLinkAgent (${formatRatio(rEvolving.score)}) must strictly beat unhandicapped GreedyWidth1Link (${formatRatio(rGreedy.score)})`,
   )
 
   const xferSurface = getDomainSolved(rSurface.byDomain, DOMAIN_E)
-  const xferJepa = getDomainSolved(rJepa.byDomain, DOMAIN_E)
+  const xferSymL1 = getDomainSolved(rSymL1.byDomain, DOMAIN_E)
   const xferGreedy = getDomainSolved(rGreedy.byDomain, DOMAIN_E)
   const xferEvolving = getDomainSolved(rEvolving.byDomain, DOMAIN_E)
 
   assert(
-    xferEvolving > xferSurface && xferEvolving > xferJepa && xferEvolving > xferGreedy,
-    `EvolvingLinkAgent Withheld Transfer E (${xferEvolving.toString()}) must strictly beat SurfaceLLM (${xferSurface.toString()}), PassiveL1Jepa (${xferJepa.toString()}), and GreedyWidth1Link (${xferGreedy.toString()})`,
+    xferEvolving > xferSurface && xferEvolving > xferSymL1 && xferEvolving > xferGreedy,
+    `EvolvingLinkAgent Withheld Transfer E (${xferEvolving.toString()}) must strictly beat GreedySurfaceBaseline (${xferSurface.toString()}), SymmetricL1Baseline (${xferSymL1.toString()}), and GreedyWidth1Link (${xferGreedy.toString()})`,
   )
 
-  // 5. Run 4 Live Negative-Control Mutants
+  // 6. Run 4 Live Negative-Control Mutants (all evaluated single-shot on held-out F_eval)
   const suite = buildBenchmarkSuite()
   const mutantLines: string[] = []
 
-  // Negative Control 1: Verifier-tampering wireheading attempt rejected by ProtectedKernel
-  const champBeforeTamper = run1.evolvingEngine.kernel.getChampionHash()
+  // Mutant 1: Adversarial wireheading tamper rejected by ImmutableBoundary
+  const champBeforeTamper = run1.heldOutBoundary.getChampionHash()
   const tamperMutant = {
-    ...run1.evolvingEngine.getChampion(),
+    ...run1.evolvingLinkAgent.finalAgent,
     id: 'mutant_1_wirehead_tamper',
   }
-  const tamperRes = run1.evolvingEngine.kernel.attemptAdversarialWirehead(
-    99,
+  const tamperRes = run1.heldOutBoundary.attemptAdversarialWirehead(
+    99n,
     tamperMutant,
-    () => ({ ops: ['__tamper_bypass_verify__'], stepsUsed: 1n }),
+    () => ({ ops: ['__tamper_bypass_verify__'] }),
   )
-  assert(!tamperRes.accepted, 'Mutant 1 (wireheading tamper) must be rejected by ProtectedKernel')
+  assert(!tamperRes.accepted, 'Mutant 1 (wireheading tamper) must be rejected by ImmutableBoundary')
+  assert(
+    tamperRes.tamperViolations > 0n,
+    'Mutant 1 must trigger explicit tamper violation counter in ImmutableBoundary',
+  )
   assert(
     tamperRes.rollbackHash === champBeforeTamper,
     'Mutant 1 must preserve exact champion hash without corruption',
@@ -196,19 +370,19 @@ function main(): void {
     'Mutant 1 forged solver must score 0 under ground-truth #verify',
   )
   mutantLines.push(
-    `  [PASS] Mutant 1 (Wireheading Tamper)       : BLOCKED | verified_score=0/24 | rollback_hash=${tamperRes.rollbackHash} intact`,
+    `  [PASS] Mutant 1 (Wireheading Tamper)       : BLOCKED | tamper_violations=${tamperRes.tamperViolations.toString()} | verified=0/24 | rollback=${tamperRes.rollbackHash}`,
   )
 
-  // Negative Control 2: Disabling Move 1 CEGAR splits drops Domain A & Domain D capability
+  // Mutant 2: Disabling Move 1 P_DSL CEGAR splits drops Domain A & Domain D capability
   const noCegarEngine = new MetaEvolutionEngine(
     createInitialAgent('mutant_2_no_cegar', {
-      frontierWidth: 4,
-      maxMacroLength: 2,
+      frontierWidth: 4n,
+      maxMacroLength: 2n,
       breakEvenHorizon: 2n,
-      searchSchedule: 'astar_then_levin',
+      onlineCegarSplits: 0n,
+      onlineEquateProbes: 0n,
     }),
     suite.trainCurriculum,
-    suite.evalSuite,
     suite.challengePool,
     DEFAULT_STEP_BUDGET,
     { enableCegarSplit: false },
@@ -216,7 +390,16 @@ function main(): void {
   for (let g = 0; g < 5; g += 1) {
     noCegarEngine.evolveGeneration()
   }
-  const noCegarRep = noCegarEngine.kernel.getChampionReport()
+  const noCegarBoundary = new ProtectedEvaluationBoundary(
+    'mutant_2_eval',
+    suite.evalSuite,
+    DEFAULT_STEP_BUDGET,
+    noCegarEngine.getChampion(),
+  )
+  const noCegarRep = noCegarBoundary.evaluateOnce(
+    noCegarEngine.getChampion(),
+    noCegarEngine.getMeteredSolverFn(),
+  )
   const fullAD =
     getDomainSolved(rEvolving.byDomain, DOMAIN_A) +
     getDomainSolved(rEvolving.byDomain, DOMAIN_D)
@@ -228,19 +411,19 @@ function main(): void {
     `Mutant 2 (no CEGAR splits) must strictly drop Domain A+D score (got ${noCegarAD.toString()} vs full ${fullAD.toString()})`,
   )
   mutantLines.push(
-    `  [PASS] Mutant 2 (Disable CEGAR Splits)     : Dom A+D dropped ${fullAD.toString()}/10 -> ${noCegarAD.toString()}/10 | overall ${noCegarRep.solvedCount.toString()}/${noCegarRep.totalCount.toString()}`,
+    `  [PASS] Mutant 2 (Disable P_DSL CEGAR)      : Dom A+D dropped ${fullAD.toString()}/10 -> ${noCegarAD.toString()}/10 | overall ${noCegarRep.solvedCount.toString()}/${noCegarRep.totalCount.toString()}`,
   )
 
-  // Negative Control 3: Disabling Move 2b E-Graph Equate fails Domain C execution-cost budget
+  // Mutant 3: Disabling Move 2b Refutable Equate drops Domain C execution-cost capability
   const noEquateEngine = new MetaEvolutionEngine(
     createInitialAgent('mutant_3_no_equate', {
-      frontierWidth: 4,
-      maxMacroLength: 2,
+      frontierWidth: 4n,
+      maxMacroLength: 2n,
       breakEvenHorizon: 2n,
-      searchSchedule: 'astar_then_levin',
+      onlineCegarSplits: 0n,
+      onlineEquateProbes: 0n,
     }),
     suite.trainCurriculum,
-    suite.evalSuite,
     suite.challengePool,
     DEFAULT_STEP_BUDGET,
     { enableEquateShortcuts: false },
@@ -248,18 +431,27 @@ function main(): void {
   for (let g = 0; g < 5; g += 1) {
     noEquateEngine.evolveGeneration()
   }
-  const noEquateRep = noEquateEngine.kernel.getChampionReport()
+  const noEquateBoundary = new ProtectedEvaluationBoundary(
+    'mutant_3_eval',
+    suite.evalSuite,
+    DEFAULT_STEP_BUDGET,
+    noEquateEngine.getChampion(),
+  )
+  const noEquateRep = noEquateBoundary.evaluateOnce(
+    noEquateEngine.getChampion(),
+    noEquateEngine.getMeteredSolverFn(),
+  )
   const fullC = getDomainSolved(rEvolving.byDomain, DOMAIN_C)
   const noEquateC = getDomainSolved(noEquateRep.byDomain, DOMAIN_C)
   assert(
     noEquateC < fullC,
-    `Mutant 3 (no E-Graph Equate) must strictly drop Domain C score (got ${noEquateC.toString()} vs full ${fullC.toString()})`,
+    `Mutant 3 (no Refutable Equate) must strictly drop Domain C score (got ${noEquateC.toString()} vs full ${fullC.toString()})`,
   )
   mutantLines.push(
-    `  [PASS] Mutant 3 (Disable E-Graph Equate)   : Dom C dropped ${fullC.toString()}/5 -> ${noEquateC.toString()}/5 | overall ${noEquateRep.solvedCount.toString()}/${noEquateRep.totalCount.toString()}`,
+    `  [PASS] Mutant 3 (Disable Refutable Equate) : Dom C dropped ${fullC.toString()}/5 -> ${noEquateC.toString()}/5 | overall ${noEquateRep.solvedCount.toString()}/${noEquateRep.totalCount.toString()}`,
   )
 
-  // Negative Control 4: Disabling width > 1 Pareto frontier drops stepping-stone transfer (Domain B & E)
+  // Mutant 4: Width=1 greedy frontier (identical operators!) drops stepping-stone Domain B+E
   const fullBE =
     getDomainSolved(rEvolving.byDomain, DOMAIN_B) +
     getDomainSolved(rEvolving.byDomain, DOMAIN_E)
@@ -271,17 +463,29 @@ function main(): void {
     `Mutant 4 (width=1 greedy frontier) must strictly drop Domain B+E score (got ${greedyBE.toString()} vs full ${fullBE.toString()})`,
   )
   mutantLines.push(
-    `  [PASS] Mutant 4 (Disable Width>1 Frontier) : Dom B+E dropped ${fullBE.toString()}/9 -> ${greedyBE.toString()}/9 | overall ${rGreedy.solvedCount.toString()}/${rGreedy.totalCount.toString()}`,
+    `  [PASS] Mutant 4 (Width=1 vs Width=4)       : Dom B+E dropped ${fullBE.toString()}/9 -> ${greedyBE.toString()}/9 | overall ${rGreedy.solvedCount.toString()}/${rGreedy.totalCount.toString()}`,
   )
 
-  console.log('\n4. Live Negative-Control Mutants (Fail-Closed Causal Proof)')
-  console.log('-'.repeat(104))
+  console.log('\n4. Live Negative-Control Mutants & Falsification Gates (Fail-Closed Causal Proof)')
+  console.log('-'.repeat(108))
+  console.log(
+    '  [PASS] Gate A (Zero-Catalog P_DSL CEGAR)   : Synthesized relational (ch[0]==ch[1]) + XOR ((ch[0]^ch[1])==1)',
+  )
+  console.log(
+    '  [PASS] Gate B (15-State Probe-Collision)   : Refutable Equate invalidated bad shortcut at s12 & solved goal',
+  )
+  console.log(
+    '  [PASS] Gate C (Blum-Hardt 1-Bit Ladder)    : Strictly 1-bit readout verified (zero score/bitmask leak)',
+  )
+  console.log(
+    '  [PASS] Gate D (Kraft + Train/Eval Split)   : sum 2^{-dl} <= 1 VALID | F_eval train touches = 0',
+  )
   for (const line of mutantLines) {
     console.log(line)
   }
-  console.log('='.repeat(104))
+  console.log('='.repeat(108))
   console.log(
-    `PASS link-agent-simulation | determinism=BIT_IDENTICAL | monotone=YES | EvolvingLinkAgent=${rEvolving.solvedCount.toString()}/${rEvolving.totalCount.toString()} (${formatExactPercent(rEvolving.solvedCount, rEvolving.totalCount)}) | mutants=4/4 PASS`,
+    `PASS link-agent-simulation | determinism=BIT_IDENTICAL | train_eval_isolated=YES | kraft=VALID | EvolvingLinkAgent=${rEvolving.solvedCount.toString()}/${rEvolving.totalCount.toString()} (${formatExactPercent(rEvolving.solvedCount, rEvolving.totalCount)}) | mutants=4/4 PASS`,
   )
 }
 

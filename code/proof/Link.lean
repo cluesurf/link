@@ -8,3 +8,4 @@ import Link.MinimalKernel
 import Link.TropicalUniversality
 import Link.RankedBelief
 import Link.GameAndPolicy
+import Link.DiscreteAlgorithms

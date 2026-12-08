@@ -1,3 +1,12 @@
+/**
+ * Public root exports for @cluesurf/link — 100% strictly discrete, deterministic,
+ * zero-float, zero-PRNG formal model of general intelligence.
+ */
+
+// Canonical Base v2 Minimal Kernel (single source of truth)
+export * from './base/minimal-kernel'
+
+// Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {
   ProblemGraph,
   aStarSearch,
@@ -13,31 +22,39 @@ export {
   type ThreeDistanceReport,
 } from './base/problem-space'
 
+// Pure-Discrete Reversible Ternary Embedding & Integer Associative Memory
 export {
   FixedLawTripartiteSystem,
   ReversibleTernaryEmbedding,
+  discreteAssociativeEnergy,
+  discreteAssociativeRecall,
+  discreteAssociativeStep,
+  discreteHammingEnergy,
+  discreteNegativeInnerProductEnergy,
   dotProduct,
+  hammingDistance,
   mod3Add,
   mod3Mul,
   mod3Sub,
-  modernHopfieldEnergy,
-  modernHopfieldStep,
   observeCoarseWorkingState,
-  runModernHopfieldDescent,
+  runDiscreteAssociativeDescent,
+  squaredDistance,
   squaredNorm,
-  stableSoftmax,
   statesEqual,
   toTrit,
-  universalAssociativeRecall,
-  type AssociativeRecallResult,
-  type HopfieldTrajectory,
+  type DiscreteAssociativeRecallResult,
+  type DiscreteAssociativeTrajectory,
   type TripartiteState,
   type Trit,
 } from './base/associative-memory'
 
+// Pure-Discrete Autonomous Representation, P_DSL CEGAR & Equivariant Transfer
 export {
   HiddenOntologyWorld,
+  LatentLatchWorld,
+  XorLockWorld,
   createCanonicalHiddenWorld,
+  createCanonicalLatentLatchWorld,
   createPermutedTwinWorld,
   curriculumPriority,
   discoverEquivariantTransfer,
@@ -46,11 +63,27 @@ export {
   runAutonomousRepresentationSolver,
   valueOfComputation,
   type AutonomousSolveReport,
+  type AutonomousSolverOptions,
   type CegarPredicate,
   type EquivariantTransferReport,
   type HiddenWorldConfig,
   type HiddenWorldState,
+  type LatentLatchWorldConfig,
+  type OpaqueEnvironment,
   type RawObservation,
   type SolverAblationFlags,
   type TransitionSample,
 } from './base/autonomous-representation'
+
+// Higher-level pure-discrete modules exposed cleanly as namespaced exports
+export * as quasimetric from './metric/quasimetric'
+export * as portfolio from './search/portfolio'
+export * as worldModel from './model/world-model'
+export * as nineSystem from './memory/nine-system'
+export * as egraphAndLibrary from './abstract/egraph-and-library'
+export * as protectedKernel from './recurse/protected-kernel'
+export * as benchmarks from './recurse/benchmarks'
+export * as capabilityEcology from './ecology/capability-ecology'
+export * as linkAgent from './agent/link-agent'
+export * as simulation from './agent/simulation'
+export * as multimodalAndEmotion from './agent/multimodal-and-emotion'

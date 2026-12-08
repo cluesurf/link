@@ -3,7 +3,7 @@
  * BFS, Dijkstra, A*, and Bidirectional Search over exact DiscreteCost / BigInt / ExactRatio,
  * Cycle-Safe & Bi-Cost-Honest Macro-Edge Crystallization, and Negative-Control Mutants.
  *
- * Strictly discrete and deterministic: zero floats, zero Math.random, zero performance.now.
+ * Strictly discrete and deterministic: zero floats, zero PRNGs, zero wall-clock gating.
  */
 
 import assert from 'node:assert/strict'

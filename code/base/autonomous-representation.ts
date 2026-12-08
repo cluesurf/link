@@ -958,120 +958,173 @@ export function runAutonomousRepresentationSolver(
   )
   const missingGapDetected = gapProbe.missingGap
 
-  // Step 1: Failure-driven CEGAR Split loop using ascending-DL P_DSL synthesis (ZERO predicateCatalog)
+  // Steps 1-3: Genuine Counterexample-Guided Abstraction Refinement (CEGAR) loop:
+  //   1. Refine predicates via ascending-DL P_DSL synthesis until sample contradictions = 0
+  //   2. Collapse redundant distinctions via Coinductive Hopcroft Merge (StateQuotient)
+  //   3. Plan on the abstract graph and verify live on OpaqueEnvironment; if the abstract plan
+  //      is spurious on live execution, inject the concrete counterexample trace into samples and repeat.
   let splitsPerformed = 0n
-  if (flags.enableSplit) {
-    const maxSplits = explored.exploredStates > 64n ? explored.exploredStates : 64n
-    const numActions = env.actionCount()
-
-    while (splitsPerformed < maxSplits) {
-      const diag = findContradictions(samples, classifyRaw)
-      if (diag.totalCount === 0n) {
-        break
-      }
-
-      let chosenPredicate: DiscretePredicateAst | null = null
-      let bestRemaining = diag.totalCount
-      let bestDl = 0n
-
-      for (const group of diag.groups) {
-        const synth = synthesizeCompositionalPredicate(group.positives, group.negatives)
-        if (!synth.found || synth.predicate === null) {
-          continue
-        }
-        const trialPreds = [...predicates, synth.predicate]
-        const trialClassify = (o: RawObservation, t: ObservableEventTrace): string =>
-          abstractKey(o, t, baseChannels, trialPreds)
-        const remaining = findContradictions(samples, trialClassify).totalCount
-        const dl = synth.descriptionLength
-        if (
-          chosenPredicate === null ||
-          remaining < bestRemaining ||
-          (remaining === bestRemaining && dl < bestDl)
-        ) {
-          chosenPredicate = synth.predicate
-          bestRemaining = remaining
-          bestDl = dl
-        }
-      }
-
-      if (chosenPredicate === null) {
-        break
-      }
-
-      predicates.push(chosenPredicate)
-      splitsPerformed += 1n
-
-      // Active closure: if splitting created a newly distinct reachable class with no outgoing samples yet,
-      // probe its outgoing transitions purely through OpaqueEnvironment.replay.
-      const expandedClasses = new Set<string>()
-      for (const s of samples) {
-        expandedClasses.add(classifyRaw(s.obsBefore, s.traceBefore))
-      }
-      const unexpandedTargets: TransitionSample[] = []
-      for (const s of samples) {
-        const dstCls = classifyRaw(s.obsAfter, s.traceAfter)
-        if (!expandedClasses.has(dstCls)) {
-          expandedClasses.add(dstCls)
-          unexpandedTargets.push(s)
-        }
-      }
-      for (const target of unexpandedTargets) {
-        for (let a = 0; a < numActions; a += 1) {
-          const nextPrefix = [...target.prefixAfter, a]
-          const nextRes = env.replay(nextPrefix)
-          totalExplorationSteps += 1n
-          samples.push({
-            obsBefore: target.obsAfter,
-            traceBefore: target.traceAfter,
-            prefixBefore: target.prefixAfter,
-            actionId: a,
-            obsAfter: nextRes.observation,
-            traceAfter: nextRes.trace,
-            prefixAfter: nextPrefix,
-          })
-        }
-      }
-    }
-  }
-
-  const postSplitClassCount = countDistinctClasses(samples, classifyRaw)
-  const postSplitContradictions = findContradictions(samples, classifyRaw).totalCount
-
-  // Step 2: Coinductive Hopcroft Behavioral-Equivalence Merge via StateQuotient
-  let classifyFinal = classifyRaw
-  let postMergeClassCount = postSplitClassCount
-  if (flags.enableMerge && postSplitContradictions === 0n) {
-    const merged = buildCoinductiveBehavioralMerge(samples, classifyRaw, env.actionCount())
-    postMergeClassCount = merged.mergedClassCount
-    classifyFinal = (obs: RawObservation, trace: ObservableEventTrace): string => {
-      const raw = classifyRaw(obs, trace)
-      return merged.quotient.classOfKey(raw) ?? raw
-    }
-  }
-  const postMergeContradictions = findContradictions(samples, classifyFinal).totalCount
-
-  // Step 3: Plan on the learned abstract graph and verify directly on the opaque environment
-  const abstractGraph = buildAbstractGraph(samples, classifyFinal)
-  const startAbs = classifyFinal(initialReplay.observation, initialReplay.trace)
-  const goalAbsSet = new Set<string>()
-  for (const s of samples) {
-    if (s.obsAfter.isGoal) {
-      goalAbsSet.add(classifyFinal(s.obsAfter, s.traceAfter))
-    }
-  }
-
-  const plan = breadthFirstSearch(abstractGraph, startAbs, s => goalAbsSet.has(s))
-
-  const executedActions: number[] = []
+  let postSplitClassCount = initialClassCount
+  let postSplitContradictions = initialContradictions
+  let postMergeClassCount = initialClassCount
+  let postMergeContradictions = initialContradictions
+  let classifyFinal: (obs: RawObservation, trace: ObservableEventTrace) => string = classifyRaw
+  let abstractGraph = buildAbstractGraph(samples, classifyFinal)
+  let startAbs = classifyFinal(initialReplay.observation, initialReplay.trace)
+  let goalAbsSet = new Set<string>()
+  let plan = breadthFirstSearch(abstractGraph, startAbs, s => goalAbsSet.has(s))
+  let executedActions: number[] = []
   let groundSolved = false
 
-  if (plan.found && postSplitContradictions === 0n) {
+  const maxSplits = explored.exploredStates > 64n ? explored.exploredStates : 64n
+  const numActions = env.actionCount()
+  const maxCegarRounds = flags.enableSplit ? 12 : 1
+
+  for (let cegarRound = 0; cegarRound < maxCegarRounds; cegarRound += 1) {
+    // Step 1: Failure-driven CEGAR Split loop using ascending-DL P_DSL synthesis (ZERO predicateCatalog)
+    if (flags.enableSplit) {
+      while (splitsPerformed < maxSplits) {
+        const diag = findContradictions(samples, classifyRaw)
+        if (diag.totalCount === 0n) {
+          break
+        }
+
+        let chosenPredicate: DiscretePredicateAst | null = null
+        let bestRemaining = diag.totalCount
+        let bestDl = 0n
+
+        for (const group of diag.groups) {
+          const synth = synthesizeCompositionalPredicate(group.positives, group.negatives)
+          if (!synth.found || synth.predicate === null) {
+            continue
+          }
+          const trialPreds = [...predicates, synth.predicate]
+          const trialClassify = (o: RawObservation, t: ObservableEventTrace): string =>
+            abstractKey(o, t, baseChannels, trialPreds)
+          const remaining = findContradictions(samples, trialClassify).totalCount
+          const dl = synth.descriptionLength
+          if (
+            chosenPredicate === null ||
+            remaining < bestRemaining ||
+            (remaining === bestRemaining && dl < bestDl)
+          ) {
+            chosenPredicate = synth.predicate
+            bestRemaining = remaining
+            bestDl = dl
+          }
+        }
+
+        if (chosenPredicate === null) {
+          break
+        }
+
+        predicates.push(chosenPredicate)
+        splitsPerformed += 1n
+
+        // Active closure: probe outgoing transitions for any newly distinct unexpanded class
+        const expandedClasses = new Set<string>()
+        for (const s of samples) {
+          expandedClasses.add(classifyRaw(s.obsBefore, s.traceBefore))
+        }
+        const unexpandedTargets: TransitionSample[] = []
+        for (const s of samples) {
+          const dstCls = classifyRaw(s.obsAfter, s.traceAfter)
+          if (!expandedClasses.has(dstCls)) {
+            expandedClasses.add(dstCls)
+            unexpandedTargets.push(s)
+          }
+        }
+        for (const target of unexpandedTargets) {
+          for (let a = 0; a < numActions; a += 1) {
+            const nextPrefix = [...target.prefixAfter, a]
+            const nextRes = env.replay(nextPrefix)
+            totalExplorationSteps += 1n
+            samples.push({
+              obsBefore: target.obsAfter,
+              traceBefore: target.traceAfter,
+              prefixBefore: target.prefixAfter,
+              actionId: a,
+              obsAfter: nextRes.observation,
+              traceAfter: nextRes.trace,
+              prefixAfter: nextPrefix,
+            })
+          }
+        }
+      }
+    }
+
+    postSplitClassCount = countDistinctClasses(samples, classifyRaw)
+    postSplitContradictions = findContradictions(samples, classifyRaw).totalCount
+
+    // Step 2: Coinductive Hopcroft Behavioral-Equivalence Merge via StateQuotient
+    classifyFinal = classifyRaw
+    postMergeClassCount = postSplitClassCount
+    if (flags.enableMerge && postSplitContradictions === 0n) {
+      const merged = buildCoinductiveBehavioralMerge(samples, classifyRaw, numActions)
+      postMergeClassCount = merged.mergedClassCount
+      classifyFinal = (obs: RawObservation, trace: ObservableEventTrace): string => {
+        const raw = classifyRaw(obs, trace)
+        return merged.quotient.classOfKey(raw) ?? raw
+      }
+    }
+    postMergeContradictions = findContradictions(samples, classifyFinal).totalCount
+
+    // Step 3: Plan on the learned abstract graph and verify directly on the opaque environment
+    abstractGraph = buildAbstractGraph(samples, classifyFinal)
+    startAbs = classifyFinal(initialReplay.observation, initialReplay.trace)
+    goalAbsSet = new Set<string>()
+    for (const s of samples) {
+      if (s.obsAfter.isGoal) {
+        goalAbsSet.add(classifyFinal(s.obsAfter, s.traceAfter))
+      }
+    }
+
+    plan = breadthFirstSearch(abstractGraph, startAbs, s => goalAbsSet.has(s))
+
+    executedActions = []
+    groundSolved = false
+
+    if (!plan.found || postSplitContradictions !== 0n) {
+      break
+    }
+
     for (const actLabel of plan.actions) {
       executedActions.push(Number.parseInt(actLabel.slice(1), 10))
     }
     const groundReplay = env.replay(executedActions)
-    groundSolved = groundReplay.observation.isGoal
+    if (groundReplay.observation.isGoal) {
+      groundSolved = true
+      break
+    }
+
+    // Spurious abstract plan detected on live replay: record every concrete counterexample step
+    // into samples so the next CEGAR round refutes the over-generalized predicate.
+    if (!flags.enableSplit) {
+      break
+    }
+    let curPrefix: number[] = []
+    let curRes = initialReplay
+    let addedCounterexample = false
+    for (const act of executedActions) {
+      const nextPrefix = [...curPrefix, act]
+      const nextRes = env.replay(nextPrefix)
+      totalExplorationSteps += 1n
+      samples.push({
+        obsBefore: curRes.observation,
+        traceBefore: curRes.trace,
+        prefixBefore: curPrefix,
+        actionId: act,
+        obsAfter: nextRes.observation,
+        traceAfter: nextRes.trace,
+        prefixAfter: nextPrefix,
+      })
+      addedCounterexample = true
+      curPrefix = nextPrefix
+      curRes = nextRes
+    }
+    if (!addedCounterexample || findContradictions(samples, classifyRaw).totalCount === 0n) {
+      break
+    }
   }
 
   const primitiveExecCost: DiscreteCost = groundSolved

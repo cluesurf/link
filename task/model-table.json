@@ -1,10 +1,10 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "package_name": "@cluesurf/link",
   "models": [
     {
       "id": "problem_space_ontology",
-      "name": "Problem Space Ontology and Three Distances",
+      "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",
       "verdict": "proved",
       "lean_module": "Link.ProblemSpace",
@@ -13,8 +13,10 @@
         "Link.path_append_assoc",
         "Link.path_triangle_inequality",
         "Link.admissible_heuristic_lower_bound",
-        "Link.three_distance_strict_separation"
+        "Link.three_distance_strict_separation",
+        "Link.astar_consistent_optimal"
       ],
+      "ts_module": "code/base/problem-space.ts",
       "verify_suite": "test/verify/problem-space-three-distances.ts",
       "rust_module": "code/rust/src/lib.rs"
     },
@@ -33,6 +35,7 @@
         "Link.fixedLaw_tripartite_realizes_distinct_behaviors",
         "Link.deterministic_global_partial_observation_branching"
       ],
+      "ts_module": "code/base/associative-memory.ts",
       "verify_suite": "test/verify/reversible-ternary-associative.ts",
       "rust_module": "code/rust/src/lib.rs"
     },
@@ -48,12 +51,13 @@
         "Link.cegar_split_terminates",
         "Link.behavioral_merge_preserves_transitions"
       ],
+      "ts_module": "code/base/autonomous-representation.ts",
       "verify_suite": "test/verify/cegar-autonomous-solver.ts",
-      "rust_module": "code/rust/src/lib.rs"
+      "rust_module": "code/rust/src/engine.rs"
     },
     {
       "id": "macro_composition_and_transfer",
-      "name": "Macro-Edge Crystallization and Equivariant Transfer",
+      "name": "Macro-Edge Crystallization, Equivariant Transfer, and Operational Triad Independence",
       "group": "representation",
       "verdict": "proved",
       "lean_module": "Link.MacroComposition",
@@ -63,8 +67,9 @@
         "Link.equivariant_analogy_transfers_paths",
         "Link.orthogonal_triad_independence"
       ],
+      "ts_module": "code/base/autonomous-representation.ts",
       "verify_suite": "test/verify/cegar-autonomous-solver.ts",
-      "rust_module": "code/rust/src/lib.rs"
+      "rust_module": "code/rust/src/engine.rs"
     },
     {
       "id": "lawvere_quasimetric",
@@ -80,25 +85,32 @@
         "Link.additive_potential_strict_asymmetry",
         "Link.lipschitz_functor_admissible_and_unreachability"
       ],
-      "verify_suite": "test/verify/problem-space-three-distances.ts",
-      "rust_module": "code/rust/src/lib.rs"
+      "ts_module": "code/metric/quasimetric.ts",
+      "verify_suite": "test/verify/quasimetric-and-portfolio.ts",
+      "rust_module": "code/rust/src/shaders.rs"
     },
     {
       "id": "recursive_kernel",
-      "name": "Protected Recursive Kernel and Delta-Commuting Rollouts",
-      "group": "representation",
+      "name": "Protected Recursive Kernel, Acyclic Macro DAG Kraft Tax, Rational Contraction, and Blum-Hardt Ladder",
+      "group": "abstraction-recursion",
       "verdict": "proved",
       "lean_module": "Link.RecursiveKernel",
       "lean_theorems": [
         "Link.bicost_macro_preserves_exec_reduces_dl",
+        "Link.acyclic_macro_dag_bicost_and_kraft",
         "Link.commuting_abstraction_preserves_rollout",
         "Link.delta_commuting_rollout_linear_bound",
         "Link.delta_commuting_rollout_geometric_bound",
+        "Link.rational_contraction_rollout_bound",
+        "Link.discrete_contraction_impossibility",
         "Link.protected_kernel_promotion_monotone",
-        "Link.unprotected_verifier_goodhart_collapse"
+        "Link.unprotected_verifier_goodhart_collapse",
+        "Link.adaptive_holdout_overfitting_obstruction",
+        "Link.blum_hardt_ladder_promotion_bound"
       ],
-      "verify_suite": "test/verify/cegar-autonomous-solver.ts",
-      "rust_module": "code/rust/src/lib.rs"
+      "ts_module": "code/recurse/protected-kernel.ts",
+      "verify_suite": "test/verify/abstraction-and-recursion.ts",
+      "rust_module": "code/rust/src/engine.rs"
     },
     {
       "id": "minimal_kernel",
@@ -113,8 +125,74 @@
         "Link.morphism_equate_strict_execution_shortcut",
         "Link.meta_category_lawvere_self_application"
       ],
+      "ts_module": "code/base/minimal-kernel.ts",
+      "verify_suite": "test/verify/discrete-minimal-kernel.ts",
+      "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "tropical_universality",
+      "name": "L1 Zero-Curl Obstruction, Tropical L-Inf Universality, Cyclic Coordinates, and Guarded Cost32",
+      "group": "quasimetric-portfolio",
+      "verdict": "proved",
+      "lean_module": "Link.TropicalUniversality",
+      "lean_theorems": [
+        "Link.additive_l1_zero_curl_obstruction",
+        "Link.tropical_linf_universality_and_goal_admissibility",
+        "Link.tropical_linf_cycle_dimension_lower_bound",
+        "Link.cyclic_coordinate_lawvere_and_exact_cycle",
+        "Link.cost32_overflow_and_guarded_homomorphism"
+      ],
+      "ts_module": "code/metric/quasimetric.ts",
+      "verify_suite": "test/verify/base-math-theorems.ts",
+      "rust_module": "code/rust/src/shaders.rs"
+    },
+    {
+      "id": "ranked_belief",
+      "name": "Spohn Tropical Cost-Ranked Beliefs and Robust Safe Planning",
+      "group": "minimal-kernel",
+      "verdict": "proved",
+      "lean_module": "Link.RankedBelief",
+      "lean_theorems": [
+        "Link.ranked_belief_recovers_powerset",
+        "Link.ranked_belief_non_collapse",
+        "Link.ranked_belief_true_state_bound",
+        "Link.ranked_belief_safe_planning_soundness"
+      ],
+      "ts_module": "code/base/minimal-kernel.ts",
+      "verify_suite": "test/verify/discrete-minimal-kernel.ts",
+      "rust_module": "code/rust/src/shaders.rs"
+    },
+    {
+      "id": "game_and_policy",
+      "name": "Contingent Active-Sensing Policy Trees, Adversarial Determinism Obstruction, Lex-Pareto, and Bitmask Pareto",
+      "group": "multimodal-control",
+      "verdict": "proved",
+      "lean_module": "Link.GameAndPolicy",
+      "lean_theorems": [
+        "Link.active_sensing_two_curtain_separation",
+        "Link.adversarial_determinism_matching_pennies_obstruction",
+        "Link.lex_pareto_quantale_strict_partial_order",
+        "Link.bitmask_pareto_frontier_dominance"
+      ],
+      "ts_module": "code/agent/multimodal-and-emotion.ts",
+      "verify_suite": "test/verify/multimodal-and-emotion.ts",
+      "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "discrete_algorithms",
+      "name": "Coinductive Hopcroft Bisimulation, E-Graph Soundness, Adaptive Query-Tree NFL, and 2-Competitive Ski-Rental",
+      "group": "abstraction-recursion",
+      "verdict": "proved",
+      "lean_module": "Link.DiscreteAlgorithms",
+      "lean_theorems": [
+        "Link.coinductive_hopcroft_coarsest_bisimulation",
+        "Link.egraph_congruence_and_extraction_soundness",
+        "Link.adaptive_query_tree_nfl_conservation",
+        "Link.deterministic_ski_rental_two_competitive"
+      ],
+      "ts_module": "code/abstract/egraph-and-library.ts",
       "verify_suite": "test/verify/abstraction-and-recursion.ts",
-      "rust_module": "code/rust/src/lib.rs"
+      "rust_module": "code/rust/src/engine.rs"
     }
   ]
 }

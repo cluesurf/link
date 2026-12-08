@@ -4,7 +4,7 @@
  * Embedding U_R^3 = I on strictly non-injective R, Fixed-Law Tripartite Learning s = (x, m, w),
  * Partial-Observation Local Branching, and Negative-Control Mutants.
  *
- * Strictly discrete and deterministic: zero floats, zero transcendental math, zero Math.random, zero performance.now.
+ * Strictly discrete and deterministic: zero floats, zero transcendental math, zero PRNGs, zero wall-clock gating.
  */
 
 import assert from 'node:assert/strict'
@@ -61,7 +61,7 @@ function bigintVecEqual(a: readonly bigint[], b: readonly bigint[]): boolean {
 }
 
 function main(): void {
-  // 1. Exact-Integer Associative Recall with ExactRatio simplex weights (zero Math.exp / Math.log)
+  // 1. Exact-Integer Associative Recall with ExactRatio simplex weights (zero transcendental math)
   const keys: readonly (readonly bigint[])[] = [
     [1n, 0n, 0n, 0n],
     [0n, 1n, 0n, 0n],
