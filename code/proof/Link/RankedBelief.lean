@@ -23,11 +23,23 @@ def viterbiRaw {n : Nat} {A O : Type}
 def minAnomaly {n : Nat} (raw : Fin n → Cost) : Cost :=
   minCostList ((List.finRange n).map raw)
 
-/-- `Cost.monus`-normalized Spohn/Tropical belief filter `β'(s') = β_tilde'(s') ∸ min_u β_tilde'(u)`. -/
+/-- Guarded Spohn normalization `c ∸_∞ minC`: subtracts finite `minC` via `Cost.monus`,
+    while mapping `∞ ∸ ∞ ↦ ∞` so an empty belief (`min_u β̃'(u) = ∞`) remains empty (`∞`)
+    rather than collapsing to the full state space (`0`). -/
+def spohnNormalize (c minC : Cost) : Cost :=
+  match minC with
+  | .inf => .inf
+  | .finite m => Cost.monus c (.finite m)
+
+/-- Guarded `Cost.monus`-normalized Spohn/Tropical belief filter `β'(s') = β_tilde'(s') ∸_∞ min_u β_tilde'(u)`. -/
 def viterbiUpdate {n : Nat} {A O : Type}
     (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
     (a : A) (o : O) (s' : Fin n) : Cost :=
-  Cost.monus (viterbiRaw β τ lam a o s') (minAnomaly (viterbiRaw β τ lam a o))
+  spohnNormalize (viterbiRaw β τ lam a o s') (minAnomaly (viterbiRaw β τ lam a o))
+
+/-- Predicate asserting that an extended cost belongs to the binary `{0, ∞}` powerset fragment. -/
+def IsBinaryCost (c : Cost) : Prop :=
+  c = Cost.finite 0 ∨ c = Cost.inf
 
 /-- Multi-step normalized belief filtering over a finite trace of `(action, observation)` pairs. -/
 def viterbiFilterTrace {n : Nat} {A O : Type}

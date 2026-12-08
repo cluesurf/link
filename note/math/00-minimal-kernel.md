@@ -9,38 +9,46 @@ Everything in intelligence, learning, abstraction, perception, planning, memory,
 The world and its admissible dynamics form a **Factored Weighted Action-Game Category**:
 
 ```text
-W = ((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)
+W = (S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)
 ```
 
-- **Factored Discrete States `(S, ⊗)`**: a discrete set of distinguishable finite configurations factored across sparse causally coupled slots `S ⊆ X_1 × ... × X_m`. Factored state representation scales linearly (`O(K · |Z_obj|)`) across multi-object scenes rather than blowing up exponentially (`|Z_obj|^K`).
-- **Presented Operator Monoids `(M_i, ∘, ε)` for Players `i ∈ I`**: each player `i ∈ I` (`|I| ≥ 1`, reducing to single-agent problem solving at `|I| = 1`) acts partially on `S` via globally reusable operators `w ∈ M_i` closed under associative composition `∘` with identity `ε`. This partial action induces the **Grothendieck action category `S ⋊ M`** whose objects are states `s ∈ S` and whose state-indexed morphisms are pairs `(s, w) : s → w · s` defined for `s ∈ dom(w)`. Separating global operators `w ∈ M` from state-indexed arrows `(s, w)` makes cross-state operator reuse `q(w · s_1) = q(w · s_2)` and algebraic congruence well-typed.
-- **Lexicographic-Pareto Discrete Cost Quantale `Q = ℕ_∞ ×_lex ℕ_∞^m`**: every operator carries an exact discrete cost `c(w) ∈ Q`, placing hard viability loss (`ℕ_∞ = ℕ ∪ {∞}`) strictly above an `m`-axis Pareto vector of task costs (`ℕ_∞^m`). When viability is trivial and `m = 1`, `Q` reduces to the complete discrete Lawvere quantale `(ℕ ∪ {∞}, ≥, +, 0)`.
-- **Strict Additivity on Free Paths vs Sub-Additivity on Quotients**: on the free path category `Path(G)` of primitive transition words, execution cost is strictly additive (`c(id) = 0`, `c(g ∘ f) = c(f) + c(g)`). On the behavioral quotient `Path(G) / ∼` and on induced shortest-path distances `d*`, cost is sub-additive (`d*(x, z) ≤ d*(x, y) + d*(y, z)`).
-- **Discrete Discrepancy Kernels and Spohn Ranked Beliefs `β ∈ [S, ℕ ∪ {∞}]`**: transition anomalies `τ : S × M × S → ℕ ∪ {∞}` and additive cross-modal observation discrepancies `λ : S × O → ℕ ∪ {∞}` lift states into the Lawvere-enriched presheaf space `[S, ℕ ∪ {∞}]` of finitely supported **Spohn/Tropical cost-ranked beliefs**. Given prior rank `β`, action `a`, and observation `o'`, exact min-plus Viterbi filtering normalized via the exact Lawvere monus `∸` computes:
+- **Factored Discrete State Carrier `S ⊆ X_1 × ... × X_m`**: a discrete set of distinguishable finite configurations factored across sparse causally coupled slots (the tensor `⊗` acts on factor spaces in the ambient monoidal category rather than as a binary operation on `S` itself). Factored state representation scales linearly (`O(K · |Z_obj|)`) across multi-object scenes rather than blowing up exponentially (`|Z_obj|^K`).
+- **Presented Operator Monoids `(M_i, ∘, ε)` for Players `i ∈ I` and Observation Alphabet `O`**: each player `i ∈ I` (`|I| ≥ 1`, reducing to single-agent problem solving at `|I| = 1`) acts partially on `S` via globally reusable operators `w ∈ M_i` closed under associative composition `∘` with identity `ε`. The partial action obeys three explicit category axioms: `dom(ε) = S` with `ε · s = s` for all `s ∈ S`, composition domain closure `s ∈ dom(w_2 ∘ w_1) ⇔ s ∈ dom(w_1) ∧ (w_1 · s) ∈ dom(w_2)`, and associativity `(w_2 ∘ w_1) · s = w_2 · (w_1 · s)` whenever defined. For multi-agent spaces (`|I| ≥ 2`), player monoids compose either as simultaneous joint profiles `M = ∏_{i ∈ I} M_i` acting via `(a_i, a_{-i})` with opponent profile `a_{-i} ∈ ∏_{j ≠ i} M_j`, or as turn-based alternating play governed by `turn : S → I` where passive players apply `ε`. This partial action induces the **Grothendieck action category `S ⋊ M`** whose objects are states `s ∈ S` and whose state-indexed morphisms are pairs `(s, w) : s → w · s` defined for `s ∈ dom(w)`. Separating global operators `w ∈ M` from state-indexed arrows `(s, w)` makes cross-state operator reuse `q(w · s_1) = q(w · s_2)` and algebraic congruence well-typed.
+- **Viability-Collapsed Lexicographic-Pareto Cost Monoid `Q_viable` and Quantale `𝒫_↑(Q_viable)`**: every state-indexed morphism carries an exact discrete cost `c : Mor(S ⋊ M) → Q_viable` (written `c(s, w)` or `w(s, a)`, specializing to state-independent `c(w)` when cost does not depend on `s`), where:
 
 ```text
-β_tilde'(s') = λ(s', o') + min_{s ∈ S} (β(s) + τ(s, a, s'))
-β'(s')       = β_tilde'(s') ∸ min_{u ∈ S} β_tilde'(u)
+Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}
 ```
 
-Rank `0` marks maximally consistent states, finite rank `k > 0` records the exact minimum number of accumulated discrete observation or transition faults, and `∞` marks structural impossibility. Whenever `τ, λ ∈ {0, ∞}` (noise-free deterministic sensing), `β` collapses identically to the unweighted consistent subset lift `Pow(S)`. Under noisy sensing (`λ < ∞`), `β` never collapses to `∅` on flipped bits and supports `r`-plausible robust planning over `B_r(β) = { s ∈ S | β(s) ≤ r }`.
+places finite hard viability loss (`v ∈ ℕ`) strictly above an `m`-axis vector of task costs (`ℕ_∞^m`) and collapses all non-viable (`viability = ∞`) outcomes into a single absorbing top element `⊤` obeying `a + ⊤ = ⊤ + a = ⊤` and `x ≤ ⊤` for all `x ∈ Q_viable`. Collapsing `viability = ∞` into `⊤` restores exact order monotonicity `a ≤ b ⇒ a + c ≤ b + c` (which fails on uncollapsed `ℕ_∞ ×_lex ℕ_∞^m` when adding `c = (∞, 0)` to `(0, 10) ≤ (1, 0)`). When `m ≥ 2`, `Q_viable` is a partial order whose incomparable Pareto vectors (such as `(0, (1, 10))` and `(0, (10, 1))`) must never be collapsed into an unrealizable utopia `(0, (1, 1))`. True multi-objective Pareto-frontier shortest-path enrichment therefore operates over the **quantale of upward-closed subsets `𝒫_↑(Q_viable)`** (canonically represented by minimal Pareto antichains) under set union `∪` (retaining all non-dominated tradeoffs) and Minkowski sum `A ⊕ B = ↑{a + b | a ∈ A, b ∈ B}`. When viability is trivial (`v = 0`) and `m = 1`, `Q_viable` reduces identically to the complete discrete Lawvere quantale `(ℕ ∪ {∞}, ≥, +, 0)`.
+- **Strict Additivity on Free Paths vs Sub-Additivity on Quotients**: on the free path category `Path(G)` of primitive transition words, execution cost is strictly additive (`c(s, ε) = 0`, `c(s, w_2 ∘ w_1) = c(s, w_1) + c(w_1 · s, w_2)`). On the behavioral quotient `Path(G) / ∼` and on induced shortest-path distances `d*`, cost is sub-additive (`d*(x, z) ≤ d*(x, y) + d*(y, z)`).
+- **Discrete Discrepancy Kernels and Spohn Ranked Beliefs `β ∈ [S_disc, Cost]`**: transition anomalies `τ : S × M × S → ℕ ∪ {∞}` and action-conditioned additive cross-modal observation discrepancies `λ : S × M × O → ℕ ∪ {∞}` (specializing to state-only `λ(s', o')` when sensing is action-independent, while cleanly capturing active-sensing actions such as Two-Curtain `peek` vs `grab`) lift states into the discrete rank space `[S_disc, Cost]` of finitely supported **Spohn/Tropical cost-ranked beliefs** over the discrete set `S_disc` (distinct from the space `[S, Cost]` of `1`-Lipschitz `Cost`-enriched functors `(S, d*) → Cost`). Given prior rank `β`, action `a`, and observation `o'`, exact min-plus Viterbi filtering with **guarded** Lawvere monus normalization computes:
+
+```text
+β̃'(s') = λ(s', a, o') + min_{s ∈ S} (β(s) + τ(s, a, s'))
+m      = min_{u ∈ S} β̃'(u)
+β'(s') = ∞              if m = ∞
+β'(s') = β̃'(s') ∸ m     if m < ∞
+```
+
+Rank `0` marks maximally consistent states, finite rank `k > 0` records the exact minimum number of accumulated discrete observation or transition faults, and `∞` marks structural impossibility. Guarding `m = ∞` ensures an impossible observation yields `β' ≡ ∞` (empty support `∅`) rather than erroneously setting `∞ ∸ ∞ = 0`. Whenever `β, τ, λ ∈ {0, ∞}` (noise-free deterministic sensing), `β` recovers the exact unweighted powerset filter `Pow(S)` unconditionally, including the empty set `∅`. Under noisy sensing (`λ < ∞`), `β` never collapses to `∅` on flipped bits and supports `r`-plausible robust planning over `B_r(β) = { s ∈ S | β(s) ≤ r }`.
 - **Contingent Policy Tree Morphisms (AND-OR Hyperarrows)**: under partial observation or multi-agent play, solutions are finite contingent policy trees:
 
 ```text
 π ::= stop | branch(a, { o ↦ π_o })
 ```
 
-with exact `r`-plausible minimax cost:
+with exact `r`-plausible minimax cost evaluated over observations whose **unnormalized** raw posterior `β̃'_o` retains at least one `r`-plausible state (`B_r(β̃'_o) ≠ ∅`, equivalently `min_u β̃'_o(u) ≤ r`):
 
 ```text
-c_r(stop) = 0
-c_r(branch(a, { o ↦ π_o })) = c(a) + max_{o : B_r(β'_o) ≠ ∅} c_r(π_o)
+c_r(stop, β) = 0
+c_r(branch(a, { o ↦ π_o }), β) = c(a) + max_{o : B_r(β̃'_o) ≠ ∅} c_r(π_o, β'_o)
 ```
 
-When `|I| = 1` and observations are deterministic, contingent policy trees reduce identically to open-loop words `γ ∈ M*`, recovering the induced discrete Lawvere extended quasimetric:
+(Testing the unnormalized posterior `β̃'_o` prevents arbitrarily implausible observations with `min_u β̃'_o(u) ≫ r` from passing after normalization resets their minimum to `0`. Passing fixed `r` into `c_r(π_o, β'_o)` enforces a **per-step anomaly cap**, whereas passing remaining fault budget `r_rem = r ∸ min_u β̃'_o(u)` into `c_{r_rem}(π_o, β'_o)` enforces a **cumulative trajectory discrepancy budget**.) When `|I| = 1` and observations are deterministic, contingent policy trees reduce identically to open-loop words `γ ∈ M*`, recovering the induced discrete Lawvere extended quasimetric:
 
 ```text
-d*(s, G) = min { c(γ) | γ : s → g, G(g) = 1 } ∈ ℕ ∪ {∞}
+d*(s, G) = min { c(s, γ) | γ ∈ M*, s ∈ dom(γ), G(γ · s) = 1 } ∈ ℕ ∪ {∞}
 ```
 
 ### Structure II: Write-Isolated and Readout-Isolated Immutable Evidence Boundary

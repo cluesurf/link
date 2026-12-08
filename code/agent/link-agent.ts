@@ -29,6 +29,8 @@ import {
   BinaryMinHeap,
   type BoundaryEvaluationReport,
   type BoundaryStepMeter,
+  type ContingentPlanResult,
+  type ContingentPolicyTree,
   CyclicCoordQuasimetric,
   type DiscreteAgent as KernelDiscreteAgent,
   type DiscreteCost,
@@ -51,6 +53,8 @@ import {
   RankedBelief,
   StateQuotient,
   TropicalLandmarkQuasimetric,
+  type ViabilityKernelResult,
+  type WeightedTransitionOutcome,
   ZERO_COST,
   ZERO_RATIO,
   bigintAbs,
@@ -58,6 +62,7 @@ import {
   bigintGcd,
   bigintIntLog2Ceil,
   checkExactBreakEven,
+  computeViabilityKernel,
   costAdd,
   costCmp,
   costEq,
@@ -70,10 +75,12 @@ import {
   createFuelMeteredStep,
   deepImmutableSnapshot,
   evaluatePredicateAst,
+  executeContingentPolicy,
   finiteCost,
   formatPredicateAst,
   isFiniteCost,
   makeRatio,
+  planContingentPolicy,
   predicateDescriptionLength,
   ratioAdd,
   ratioCmp,
@@ -111,6 +118,7 @@ export {
   bigintGcd,
   bigintIntLog2Ceil,
   checkExactBreakEven,
+  computeViabilityKernel,
   costAdd,
   costCmp,
   costEq,
@@ -124,10 +132,12 @@ export {
   createFuelMeteredStep,
   deepImmutableSnapshot,
   evaluatePredicateAst,
+  executeContingentPolicy,
   finiteCost,
   formatPredicateAst,
   isFiniteCost,
   makeRatio,
+  planContingentPolicy,
   predicateDescriptionLength,
   ratioAdd,
   ratioCmp,
@@ -142,6 +152,8 @@ export {
   synthesizeCompositionalPredicate,
   type BoundaryEvaluationReport,
   type BoundaryStepMeter,
+  type ContingentPlanResult,
+  type ContingentPolicyTree,
   type DiscreteCost,
   type DiscreteMorphism,
   type DiscretePredicateAst,
@@ -150,6 +162,8 @@ export {
   type LadderPromotionDecision,
   type ObservableEventTrace,
   type ObservableStepRecord,
+  type ViabilityKernelResult,
+  type WeightedTransitionOutcome,
 }
 
 /**
@@ -193,6 +207,10 @@ export interface DiscreteProblem {
   /** Heuristic computed strictly from observable channels (never raw hidden state). */
   readonly surfaceHeuristic: (obs: ObservableObservation) => bigint
   readonly maxExecCost?: bigint
+  /** Optional safety invariant for Base v2 viability-kernel filtering (`computeViabilityKernel`). */
+  readonly isSafe?: (stateKey: string) => boolean
+  /** Optional explicit flag for closed-loop active-sensing (`planContingentPolicy`). */
+  readonly activeSensing?: boolean
 }
 
 export interface MeteredProblemHandle {
@@ -245,6 +263,8 @@ export function createMeteredProblem(
     isGoal: problem.isGoal,
     surfaceHeuristic: problem.surfaceHeuristic,
     ...(problem.maxExecCost !== undefined ? { maxExecCost: problem.maxExecCost } : {}),
+    ...(problem.isSafe !== undefined ? { isSafe: problem.isSafe } : {}),
+    ...(problem.activeSensing !== undefined ? { activeSensing: problem.activeSensing } : {}),
   })
 
   return {
@@ -352,6 +372,7 @@ export interface QuotientTransitionWitness {
   readonly actionId: string
   readonly toClass: number | null
   readonly isGoalState: boolean
+  readonly cost?: bigint
 }
 
 export function makeRootLeaf(classId = 0): PredicateNode {

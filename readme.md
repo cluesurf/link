@@ -13,7 +13,7 @@
 
 <h3 align='center'>link</h3>
 <p align='center'>
-  A general formal model of intelligence
+  Exploring a general model of intelligence
 </p>
 <br/>
 <br/>
