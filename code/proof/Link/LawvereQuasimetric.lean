@@ -68,12 +68,27 @@ private theorem cost_monus_zero (a : Cost) :
 /-- Exact Lawvere internal Hom adjunction: `(a ∸ b) ≤ c ↔ a ≤ b + c` across `ℕ ∪ {∞}`. -/
 theorem lawvere_monus_adjunction (a b c : Cost) :
     Cost.le (Cost.monus a b) c ↔ Cost.le a (Cost.add b c) := by
-  cases a <;> cases b <;> cases c <;>
-    simp only [Cost.monus, Cost.add, Cost.le]
-  all_goals first
-    | exact Iff.rfl
-    | exact ⟨fun _ => trivial, fun _ => Nat.zero_le _⟩
-    | omega
+  cases a with
+  | finite m =>
+    cases b with
+    | finite n =>
+      cases c with
+      | finite k => exact Nat.sub_le_iff_le_add'
+      | inf => exact Iff.rfl
+    | inf =>
+      cases c with
+      | finite k => exact ⟨fun _ => trivial, fun _ => Nat.zero_le k⟩
+      | inf => exact Iff.rfl
+  | inf =>
+    cases b with
+    | finite n =>
+      cases c with
+      | finite k => exact Iff.rfl
+      | inf => exact Iff.rfl
+    | inf =>
+      cases c with
+      | finite k => exact ⟨fun _ => trivial, fun _ => Nat.zero_le k⟩
+      | inf => exact Iff.rfl
 
 /-- Lawvere extended directed quasimetric space `(S, d)` over `Cost = ℕ ∪ {∞}`. -/
 structure LawvereSpace (S : Type) where

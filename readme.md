@@ -18,27 +18,34 @@
 <br/>
 <br/>
 
-Link is a substrate-independent mathematical and computational model of general
-intelligence defined as resource-bounded problem-solving capability. It builds
-from minimal formal axioms requiring no assumptions about language, biological
-brains, neural architectures, physical spacetime substrates, or subjective
-experience.
+Link is a strictly discrete, 100% deterministic, substrate-independent formal
+model of general intelligence defined as resource-bounded problem-solving
+capability. It uses zero random numbers, zero PRNGs, zero floating-point
+continua, and makes no assumptions about language, biological brains, neural
+architectures, physical spacetime substrates, or subjective experience.
 
-Formally, a problem is a nine-tuple `P = (S, b, G, A, T, C, J, B, V)` over a
-weighted directed problem space `(S, d)` (a Lawvere metric space with asymmetric
-shortest-path quasimetric `d(s, g) ≠ d(g, s)`), initial belief `b`, goal
-predicate `G: S → {0, 1}`, available operators `A`, transition model `T`,
-invariants `C`, cost objective `J`, hard resource budget `B`, and independent
-verification oracle `V`. A deterministic solution is an admissible path `γ`,
-and a stochastic or partially observed solution is a conditional policy
-`π: H → A` over observation-action histories.
+Everything reduces to three discrete primitive structures, two dual moves, and
+one recursion principle:
 
-Intelligence is measured by the resource-bounded capability frontier
-`I_B(A, D) = Pr_{P ~ D}[C_A(P) ≤ B]` on held-out unseen instances. Recursive
-intelligence applies the same seven core operations (`Distinguish`,
-`Associate`, `Transform`, `Evaluate`, `Abstract`, `Compose`, `Recurse`) across
-states, representations, operators, models, solvers, and architectures inside a
-write-isolated protected evaluation kernel with guaranteed rollback.
+- **Problem Category `(S, Mor, ∘, id, c)`**: discrete distinguishable states
+  `S`, admissible transformations `Mor`, and exact discrete execution cost
+  `c: Mor → ℕ ∪ {∞}` inducing an asymmetric Lawvere quasimetric
+  `d*(s, G) = min { c(γ) } ∈ ℕ ∪ {∞}`. Under partial observation, `S` lifts to
+  finite consistent belief subsets `b ⊆ S` (`Pow(S)`) with zero randomness.
+- **Immutable Boundary `(V, B)`**: a fixed, deterministic, write-isolated
+  verifier `V(s, γ, G) ∈ {0, 1}` and finite step budget `B ∈ ℕ`. Intelligence
+  on a finite held-out family `F` is the exact rational solved ratio
+  `I_B(A, F) = |{ P ∈ F | A solves P within B }| / |F|`.
+- **Agent State `(q, L)` and Two Dual Moves**: a state quotient `q: S → Z`
+  updated by `Merge / Split` (bisimulation, causal states, CEGAR), paired with
+  a weighted generator library `L ⊆ Mor` updated by `Compose / Equate`
+  (macro compression lowering description length `DL_L`, and equational
+  rewriting lowering primitive execution cost `c`).
+- **Self-Application**: because an agent configuration `A = (q, L, search)` is
+  itself a discrete state, multi-branch frontier search (`width > 1`) plus the
+  exact same two moves lifted onto `(S_meta, Mor_meta)` under immutable `V`
+  accounts for stepping-stone evolution, meta-learning, and recursive
+  self-improvement with zero extra primitives.
 
 Link keeps intelligence strictly separate from both preference valuation and
 experiential metaphysics. Physical substrates (including reversible ternary

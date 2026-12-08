@@ -275,8 +275,8 @@ private theorem passCount_all_true {Prob Sol : Type} (sol : Prob → Sol) (suite
   | nil =>
     rfl
   | cons p rest ih =>
-    simp only [passCount, List.filter_cons, List.length_cons] at ih ⊢
-    rw [ih]
+    change (p :: rest.filter (fun _ => true)).length = rest.length + 1
+    exact congrArg Nat.succ ih
 
 private theorem passCount_all_false {Prob Sol : Type}
     (v : Sol → Bool) (sol : Prob → Sol)
@@ -286,7 +286,8 @@ private theorem passCount_all_false {Prob Sol : Type}
   | nil =>
     rfl
   | cons p rest ih =>
-    simp only [passCount, List.filter_cons, hAllFalse p] at ih ⊢
+    unfold passCount at ih ⊢
+    rw [List.filter_cons, hAllFalse p]
     exact ih
 
 /-- Formal Anti-Goodhart Verifier-Isolation Theorem: in an unprotected kernel where the agent can rewrite its verifier, replacing `V` with `fun _ => true` achieves a 100% nominal pass rate even while failing the true verifier on every problem. -/

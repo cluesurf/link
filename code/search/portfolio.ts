@@ -129,7 +129,10 @@ export interface BeamOptions<S> {
 }
 
 export interface AndOrRecursiveOptions<S> {
-  readonly decompose: (start: S, goal: S, depth: number) => readonly S[] | S | null
+  /** Returns an ordered list of candidate OR-midpoints m (return [] for base case). */
+  readonly decompose?: (start: S, goal: S, depth: number) => readonly S[]
+  /** Single-midpoint generator H(s, g) -> m | null (unambiguous even when S is an array/tuple). */
+  readonly decomposeSingle?: (start: S, goal: S, depth: number) => S | null
   readonly goalState?: S
   readonly maxDepth?: number
   readonly childBudgetDecay?: number
@@ -723,7 +726,7 @@ export function solveDijkstra<S, A>(problem: UniversalProblem<S, A>): SolverResu
         }
         gScore.set(nextKey, nextG)
         parent.set(nextKey, { prevKey: curKey, state: next, action, cost: stepCost })
-        heap.push(nextG, 0, nextKey, { state: next, key: nextKey, g: nextG })
+        heap.push(nextG, problem.isGoal(next) ? 0 : 1, nextKey, { state: next, key: nextKey, g: nextG })
       } else {
         cyclesSkipped += 1
       }
@@ -1408,7 +1411,7 @@ function runBoundedLocalDijkstra<S, A>(
         }
         gScore.set(nextKey, nextG)
         parent.set(nextKey, { prevKey: curKey, state: next, action, cost: stepCost })
-        heap.push(nextG, 0, nextKey, { state: next, key: nextKey, g: nextG })
+        heap.push(nextG, nextKey === goalKey ? 0 : 1, nextKey, { state: next, key: nextKey, g: nextG })
       } else {
         cyclesCounter.count += 1
       }
@@ -1517,9 +1520,13 @@ export function solveAndOrRecursive<S, A>(
         if (!scope.consumeOperation()) {
           return { kind: 'budget_exhausted' }
         }
-        const raw = options.decompose(start, goal, depth)
-        const rawList: readonly S[] =
-          raw === null ? [] : Array.isArray(raw) ? (raw as readonly S[]) : [raw as S]
+        let rawList: readonly S[] = []
+        if (options.decompose !== undefined) {
+          rawList = options.decompose(start, goal, depth)
+        } else if (options.decomposeSingle !== undefined) {
+          const single = options.decomposeSingle(start, goal, depth)
+          rawList = single === null ? [] : [single]
+        }
 
         const validMidpoints: S[] = []
         const seenMidKeys = new Set<string>()

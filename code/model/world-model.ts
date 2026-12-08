@@ -1716,8 +1716,15 @@ export function reconstructCausalStates(
   }
   rebuildActiveMap(activeGroups)
 
-  // Helper: find next group for history h when extended on the right by event token tok
+  // Helper: find next group for history h when extended on the right by an ACTUALLY OBSERVED event token tok
   const nextGroupFor = (hKey: string, tok: string): number | null => {
+    const sepIdx = tok.indexOf(ACTION_OBS_SEP)
+    const tokAct = sepIdx >= 0 ? tok.slice(0, sepIdx) : defaultAction
+    const tokObs = sepIdx >= 0 ? tok.slice(sepIdx + ACTION_OBS_SEP.length) : tok
+    const hCounts = suffixCounts.get(hKey)
+    if ((hCounts?.byAction.get(tokAct)?.get(tokObs) ?? 0) === 0) {
+      return null
+    }
     const baseTokens = splitHistoryKey(hKey)
     const extended = [...baseTokens, tok]
     const trimmed = extended.slice(Math.max(0, extended.length - maxPopulatedLen))
