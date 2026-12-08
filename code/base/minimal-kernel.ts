@@ -3517,8 +3517,8 @@ export interface KraftVerificationReport {
   readonly scaledDenom: bigint
   readonly exactSum: ExactRatio
   readonly entryCount: bigint
-  readonly stopTokenBits: bigint
-  readonly includesStopToken: boolean
+  readonly stopTokenBits?: bigint
+  readonly includesStopToken?: boolean
 }
 
 export interface StreamingMacroCandidateSpec<S> {
@@ -5717,7 +5717,7 @@ export function evaluatePredictiveLawMdl<X>(
   const boundedScore = makeRatio(1n, 1n + totalResidual + mdlBits)
   return Object.freeze({
     falsified: false,
-    residualCost: makeCost(totalResidual),
+    residualCost: finiteCost(totalResidual),
     mdlBits,
     modelBits: law.modelBits,
     residualBits,
@@ -6301,7 +6301,7 @@ export class ImmutableBoundary<S, A> {
             const rawScore =
               rawEv.boundedScore !== undefined
                 ? rawEv.boundedScore
-                : makeRatio(1n, 1n + rawEv.residualCost)
+                : makeRatio(1n, 1n + rawEv.residualCost.value)
             const clampedScore = ratioLt(rawScore, ZERO_RATIO)
               ? ZERO_RATIO
               : ratioGt(rawScore, ONE_RATIO)

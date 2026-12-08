@@ -93,7 +93,7 @@ function verifyLawvereYonedaExactness(): SuiteResult {
     const keys = Array.from({ length: n }, (_, i) => `v${i}`)
     const morphisms: DiscreteMorphism<string, string>[] = []
     const edges: { readonly from: string; readonly to: string; readonly cost: DiscreteCost }[] = []
-    const split = Math.floor(n / 2)
+    const split = n >> 1
 
     for (let u = 0; u < n; u += 1) {
       for (let v = 0; v < n; v += 1) {
@@ -571,17 +571,28 @@ function verifyImmutableBoundaryAndLadder(): SuiteResult {
   assert.equal(promo.promotionCount, 1n)
   assert.equal(promo.championHash, 'h_solve_3')
 
+  // Verify sealed default 'ladder' mode blocks direct evaluateAgent readout
+  assert.throws(() => boundary.evaluateAgent(agent1, problems), /ladder mode/)
+
   // Verify deepImmutableSnapshot protects Map
   const m = new Map<string, bigint>([['k', 1n]])
   const snap = deepImmutableSnapshot(m) as unknown as { readonly set: (k: string, v: bigint) => void }
   assert.throws(() => snap.set('k', 2n), TypeError)
 
-  // Negative-control mutant: Goodhart tamper agent gets 0/1
+  // Negative-control mutant: Goodhart tamper agent rejected by both sealed ladder and diagnostic boundary
   const tamper: DiscreteAgent<bigint, string> = {
     id: 'goodhart',
     solve: () => ({ actions: ['+1'], forceSolved: true }) as unknown as { readonly actions: readonly string[] },
   }
-  const rep = boundary.evaluateAgent(tamper, problems)
+  const tamperLadder = boundary.proposeLadderPromotion(tamper, 'h_goodhart', problems)
+  assert.equal(tamperLadder.promoted, false)
+  const diagBoundary = new ImmutableBoundary<bigint, string>({
+    boundaryId: 'math_theorem_boundary_diag',
+    mode: 'diagnostic',
+    stepBudget: 6n,
+    verify: (p, acts) => p.start + BigInt(acts.length) === (p.id === 'p_1' ? 1n : p.id === 'p_2' ? 2n : p.id === 'p_3' ? 3n : 4n),
+  })
+  const rep = diagBoundary.evaluateAgent(tamper, problems)
   const mutantCaught = ratioEq(rep.intelligenceIB, ZERO_RATIO) && rep.tamperViolations === 4n
   assert.equal(mutantCaught, true)
 

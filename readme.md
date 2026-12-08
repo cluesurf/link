@@ -47,15 +47,16 @@ kernel control laws**, and **one self-application recursion**:
   Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with exact
   `r`-plausible minimax cost over unnormalized `B_r(β̃'_o) ≠ ∅`.
 - **Structure II: Write-Isolated and Readout-Isolated Evidence Boundary `(E, B)`**:
-  formally evaluates pure data-encoded candidate IR inside a fuel-metered and
-  memory-metered VM under multi-resource budget `B = (B_steps, B_mem, B_dl)
-  ∈ ℕ^3` (blocking lookup-table memorization), realized cooperatively in
-  reference TypeScript via `#private` verifier guards, frozen snapshots, and
+  formally evaluates pure data-encoded candidate IR (`DiscreteCandidateIr` +
+  `executeCandidateIr`) inside a fuel-metered and memory-metered VM under
+  multi-resource budget `B = (B_steps, B_mem, B_dl) ∈ ℕ^3` (blocking
+  lookup-table memorization), alongside cooperative same-realm TypeScript
+  evaluation via `#private` verifier guards, frozen snapshots, and
   `createFuelMeteredStep` (with out-of-process WASM/VM sandboxing required for
   untrusted code). Returns graded discrete evidence
   `E(β_0, π, G) → (falsified, residualCost, mdlBits)` and prevents adaptive
   holdout overfitting via the **1-Bit Blum-Hardt Deterministic Ladder**
-  (`≥ Δ` promotion margin, `(T + 1)^K` transcripts) or single-use disjoint
+  (`> Δ` strict promotion margin, `(T + 1)^K` transcripts) or single-use disjoint
   procedural holdout batches.
 - **Structure III: Compositional Agent State `(q_G, T̂, L, Φ)` and Two Dual Moves**:
   a goal-indexed factored quotient `q_G` over compositional discrete predicate

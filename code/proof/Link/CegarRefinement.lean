@@ -273,17 +273,17 @@ private theorem decodePair_encodePair (p : Nat × Bool) : decodePair (encodePair
   cases b
   · apply Prod.ext
     · change (2 * a + 0) / 2 = a
-      omega
+      rw [Nat.add_zero]
+      exact Nat.mul_div_cancel_left a (Nat.succ_pos 1)
     · change ((2 * a + 0) % 2 == 1) = false
-      have hMod : (2 * a + 0) % 2 = 0 := by omega
-      rw [hMod]
+      rw [Nat.add_zero, Nat.mul_mod_right]
       rfl
   · apply Prod.ext
     · change (2 * a + 1) / 2 = a
-      omega
+      rw [Nat.mul_add_div (Nat.succ_pos 1)]
+      rfl
     · change ((2 * a + 1) % 2 == 1) = true
-      have hMod : (2 * a + 1) % 2 = 1 := by omega
-      rw [hMod]
+      rw [Nat.mul_add_mod]
       rfl
 
 private theorem dedup_map_inj_length {α β : Type} [DecidableEq α] [DecidableEq β]

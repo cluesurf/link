@@ -48,6 +48,7 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'quasimetric-portfolio', relPath: 'test/verify/quasimetric-and-portfolio.ts' },
   { group: 'world-model-memory', relPath: 'test/verify/world-model-and-memory.ts' },
   { group: 'abstraction-recursion', relPath: 'test/verify/abstraction-and-recursion.ts' },
+  { group: 'abstraction-recursion', relPath: 'test/verify/protected-kernel.ts' },
   { group: 'ecology', relPath: 'test/verify/capability-ecology.ts' },
   { group: 'agent-simulation', relPath: 'test/verify/link-agent-simulation.ts' },
   { group: 'multimodal-control', relPath: 'test/verify/multimodal-and-emotion.ts' },

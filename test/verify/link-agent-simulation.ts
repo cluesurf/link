@@ -374,7 +374,7 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
 
   const dummySolver = () => ({ ops: [] as readonly string[] })
   const d0 = boundary.proposeLadderPromotion(initAgent, dummySolver, 0n)
-  assert(d0.promoted && d0.promotionCount === 1n, 'Ladder must initialize champion on first call')
+  assert(d0.promoted && d0.promotionCount === 0n, 'Ladder must initialize champion on first call with promotionCount = 0n')
   // Verify strictly 1-bit readout object shape (zero candidateIB / solvedBitmask / outcomes keys!)
   const keys = Object.keys(d0).sort()
   assert(
@@ -388,7 +388,7 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
     dummySolver,
     1n,
   )
-  assert(!d1.promoted && d1.promotionCount === 1n, 'Non-improving candidate must be rejected by Ladder')
+  assert(!d1.promoted && d1.promotionCount === 0n, 'Non-improving candidate must be rejected by Ladder')
 }
 
 function main(): void {

@@ -96,9 +96,10 @@
     "verify": "tsx --no-warnings=ExperimentalWarning task/check-verify.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",
-    "check:lean": "lake --dir code/proof build",
-    "check:rust": "cargo test --manifest-path code/rust/Cargo.toml",
-    "test": "pnpm check && pnpm check:layers && pnpm check:model-table && pnpm verify"
+    "check:lean": "cd code/proof && lake build && lake env lean Axioms.lean",
+    "check:rust": "cargo test --manifest-path code/rust/Cargo.toml --release",
+    "test:ts": "pnpm check && pnpm check:layers && pnpm check:model-table && pnpm verify",
+    "test": "pnpm test:ts && pnpm check:lean && pnpm check:rust"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

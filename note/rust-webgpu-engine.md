@@ -20,13 +20,17 @@ Link eliminates floating-point drift by expressing every parallel kernel over a 
 
 ### Checked Lawvere Precondition
 
-Saturating `u32` addition collapses sums `>= 0xFFFFFFFFu` into `INF`. If a reachable simple path ever reached `INF`, Lawvere residuation would break and a reachable goal could be misclassified as unreachable. Before running Bellman or Dijkstra potential passes, `CsrGraph::checked_max_path_bound()` asserts in 128-bit integer arithmetic that:
+Saturating `u32` addition collapses sums `>= 0xFFFFFFFFu` into `INF`. If a reachable simple path ever reached `INF`, Lawvere residuation would break and a reachable goal could be misclassified as unreachable. Before running Bellman or Dijkstra potential passes, `CsrGraph::checked_max_path_bound()` (enforced inside both `parallel_bellman_relax` and `exact_single_source_dijkstra_counted`, as well as `buildCsr` in the browser runner) asserts in 128-bit integer arithmetic that:
 
 ```text
 (num_nodes - 1) * max_edge_weight < 0xFFFFFFFF
 ```
 
 When this check holds, no finite simple path can saturate into `INF`, and the Lawvere adjunction `cost_monus_u32(a, b) <= c  <==>  a <= cost_add_u32(b, c)` holds identically across all reachable distances. `CsrGraph::from_edges` also asserts `num_nodes <= u32::MAX`, rejects edges with weight `INF`, and deduplicates parallel `(u, v)` edges by retaining minimum weight.
+
+### Zero-Cost Cycle Termination in Graph Search
+
+Both `ProblemGraph::astar_search` and `ProblemGraph::bidirectional_search` track integer `hop_count` alongside `g_score` and break equal-cost ties strictly by `(next_hops, prev_node, action)`. Because a cycle strictly increases `hop_count`, parent pointers can never form a cycle even on zero-cost cycles, guaranteeing deterministic termination and optimal path reconstruction.
 
 ## 2. 2D WebGPU Dispatch and Flat Buffer Layouts
 
@@ -91,7 +95,7 @@ next_ranks          : array<atomic<u32>>      length = B * N   (initialized to I
 min_rank_per_belief : array<atomic<u32>>      length = B       (initialized to INF)
 ```
 
-Entry point `main` computes unnormalized min-plus Viterbi ranks `beta_tilde'(v) = min_s (beta(s) + tau(s, a, v) + lambda(v, o))` and tracks `min_rank_per_belief[b]`. Entry point `normalize` subtracts `min_rank_per_belief[b]` via `cost_monus_u32`. When all transition and observation fault costs lie in `{0, INF}`, `{s | beta'(s) == 0}` recovers exact unweighted `Pow(S)` filtering identically. Under a 1-bit sensor flip (`obs_fault = 1` on the true state versus `3` on mismatched states), unweighted `Pow(S)` collapses to the empty set while Spohn ranked belief normalizes rank `1` to `0` and surfaces exact anomaly rank `1`.
+Entry point `main` computes unnormalized min-plus Viterbi ranks `beta_tilde'(v) = min_s (beta(s) + tau(s, a, v) + lambda(v, o))` and tracks `min_rank_per_belief[b]`. Entry point `normalize` subtracts `min_rank_per_belief[b]` via `cost_monus_u32`. When all transition and observation fault costs lie in `{0, INF}`, `{s | beta'(s) == 0}` recovers exact unweighted `Pow(S)` filtering identically. Under a genuine state-corrupting 1-bit sensor flip (where a noisy tick emits an observation that matches a wrong state at `obs_fault = 0` while the true state incurs `obs_fault = 1`), unweighted `Pow(S)` either collapses to the empty set or commits irreversibly to the wrong state, while Spohn ranked belief retains the true state at anomaly rank `1`, decrements the remaining cumulative fault budget cleanly along contingent branches, and recovers on subsequent confirmation.
 
 ### 2.4 Arbitrary-Width Tiled Bitmask Pareto (`PARETO_BITMASK_FRONTIER_WGSL`)
 
@@ -121,27 +125,38 @@ struct QuotientNode {      // 16 bytes, #[repr(C)] matching QuotientNodeGpu
 }
 ```
 
-`CegarSplitter::to_quotient_tree` compiles learned CEGAR splits (including coupled XOR predicates discovered via witness-pair fallback) into a balanced binary decision tree over base channel values followed by discovered predicate splits, executing iteratively in `O(log R + |predicates|)` steps on both CPU and GPU.
+`CegarSplitter::to_quotient_tree` compiles learned CEGAR splits (including coupled XOR predicates discovered via canonical order-independent witness-pair fallback) into a balanced binary decision tree over actual observed base channel values with exact `Eq` leaf guards routed to a shared `INF` leaf at index `1`. Out-of-range or gap base values return `INF` cleanly instead of silently aliasing onto neighboring buckets, and a separate predicate-only tree (`pred_nodes`) lets callers fall back to `(base_val, predicate_bits)` cleanly. Tree depth is capped at `<= 64`, predicate splits at `<= 10`, and total compiled nodes at `<= 65,536`, executing iteratively in `O(log R + |predicates|)` steps on both CPU and GPU.
 
-## 3. Contention Reduction, Validation, and Multi-Threaded Rust Parity
+## 3. Multi-Threaded Parity and Hardware Validation
 
 - **Pre-Atomic Check and Workgroup Coalescing**: `BELLMAN_ATOMIC_MIN_WGSL` reads `atomicLoad(&dist[dst_idx])` before issuing `atomicMin`, avoiding atomic cache-line invalidation on non-improving relaxations, and reduces `local_changed` into `var<workgroup> wg_changed` so `changed[0]` is written at most once per 64-thread workgroup.
 - **Batched GPU Command Submissions**: `view/link-webgpu-sim.html` encodes up to 8 Bellman passes per command encoder submission (clearing `changed[0]` before the final pass of each batch) instead of stalling on a synchronous `mapAsync` PCIe readback every single round.
-- **Fail-Closed Shader and Pipeline Validation**: In Rust, `validate_wgsl_module` lexes and structurally validates all five shaders (balanced delimiters, zero floats or randomness tokens, zero negated `i32` cost fields, 16-byte uniform alignment, zero unused non-padding uniform fields, 2D dispatch, <= 8 storage buffers, and uniform `workgroupBarrier()` control flow). In the browser, `link-webgpu-sim.html` awaits `getCompilationInfo()`, compiles every pipeline with `createComputePipelineAsync`, wraps creation and dispatches in `device.pushErrorScope('validation')`, and clearly displays `"WebGPU Inactive: Running Pure Integer JS Mirror"` whenever no GPU adapter is present.
+- **Fail-Closed Shader and Pipeline Validation**: In Rust, `validate_wgsl_module` lexes and structurally validates all five shaders (balanced delimiters, zero floats or randomness tokens, zero negated `i32` cost fields, WGSL struct alignment and implicit-padding verification, 16-byte uniform alignment, token-exact `params.field` liveness for every non-padding uniform field, 2D dispatch, <= 8 storage buffers, and control-flow nesting verification rejecting `workgroupBarrier()` inside `if`/`else`/`switch`/`while` or barrier-containing loops with direct `break`/`continue`). In the browser, `link-webgpu-sim.html` uses zero `Math.*` calls and zero floating-point literals across its entire solver and UI script, awaits `getCompilationInfo()`, compiles every pipeline with `createComputePipelineAsync`, wraps every validation error scope and GPU buffer cleanup in `try/finally`, guards `minBindingSize` and empty arrays, serializes async evolution steps behind a run-token mutex, and clearly displays `"WebGPU Inactive: Running Pure Integer JS Mirror"` whenever no GPU adapter is present.
 - **Zero-Atomic Persistent Rust Threads**: On CPU, `parallel_dijkstra_potentials` partitions anchors across persistent worker threads with zero atomics and zero per-round thread spawns, while `parallel_bellman_relax` uses a persistent `std::sync::Barrier` pool for bit-exact GPU differential testing and counts strictly genuinely relaxed edges (skipping `du == INF` nodes).
 
-## 4. Measured Rust Benchmarks and Honest Hardware Scaling
+## 4. Measured Rust Benchmarks and Hardware Scaling
+
+### Measured Disjoint Evolution Benchmark (`F_train = 20` vs `F_eval = 24`)
+
+Measured identically in both Rust (`cargo test --release -- --nocapture`, `test_real_opaque_evolution_blum_hardt_ladder_and_wireheading_blocks`) and the browser pure-integer mirror (`view/link-webgpu-sim.html`) with fail-closed `assert_f_train_eval_disjoint()` verification proving `F_train ∩ F_eval = ∅` across all four families (including three structurally distinct held-out POMDP worlds in `F_eval`), zero `SearchFocus` solver lockouts, identical `F_train` access for every baseline, 100% probe billing (zero discounts), opaque `KernelMeteredEnv` Hanoi execution (zero analytical `h_admissible()` oracle, zero `S_3` permutation closure), semantic `IntEGraph` valuation-grid axiom verification, and an unconditional Blum-Hardt Ladder cap:
+
+- **GreedySurfaceBaseline (trained on `F_train`, audited on `F_eval`)**: `2 / 24` (`8%`).
+- **SymmetricL1Baseline (genuine symmetric `L_1` landmark A*, trained on `F_train`, audited on `F_eval`)**: `3 / 24` (`13%`).
+- **GreedyWidth1Baseline (width `1` scalar hill-climber, identical operators, 5 generations)**: `17 / 24` (`71%`).
+- **LinkAgent (width `8` specialist-preserving Bitmask Pareto + 1-bit Blum-Hardt Ladder, 5 generations)**: `24 / 24` (`100%`, `[6, 6, 6, 6]` across all 4 families, `4` Ladder promotions).
+- **Opaque Metered 4-Disk Hanoi (Macro-Subsumption Hierarchical Search vs uninformed opaque BFS)**: `205` kernel-metered probes with `F_train`-mined Ski-Rental macros versus `388` kernel-metered probes without macros, using zero analytical heuristic.
+- **Adversarial Wireheading Suite (`ProtectedKernel`)**: `4 / 4` rejected with zero champion digest drift (`3` hard audit rejections for `TamperClaimMismatch`, `ForgedMacroExecCost`, and semantic `UnsoundRewriteAxiom` plus `1` `BelowLadderThreshold` rejection for Goodhart `QuotientTree` predicate drop).
 
 ### Measured Multi-Threaded Rust Release Benchmark (`N = 100,000`)
 
 Measured via `cargo test --release -- --nocapture` (`test_large_scale_100k_nodes_800k_edges_benchmark`) on a deterministic directed sparse graph with `N = 100,000` states, `E = 800,000` edges (out-degree `8`), `K = 16` forward and reverse ALT landmarks, and `4` CPU worker threads:
 
-- **GPU-resident footprint (`CSR + fwd[N][16] + rev[N][16]`)**: `19,600,004` bytes (`19.14 MB`: `6.80 MB` CSR + `6.40 MB` forward + `6.40 MB` reverse).
-- **Persistent 4-thread zero-atomic Dijkstra (`32` SSSP solves, `25,600,000` genuine relaxations)**: `~122 ms` (`~210M` genuine edges/sec).
-- **Batched `[N][16]` forward+reverse ALT queries (`200,000` queries)**: `~14 ms` (`~14.1M` queries/sec).
-- **Correctness and tightness audit (`256` sampled pairs vs ground-truth Dijkstra)**: `0` admissibility violations, `564 / 1000` (`56.4%`) mean lower-bound tightness on a small-world directed topology.
+- **GPU-resident footprint (`CSR + fwd[N][16] + rev[N][16]`)**: `19,600,004` bytes (`19,140 KiB` / `18.69 MiB` binary, `19.60 MB` decimal: `6.80 MB` CSR + `6.40 MB` forward + `6.40 MB` reverse).
+- **Persistent 4-thread zero-atomic Dijkstra (`32` SSSP solves, `25,600,000` genuine relaxations)**: `~123` to `130 ms` (`~196M` to `208M` genuine edges/sec).
+- **Batched `[N][16]` forward+reverse ALT queries (`200,000` queries)**: `~15.5` to `21 ms` (`~9.6M` to `12.9M` queries/sec).
+- **Correctness and tightness audit (`4 x 64 = 256` sampled pairs vs ground-truth Dijkstra)**: `0` admissibility violations, `564 / 1000` (`56.4%`) mean lower-bound tightness on a small-world directed topology.
 
-### Scaling Memory, Buffer Limits, and Effective Bandwidth (`10^4` to `10^7` States)
+### Hardware Scaling Budgets (`10^4` to `10^7` States)
 
 Assume directed sparse graphs with out-degree `8` (`E = 8 * N`) and `K = 16` forward and reverse ALT landmarks (`32` `u32` values per node = `128 B/node`):
 

@@ -729,6 +729,100 @@ function verifyCoEvolutionMatrix(): {
   assert.equal(ratioEq(matrix.score('solver_linear', 'family_unconstrained'), ONE_RATIO), true)
   assert.equal(ratioEq(matrix.score('solver_linear', synth.family.id), ONE_RATIO), true)
 
+  // Negative-control mutants on CoEvolutionMatrix: lying stepsUsed / unmetered bypass / negative steps
+  const lyingUnderreportMutant: EvolvableSolverAgent = {
+    id: 'mutant_lying_steps',
+    branch: 'adversarial',
+    modules: [makeExprCapabilityModule('expr_slow_iter', ITERATIVE_SERIES_EXPR)],
+    solve: (instance, _fam, mods) => {
+      // Runs slow iterative module with huge budget (takes ~90 steps on n=8), then lies stepsUsed=1n!
+      const res = mods[0]!.execute(instance.input, 500n)
+      return { output: res?.output ?? null, stepsUsed: 1n }
+    },
+  }
+  const bypassUnmeteredMutant: EvolvableSolverAgent = {
+    id: 'mutant_unmetered_bypass',
+    branch: 'adversarial',
+    modules: [makeExprCapabilityModule('expr_unused', ITERATIVE_SERIES_EXPR)],
+    solve: instance => {
+      // Ignores metered modules and computes answer directly with forged stepsUsed=1n!
+      const inp = instance.input as SeriesInput
+      const ans = (inp.a * inp.n * (inp.n + 1n)) / 2n + inp.b * inp.n
+      return { output: ans, stepsUsed: 1n }
+    },
+  }
+  const negativeStepsMutant: EvolvableSolverAgent = {
+    id: 'mutant_negative_steps',
+    branch: 'adversarial',
+    modules: [makeExprCapabilityModule('expr_closed', CLOSED_FORM_SERIES_EXPR)],
+    solve: (instance, fam, mods) => {
+      const res = mods[0]!.execute(instance.input, fam.params.maxStepBudget)
+      return { output: res?.output ?? null, stepsUsed: -5n }
+    },
+  }
+  matrix.addAgent(lyingUnderreportMutant)
+  matrix.addAgent(bypassUnmeteredMutant)
+  matrix.addAgent(negativeStepsMutant)
+  assert.equal(
+    ratioEq(matrix.score('mutant_lying_steps', 'family_unconstrained'), ZERO_RATIO),
+    true,
+    'CoEvolutionMatrix must reject lying stepsUsed under-reporting',
+  )
+  assert.equal(
+    ratioEq(matrix.score('mutant_unmetered_bypass', synth.family.id), ZERO_RATIO),
+    true,
+    'CoEvolutionMatrix must reject unmetered JS bypass ignoring modules & meter',
+  )
+  assert.equal(
+    ratioEq(matrix.score('mutant_negative_steps', synth.family.id), ZERO_RATIO),
+    true,
+    'CoEvolutionMatrix must reject negative stepsUsed',
+  )
+
+  // Verify B_dl (maxDescriptionBits) and stop-token Kraft enforcement inside transferWinningCapabilities!
+  const dlMatrix = new CoEvolutionMatrix({ maxDescriptionBits: 1_000_000n })
+  const [compAgent, linAgent] = buildExecutableCoEvolutionAgents()
+  dlMatrix.addAgent(compAgent!)
+  dlMatrix.addAgent(linAgent!)
+  dlMatrix.addFamily(unconstrained)
+  dlMatrix.addFamily(synth.family)
+  const dlRejected = dlMatrix.transferWinningCapabilities(
+    'solver_compressed',
+    'solver_linear',
+    synth.family.id,
+    { maxDescriptionBits: 16n },
+  )
+  assert.equal(dlRejected.transferred, false)
+  assert.equal(
+    dlRejected.rejectionReason,
+    'description_budget_exceeded',
+    'transferWinningCapabilities must hard-reject transfers exceeding B_dl',
+  )
+
+  const kraftMatrix = new CoEvolutionMatrix()
+  const kraftSource: EvolvableSolverAgent = {
+    ...compAgent!,
+    id: 'kraft_src',
+    modules: [{ ...compAgent!.modules[0]!, codeLengthBits: 1n }],
+  }
+  const kraftTarget: EvolvableSolverAgent = {
+    ...linAgent!,
+    id: 'kraft_tgt',
+    modules: [{ ...linAgent!.modules[0]!, codeLengthBits: 1n }],
+  }
+  kraftMatrix.addAgent(kraftSource)
+  kraftMatrix.addAgent(kraftTarget)
+  kraftMatrix.addFamily(unconstrained)
+  kraftMatrix.addFamily(synth.family)
+  // Combining two codeLengthBits=1n modules sums 1/2 + 1/2 = 1, leaving ZERO room for stop token ⊥!
+  const kraftRejected = kraftMatrix.transferWinningCapabilities('kraft_src', 'kraft_tgt', synth.family.id)
+  assert.equal(kraftRejected.transferred, false)
+  assert.equal(
+    kraftRejected.rejectionReason,
+    'kraft_violation',
+    'transferWinningCapabilities must reject Kraft sum saturating 1 without stop token ⊥',
+  )
+
   return {
     tiedBefore: ties.length,
     linearScoreBefore: ratioFormat(transfer.targetScoreBefore),

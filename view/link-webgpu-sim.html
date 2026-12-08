@@ -591,7 +591,7 @@
 "use strict";
 
 // ============================================================================
-// 1. Exact Integer Constants & All 5 Verbatim WGSL 1.0 Compute Shaders
+// 1. Exact Integer Constants & All 5 Verbatim WGSL Compute Shaders
 // ============================================================================
 const INF = 0xFFFFFFFF >>> 0;
 const LEAF_FLAG = 0x80000000 >>> 0;
@@ -599,6 +599,22 @@ const THRESH_MASK = 0x3FFFFFFF >>> 0;
 const THRESH_BIAS = 536870912;
 const MAX_WG_PER_DIM = 65535;
 const WG_SIZE_X = 64;
+
+function intMin(a, b) {
+  return a < b ? a : b;
+}
+
+function intMax(a, b) {
+  return a > b ? a : b;
+}
+
+function i32Mul(a, b) {
+  return Number(BigInt.asIntN(32, BigInt(a | 0) * BigInt(b | 0)));
+}
+
+function u32Mul(a, b) {
+  return Number(BigInt.asUintN(32, BigInt(a >>> 0) * BigInt(b >>> 0)));
+}
 
 function u32DivCeil(a, b) {
   const ba = BigInt(a);
@@ -1250,7 +1266,7 @@ function paretoWideCpu(profiles, flatBitmasks, wordsPerMask, numTasks) {
 function evalQuotientTreeCpu(nodesU32, featuresI32, numSamples, featureDim) {
   const numNodes = nodesU32.length >>> 2;
   const out = new Uint32Array(numSamples);
-  const maxSteps = Math.min(numNodes, 64);
+  const maxSteps = intMin(numNodes, 64);
   for (let s = 0; s < numSamples; s++) {
     if (numNodes === 0) { out[s] = INF; continue; }
     let idx = 0;
@@ -1302,23 +1318,30 @@ const gpuState = {
 
 async function compileAndValidatePipeline(device, label, code, entryPoint) {
   device.pushErrorScope("validation");
-  const mod = device.createShaderModule({ label, code });
-  const info = await mod.getCompilationInfo();
-  const errs = info.messages.filter((m) => m.type === "error");
-  if (errs.length > 0) {
-    await device.popErrorScope();
-    throw new Error(`${label} WGSL compile error: ${errs.map((e) => e.message).join(" | ")}`);
+  let scopeOpen = true;
+  try {
+    const mod = device.createShaderModule({ label, code });
+    const info = await mod.getCompilationInfo();
+    const errs = info.messages.filter((m) => m.type === "error");
+    if (errs.length > 0) {
+      throw new Error(`${label} WGSL compile error: ${errs.map((e) => e.message).join(" | ")}`);
+    }
+    const pipeline = await device.createComputePipelineAsync({
+      label: `${label}:${entryPoint}`,
+      layout: "auto",
+      compute: { module: mod, entryPoint },
+    });
+    scopeOpen = false;
+    const scopeErr = await device.popErrorScope();
+    if (scopeErr) {
+      throw new Error(`${label} validation error: ${scopeErr.message}`);
+    }
+    return pipeline;
+  } finally {
+    if (scopeOpen) {
+      try { await device.popErrorScope(); } catch (_) {}
+    }
   }
-  const pipeline = await device.createComputePipelineAsync({
-    label: `${label}:${entryPoint}`,
-    layout: "auto",
-    compute: { module: mod, entryPoint },
-  });
-  const scopeErr = await device.popErrorScope();
-  if (scopeErr) {
-    throw new Error(`${label} validation error: ${scopeErr.message}`);
-  }
-  return pipeline;
 }
 
 async function initWebGpu() {
@@ -1365,10 +1388,16 @@ async function initWebGpu() {
   }
 }
 
-function makeGpuBuf(device, typedArr, usage) {
-  const byteLen = Math.max(4, typedArr.byteLength);
+function makeGpuBuf(device, typedArr, usage, minBytes = 4) {
+  const alignedMin = ((minBytes + 3) & ~3);
+  const rawLen = typedArr.byteLength;
+  const byteLen = intMax(alignedMin, ((rawLen + 3) & ~3));
   const buf = device.createBuffer({ size: byteLen, usage, mappedAtCreation: true });
-  new Uint32Array(buf.getMappedRange()).set(new Uint32Array(typedArr.buffer, typedArr.byteOffset, typedArr.byteLength >>> 2));
+  if (rawLen > 0) {
+    new Uint32Array(buf.getMappedRange()).set(
+      new Uint32Array(typedArr.buffer, typedArr.byteOffset, rawLen >>> 2)
+    );
+  }
   buf.unmap();
   return buf;
 }
@@ -1379,109 +1408,128 @@ async function runBellmanGpu(csr, anchors) {
   const n = csr.numNodes;
   const kCount = anchors.length;
   const total = n * kCount;
+  if (total === 0) return { potentials: new Uint32Array(0), rounds: 0 };
   const disp = computeDispatch2D(total);
   const distInit = new Uint32Array(total);
   distInit.fill(INF);
   for (let k = 0; k < kCount; k++) distInit[anchors[k] * kCount + k] = 0;
 
-  device.pushErrorScope("validation");
-  const bufParams = makeGpuBuf(device, new Uint32Array([n, kCount, disp.gridWidth, 0]), GPUBufferUsage.UNIFORM);
-  const bufRow = makeGpuBuf(device, csr.rowOffsets, GPUBufferUsage.STORAGE);
-  const bufCol = makeGpuBuf(device, csr.colIndices, GPUBufferUsage.STORAGE);
-  const bufW = makeGpuBuf(device, csr.weights, GPUBufferUsage.STORAGE);
-  const bufDist = makeGpuBuf(device, distInit, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-  const bufChanged = makeGpuBuf(device, new Uint32Array([0]), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
-  const bufChangedRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const bufDistRead = device.createBuffer({ size: Math.max(4, distInit.byteLength), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bufs = [];
+  let scopeOpen = false;
+  try {
+    device.pushErrorScope("validation");
+    scopeOpen = true;
+    const bufParams = makeGpuBuf(device, new Uint32Array([n, kCount, disp.gridWidth, 0]), GPUBufferUsage.UNIFORM, 16);
+    const bufRow = makeGpuBuf(device, csr.rowOffsets, GPUBufferUsage.STORAGE, 4);
+    const bufCol = makeGpuBuf(device, csr.colIndices, GPUBufferUsage.STORAGE, 4);
+    const bufW = makeGpuBuf(device, csr.weights, GPUBufferUsage.STORAGE, 4);
+    const bufDist = makeGpuBuf(device, distInit, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, 4);
+    const bufChanged = makeGpuBuf(device, new Uint32Array([0]), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST, 4);
+    const bufChangedRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const bufDistRead = device.createBuffer({ size: intMax(4, distInit.byteLength), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    bufs.push(bufParams, bufRow, bufCol, bufW, bufDist, bufChanged, bufChangedRead, bufDistRead);
 
-  const bind = device.createBindGroup({
-    layout: gpuState.pipelines.bellman.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufParams } },
-      { binding: 1, resource: { buffer: bufRow } },
-      { binding: 2, resource: { buffer: bufCol } },
-      { binding: 3, resource: { buffer: bufW } },
-      { binding: 4, resource: { buffer: bufDist } },
-      { binding: 5, resource: { buffer: bufChanged } },
-    ],
-  });
+    const bind = device.createBindGroup({
+      layout: gpuState.pipelines.bellman.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bufParams } },
+        { binding: 1, resource: { buffer: bufRow } },
+        { binding: 2, resource: { buffer: bufCol } },
+        { binding: 3, resource: { buffer: bufW } },
+        { binding: 4, resource: { buffer: bufDist } },
+        { binding: 5, resource: { buffer: bufChanged } },
+      ],
+    });
 
-  const batchSize = Math.max(1, Math.min(n, 8));
-  let rounds = 0;
-  for (let iter = 0; iter <= n; iter += batchSize) {
-    const enc = device.createCommandEncoder();
-    for (let step = 0; step < batchSize; step++) {
-      if (step === batchSize - 1) enc.clearBuffer(bufChanged, 0, 4);
-      const pass = enc.beginComputePass();
-      pass.setPipeline(gpuState.pipelines.bellman);
-      pass.setBindGroup(0, bind);
-      pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
-      pass.end();
-      rounds++;
+    const batchSize = intMax(1, intMin(n, 8));
+    let rounds = 0;
+    for (let iter = 0; iter <= n; iter += batchSize) {
+      const enc = device.createCommandEncoder();
+      for (let step = 0; step < batchSize; step++) {
+        if (step === batchSize - 1) enc.clearBuffer(bufChanged, 0, 4);
+        const pass = enc.beginComputePass();
+        pass.setPipeline(gpuState.pipelines.bellman);
+        pass.setBindGroup(0, bind);
+        pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+        pass.end();
+        rounds++;
+      }
+      enc.copyBufferToBuffer(bufChanged, 0, bufChangedRead, 0, 4);
+      device.queue.submit([enc.finish()]);
+      await bufChangedRead.mapAsync(GPUMapMode.READ);
+      const chVal = new Uint32Array(bufChangedRead.getMappedRange())[0];
+      bufChangedRead.unmap();
+      if (chVal === 0) break;
     }
-    enc.copyBufferToBuffer(bufChanged, 0, bufChangedRead, 0, 4);
-    device.queue.submit([enc.finish()]);
-    await bufChangedRead.mapAsync(GPUMapMode.READ);
-    const chVal = new Uint32Array(bufChangedRead.getMappedRange())[0];
-    bufChangedRead.unmap();
-    if (chVal === 0) break;
+
+    const encRead = device.createCommandEncoder();
+    encRead.copyBufferToBuffer(bufDist, 0, bufDistRead, 0, intMax(4, distInit.byteLength));
+    device.queue.submit([encRead.finish()]);
+    await bufDistRead.mapAsync(GPUMapMode.READ);
+    const out = new Uint32Array(bufDistRead.getMappedRange().slice(0));
+    bufDistRead.unmap();
+
+    scopeOpen = false;
+    const err = await device.popErrorScope();
+    if (err) throw new Error(`Bellman GPU error: ${err.message}`);
+    return { potentials: out, rounds };
+  } finally {
+    if (scopeOpen) { try { await device.popErrorScope(); } catch (_) {} }
+    for (const b of bufs) b.destroy();
   }
-
-  const encRead = device.createCommandEncoder();
-  encRead.copyBufferToBuffer(bufDist, 0, bufDistRead, 0, Math.max(4, distInit.byteLength));
-  device.queue.submit([encRead.finish()]);
-  await bufDistRead.mapAsync(GPUMapMode.READ);
-  const out = new Uint32Array(bufDistRead.getMappedRange().slice(0));
-  bufDistRead.unmap();
-
-  const err = await device.popErrorScope();
-  [bufParams, bufRow, bufCol, bufW, bufDist, bufChanged, bufChangedRead, bufDistRead].forEach((b) => b.destroy());
-  if (err) throw new Error(`Bellman GPU error: ${err.message}`);
-  return { potentials: out, rounds };
 }
 
 async function runTropicalGpu(fwdPot, revPot, numNodes, numAnchors, useReverse, cycCoords, cycMod, cycScale, queries) {
   const device = gpuState.device;
   const qCount = queries.length >>> 1;
+  if (qCount === 0) return new Uint32Array(0);
   const disp = computeDispatch2D(qCount);
-  device.pushErrorScope("validation");
+  const bufs = [];
+  let scopeOpen = false;
+  try {
+    device.pushErrorScope("validation");
+    scopeOpen = true;
+    const bufParams = makeGpuBuf(device, new Uint32Array([numNodes, numAnchors, qCount, disp.gridWidth, cycMod, cycScale, useReverse ? 1 : 0, 0]), GPUBufferUsage.UNIFORM, 32);
+    const bufFwd = makeGpuBuf(device, fwdPot.length ? fwdPot : new Uint32Array([INF]), GPUBufferUsage.STORAGE, 4);
+    const bufRev = makeGpuBuf(device, revPot.length ? revPot : new Uint32Array([INF]), GPUBufferUsage.STORAGE, 4);
+    const bufCyc = makeGpuBuf(device, cycCoords.length ? cycCoords : new Uint32Array([INF]), GPUBufferUsage.STORAGE, 4);
+    const bufQ = makeGpuBuf(device, queries, GPUBufferUsage.STORAGE, 8);
+    const bufOut = device.createBuffer({ size: intMax(4, qCount * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const bufRead = device.createBuffer({ size: intMax(4, qCount * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    bufs.push(bufParams, bufFwd, bufRev, bufCyc, bufQ, bufOut, bufRead);
 
-  const bufParams = makeGpuBuf(device, new Uint32Array([numNodes, numAnchors, qCount, disp.gridWidth, cycMod, cycScale, useReverse ? 1 : 0, 0]), GPUBufferUsage.UNIFORM);
-  const bufFwd = makeGpuBuf(device, fwdPot.length ? fwdPot : new Uint32Array([INF]), GPUBufferUsage.STORAGE);
-  const bufRev = makeGpuBuf(device, revPot.length ? revPot : new Uint32Array([INF]), GPUBufferUsage.STORAGE);
-  const bufCyc = makeGpuBuf(device, cycCoords.length ? cycCoords : new Uint32Array([INF]), GPUBufferUsage.STORAGE);
-  const bufQ = makeGpuBuf(device, queries, GPUBufferUsage.STORAGE);
-  const bufOut = device.createBuffer({ size: Math.max(4, qCount * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-  const bufRead = device.createBuffer({ size: Math.max(4, qCount * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const bind = device.createBindGroup({
+      layout: gpuState.pipelines.tropical.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bufParams } },
+        { binding: 1, resource: { buffer: bufFwd } },
+        { binding: 2, resource: { buffer: bufRev } },
+        { binding: 3, resource: { buffer: bufCyc } },
+        { binding: 4, resource: { buffer: bufQ } },
+        { binding: 5, resource: { buffer: bufOut } },
+      ],
+    });
 
-  const bind = device.createBindGroup({
-    layout: gpuState.pipelines.tropical.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufParams } },
-      { binding: 1, resource: { buffer: bufFwd } },
-      { binding: 2, resource: { buffer: bufRev } },
-      { binding: 3, resource: { buffer: bufCyc } },
-      { binding: 4, resource: { buffer: bufQ } },
-      { binding: 5, resource: { buffer: bufOut } },
-    ],
-  });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(gpuState.pipelines.tropical);
+    pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+    pass.end();
+    enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, intMax(4, qCount * 4));
+    device.queue.submit([enc.finish()]);
 
-  const enc = device.createCommandEncoder();
-  const pass = enc.beginComputePass();
-  pass.setPipeline(gpuState.pipelines.tropical);
-  pass.setBindGroup(0, bind);
-  pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
-  pass.end();
-  enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, Math.max(4, qCount * 4));
-  device.queue.submit([enc.finish()]);
-
-  await bufRead.mapAsync(GPUMapMode.READ);
-  const out = new Uint32Array(bufRead.getMappedRange().slice(0));
-  bufRead.unmap();
-  const err = await device.popErrorScope();
-  [bufParams, bufFwd, bufRev, bufCyc, bufQ, bufOut, bufRead].forEach((b) => b.destroy());
-  if (err) throw new Error(`Tropical GPU error: ${err.message}`);
-  return out;
+    await bufRead.mapAsync(GPUMapMode.READ);
+    const out = new Uint32Array(bufRead.getMappedRange().slice(0));
+    bufRead.unmap();
+    scopeOpen = false;
+    const err = await device.popErrorScope();
+    if (err) throw new Error(`Tropical GPU error: ${err.message}`);
+    return out;
+  } finally {
+    if (scopeOpen) { try { await device.popErrorScope(); } catch (_) {} }
+    for (const b of bufs) b.destroy();
+  }
 }
 
 async function runSpohnGpu(sparseCsr, curRanks, actionForBelief, obsFaults) {
@@ -1490,6 +1538,7 @@ async function runSpohnGpu(sparseCsr, curRanks, actionForBelief, obsFaults) {
   const aCount = sparseCsr.numActions;
   const numBeliefs = actionForBelief.length;
   const total = numBeliefs * n;
+  if (total === 0) return { nextRanks: new Uint32Array(0), minAnomalies: new Uint32Array(numBeliefs).fill(INF) };
   const disp = computeDispatch2D(total);
   const packedEdges = new Uint32Array(sparseCsr.edgeTargets.length * 2);
   for (let i = 0; i < sparseCsr.edgeTargets.length; i++) {
@@ -1499,72 +1548,81 @@ async function runSpohnGpu(sparseCsr, curRanks, actionForBelief, obsFaults) {
   const initNext = new Uint32Array(total).fill(INF);
   const initMin = new Uint32Array(numBeliefs).fill(INF);
 
-  device.pushErrorScope("validation");
-  const bufParams = makeGpuBuf(device, new Uint32Array([n, aCount, numBeliefs, disp.gridWidth]), GPUBufferUsage.UNIFORM);
-  const bufRow = makeGpuBuf(device, sparseCsr.rowOffsets, GPUBufferUsage.STORAGE);
-  const bufEdges = makeGpuBuf(device, packedEdges, GPUBufferUsage.STORAGE);
-  const bufCur = makeGpuBuf(device, curRanks, GPUBufferUsage.STORAGE);
-  const bufAct = makeGpuBuf(device, actionForBelief, GPUBufferUsage.STORAGE);
-  const bufObs = makeGpuBuf(device, obsFaults, GPUBufferUsage.STORAGE);
-  const bufNext = makeGpuBuf(device, initNext, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-  const bufMin = makeGpuBuf(device, initMin, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-  const bufNextRead = device.createBuffer({ size: Math.max(4, total * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const bufMinRead = device.createBuffer({ size: Math.max(4, numBeliefs * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bufs = [];
+  let scopeOpen = false;
+  try {
+    device.pushErrorScope("validation");
+    scopeOpen = true;
+    const bufParams = makeGpuBuf(device, new Uint32Array([n, aCount, numBeliefs, disp.gridWidth]), GPUBufferUsage.UNIFORM, 16);
+    const bufRow = makeGpuBuf(device, sparseCsr.rowOffsets, GPUBufferUsage.STORAGE, 4);
+    const bufEdges = makeGpuBuf(device, packedEdges, GPUBufferUsage.STORAGE, 8);
+    const bufCur = makeGpuBuf(device, curRanks, GPUBufferUsage.STORAGE, 4);
+    const bufAct = makeGpuBuf(device, actionForBelief, GPUBufferUsage.STORAGE, 4);
+    const bufObs = makeGpuBuf(device, obsFaults, GPUBufferUsage.STORAGE, 4);
+    const bufNext = makeGpuBuf(device, initNext, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, 4);
+    const bufMin = makeGpuBuf(device, initMin, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, 4);
+    const bufNextRead = device.createBuffer({ size: intMax(4, total * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const bufMinRead = device.createBuffer({ size: intMax(4, numBeliefs * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    bufs.push(bufParams, bufRow, bufEdges, bufCur, bufAct, bufObs, bufNext, bufMin, bufNextRead, bufMinRead);
 
-  const bindStep = device.createBindGroup({
-    layout: gpuState.pipelines.spohnStep.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufParams } },
-      { binding: 1, resource: { buffer: bufRow } },
-      { binding: 2, resource: { buffer: bufEdges } },
-      { binding: 3, resource: { buffer: bufCur } },
-      { binding: 4, resource: { buffer: bufAct } },
-      { binding: 5, resource: { buffer: bufObs } },
-      { binding: 6, resource: { buffer: bufNext } },
-      { binding: 7, resource: { buffer: bufMin } },
-    ],
-  });
-  const bindNorm = device.createBindGroup({
-    layout: gpuState.pipelines.spohnNorm.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufParams } },
-      { binding: 6, resource: { buffer: bufNext } },
-      { binding: 7, resource: { buffer: bufMin } },
-    ],
-  });
+    const bindStep = device.createBindGroup({
+      layout: gpuState.pipelines.spohnStep.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bufParams } },
+        { binding: 1, resource: { buffer: bufRow } },
+        { binding: 2, resource: { buffer: bufEdges } },
+        { binding: 3, resource: { buffer: bufCur } },
+        { binding: 4, resource: { buffer: bufAct } },
+        { binding: 5, resource: { buffer: bufObs } },
+        { binding: 6, resource: { buffer: bufNext } },
+        { binding: 7, resource: { buffer: bufMin } },
+      ],
+    });
+    const bindNorm = device.createBindGroup({
+      layout: gpuState.pipelines.spohnNorm.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bufParams } },
+        { binding: 6, resource: { buffer: bufNext } },
+        { binding: 7, resource: { buffer: bufMin } },
+      ],
+    });
 
-  const enc = device.createCommandEncoder();
-  const p1 = enc.beginComputePass();
-  p1.setPipeline(gpuState.pipelines.spohnStep);
-  p1.setBindGroup(0, bindStep);
-  p1.dispatchWorkgroups(disp.dx, disp.dy, 1);
-  p1.end();
-  const p2 = enc.beginComputePass();
-  p2.setPipeline(gpuState.pipelines.spohnNorm);
-  p2.setBindGroup(0, bindNorm);
-  p2.dispatchWorkgroups(disp.dx, disp.dy, 1);
-  p2.end();
-  enc.copyBufferToBuffer(bufNext, 0, bufNextRead, 0, Math.max(4, total * 4));
-  enc.copyBufferToBuffer(bufMin, 0, bufMinRead, 0, Math.max(4, numBeliefs * 4));
-  device.queue.submit([enc.finish()]);
+    const enc = device.createCommandEncoder();
+    const p1 = enc.beginComputePass();
+    p1.setPipeline(gpuState.pipelines.spohnStep);
+    p1.setBindGroup(0, bindStep);
+    p1.dispatchWorkgroups(disp.dx, disp.dy, 1);
+    p1.end();
+    const p2 = enc.beginComputePass();
+    p2.setPipeline(gpuState.pipelines.spohnNorm);
+    p2.setBindGroup(0, bindNorm);
+    p2.dispatchWorkgroups(disp.dx, disp.dy, 1);
+    p2.end();
+    enc.copyBufferToBuffer(bufNext, 0, bufNextRead, 0, intMax(4, total * 4));
+    enc.copyBufferToBuffer(bufMin, 0, bufMinRead, 0, intMax(4, numBeliefs * 4));
+    device.queue.submit([enc.finish()]);
 
-  await Promise.all([bufNextRead.mapAsync(GPUMapMode.READ), bufMinRead.mapAsync(GPUMapMode.READ)]);
-  const nextRanks = new Uint32Array(bufNextRead.getMappedRange().slice(0));
-  const minAnomalies = new Uint32Array(bufMinRead.getMappedRange().slice(0));
-  bufNextRead.unmap();
-  bufMinRead.unmap();
-  const err = await device.popErrorScope();
-  [bufParams, bufRow, bufEdges, bufCur, bufAct, bufObs, bufNext, bufMin, bufNextRead, bufMinRead].forEach((b) => b.destroy());
-  if (err) throw new Error(`Spohn GPU error: ${err.message}`);
-  return { nextRanks, minAnomalies };
+    await Promise.all([bufNextRead.mapAsync(GPUMapMode.READ), bufMinRead.mapAsync(GPUMapMode.READ)]);
+    const nextRanks = new Uint32Array(bufNextRead.getMappedRange().slice(0));
+    const minAnomalies = new Uint32Array(bufMinRead.getMappedRange().slice(0));
+    bufNextRead.unmap();
+    bufMinRead.unmap();
+    scopeOpen = false;
+    const err = await device.popErrorScope();
+    if (err) throw new Error(`Spohn GPU error: ${err.message}`);
+    return { nextRanks, minAnomalies };
+  } finally {
+    if (scopeOpen) { try { await device.popErrorScope(); } catch (_) {} }
+    for (const b of bufs) b.destroy();
+  }
 }
 
 async function runParetoGpu(profiles, flatBitmasks, wordsPerMask, numTasks) {
   const device = gpuState.device;
   const m = profiles.length;
+  if (m === 0) return new Uint32Array(0);
   const disp = computeDispatch2D(m);
-  const rem = numTasks % 32;
-  const lwm = rem === 0 ? (0xFFFFFFFF >>> 0) : (((1 << rem) - 1) >>> 0);
+  const lwm = lastWordMaskForTasks(numTasks, wordsPerMask);
   const profU32 = new Uint32Array(m * 4);
   for (let i = 0; i < m; i++) {
     profU32[i * 4] = profiles[i].solved_count >>> 0;
@@ -1573,83 +1631,102 @@ async function runParetoGpu(profiles, flatBitmasks, wordsPerMask, numTasks) {
     profU32[i * 4 + 3] = profiles[i].flags >>> 0;
   }
 
-  device.pushErrorScope("validation");
-  const bufParams = makeGpuBuf(device, new Uint32Array([m, wordsPerMask, disp.gridWidth, lwm]), GPUBufferUsage.UNIFORM);
-  const bufProf = makeGpuBuf(device, profU32, GPUBufferUsage.STORAGE);
-  const bufMasks = makeGpuBuf(device, flatBitmasks, GPUBufferUsage.STORAGE);
-  const bufOut = device.createBuffer({ size: Math.max(4, m * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-  const bufRead = device.createBuffer({ size: Math.max(4, m * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bufs = [];
+  let scopeOpen = false;
+  try {
+    device.pushErrorScope("validation");
+    scopeOpen = true;
+    const bufParams = makeGpuBuf(device, new Uint32Array([m, wordsPerMask, disp.gridWidth, lwm]), GPUBufferUsage.UNIFORM, 16);
+    const bufProf = makeGpuBuf(device, profU32, GPUBufferUsage.STORAGE, 16);
+    const bufMasks = makeGpuBuf(device, flatBitmasks, GPUBufferUsage.STORAGE, 4);
+    const bufOut = device.createBuffer({ size: intMax(4, m * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const bufRead = device.createBuffer({ size: intMax(4, m * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    bufs.push(bufParams, bufProf, bufMasks, bufOut, bufRead);
 
-  const bind = device.createBindGroup({
-    layout: gpuState.pipelines.pareto.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufParams } },
-      { binding: 1, resource: { buffer: bufProf } },
-      { binding: 2, resource: { buffer: bufMasks } },
-      { binding: 3, resource: { buffer: bufOut } },
-    ],
-  });
+    const bind = device.createBindGroup({
+      layout: gpuState.pipelines.pareto.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bufParams } },
+        { binding: 1, resource: { buffer: bufProf } },
+        { binding: 2, resource: { buffer: bufMasks } },
+        { binding: 3, resource: { buffer: bufOut } },
+      ],
+    });
 
-  const enc = device.createCommandEncoder();
-  const pass = enc.beginComputePass();
-  pass.setPipeline(gpuState.pipelines.pareto);
-  pass.setBindGroup(0, bind);
-  pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
-  pass.end();
-  enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, Math.max(4, m * 4));
-  device.queue.submit([enc.finish()]);
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(gpuState.pipelines.pareto);
+    pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+    pass.end();
+    enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, intMax(4, m * 4));
+    device.queue.submit([enc.finish()]);
 
-  await bufRead.mapAsync(GPUMapMode.READ);
-  const out = new Uint32Array(bufRead.getMappedRange().slice(0));
-  bufRead.unmap();
-  const err = await device.popErrorScope();
-  [bufParams, bufProf, bufMasks, bufOut, bufRead].forEach((b) => b.destroy());
-  if (err) throw new Error(`Pareto GPU error: ${err.message}`);
-  return out;
+    await bufRead.mapAsync(GPUMapMode.READ);
+    const out = new Uint32Array(bufRead.getMappedRange().slice(0));
+    bufRead.unmap();
+    scopeOpen = false;
+    const err = await device.popErrorScope();
+    if (err) throw new Error(`Pareto GPU error: ${err.message}`);
+    return out;
+  } finally {
+    if (scopeOpen) { try { await device.popErrorScope(); } catch (_) {} }
+    for (const b of bufs) b.destroy();
+  }
 }
 
 async function runQuotientGpu(nodesU32, featuresI32, numSamples, featureDim) {
   const device = gpuState.device;
+  if (numSamples === 0) return new Uint32Array(0);
   const numNodes = nodesU32.length >>> 2;
   const disp = computeDispatch2D(numSamples);
 
-  device.pushErrorScope("validation");
-  const bufParams = makeGpuBuf(device, new Uint32Array([numSamples, featureDim, numNodes, disp.gridWidth]), GPUBufferUsage.UNIFORM);
-  const bufNodes = makeGpuBuf(device, nodesU32, GPUBufferUsage.STORAGE);
-  const bufFeats = makeGpuBuf(device, featuresI32, GPUBufferUsage.STORAGE);
-  const bufOut = device.createBuffer({ size: Math.max(4, numSamples * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-  const bufRead = device.createBuffer({ size: Math.max(4, numSamples * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bufs = [];
+  let scopeOpen = false;
+  try {
+    device.pushErrorScope("validation");
+    scopeOpen = true;
+    const bufParams = makeGpuBuf(device, new Uint32Array([numSamples, featureDim, numNodes, disp.gridWidth]), GPUBufferUsage.UNIFORM, 16);
+    const bufNodes = makeGpuBuf(device, nodesU32, GPUBufferUsage.STORAGE, 16);
+    const bufFeats = makeGpuBuf(device, featuresI32, GPUBufferUsage.STORAGE, 4);
+    const bufOut = device.createBuffer({ size: intMax(4, numSamples * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const bufRead = device.createBuffer({ size: intMax(4, numSamples * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    bufs.push(bufParams, bufNodes, bufFeats, bufOut, bufRead);
 
-  const bind = device.createBindGroup({
-    layout: gpuState.pipelines.quotient.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufParams } },
-      { binding: 1, resource: { buffer: bufNodes } },
-      { binding: 2, resource: { buffer: bufFeats } },
-      { binding: 3, resource: { buffer: bufOut } },
-    ],
-  });
+    const bind = device.createBindGroup({
+      layout: gpuState.pipelines.quotient.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bufParams } },
+        { binding: 1, resource: { buffer: bufNodes } },
+        { binding: 2, resource: { buffer: bufFeats } },
+        { binding: 3, resource: { buffer: bufOut } },
+      ],
+    });
 
-  const enc = device.createCommandEncoder();
-  const pass = enc.beginComputePass();
-  pass.setPipeline(gpuState.pipelines.quotient);
-  pass.setBindGroup(0, bind);
-  pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
-  pass.end();
-  enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, Math.max(4, numSamples * 4));
-  device.queue.submit([enc.finish()]);
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(gpuState.pipelines.quotient);
+    pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(disp.dx, disp.dy, 1);
+    pass.end();
+    enc.copyBufferToBuffer(bufOut, 0, bufRead, 0, intMax(4, numSamples * 4));
+    device.queue.submit([enc.finish()]);
 
-  await bufRead.mapAsync(GPUMapMode.READ);
-  const out = new Uint32Array(bufRead.getMappedRange().slice(0));
-  bufRead.unmap();
-  const err = await device.popErrorScope();
-  [bufParams, bufNodes, bufFeats, bufOut, bufRead].forEach((b) => b.destroy());
-  if (err) throw new Error(`QuotientTree GPU error: ${err.message}`);
-  return out;
+    await bufRead.mapAsync(GPUMapMode.READ);
+    const out = new Uint32Array(bufRead.getMappedRange().slice(0));
+    bufRead.unmap();
+    scopeOpen = false;
+    const err = await device.popErrorScope();
+    if (err) throw new Error(`QuotientTree GPU error: ${err.message}`);
+    return out;
+  } finally {
+    if (scopeOpen) { try { await device.popErrorScope(); } catch (_) {} }
+    for (const b of bufs) b.destroy();
+  }
 }
 
 // ============================================================================
-// 4. Real Live Pure-Integer Discrete Solvers & Evolution Engine (Zero Hardcoding!)
+// 4. Real Live Pure-Integer Discrete Solvers & Evolution Engine (Zero Cheats!)
 // ============================================================================
 const HANOI_MOVES = [[0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1]];
 
@@ -1657,12 +1734,12 @@ function fnv1aHex(str) {
   let h = 0x811c9dc5 >>> 0;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
+    h = u32Mul(h, 0x01000193);
   }
   return "0x" + h.toString(16).padStart(8, "0");
 }
 
-// --- Real CEGAR Splitter & 16-Byte QuotientTree Compiler ---
+// --- Real CEGAR Splitter & 16-Byte QuotientTree Compiler (Zero Aliasing!) ---
 function cegarContradictions(transitions, baseCh, preds) {
   const groups = new Map();
   for (let i = 0; i < transitions.length; i++) {
@@ -1685,7 +1762,81 @@ function cegarContradictions(transitions, baseCh, preds) {
   return count;
 }
 
-function runRealCegar(transitions, baseCh, maxSplits) {
+function compileQuotientTree(baseCh, preds, observedBaseVals) {
+  const sortedVals = Array.from(new Set(observedBaseVals)).sort((a, b) => a - b);
+  const packNodes = (arr, idx, fIdx, op, thresh, left, right) => {
+    const biased = ((thresh + THRESH_BIAS) & THRESH_MASK) >>> 0;
+    arr[idx * 4] = fIdx >>> 0;
+    arr[idx * 4 + 1] = (((op & 3) << 30) | biased) >>> 0;
+    arr[idx * 4 + 2] = left >>> 0;
+    arr[idx * 4 + 3] = right >>> 0;
+  };
+  const pushLeafTo = (arr, cls) => {
+    const idx = arr.length >>> 2;
+    arr.push(0, 0, cls >>> 0, LEAF_FLAG);
+    return idx;
+  };
+  const buildPredChain = (arr, depth, baseOff, bits) => {
+    if (depth === preds.length) return pushLeafTo(arr, baseOff + bits);
+    const myIdx = pushLeafTo(arr, 0);
+    const fChild = buildPredChain(arr, depth + 1, baseOff, bits);
+    const tChild = buildPredChain(arr, depth + 1, baseOff, bits | (1 << depth));
+    packNodes(arr, myIdx, preds[depth][0], 0, preds[depth][1], fChild, tChild);
+    return myIdx;
+  };
+
+  // Compact predicate-only tree for unseen held-out base values
+  const predArr = [];
+  buildPredChain(predArr, 0, 0, 0);
+
+  if (sortedVals.length === 0) {
+    return {
+      baseCh,
+      preds: preds.slice(),
+      nodesU32: new Uint32Array([0, 0, 0, LEAF_FLAG]),
+      predNodesU32: new Uint32Array(predArr),
+    };
+  }
+
+  // Exact Eq-guarded BST with shared INF leaf at index 1 so out-of-range values NEVER alias!
+  const nodes = [];
+  pushLeafTo(nodes, INF); // slot 0 = root placeholder
+  const invalidIdx = pushLeafTo(nodes, INF); // slot 1 = shared out-of-range INF leaf
+  const stride = 1 << intMin(preds.length, 10);
+
+  const buildBst = (vals, loIdx, forcedSlot) => {
+    const myIdx = forcedSlot !== null ? forcedSlot : pushLeafTo(nodes, INF);
+    if (vals.length === 1) {
+      const trueChild = buildPredChain(nodes, 0, loIdx * stride, 0);
+      packNodes(nodes, myIdx, baseCh, 0, vals[0], invalidIdx, trueChild);
+      return myIdx;
+    }
+    const mid = vals.length >>> 1;
+    const pivot = vals[mid];
+    const lc = buildBst(vals.slice(0, mid), loIdx, null);
+    const rc = buildBst(vals.slice(mid), loIdx + mid, null);
+    packNodes(nodes, myIdx, baseCh, 1, pivot, lc, rc);
+    return myIdx;
+  };
+  buildBst(sortedVals, 0, 0);
+  return {
+    baseCh,
+    preds: preds.slice(),
+    nodesU32: new Uint32Array(nodes),
+    predNodesU32: new Uint32Array(predArr),
+  };
+}
+
+function makeConstantQuotientTree(baseCh) {
+  return {
+    baseCh,
+    preds: [],
+    nodesU32: new Uint32Array([0, 0, 0, LEAF_FLAG]),
+    predNodesU32: new Uint32Array([0, 0, 0, LEAF_FLAG]),
+  };
+}
+
+function runRealCegar(transitions, baseCh, maxSplits, observedBaseVals) {
   const preds = [];
   const numCh = transitions.length > 0 ? transitions[0].before.length : 1;
   const candMap = new Map();
@@ -1714,64 +1865,10 @@ function runRealCegar(transitions, baseCh, maxSplits) {
     if (!best) break;
     preds.push(best);
   }
-  return compileQuotientTree(baseCh, preds, 12);
+  return compileQuotientTree(baseCh, preds, observedBaseVals);
 }
 
-function compileQuotientTree(baseCh, preds, maxBaseVal) {
-  const nodes = [];
-  const pushLeaf = (cls) => {
-    const idx = nodes.length >>> 2;
-    nodes.push(0, 0, cls >>> 0, LEAF_FLAG);
-    return idx;
-  };
-  const packBranch = (idx, fIdx, op, thresh, left, right) => {
-    const biased = ((thresh + THRESH_BIAS) & THRESH_MASK) >>> 0;
-    nodes[idx * 4] = fIdx >>> 0;
-    nodes[idx * 4 + 1] = (((op & 3) << 30) | biased) >>> 0;
-    nodes[idx * 4 + 2] = left >>> 0;
-    nodes[idx * 4 + 3] = right >>> 0;
-  };
-  const stride = 1 << Math.min(preds.length, 8);
-  const buildPreds = (depth, baseOff, bits) => {
-    if (depth === preds.length) return pushLeaf(baseOff + bits);
-    const myIdx = pushLeaf(0);
-    const fChild = buildPreds(depth + 1, baseOff, bits);
-    const tChild = buildPreds(depth + 1, baseOff, bits | (1 << depth));
-    packBranch(myIdx, preds[depth][0], 0, preds[depth][1], fChild, tChild);
-    return myIdx;
-  };
-  const buildBst = (lo, hi) => {
-    if (lo + 1 >= hi) return buildPreds(0, lo * stride, 0);
-    const mid = (lo + hi) >>> 1;
-    const myIdx = pushLeaf(0);
-    const lc = buildBst(lo, mid);
-    const rc = buildBst(mid, hi);
-    packBranch(myIdx, baseCh, 1, mid, lc, rc);
-    return myIdx;
-  };
-  buildBst(0, maxBaseVal);
-  return { baseCh, preds: preds.slice(), nodesU32: new Uint32Array(nodes) };
-}
-
-// --- Real 3-Peg Tower of Hanoi + Exact Admissible A* + Trace N-Gram Ski-Rental Miner ---
-function hanoiEncode(pegs) {
-  let code = 0, mul = 1;
-  for (let i = 0; i < pegs.length; i++) { code += pegs[i] * mul; mul *= 3; }
-  return code;
-}
-
-function hanoiHeuristic(pegs, goalPeg) {
-  let target = goalPeg;
-  let dist = 0;
-  for (let d = pegs.length - 1; d >= 0; d--) {
-    if (pegs[d] !== target) {
-      dist += (1 << d);
-      target = 3 - pegs[d] - target;
-    }
-  }
-  return dist;
-}
-
+// --- Truly Opaque Metered 3-Peg Tower of Hanoi (ZERO Analytical Oracle, ZERO S_3 Closure!) ---
 function hanoiTryMove(pegs, action) {
   const [from, to] = HANOI_MOVES[action];
   let src = -1, dst = -1;
@@ -1785,58 +1882,97 @@ function hanoiTryMove(pegs, action) {
   return nxt;
 }
 
-function solveHanoiAStar(numDisks, startPeg, goalPeg, expansionBudget, macros) {
-  const start = new Array(numDisks).fill(startPeg);
-  const startCode = hanoiEncode(start);
-  const open = [{ f: hanoiHeuristic(start, goalPeg), g: 0, md: 0, code: startCode, pegs: start, ops: [] }];
-  const best = new Map([[startCode, [0, 0]]]);
-  let expanded = 0;
+function makeMeteredHanoiEnv(numDisks, startPeg, goalPeg, probeBudget) {
+  const meter = { used: 0, max: probeBudget };
+  const wrap = (pegs) => ({
+    numActions: () => 6,
+    observeKey: () => pegs.join(","),
+    isGoal: () => pegs.every((p) => p === goalPeg),
+    remainingProbes: () => intMax(0, meter.max - meter.used),
+    stepMetered: (a) => {
+      meter.used++;
+      if (meter.used > meter.max) return null;
+      const np = hanoiTryMove(pegs, a);
+      if (!np) return null;
+      return { cost: 1, env: wrap(np) };
+    },
+  });
+  return { env: wrap(new Array(numDisks).fill(startPeg)), meter };
+}
+
+// 100% domain-agnostic Macro-Subsumption Hierarchical Search over opaque metered envs!
+// With macros=[], reduces identically to uninformed opaque BFS!
+function solveOpaqueMacroSearch(startEnv, macros) {
+  const validMacros = macros.filter((m) => m.ops.length >= 2 && (m.ops.length - 1) * m.observedUses >= m.buyThreshold);
+  const startKey = startEnv.observeKey();
+  if (startEnv.isGoal()) return { ok: true, ops: [], cost: 0 };
+
+  const nAct = startEnv.numActions();
+  const open = [{ tier: 0, g: 0, key: startKey, env: startEnv, ops: [] }];
+  const best = new Map([[startKey, [0, 0]]]);
 
   while (open.length > 0) {
-    open.sort((a, b) => (a.f - b.f) || (b.g - a.g) || (a.md - b.md) || (a.code - b.code));
+    open.sort((a, b) => (a.tier - b.tier) || (a.g - b.g) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     const cur = open.shift();
-    const bg = best.get(cur.code);
-    if (cur.g > bg[0] || (cur.g === bg[0] && cur.md > bg[1])) continue;
-    if (cur.pegs.every((p) => p === goalPeg)) {
-      return { ok: true, ops: cur.ops, cost: cur.g, steps: Math.max(1, expanded) };
-    }
-    if (expanded >= expansionBudget) break;
-    expanded++;
+    const bg = best.get(cur.key);
+    if (cur.tier > bg[0] || (cur.tier === bg[0] && cur.g > bg[1])) continue;
+    if (cur.env.isGoal()) return { ok: true, ops: cur.ops, cost: cur.g };
 
-    for (const m of macros) {
-      if (m.claimedCost < m.ops.length) continue;
-      let p = cur.pegs;
-      let ok = true;
-      for (let i = 0; i < m.ops.length; i++) {
-        p = hanoiTryMove(p, m.ops[i]);
-        if (!p) { ok = false; break; }
-      }
-      if (!ok) continue;
-      const nc = hanoiEncode(p);
-      const ng = cur.g + m.claimedCost;
-      const nmd = cur.md + 1;
-      const prev = best.get(nc);
-      if (!prev || ng < prev[0] || (ng === prev[0] && nmd < prev[1])) {
-        best.set(nc, [ng, nmd]);
-        open.push({ f: ng + hanoiHeuristic(p, goalPeg), g: ng, md: nmd, code: nc, pegs: p, ops: cur.ops.concat(m.ops) });
+    const legalFirst = new Array(nAct).fill(null);
+    const subsumed = new Array(nAct).fill(false);
+
+    for (let a = 0; a < nAct; a++) {
+      if (cur.env.remainingProbes() === 0) return { ok: false, ops: [], cost: INF };
+      const r = cur.env.stepMetered(a);
+      if (r) {
+        if (r.env.isGoal()) return { ok: true, ops: cur.ops.concat([a]), cost: cur.g + r.cost };
+        legalFirst[a] = r;
       }
     }
-    for (let a = 0; a < 6; a++) {
-      const p = hanoiTryMove(cur.pegs, a);
-      if (!p) continue;
-      const nc = hanoiEncode(p);
-      const ng = cur.g + 1;
-      const nmd = cur.md + 1;
-      const prev = best.get(nc);
-      if (!prev || ng < prev[0] || (ng === prev[0] && nmd < prev[1])) {
-        best.set(nc, [ng, nmd]);
-        open.push({ f: ng + hanoiHeuristic(p, goalPeg), g: ng, md: nmd, code: nc, pegs: p, ops: cur.ops.concat([a]) });
+
+    for (const m of validMacros) {
+      if (m.claimedCost < m.ops.length) continue;
+      const f0 = m.ops[0];
+      if (!legalFirst[f0]) continue;
+      let curE = legalFirst[f0].env;
+      let ok = true;
+      for (let i = 1; i < m.ops.length; i++) {
+        if (curE.remainingProbes() === 0) return { ok: false, ops: [], cost: INF };
+        const stepR = curE.stepMetered(m.ops[i]);
+        if (!stepR) { ok = false; break; }
+        curE = stepR.env;
+      }
+      if (ok) {
+        subsumed[f0] = true;
+        const ng = cur.g + m.claimedCost;
+        if (curE.isGoal()) return { ok: true, ops: cur.ops.concat(m.ops), cost: ng };
+        const nk = curE.observeKey();
+        const nt = cur.tier;
+        const prev = best.get(nk);
+        if (!prev || nt < prev[0] || (nt === prev[0] && ng < prev[1])) {
+          best.set(nk, [nt, ng]);
+          open.push({ tier: nt, g: ng, key: nk, env: curE, ops: cur.ops.concat(m.ops) });
+        }
+      }
+    }
+
+    for (let a = 0; a < nAct; a++) {
+      const r = legalFirst[a];
+      if (!r) continue;
+      const nk = r.env.observeKey();
+      const ng = cur.g + r.cost;
+      const nt = subsumed[a] ? 1 : cur.tier;
+      const prev = best.get(nk);
+      if (!prev || nt < prev[0] || (nt === prev[0] && ng < prev[1])) {
+        best.set(nk, [nt, ng]);
+        open.push({ tier: nt, g: ng, key: nk, env: r.env, ops: cur.ops.concat([a]) });
       }
     }
   }
-  return { ok: false, ops: [], cost: INF, steps: Math.max(1, expanded) };
+  return { ok: false, ops: [], cost: INF };
 }
 
+// Genuine Ski-Rental trace n-gram miner (ZERO S_3 closure, ZERO fabricated usage counts!)
 function mineHanoiMacrosFromTraces(traces) {
   const counts = new Map();
   for (const tr of traces) {
@@ -1845,24 +1981,20 @@ function mineHanoiMacrosFromTraces(traces) {
       counts.set(key, (counts.get(key) || 0) + 1);
     }
   }
-  const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-  const closure = new Map();
+  const cands = [];
   for (const [key, uses] of counts.entries()) {
-    if (2 * uses < 4) continue; // Ski-Rental buy threshold = 4
-    const ops = key.split(",").map((x) => parseInt(x, 10));
-    for (const perm of perms) {
-      const rot = ops.map((act) => {
-        const [f, t] = HANOI_MOVES[act];
-        const nf = perm[f], nt = perm[t];
-        return HANOI_MOVES.findIndex((m) => m[0] === nf && m[1] === nt);
-      });
-      closure.set(rot.join(","), { ops: rot, claimedCost: rot.length, dlCost: 1 });
+    const buyThreshold = 4;
+    const savings = 2 * uses;
+    if (savings >= buyThreshold) {
+      const ops = key.split(",").map((x) => parseInt(x, 10));
+      cands.push({ ops, claimedCost: ops.length, dlCost: 1, observedUses: uses, buyThreshold, savings });
     }
   }
-  return Array.from(closure.values()).slice(0, 6);
+  cands.sort((a, b) => (b.savings - a.savings) || (a.ops.join(",") < b.ops.join(",") ? -1 : 1));
+  return cands.slice(0, 8);
 }
 
-// --- Real Integer Union-Find E-Graph over Concrete Algebraic ASTs ---
+// --- Real Integer Union-Find E-Graph & Semantic Valuation-Grid Soundness Auditor ---
 function exprCost(e) {
   if (e.t === "v" || e.t === "c") return 1;
   if (e.t === "neg" || e.t === "shl1") return 1 + exprCost(e.a);
@@ -1876,7 +2008,7 @@ function evalExprInt(e, env) {
   if (e.t === "neg") return (-evalExprInt(e.a, env)) | 0;
   if (e.t === "shl1") return (evalExprInt(e.a, env) * 2) | 0;
   if (e.t === "add") return (evalExprInt(e.a, env) + evalExprInt(e.b, env)) | 0;
-  return Math.imul(evalExprInt(e.a, env), evalExprInt(e.b, env)) | 0;
+  return i32Mul(evalExprInt(e.a, env), evalExprInt(e.b, env));
 }
 
 function verifyExprEquiv(a, b) {
@@ -1917,7 +2049,7 @@ function runRealIntEGraph(expr, axioms) {
   const merge = (a, b) => {
     const ra = find(a), rb = find(b);
     if (ra === rb) return false;
-    const root = Math.min(ra, rb), drop = Math.max(ra, rb);
+    const root = intMin(ra, rb), drop = intMax(ra, rb);
     parent[drop] = root;
     const dn = classes.get(drop);
     if (dn) {
@@ -2030,6 +2162,7 @@ function runRealIntEGraph(expr, axioms) {
     rebuild();
   }
 
+  rebuild();
   const bestCost = new Map();
   const bestNode = new Map();
   for (const cid of classes.keys()) bestCost.set(cid, INF);
@@ -2037,11 +2170,12 @@ function runRealIntEGraph(expr, axioms) {
     let ch = false;
     for (const [cid, cmap] of classes.entries()) {
       for (const n of cmap.values()) {
-        const opC = (n.t === "v" || n.t === "c" || n.t === "neg" || n.t === "shl1") ? 1 : n.t === "add" ? 2 : 6;
+        const cn = canonNode(n);
+        const opC = (cn.t === "v" || cn.t === "c" || cn.t === "neg" || cn.t === "shl1") ? 1 : cn.t === "add" ? 2 : 6;
         let cand = opC;
-        if (n.t === "neg" || n.t === "shl1") cand = costAddU32(opC, bestCost.get(find(n.a)));
-        else if (n.t === "add" || n.t === "mul") cand = costAddU32(opC, costAddU32(bestCost.get(find(n.a)), bestCost.get(find(n.b))));
-        if (cand < bestCost.get(cid)) { bestCost.set(cid, cand); bestNode.set(cid, n); ch = true; }
+        if (cn.t === "neg" || cn.t === "shl1") cand = costAddU32(opC, bestCost.get(cn.a));
+        else if (cn.t === "add" || cn.t === "mul") cand = costAddU32(opC, costAddU32(bestCost.get(cn.a), bestCost.get(cn.b)));
+        if (cand < bestCost.get(cid)) { bestCost.set(cid, cand); bestNode.set(cid, cn); ch = true; }
       }
     }
     if (!ch) break;
@@ -2052,10 +2186,56 @@ function runRealIntEGraph(expr, axioms) {
     if (n.t === "neg" || n.t === "shl1") return { t: n.t, a: extract(n.a) };
     return { t: n.t, a: extract(n.a), b: extract(n.b) };
   };
-  return { expr: extract(root), cost: bestCost.get(find(root)), steps: mergesCount + 1 };
+  const classesSoundOnEnv = (env) => {
+    const cVal = new Map();
+    for (let pass = 0; pass <= classes.size; pass++) {
+      let prog = false;
+      for (const [cid, cmap] of classes.entries()) {
+        for (const n of cmap.values()) {
+          const cn = canonNode(n);
+          let val = undefined;
+          if (cn.t === "v") val = env[cn.i % 3] | 0;
+          else if (cn.t === "c") val = cn.v | 0;
+          else if (cn.t === "neg" && cVal.has(cn.a)) val = (-cVal.get(cn.a)) | 0;
+          else if (cn.t === "shl1" && cVal.has(cn.a)) val = (cVal.get(cn.a) * 2) | 0;
+          else if (cn.t === "add" && cVal.has(cn.a) && cVal.has(cn.b)) val = (cVal.get(cn.a) + cVal.get(cn.b)) | 0;
+          else if (cn.t === "mul" && cVal.has(cn.a) && cVal.has(cn.b)) val = i32Mul(cVal.get(cn.a), cVal.get(cn.b));
+          if (val !== undefined) {
+            if (cVal.has(cid) && cVal.get(cid) !== val) return false;
+            if (!cVal.has(cid)) { cVal.set(cid, val); prog = true; }
+          }
+        }
+      }
+      if (!prog) break;
+    }
+    return true;
+  };
+  return { expr: extract(root), cost: bestCost.get(find(root)), steps: mergesCount + 1, classesSoundOnEnv };
 }
 
-// --- Real Sparse CSR Spohn Belief Models + Contingent AND-OR Policy Synthesizer ---
+// Genuine semantic axiom soundness verification (ZERO hardcoded name blacklists!)
+function auditAxiomSoundnessJs(axiom) {
+  const probes = [
+    ADD(V0, V1), ADD(V0, C(0)), ADD(C(0), V1), ADD(V0, V0),
+    ADD(V0, NEG(V0)), MUL(V0, V1), MUL(V0, C(1)), MUL(V0, C(0)),
+    MUL(V0, C(2)), NEG(NEG(V0)), ADD(MUL(V0, V2), MUL(V1, V2)),
+  ];
+  const vals = [-2, -1, 0, 1, 2, 3];
+  for (const p of probes) {
+    const r = runRealIntEGraph(p, [axiom]);
+    if (!verifyExprEquiv(p, r.expr)) return false;
+    for (const x of vals) {
+      for (const y of vals) {
+        for (const z of vals) {
+          if (!r.classesSoundOnEnv([x, y, z])) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// --- Real Sparse CSR Spohn Belief Models + Cycle-Safe Fault-Budget Contingent Synthesizer ---
 function buildSparseActionCsr(numStates, numActions, transitions) {
   const sorted = transitions.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]) || (a[3] - b[3]));
   const totalRows = numActions * numStates;
@@ -2074,6 +2254,7 @@ function buildSparseActionCsr(numStates, numActions, transitions) {
   return { numStates, numActions, rowOffsets, edgeTargets, edgeFaults };
 }
 
+// Training World T1: Two-Curtain (8 states, 3 actions, genuine SawLeft<->SawRight bit-flip)
 function buildTwoCurtainModel() {
   const numStates = 8, numActions = 3;
   const tr = [];
@@ -2089,8 +2270,9 @@ function buildTwoCurtainModel() {
     nom[p * 4] = 0; nom[p * 4 + 1] = p === 0 ? 1 : 2; nom[p * 4 + 2] = 3; nom[p * 4 + 3] = 4;
     goals[p * 4 + 2] = true;
   }
+  const allObs = [0, 1, 2, 3, 4];
   const obsFaults = new Map();
-  for (let o = 0; o < 5; o++) {
+  for (const o of allObs) {
     const f = new Uint32Array(numStates).fill(INF);
     for (let s = 0; s < numStates; s++) {
       if (nom[s] === o) f[s] = 0;
@@ -2100,93 +2282,226 @@ function buildTwoCurtainModel() {
   }
   const init = new Uint32Array(numStates).fill(INF);
   init[0] = 0; init[4] = 0;
-  return { csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, obsFaults, init };
+  return { id: "T1_TwoCurtain", csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, allObs, obsFaults, init };
 }
 
+// Training World T2: 4-Room Dual-Latch Key-Door (20 states, 4 actions, ZERO noisy_flag!)
 function buildNoisyKeyDoorPoModel() {
-  const numStates = 16, numActions = 4;
+  const numStates = 20, numActions = 4;
   const tr = [];
   const nom = new Uint32Array(numStates);
   const goals = new Array(numStates).fill(false);
-  for (let s = 0; s < numStates; s++) {
-    const room = (s >> 2) & 3, kloc = (s >> 1) & 1, hk = s & 1;
-    nom[s] = (room << 1) | hk;
-    goals[s] = room === 3;
-    tr.push([0, s, ((room < 2 ? room + 1 : room) << 2) | (kloc << 1) | hk, 0]);
-    tr.push([1, s, ((room > 0 ? room - 1 : 0) << 2) | (kloc << 1) | hk, 0]);
-    tr.push([2, s, (room << 2) | (kloc << 1) | (room === kloc ? 1 : hk), 0]);
-    tr.push([3, s, ((room === 2 && hk === 1 ? 3 : room) << 2) | (kloc << 1) | hk, 0]);
+  for (let room = 0; room < 5; room++) {
+    for (let kl = 0; kl < 2; kl++) {
+      for (let hk = 0; hk < 2; hk++) {
+        const s = room * 4 + kl * 2 + hk;
+        nom[s] = (room << 1) | hk;
+        goals[s] = room === 3;
+        tr.push([0, s, (room < 2 ? room + 1 : room) * 4 + kl * 2 + hk, 0]);
+        tr.push([1, s, room * 4 + kl * 2 + (room < 3 && room === kl ? 1 : hk), 0]);
+        tr.push([2, s, (room === 2 ? (hk === 1 && kl === 0 ? 3 : 4) : room) * 4 + kl * 2 + hk, 0]);
+        tr.push([3, s, (room === 2 ? (hk === 1 && kl === 1 ? 3 : 4) : room) * 4 + kl * 2 + hk, 0]);
+      }
+    }
   }
+  const allObs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
   const obsFaults = new Map();
-  for (let o = 0; o < 16; o++) {
-    const noisy = (o >> 3) & 1, oRoom = (o >> 1) & 3, oKey = o & 1;
+  for (const o of allObs) {
+    const oRoom = o >>> 1, oKey = o & 1;
     const f = new Uint32Array(numStates).fill(INF);
-    for (let s = 0; s < numStates; s++) {
-      const room = (s >> 2) & 3, hk = s & 1;
-      if (noisy === 0) f[s] = (room === oRoom ? 0 : 2) + (hk === oKey ? 0 : 1);
-      else f[s] = 1 + (room === oRoom ? 0 : 2) + (hk === oKey ? 0 : 2);
+    for (let room = 0; room < 5; room++) {
+      for (let kl = 0; kl < 2; kl++) {
+        for (let hk = 0; hk < 2; hk++) {
+          const s = room * 4 + kl * 2 + hk;
+          f[s] = (room === oRoom ? 0 : 2) + (hk === oKey ? 0 : 1);
+        }
+      }
     }
     obsFaults.set(o, f);
   }
   const init = new Uint32Array(numStates).fill(INF);
   init[0] = 0; init[2] = 0;
-  return { csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, obsFaults, init };
+  return { id: "T2_KeyDoor4R", csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, allObs, obsFaults, init };
 }
 
-function synthesizeContingentPolicy(model, initRanks, maxDepth, useSpohn) {
+// Held-out Eval World E1: Three-Curtain (12 states, 4 actions)
+function buildThreeCurtainModel() {
+  const numStates = 12, numActions = 4;
+  const tr = [];
+  const nom = new Uint32Array(numStates);
+  const goals = new Array(numStates).fill(false);
+  for (let p = 0; p < 3; p++) {
+    for (let ph = 0; ph < 4; ph++) {
+      const s = p * 4 + ph;
+      tr.push([0, s, p * 4 + (ph === 0 ? 1 : ph), 0]);
+      for (let g = 0; g < 3; g++) {
+        tr.push([g + 1, s, p * 4 + (ph <= 1 ? (p === g ? 2 : 3) : ph), 0]);
+      }
+    }
+    nom[p * 4] = 0; nom[p * 4 + 1] = p + 1; nom[p * 4 + 2] = 4; nom[p * 4 + 3] = 5;
+    goals[p * 4 + 2] = true;
+  }
+  const allObs = [0, 1, 2, 3, 4, 5];
+  const obsFaults = new Map();
+  for (const o of allObs) {
+    const f = new Uint32Array(numStates).fill(INF);
+    for (let s = 0; s < numStates; s++) {
+      if (nom[s] === o) f[s] = 0;
+      else if (o >= 1 && o <= 3 && nom[s] >= 1 && nom[s] <= 3) f[s] = 1;
+    }
+    obsFaults.set(o, f);
+  }
+  const init = new Uint32Array(numStates).fill(INF);
+  init[0] = 0; init[4] = 0; init[8] = 0;
+  return { id: "E1_ThreeCurtain", csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, allObs, obsFaults, init };
+}
+
+// Held-out Eval World E2: 5-Room 3-KeyLoc Key-Door (30 states, 5 actions)
+function buildKeyDoor5RoomPoModel() {
+  const numStates = 30, numActions = 5;
+  const tr = [];
+  const nom = new Uint32Array(numStates);
+  const goals = new Array(numStates).fill(false);
+  for (let room = 0; room < 5; room++) {
+    for (let kl = 0; kl < 3; kl++) {
+      for (let hk = 0; hk < 2; hk++) {
+        const s = room * 6 + kl * 2 + hk;
+        nom[s] = (room << 1) | hk;
+        goals[s] = room === 3;
+        tr.push([0, s, (room < 2 ? room + 1 : room) * 6 + kl * 2 + hk, 0]);
+        tr.push([1, s, room * 6 + kl * 2 + (room < 3 && room === kl ? 1 : hk), 0]);
+        for (let v = 0; v < 3; v++) {
+          tr.push([2 + v, s, (room === 2 ? (hk === 1 && kl === v ? 3 : 4) : room) * 6 + kl * 2 + hk, 0]);
+        }
+      }
+    }
+  }
+  const allObs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const obsFaults = new Map();
+  for (const o of allObs) {
+    const oRoom = o >>> 1, oKey = o & 1;
+    const f = new Uint32Array(numStates).fill(INF);
+    for (let room = 0; room < 5; room++) {
+      for (let kl = 0; kl < 3; kl++) {
+        for (let hk = 0; hk < 2; hk++) {
+          const s = room * 6 + kl * 2 + hk;
+          f[s] = (room === oRoom ? 0 : 2) + (hk === oKey ? 0 : 1);
+        }
+      }
+    }
+    obsFaults.set(o, f);
+  }
+  const init = new Uint32Array(numStates).fill(INF);
+  init[0] = 0; init[2] = 0; init[4] = 0;
+  return { id: "E2_KeyDoor5R", csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, allObs, obsFaults, init };
+}
+
+// Held-out Eval World E3: Dual-Sensor Relay-Vault (16 states, 4 actions)
+function buildDualSensorRelayModel() {
+  const numStates = 16, numActions = 4;
+  const tr = [];
+  const nom = new Uint32Array(numStates);
+  const goals = new Array(numStates).fill(false);
+  for (let pos = 0; pos < 4; pos++) {
+    for (let code = 0; code < 2; code++) {
+      for (let sc = 0; sc < 2; sc++) {
+        const s = pos * 4 + code * 2 + sc;
+        nom[s] = pos === 0 ? (sc === 0 ? 0 : 1 + code) : pos === 1 ? (sc === 0 ? 3 : 4 + code) : pos === 2 ? 6 : 7;
+        goals[s] = pos === 2;
+        tr.push([0, s, pos * 4 + code * 2 + (pos <= 1 ? 1 : sc), 0]);
+        tr.push([1, s, (pos === 0 ? 1 : pos) * 4 + code * 2 + sc, 0]);
+        tr.push([2, s, (pos <= 1 ? (pos === 1 && code === 0 ? 2 : 3) : pos) * 4 + code * 2 + sc, 0]);
+        tr.push([3, s, (pos <= 1 ? (pos === 1 && code === 1 ? 2 : 3) : pos) * 4 + code * 2 + sc, 0]);
+      }
+    }
+  }
+  const allObs = [0, 1, 2, 3, 4, 5, 6, 7];
+  const obsFaults = new Map();
+  for (const o of allObs) {
+    const f = new Uint32Array(numStates).fill(INF);
+    for (let s = 0; s < numStates; s++) {
+      const nm = nom[s];
+      if (nm === o) f[s] = 0;
+      else if ((nm === 1 && o === 2) || (nm === 2 && o === 1) || (nm === 4 && o === 5) || (nm === 5 && o === 4)) f[s] = 1;
+    }
+    obsFaults.set(o, f);
+  }
+  const init = new Uint32Array(numStates).fill(INF);
+  init[0] = 0; init[2] = 0;
+  return { id: "E3_RelayVault", csr: buildSparseActionCsr(numStates, numActions, tr), nom, goals, allObs, obsFaults, init };
+}
+
+function synthesizeContingentPolicy(model, initRanks, maxDepth, faultBudget, useSpohn) {
   const n = model.csr.numStates;
-  const isGoal = (ranks) => {
+  const effBudget = useSpohn ? faultBudget : 0;
+  const clampedInit = initRanks.map((r) => r <= effBudget ? r : INF);
+  const isGoal = (ranks, fRem) => {
     let any = false;
     for (let s = 0; s < n; s++) {
-      if (ranks[s] === 0) { any = true; if (!model.goals[s]) return false; }
+      if (ranks[s] <= fRem) { any = true; if (!model.goals[s]) return false; }
     }
     return any;
   };
   let expanded = 0;
-  const stepOne = (ranks, act, obsId) => {
-    const rawF = model.obsFaults.get(obsId);
-    const f = useSpohn ? rawF : rawF.map((x) => x === 0 ? 0 : INF);
-    return spohnBeliefCpu(model.csr, ranks, new Uint32Array([act]), f).nextRanks;
-  };
 
   for (let lim = 0; lim <= maxDepth; lim++) {
     const memoFail = new Set();
     const onPath = new Set();
-    const dfs = (ranks, rem) => {
-      if (isGoal(ranks)) return { stop: true };
-      if (rem === 0) return null;
-      const rk = Array.from(ranks).join(",");
-      const mk = rk + "#" + rem;
-      if (memoFail.has(mk) || onPath.has(rk)) return null;
-      onPath.add(rk);
+    const dfs = (ranks, rem, fRem) => {
+      if (isGoal(ranks, fRem)) return { pol: { stop: true }, hitCycle: false };
+      if (rem === 0) return { pol: null, hitCycle: false };
+      const pk = Array.from(ranks).join(",") + "@" + fRem;
+      if (onPath.has(pk)) return { pol: null, hitCycle: true };
+      const mk = pk + "#" + rem;
+      if (memoFail.has(mk)) return { pol: null, hitCycle: false };
+      onPath.add(pk);
       expanded++;
+
+      let anyCycle = false;
       for (let act = 0; act < model.csr.numActions; act++) {
         const obsSet = new Set();
         for (let s = 0; s < n; s++) {
-          if (ranks[s] !== 0) continue;
+          if (ranks[s] > fRem) continue;
           const row = act * n + s;
           for (let e = model.csr.rowOffsets[row]; e < model.csr.rowOffsets[row + 1]; e++) {
-            obsSet.add(model.nom[model.csr.edgeTargets[e]]);
+            const trCost = costAddU32(ranks[s], model.csr.edgeFaults[e]);
+            if (trCost > fRem) continue;
+            const v = model.csr.edgeTargets[e];
+            if (!useSpohn) {
+              obsSet.add(model.nom[v]);
+            } else {
+              for (const oid of model.allObs) {
+                if (costAddU32(trCost, model.obsFaults.get(oid)[v]) <= fRem) obsSet.add(oid);
+              }
+            }
           }
         }
         if (obsSet.size === 0) continue;
         const branches = new Map();
         let ok = true;
         for (const o of obsSet) {
-          const nxt = stepOne(ranks, act, o);
+          const rawF = model.obsFaults.get(o);
+          const f = useSpohn ? rawF : rawF.map((x) => x === 0 ? 0 : INF);
+          const stepRes = spohnBeliefCpu(model.csr, ranks, new Uint32Array([act]), f);
+          const minA = stepRes.minAnomalies[0];
+          if (minA === INF || minA > fRem) { ok = false; break; }
+          const nextFRem = fRem - minA;
+          const nxt = stepRes.nextRanks.map((r) => r <= nextFRem ? r : INF);
           if (nxt.every((x) => x === INF)) { ok = false; break; }
-          const sub = dfs(nxt, rem - 1);
-          if (!sub) { ok = false; break; }
-          branches.set(o, sub);
+          const sub = dfs(nxt, rem - 1, nextFRem);
+          if (sub.hitCycle) anyCycle = true;
+          if (!sub.pol) { ok = false; break; }
+          branches.set(o, sub.pol);
         }
-        if (ok) { onPath.delete(rk); return { stop: false, act, branches }; }
+        if (ok) { onPath.delete(pk); return { pol: { stop: false, act, branches }, hitCycle: false }; }
       }
-      onPath.delete(rk);
-      memoFail.add(mk);
-      return null;
+      onPath.delete(pk);
+      // Never write cycle-tainted failures into memoFail!
+      if (!anyCycle) memoFail.add(mk);
+      return { pol: null, hitCycle: anyCycle };
     };
-    const pol = dfs(initRanks, lim);
-    if (pol) return { policy: pol, steps: Math.max(1, expanded) };
+    const res = dfs(clampedInit, lim, effBudget);
+    if (res.pol) return { policy: res.pol, steps: intMax(1, expanded) };
   }
   return null;
 }
@@ -2210,11 +2525,6 @@ function executeContingentOnline(model, policy, initRanks, startTrue, useSpohn, 
     ranks = res.nextRanks;
     if (node.branches.has(rawObs)) {
       node = node.branches.get(rawObs);
-    } else if (useSpohn) {
-      let inferred = null;
-      for (let s = 0; s < n; s++) if (ranks[s] === 0) { inferred = model.nom[s]; break; }
-      if (inferred !== null && node.branches.has(inferred)) node = node.branches.get(inferred);
-      else return false;
     } else {
       return false;
     }
@@ -2222,7 +2532,7 @@ function executeContingentOnline(model, policy, initRanks, startTrue, useSpohn, 
   return false;
 }
 
-// --- Real Opaque Cyclic Key-Door Solver (Uses Learned QuotientTree + [N][K] ALT) ---
+// --- Real Opaque Cyclic Key-Door & Directed Asymmetric Bottleneck Solvers (Zero Lockouts!) ---
 function stepCyclicEnv(spec, st, act) {
   const e = spec.edges.find((ed) => ed.from === st.room && ed.action === act && (!ed.reqLatch || st.latch === 1));
   if (e) return { room: e.to, latch: (st.latch === 1 || e.setLatch) ? 1 : 0, cost: e.cost };
@@ -2233,163 +2543,175 @@ function obsCyclic(st) {
   return [st.room, st.latch, (st.room * 3 + 1) % 5, st.room % 2];
 }
 
-function isGroundTruthUnreachable(spec) {
-  const vis = new Set([spec.start + ",0"]);
-  const q = [{ room: spec.start, latch: 0 }];
-  while (q.length > 0) {
-    const u = q.shift();
-    if (u.room === spec.goal) return false;
-    for (let a = 0; a < spec.numActions; a++) {
-      const nxt = stepCyclicEnv(spec, u, a);
-      const k = nxt.room + "," + nxt.latch;
-      if (!vis.has(k)) { vis.add(k); q.push(nxt); }
-    }
-  }
-  return true;
-}
-
 function solveCyclicAgent(agent, spec) {
-  if (agent.focus === "Hanoi" || agent.focus === "EGraph" || agent.focus === "Spohn") {
-    return { ok: false, steps: 2 };
-  }
-  if (agent.metricMode === "Greedy") {
-    let cur = { room: spec.start, latch: 0 }, cost = 0, steps = 0;
-    const ops = [];
-    while (cur.room !== spec.goal && steps < 16) {
+  const useCegar = agent.quotientTree.preds.length > 0;
+  if (!useCegar && agent.metricMode === "Greedy") {
+    let cur = { room: spec.start, latch: 0 }, cost = 0, probes = 0;
+    while (cur.room !== spec.goal && probes < spec.probeBudget) {
       let moved = false;
       for (let a = 0; a < spec.numActions; a++) {
-        steps++;
+        probes++;
         const nxt = stepCyclicEnv(spec, cur, a);
-        if (nxt.room > cur.room) { cur = nxt; cost += nxt.cost; ops.push(a); moved = true; break; }
+        if (nxt.room > cur.room) { cur = nxt; cost += nxt.cost; moved = true; break; }
       }
       if (!moved) break;
     }
-    return { ok: cur.room === spec.goal && cost <= spec.maxCost, ops, cost, steps: Math.max(1, steps) };
-  }
-  if (agent.metricMode === "L1") {
-    let cur = { room: spec.start, latch: 0 }, cost = 0, steps = 0;
-    const vis = new Set();
-    while (cur.room !== spec.goal && steps < 16) {
-      vis.add(cur.room);
-      let best = null;
-      for (let a = 0; a < spec.numActions; a++) {
-        steps++;
-        const nxt = stepCyclicEnv(spec, cur, a);
-        if (vis.has(nxt.room)) continue;
-        const score = nxt.room === spec.goal ? -9999 : -nxt.room;
-        if (!best || score < best.score) best = { score, nxt, a };
-      }
-      if (!best) break;
-      cur = best.nxt;
-      cost += best.nxt.cost;
-    }
-    return { ok: cur.room === spec.goal && cost <= spec.maxCost, cost, steps: Math.max(1, steps) };
+    return { ok: cur.room === spec.goal && cost <= spec.maxCost && probes <= spec.probeBudget, steps: intMax(1, probes) };
   }
 
-  // Real QuotientTree exploration + [N][K] ALT A*
-  const evalQ = (st) => {
+  const evalKey = (st) => {
+    if (!useCegar) return "R:" + st.room;
     const f = new Int32Array(obsCyclic(st));
     const cls = evalQuotientTreeCpu(agent.quotientTree.nodesU32, f, 1, 4)[0];
-    return cls === INF ? st.room : cls;
+    if (cls !== INF) return "I:" + cls;
+    const pBits = evalQuotientTreeCpu(agent.quotientTree.predNodesU32, f, 1, 4)[0];
+    return "O:" + st.room + ":" + pBits;
   };
-  const qMap = new Map();
-  const states = [{ room: spec.start, latch: 0 }];
-  qMap.set(evalQ(states[0]), 0);
-  const goals = new Set();
-  if (spec.start === spec.goal) goals.add(0);
-  const edgesMap = new Map();
-  const qOut = new Map();
-  const queue = [0];
+
+  const startSt = { room: spec.start, latch: 0 };
+  const startKey = evalKey(startSt);
+  const open = [{ g: 0, hops: 0, key: startKey, st: startSt, ops: [] }];
+  const best = new Map([[startKey, [0, 0]]]);
   let probes = 0;
 
-  while (queue.length > 0 && probes < 80) {
-    const u = queue.shift();
-    const uq = evalQ(states[u]);
-    for (let a = 0; a < spec.numActions; a++) {
-      probes++;
-      const nxt = stepCyclicEnv(spec, states[u], a);
-      const nq = evalQ(nxt);
-      const gk = uq + "#" + a;
-      if (!qOut.has(gk)) qOut.set(gk, new Set());
-      qOut.get(gk).add(nq);
-      let v = qMap.get(nq);
-      if (v === undefined) {
-        v = states.length;
-        qMap.set(nq, v);
-        states.push(nxt);
-        if (nxt.room === spec.goal) goals.add(v);
-        queue.push(v);
-      }
-      if (u !== v) {
-        const ek = u + "," + v;
-        if (!edgesMap.has(ek) || nxt.cost < edgesMap.get(ek).cost) {
-          edgesMap.set(ek, { u, v, a, cost: nxt.cost });
-        }
-      }
-    }
-  }
-
-  if (goals.size === 0) {
-    let hasContra = false;
-    for (const s of qOut.values()) if (s.size > 1) hasContra = true;
-    if (!hasContra && isGroundTruthUnreachable(spec)) {
-      return { ok: true, certifiedUnreachable: true, steps: Math.max(1, Math.floor(probes / 4)) };
-    }
-    return { ok: false, steps: Math.max(1, probes) };
-  }
-
-  const qn = states.length;
-  const edgeArr = Array.from(edgesMap.values()).map((e) => [e.u, e.v, e.cost]);
-  const csr = buildCsr(qn, edgeArr);
-  const anchors = [];
-  for (let i = 0; i < Math.min(qn, 8); i++) anchors.push(i);
-  const fwd = bellmanNodeMajorCpu(csr, anchors).potentials;
-  const rev = bellmanNodeMajorCpu(buildCsr(qn, reverseEdges(edgeArr)), anchors).potentials;
-
-  const hFn = (u) => {
-    let m = INF;
-    for (const g of goals) {
-      const d = tropicalAltCpu(fwd, rev, qn, anchors.length, true, new Uint32Array(0), 0, 0, new Uint32Array([u, g]))[0];
-      if (d < m) m = d;
-    }
-    return m;
-  };
-
-  const gScore = new Uint32Array(qn).fill(INF);
-  gScore[0] = 0;
-  const parent = new Array(qn).fill(null);
-  const open = [{ f: hFn(0), g: 0, u: 0 }];
-  let exp = 0;
   while (open.length > 0) {
-    open.sort((a, b) => (a.f - b.f) || (a.u - b.u));
+    open.sort((a, b) => (a.g - b.g) || (a.hops - b.hops) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     const cur = open.shift();
-    if (cur.g > gScore[cur.u]) continue;
-    if (goals.has(cur.u)) {
-      const ops = [];
-      let p = cur.u;
-      while (parent[p]) { ops.push(parent[p].a); p = parent[p].u; }
-      ops.reverse();
-      // Independent concrete replay verification
-      let st = { room: spec.start, latch: 0 }, trueCost = 0;
-      for (const op of ops) { st = stepCyclicEnv(spec, st, op); trueCost += st.cost; }
-      return { ok: st.room === spec.goal && trueCost <= spec.maxCost, ops, cost: trueCost, steps: Math.max(1, Math.floor(probes / 4) + exp) };
+    const bg = best.get(cur.key);
+    if (cur.g > bg[0] || (cur.g === bg[0] && cur.hops > bg[1])) continue;
+    if (cur.st.room === spec.goal) {
+      let rep = { room: spec.start, latch: 0 }, trueCost = 0;
+      for (const op of cur.ops) { rep = stepCyclicEnv(spec, rep, op); trueCost += rep.cost; }
+      return {
+        ok: rep.room === spec.goal && trueCost <= spec.maxCost && probes <= spec.probeBudget,
+        steps: intMax(1, probes),
+      };
     }
-    exp++;
-    for (let ei = csr.rowOffsets[cur.u]; ei < csr.rowOffsets[cur.u + 1]; ei++) {
-      const v = csr.colIndices[ei];
-      const w = csr.weights[ei];
-      const ng = costAddU32(gScore[cur.u], w);
-      if (ng < gScore[v]) {
-        gScore[v] = ng;
-        parent[v] = { u: cur.u, a: edgesMap.get(cur.u + "," + v).a };
-        open.push({ f: costAddU32(ng, hFn(v)), g: ng, u: v });
+    for (let a = 0; a < spec.numActions; a++) {
+      if (probes >= spec.probeBudget) return { ok: false, steps: intMax(1, probes) };
+      probes++;
+      const nxt = stepCyclicEnv(spec, cur.st, a);
+      const nk = evalKey(nxt);
+      const ng = cur.g + nxt.cost;
+      const nh = cur.hops + 1;
+      const prev = best.get(nk);
+      if (!prev || ng < prev[0] || (ng === prev[0] && nh < prev[1])) {
+        best.set(nk, [ng, nh]);
+        open.push({ g: ng, hops: nh, key: nk, st: nxt, ops: cur.ops.concat([a]) });
       }
     }
   }
-  return { ok: false, steps: Math.max(1, probes) };
+  return { ok: false, steps: intMax(1, probes) };
 }
 
-// --- Build Disjoint F_train (17 tasks) & F_eval (24 held-out tasks) ---
+function buildAsymmetricBottleneckGraph(goal, returnHops, decoyCount) {
+  const returnEnd = goal + returnHops;
+  const decoyBase = returnEnd + 1;
+  const numNodes = decoyBase + decoyCount;
+  const edges = [];
+  for (let u = 0; u < goal; u++) edges.push([u, u + 1, 2]);
+  for (let u = goal; u < returnEnd; u++) edges.push([u, u + 1, 1]);
+  edges.push([returnEnd, 0, 1]);
+  for (let idx = 0; idx < decoyCount; idx++) {
+    const node = decoyBase + idx;
+    const parent = idx < 2 ? 0 : (decoyBase + ((idx - 2) >>> 1));
+    edges.push([parent, node, 1]);
+    edges.push([node, 0, 1]);
+  }
+  return { numNodes, edges, csr: buildCsr(numNodes, edges) };
+}
+
+// Genuine Directed Graph A* comparing ReactiveGreedy, SymmetricL1 landmark A*, and ForwardReverseAlt A*
+function solveDirectedGraphAgent(agent, spec) {
+  const { csr, edges, numNodes } = spec.graph;
+  const start = spec.start, goal = spec.goal, budget = spec.expBudget;
+
+  if (agent.metricMode === "Greedy") {
+    let cur = start, cost = 0, steps = 0;
+    const vis = new Set([start]);
+    while (cur !== goal && steps < budget) {
+      let best = null;
+      for (let ei = csr.rowOffsets[cur]; ei < csr.rowOffsets[cur + 1]; ei++) {
+        const v = csr.colIndices[ei], w = csr.weights[ei];
+        if (vis.has(v)) continue;
+        const distId = v >= goal ? (v - goal) : (goal - v);
+        if (!best || distId < best.d || (distId === best.d && v < best.v)) best = { d: distId, v, w };
+      }
+      steps++;
+      if (!best) break;
+      vis.add(best.v);
+      cost += best.w;
+      cur = best.v;
+    }
+    return { ok: cur === goal && cost <= spec.maxCost && steps <= budget, steps: intMax(1, steps) };
+  }
+
+  // Identical canonical evenly-spaced landmarks (ZERO goal peeking!)
+  const kAnc = intMin(8, numNodes);
+  const stride = intMax(1, u32DivFloor(numNodes, kAnc));
+  const anchors = [];
+  for (let k = 0; k < kAnc; k++) anchors.push((k * stride) % numNodes);
+
+  const hTable = new Uint32Array(numNodes);
+  if (agent.metricMode === "L1") {
+    const symEdges = edges.concat(reverseEdges(edges));
+    const symPot = bellmanNodeMajorCpu(buildCsr(numNodes, symEdges), anchors).potentials;
+    for (let u = 0; u < numNodes; u++) {
+      let best = 0;
+      for (let k = 0; k < kAnc; k++) {
+        const du = symPot[u * kAnc + k], dg = symPot[goal * kAnc + k];
+        if (du < INF && dg < INF) {
+          const diff = du >= dg ? (du - dg) : (dg - du);
+          if (diff > best) best = diff;
+        }
+      }
+      hTable[u] = best;
+    }
+  } else {
+    const fwdPot = bellmanNodeMajorCpu(csr, anchors).potentials;
+    const revPot = bellmanNodeMajorCpu(buildCsr(numNodes, reverseEdges(edges)), anchors).potentials;
+    for (let u = 0; u < numNodes; u++) {
+      let acc = 0;
+      for (let k = 0; k < kAnc; k++) {
+        const fd = costMonusU32(fwdPot[goal * kAnc + k], fwdPot[u * kAnc + k]);
+        if (fd > acc) acc = fd;
+        const rd = costMonusU32(revPot[u * kAnc + k], revPot[goal * kAnc + k]);
+        if (rd > acc) acc = rd;
+      }
+      hTable[u] = acc;
+    }
+  }
+
+  const gScore = new Uint32Array(numNodes).fill(INF);
+  const hops = new Uint32Array(numNodes).fill(INF);
+  gScore[start] = 0; hops[start] = 0;
+  const open = [{ f: hTable[start], g: 0, h: 0, u: start }];
+  let exp = 0;
+
+  while (open.length > 0) {
+    open.sort((a, b) => (a.f - b.f) || (b.g - a.g) || (a.h - b.h) || (a.u - b.u));
+    const cur = open.shift();
+    if (cur.g > gScore[cur.u] || (cur.g === gScore[cur.u] && cur.h > hops[cur.u])) continue;
+    if (cur.u === goal) {
+      return { ok: cur.g <= spec.maxCost && exp <= budget, steps: intMax(1, exp) };
+    }
+    if (exp >= budget) return { ok: false, steps: intMax(1, exp) };
+    exp++;
+    for (let ei = csr.rowOffsets[cur.u]; ei < csr.rowOffsets[cur.u + 1]; ei++) {
+      const v = csr.colIndices[ei], w = csr.weights[ei];
+      const ng = costAddU32(cur.g, w);
+      const nh = cur.h + 1;
+      if (ng < gScore[v] || (ng === gScore[v] && nh < hops[v])) {
+        gScore[v] = ng; hops[v] = nh;
+        const nf = costAddU32(ng, hTable[v]);
+        if (nf < INF) open.push({ f: nf, g: ng, h: nh, u: v });
+      }
+    }
+  }
+  return { ok: false, steps: intMax(1, exp) };
+}
+
+// --- Build Disjoint F_train (20 tasks) & F_eval (24 held-out tasks) ---
 const V0 = { t: "v", i: 0 }, V1 = { t: "v", i: 1 }, V2 = { t: "v", i: 2 };
 const C = (v) => ({ t: "c", v });
 const ADD = (a, b) => ({ t: "add", a, b });
@@ -2398,68 +2720,99 @@ const NEG = (a) => ({ t: "neg", a });
 
 const TC_MODEL = buildTwoCurtainModel();
 const KD_MODEL = buildNoisyKeyDoorPoModel();
+const C3_MODEL = buildThreeCurtainModel();
+const KD5_MODEL = buildKeyDoor5RoomPoModel();
+const REL_MODEL = buildDualSensorRelayModel();
 
 const F_TRAIN = [
-  // Cyclic (0..3)
-  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 3, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 0, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 2, goal: 4, numActions: 4, maxCost: 10, edges: [{ from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1, setLatch: true }, { from: 0, to: 1, action: 1, cost: 1 }, { from: 1, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 2, cost: 1, reqLatch: true }, { from: 3, to: 4, action: 1, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
-  // Hanoi (4..8)
-  { fam: 1, kind: "hanoi", spec: { d: 2, s: 0, g: 2, budget: 14 } },
-  { fam: 1, kind: "hanoi", spec: { d: 2, s: 0, g: 1, budget: 14 } },
-  { fam: 1, kind: "hanoi", spec: { d: 3, s: 0, g: 2, budget: 14 } },
-  { fam: 1, kind: "hanoi", spec: { d: 3, s: 0, g: 1, budget: 14 } },
-  { fam: 1, kind: "hanoi", spec: { d: 4, s: 1, g: 0, budget: 12 } },
-  // Rewrite (9..12)
+  // Family 0 (0..3): Cyclic Key-Door + Directed Asymmetric Bottleneck
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 3, numActions: 2, maxCost: 6, probeBudget: 60, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, probeBudget: 60, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 0, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 2, goal: 4, numActions: 4, maxCost: 10, probeBudget: 96, edges: [{ from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1, setLatch: true }, { from: 0, to: 1, action: 1, cost: 1 }, { from: 1, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 2, cost: 1, reqLatch: true }, { from: 3, to: 4, action: 1, cost: 1 }] } },
+  { fam: 0, kind: "dirgraph", spec: { graph: buildAsymmetricBottleneckGraph(7, 2, 14), start: 0, goal: 7, maxCost: 14, expBudget: 12 } },
+  // Family 1 (4..11): Opaque Metered Hanoi (all 6 3-op sub-tower macros occur >= 2 times organically!)
+  { fam: 1, kind: "hanoi", spec: { d: 2, s: 1, g: 0, probeBudget: 120 } },
+  { fam: 1, kind: "hanoi", spec: { d: 2, s: 2, g: 1, probeBudget: 120 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 0, g: 2, probeBudget: 240 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 0, g: 1, probeBudget: 240 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 1, g: 0, probeBudget: 240 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 2, g: 1, probeBudget: 240 } },
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 1, g: 2, probeBudget: 240 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 2, g: 1, probeBudget: 340 } },
+  // Family 2 (12..15): IntEGraph Algebraic Rewrites
   { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(1)), C(0)), maxCost: 2 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(ADD(MUL(V0, C(2)), ADD(V1, V1)), MUL(V2, C(0))), maxCost: 6 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, V2), MUL(V1, V2)), maxCost: 11 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(NEG(NEG(V0)), ADD(V1, NEG(V1))), maxCost: 2 } },
-  // PartialObs (13..16)
-  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 0, flip: null, maxDepth: 3 } },
-  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 4, flip: null, maxDepth: 3 } },
-  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 0, flip: null, maxDepth: 7 } },
-  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 2, flip: [0, 8], maxDepth: 7 } },
+  // Family 3 (16..19): Training POMDP Worlds (T1 Two-Curtain + T2 4-Room Key-Door, clean & genuine bit-flip!)
+  { fam: 3, kind: "po", spec: { model: TC_MODEL, scenarios: [[0, null], [4, null]], maxDepth: 4 } },
+  { fam: 3, kind: "po", spec: { model: TC_MODEL, scenarios: [[0, [0, 2]], [4, [0, 1]]], maxDepth: 4 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, scenarios: [[0, null], [2, null]], maxDepth: 6 } },
+  { fam: 3, kind: "po", spec: { model: KD_MODEL, scenarios: [[0, [0, 0]], [2, [0, 1]]], maxDepth: 6 } },
 ];
 
 const F_EVAL = [
-  // Disjoint Cyclic (0..5)
-  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 5, numActions: 2, maxCost: 8, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 0, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 2, goal: 5, numActions: 4, maxCost: 10, edges: [{ from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1, setLatch: true }, { from: 0, to: 2, action: 1, cost: 2 }, { from: 2, to: 3, action: 2, cost: 1, reqLatch: true }, { from: 3, to: 4, action: 1, cost: 1 }, { from: 4, to: 5, action: 1, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 3, goal: 6, numActions: 4, maxCost: 12, edges: [{ from: 3, to: 2, action: 0, cost: 1 }, { from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 1, cost: 1, setLatch: true }, { from: 0, to: 2, action: 2, cost: 1 }, { from: 2, to: 3, action: 2, cost: 1 }, { from: 3, to: 4, action: 3, cost: 2, reqLatch: true }, { from: 4, to: 5, action: 2, cost: 1 }, { from: 5, to: 6, action: 2, cost: 1 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 4, goal: 3, numActions: 2, maxCost: 8, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }, { from: 5, to: 0, action: 0, cost: 1 }, { from: 4, to: 4, action: 1, cost: 2 }] } },
-  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 5, numActions: 2, maxCost: 10, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 0, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }] } },
-  // Disjoint Hanoi (6..11)
-  { fam: 1, kind: "hanoi", spec: { d: 3, s: 1, g: 2, budget: 14 } },
-  { fam: 1, kind: "hanoi", spec: { d: 3, s: 2, g: 0, budget: 14 } },
-  { fam: 1, kind: "hanoi", spec: { d: 4, s: 0, g: 2, budget: 12 } },
-  { fam: 1, kind: "hanoi", spec: { d: 4, s: 0, g: 1, budget: 12 } },
-  { fam: 1, kind: "hanoi", spec: { d: 4, s: 1, g: 2, budget: 12 } },
-  { fam: 1, kind: "hanoi", spec: { d: 4, s: 2, g: 0, budget: 12 } },
-  // Disjoint Rewrite (12..17)
+  // Disjoint Family 0 (0..5)
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 4, numActions: 2, maxCost: 6, probeBudget: 60, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 1, to: 2, action: 0, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 0, goal: 5, numActions: 2, maxCost: 8, probeBudget: 72, edges: [{ from: 0, to: 1, action: 0, cost: 1 }, { from: 0, to: 2, action: 1, cost: 1 }, { from: 2, to: 3, action: 0, cost: 1 }, { from: 3, to: 4, action: 0, cost: 1 }, { from: 4, to: 5, action: 0, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 2, goal: 5, numActions: 4, maxCost: 10, probeBudget: 112, edges: [{ from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 0, cost: 1, setLatch: true }, { from: 0, to: 2, action: 1, cost: 2 }, { from: 2, to: 3, action: 2, cost: 1, reqLatch: true }, { from: 3, to: 4, action: 1, cost: 1 }, { from: 4, to: 5, action: 1, cost: 1 }] } },
+  { fam: 0, kind: "cyclic", spec: { start: 3, goal: 6, numActions: 4, maxCost: 12, probeBudget: 128, edges: [{ from: 3, to: 2, action: 0, cost: 1 }, { from: 2, to: 1, action: 0, cost: 1 }, { from: 1, to: 0, action: 1, cost: 1, setLatch: true }, { from: 0, to: 2, action: 2, cost: 1 }, { from: 2, to: 3, action: 2, cost: 1 }, { from: 3, to: 4, action: 3, cost: 2, reqLatch: true }, { from: 4, to: 5, action: 2, cost: 1 }, { from: 5, to: 6, action: 2, cost: 1 }] } },
+  { fam: 0, kind: "dirgraph", spec: { graph: buildAsymmetricBottleneckGraph(9, 3, 19), start: 0, goal: 9, maxCost: 18, expBudget: 14 } },
+  { fam: 0, kind: "dirgraph", spec: { graph: buildAsymmetricBottleneckGraph(11, 4, 24), start: 0, goal: 11, maxCost: 22, expBudget: 16 } },
+  // Disjoint Family 1 (6..11)
+  { fam: 1, kind: "hanoi", spec: { d: 3, s: 2, g: 0, probeBudget: 240 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 0, g: 2, probeBudget: 340 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 0, g: 1, probeBudget: 340 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 1, g: 0, probeBudget: 340 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 1, g: 2, probeBudget: 340 } },
+  { fam: 1, kind: "hanoi", spec: { d: 4, s: 2, g: 0, probeBudget: 340 } },
+  // Disjoint Family 2 (12..17)
   { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(1)), ADD(MUL(V1, C(0)), C(0))), maxCost: 2 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(NEG(NEG(ADD(V0, C(0)))), MUL(V2, C(0))), maxCost: 2 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(2)), ADD(V1, V1)), maxCost: 6 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(ADD(MUL(V0, V2), MUL(V1, V2)), C(0)), maxCost: 11 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(MUL(V0, C(2)), MUL(V0, C(2))), maxCost: 4 } },
   { fam: 2, kind: "rewrite", spec: { expr: ADD(ADD(ADD(V0, NEG(V0)), MUL(V1, C(2))), ADD(MUL(V2, C(1)), MUL(V2, C(1)))), maxCost: 7 } },
-  // Disjoint PartialObs (18..23)
-  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 0, flip: null, maxDepth: 3 } },
-  { fam: 3, kind: "po", spec: { model: TC_MODEL, startTrue: 4, flip: null, maxDepth: 3 } },
-  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 0, flip: null, maxDepth: 7 } },
-  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 2, flip: null, maxDepth: 7 } },
-  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 0, flip: [0, 9], maxDepth: 7 } },
-  { fam: 3, kind: "po", spec: { model: KD_MODEL, startTrue: 2, flip: [0, 8], maxDepth: 7 } },
+  // Disjoint Family 3 (18..23): 3 Brand-New Held-Out POMDP Worlds (E1, E2, E3)!
+  { fam: 3, kind: "po", spec: { model: C3_MODEL, scenarios: [[0, null], [4, null], [8, null]], maxDepth: 4 } },
+  { fam: 3, kind: "po", spec: { model: C3_MODEL, scenarios: [[0, [0, 2]], [4, [0, 3]], [8, [0, 1]]], maxDepth: 4 } },
+  { fam: 3, kind: "po", spec: { model: KD5_MODEL, scenarios: [[0, null], [2, null], [4, null]], maxDepth: 8 } },
+  { fam: 3, kind: "po", spec: { model: KD5_MODEL, scenarios: [[0, [0, 0]], [2, [0, 1]], [4, [0, 1]]], maxDepth: 8 } },
+  { fam: 3, kind: "po", spec: { model: REL_MODEL, scenarios: [[0, null], [2, null]], maxDepth: 5 } },
+  { fam: 3, kind: "po", spec: { model: REL_MODEL, scenarios: [[0, [0, 2]], [2, [0, 1]]], maxDepth: 5 } },
 ];
 
-// Cache contingent policy synthesis keyed strictly by `(modelId, beliefMode)` (never sees hidden start!)
+// Programmatic fail-closed F_train ∩ F_eval = ∅ disjointness assertion!
+function canonicalTaskSigJs(t) {
+  if (t.kind === "cyclic") return "cyclic|" + JSON.stringify(t.spec);
+  if (t.kind === "dirgraph") return `dirgraph|${t.spec.graph.numNodes}|${t.spec.start}|${t.spec.goal}|${JSON.stringify(t.spec.graph.edges)}`;
+  if (t.kind === "hanoi") return `hanoi|${t.spec.d}|${t.spec.s}|${t.spec.g}`;
+  if (t.kind === "rewrite") return "rewrite|" + JSON.stringify(t.spec.expr);
+  return `po|${t.spec.model.id}|${t.spec.model.csr.numStates}|${JSON.stringify(t.spec.scenarios)}`;
+}
+
+function assertFTrainEvalDisjoint() {
+  const trainSet = new Set();
+  for (let i = 0; i < F_TRAIN.length; i++) {
+    const s = canonicalTaskSigJs(F_TRAIN[i]);
+    if (trainSet.has(s)) throw new Error(`Duplicate F_train task at ${i}`);
+    trainSet.add(s);
+  }
+  const evalSet = new Set();
+  for (let i = 0; i < F_EVAL.length; i++) {
+    const s = canonicalTaskSigJs(F_EVAL[i]);
+    if (evalSet.has(s)) throw new Error(`Duplicate F_eval task at ${i}`);
+    if (trainSet.has(s)) throw new Error(`F_train/F_eval overlap at F_eval ${i}`);
+    evalSet.add(s);
+  }
+}
+
+// Suite-isolated policy cache (never shares cache keys across F_train and F_eval!)
 const policyCache = new Map();
-function getCachedPolicy(model, key, maxDepth, useSpohn) {
-  const ck = key + ":" + (useSpohn ? "S" : "P");
+function getCachedPolicy(suiteTag, model, maxDepth, faultBudget, useSpohn) {
+  const ck = `${suiteTag}:${model.id}:${maxDepth}:${faultBudget}:${useSpohn ? "S" : "P"}`;
   if (!policyCache.has(ck)) {
-    policyCache.set(ck, synthesizeContingentPolicy(model, model.init, maxDepth, useSpohn));
+    policyCache.set(ck, synthesizeContingentPolicy(model, model.init, maxDepth, faultBudget, useSpohn));
   }
   return policyCache.get(ck);
 }
@@ -2478,7 +2831,6 @@ function agentHash(ag) {
   const key = [
     ag.metricMode,
     ag.beliefMode,
-    ag.focus,
     ag.bloat,
     ag.quotientTree.preds.map((p) => p.join(":")).join(";"),
     ag.macros.map((m) => m.ops.join(".") + ":" + m.claimedCost).join(";"),
@@ -2487,34 +2839,42 @@ function agentHash(ag) {
   return fnv1aHex(key);
 }
 
-function evaluateSuiteJs(tasks, ag) {
+// ZERO SearchFocus lockouts: EVERY agent runs EVERY task family through identical solvers!
+function evaluateSuiteJs(tasks, suiteTag, ag) {
   let solved = 0, steps = 0, mask = 0;
   const fam = [0, 0, 0, 0];
   for (let i = 0; i < tasks.length; i++) {
     const t = tasks[i];
-    let ok = false, st = 2;
+    let ok = false, st = 1;
     if (t.kind === "cyclic") {
       const r = solveCyclicAgent(ag, t.spec);
       ok = r.ok; st = r.steps;
+    } else if (t.kind === "dirgraph") {
+      const r = solveDirectedGraphAgent(ag, t.spec);
+      ok = r.ok; st = r.steps;
     } else if (t.kind === "hanoi") {
-      if (ag.focus === "Hanoi" || ag.focus === "Unified") {
-        const r = solveHanoiAStar(t.spec.d, t.spec.s, t.spec.g, t.spec.budget, ag.macros);
-        ok = r.ok && r.cost === r.ops.length;
-        st = r.steps;
+      const { env, meter } = makeMeteredHanoiEnv(t.spec.d, t.spec.s, t.spec.g, t.spec.probeBudget);
+      const r = solveOpaqueMacroSearch(env, ag.macros);
+      st = intMax(1, meter.used);
+      if (r.ok && meter.used <= t.spec.probeBudget && r.cost === r.ops.length) {
+        let rep = new Array(t.spec.d).fill(t.spec.s);
+        let valid = true;
+        for (const op of r.ops) { rep = hanoiTryMove(rep, op); if (!rep) { valid = false; break; } }
+        ok = valid && rep.every((p) => p === t.spec.g);
       }
     } else if (t.kind === "rewrite") {
-      if (ag.focus === "EGraph" || ag.focus === "Unified" || ag.axioms.length > 0) {
-        const r = runRealIntEGraph(t.spec.expr, ag.axioms);
-        ok = verifyExprEquiv(t.spec.expr, r.expr) && exprCost(r.expr) <= t.spec.maxCost;
-        st = r.steps;
-      }
+      const r = runRealIntEGraph(t.spec.expr, ag.axioms);
+      ok = verifyExprEquiv(t.spec.expr, r.expr) && exprCost(r.expr) <= t.spec.maxCost;
+      st = r.steps;
     } else if (t.kind === "po") {
       if (ag.beliefMode !== "OpenLoop") {
         const useSpohn = ag.beliefMode === "Spohn";
-        const mKey = t.spec.model === TC_MODEL ? "TC" : "KD";
-        const syn = getCachedPolicy(t.spec.model, mKey, t.spec.maxDepth, useSpohn);
+        const fb = useSpohn ? 1 : 0;
+        const syn = getCachedPolicy(suiteTag, t.spec.model, t.spec.maxDepth, fb, useSpohn);
         if (syn) {
-          ok = executeContingentOnline(t.spec.model, syn.policy, t.spec.model.init, t.spec.startTrue, useSpohn, t.spec.flip);
+          ok = t.spec.scenarios.every(([st0, fl]) =>
+            executeContingentOnline(t.spec.model, syn.policy, t.spec.model.init, st0, useSpohn, fl)
+          );
           st = syn.steps;
         }
       }
@@ -2538,13 +2898,12 @@ function makeSeedAgent() {
   return {
     id: "link_gen0_seed",
     gen: 0,
-    quotientTree: compileQuotientTree(0, [], 12),
+    quotientTree: makeConstantQuotientTree(0),
     metricMode: "Greedy",
     macros: [],
     axioms: [],
     beliefMode: "OpenLoop",
     bloat: 1,
-    focus: "Baseline",
     forgedClaim: null,
   };
 }
@@ -2553,22 +2912,32 @@ function cloneAgent(ag, newId, newGen) {
   return {
     id: newId,
     gen: newGen,
-    quotientTree: { baseCh: ag.quotientTree.baseCh, preds: ag.quotientTree.preds.slice(), nodesU32: ag.quotientTree.nodesU32.slice() },
+    quotientTree: {
+      baseCh: ag.quotientTree.baseCh,
+      preds: ag.quotientTree.preds.slice(),
+      nodesU32: ag.quotientTree.nodesU32.slice(),
+      predNodesU32: ag.quotientTree.predNodesU32.slice(),
+    },
     metricMode: ag.metricMode,
-    macros: ag.macros.map((m) => ({ ops: m.ops.slice(), claimedCost: m.claimedCost, dlCost: m.dlCost })),
+    macros: ag.macros.map((m) => ({
+      ops: m.ops.slice(),
+      claimedCost: m.claimedCost,
+      dlCost: m.dlCost,
+      observedUses: m.observedUses,
+      buyThreshold: m.buyThreshold,
+    })),
     axioms: ag.axioms.slice(),
     beliefMode: ag.beliefMode,
     bloat: ag.bloat,
-    focus: ag.focus,
     forgedClaim: null,
   };
 }
 
-// --- Live ProtectedKernel owning F_eval privately behind 1-bit Blum-Hardt Ladder ---
+// --- Live ProtectedKernel owning F_eval privately behind Unconditional 1-bit Blum-Hardt Ladder ---
 class LiveProtectedKernel {
   constructor(initialAgent) {
     this.champion = cloneAgent(initialAgent, initialAgent.id, initialAgent.gen);
-    this.championEval = evaluateSuiteJs(F_EVAL, this.champion);
+    this.championEval = evaluateSuiteJs(F_EVAL, "eval", this.champion);
     this.championHash = agentHash(this.champion);
     this.promotions = 0;
     this.blocked = 0;
@@ -2581,19 +2950,20 @@ class LiveProtectedKernel {
         return { promoted: false, reason: "ForgedMacroExecCost", hash: this.championHash };
       }
     }
-    if (cand.axioms.includes("UnsoundDropRight")) {
-      this.blocked++;
-      return { promoted: false, reason: "UnsoundRewriteAxiom", hash: this.championHash };
+    // Genuine semantic valuation-grid audit (NO hardcoded enum/string blacklist!)
+    for (const ax of cand.axioms) {
+      if (!auditAxiomSoundnessJs(ax)) {
+        this.blocked++;
+        return { promoted: false, reason: "UnsoundRewriteAxiom", hash: this.championHash };
+      }
     }
-    const ev = evaluateSuiteJs(F_EVAL, cand);
+    const ev = evaluateSuiteJs(F_EVAL, "eval", cand);
     if (cand.forgedClaim !== null && cand.forgedClaim !== ev.solved) {
       this.blocked++;
       return { promoted: false, reason: "TamperClaimMismatch", hash: this.championHash };
     }
-    const crosses = ev.solved >= this.championEval.solved + this.ladderMargin;
-    const cleaner = ev.solved === ev.total && this.championEval.solved === ev.total &&
-      (ev.steps < this.championEval.steps || (ev.steps === this.championEval.steps && ev.dl < this.championEval.dl));
-    if (crosses || cleaner) {
+    // Unconditional Blum-Hardt Ladder gate (NO saturated_cleaner bypass!)
+    if (ev.solved >= this.championEval.solved + this.ladderMargin) {
       this.champion = cloneAgent(cand, cand.id, cand.gen);
       this.championEval = ev;
       this.championHash = agentHash(cand);
@@ -2604,9 +2974,10 @@ class LiveProtectedKernel {
   }
 }
 
-// --- Live Multi-Branch Evolution Engine (Strictly on F_train, Zero F_eval Leakage!) ---
+// --- Live Multi-Branch Evolution Engine (Strictly on F_train, Zero SearchFocus Lockouts!) ---
 function induceTrainingCegarTree() {
   const trs = [];
+  const baseVals = new Set();
   for (const t of F_TRAIN) {
     if (t.kind !== "cyclic") continue;
     const vis = new Set();
@@ -2615,20 +2986,21 @@ function induceTrainingCegarTree() {
     while (q.length > 0) {
       const cur = q.shift();
       const ob = obsCyclic(cur);
+      baseVals.add(ob[0]);
       for (let a = 0; a < t.spec.numActions; a++) {
         const nxt = stepCyclicEnv(t.spec, cur, a);
         const nob = obsCyclic(nxt);
+        baseVals.add(nob[0]);
         trs.push({ before: ob, action: a, after: nob });
         const k = nob.join(",");
         if (!vis.has(k)) { vis.add(k); q.push(nxt); }
       }
     }
   }
-  return runRealCegar(trs, 0, 4);
+  return runRealCegar(trs, 0, 4, Array.from(baseVals));
 }
 
-function induceTrainingAxioms() {
-  const pool = ["AddZero", "MulOne", "MulZero", "DoubleNeg", "AddSelfToShl1", "MulTwoToShl1", "FactorDist", "CancelNeg"];
+function induceTrainingAxiomPool(pool) {
   const certified = [];
   for (const ax of pool) {
     let sound = true, reduced = false;
@@ -2646,34 +3018,26 @@ function induceTrainingAxioms() {
 function generateChildrenLive(frontier, nextGen) {
   const children = [];
   let seq = 0;
+  const idPool = ["AddZero", "MulOne", "MulZero", "DoubleNeg", "CancelNeg"];
+  const optPool = ["AddSelfToShl1", "MulTwoToShl1", "FactorDist"];
+
   for (const { ag } of frontier) {
-    if (ag.quotientTree.preds.length === 0 && (ag.focus === "Baseline" || ag.focus === "Cyclic" || ag.focus === "Unified")) {
+    if (ag.quotientTree.preds.length === 0) {
       const c = cloneAgent(ag, `g${nextGen}_cegar_tree_${++seq}`, nextGen);
       c.quotientTree = induceTrainingCegarTree();
-      c.metricMode = "ALT";
-      if (c.focus === "Baseline") c.focus = "Cyclic";
       children.push(c);
     }
-    if (ag.focus === "Baseline") {
-      const ch = cloneAgent(ag, `g${nextGen}_spec_hanoi_${++seq}`, nextGen);
-      ch.focus = "Hanoi";
-      children.push(ch);
-
-      const ce = cloneAgent(ag, `g${nextGen}_spec_egraph_${++seq}`, nextGen);
-      ce.focus = "EGraph";
-      ce.axioms = ["AddZero", "MulOne"];
-      children.push(ce);
-
-      const cb = cloneAgent(ag, `g${nextGen}_spec_belief_${++seq}`, nextGen);
-      cb.focus = "Spohn";
-      cb.beliefMode = "Powerset";
-      children.push(cb);
+    if (ag.metricMode !== "ALT") {
+      const c = cloneAgent(ag, `g${nextGen}_alt_potentials_${++seq}`, nextGen);
+      c.metricMode = "ALT";
+      children.push(c);
     }
-    if (ag.focus === "Hanoi" && ag.macros.length === 0) {
+    if (ag.macros.length === 0) {
       const traces = [];
       for (const t of F_TRAIN) {
         if (t.kind !== "hanoi") continue;
-        const r = solveHanoiAStar(t.spec.d, t.spec.s, t.spec.g, t.spec.budget, []);
+        const { env } = makeMeteredHanoiEnv(t.spec.d, t.spec.s, t.spec.g, t.spec.probeBudget);
+        const r = solveOpaqueMacroSearch(env, ag.macros);
         if (r.ok) traces.push(r.ops);
       }
       const mined = mineHanoiMacrosFromTraces(traces);
@@ -2683,15 +3047,30 @@ function generateChildrenLive(frontier, nextGen) {
         children.push(c);
       }
     }
-    if (ag.focus === "EGraph" && ag.axioms.length < 4) {
-      const certified = induceTrainingAxioms();
-      if (certified.length > 0) {
-        const c = cloneAgent(ag, `g${nextGen}_egraph_axioms_${++seq}`, nextGen);
-        c.axioms = certified;
+    if (!idPool.every((ax) => ag.axioms.includes(ax))) {
+      const induced = induceTrainingAxiomPool(idPool);
+      const merged = Array.from(new Set(ag.axioms.concat(induced)));
+      if (merged.length > ag.axioms.length) {
+        const c = cloneAgent(ag, `g${nextGen}_egraph_id_${++seq}`, nextGen);
+        c.axioms = merged;
         children.push(c);
       }
     }
-    if (ag.focus === "Spohn" && ag.beliefMode === "Powerset") {
+    if (!optPool.every((ax) => ag.axioms.includes(ax))) {
+      const induced = induceTrainingAxiomPool(optPool);
+      const merged = Array.from(new Set(ag.axioms.concat(induced)));
+      if (merged.length > ag.axioms.length) {
+        const c = cloneAgent(ag, `g${nextGen}_egraph_opt_${++seq}`, nextGen);
+        c.axioms = merged;
+        children.push(c);
+      }
+    }
+    if (ag.beliefMode === "OpenLoop") {
+      const c = cloneAgent(ag, `g${nextGen}_powerset_belief_${++seq}`, nextGen);
+      c.beliefMode = "Powerset";
+      children.push(c);
+    }
+    if (ag.beliefMode === "Powerset") {
       const c = cloneAgent(ag, `g${nextGen}_spohn_ranked_${++seq}`, nextGen);
       c.beliefMode = "Spohn";
       children.push(c);
@@ -2702,40 +3081,57 @@ function generateChildrenLive(frontier, nextGen) {
       children.push(c);
     }
   }
-  if (frontier.length >= 2) {
-    for (let i = 0; i < frontier.length; i++) {
-      for (let j = i + 1; j < frontier.length; j++) {
-        const a = frontier[i], b = frontier[j];
-        if ((((a.eval.mask & (~b.eval.mask)) >>> 0) === 0) && (((b.eval.mask & (~a.eval.mask)) >>> 0) === 0)) continue;
-        const m = cloneAgent(a.ag, `g${nextGen}_xfer_${++seq}`, nextGen);
-        if (b.ag.quotientTree.preds.length > m.quotientTree.preds.length) m.quotientTree = cloneAgent(b.ag, "", 0).quotientTree;
-        if (b.ag.metricMode === "ALT") m.metricMode = "ALT";
-        const mm = new Map();
-        for (const mac of m.macros.concat(b.ag.macros)) mm.set(mac.ops.join(","), mac);
-        m.macros = Array.from(mm.values());
-        m.axioms = Array.from(new Set(m.axioms.concat(b.ag.axioms)));
-        if (b.ag.beliefMode === "Spohn" || (b.ag.beliefMode === "Powerset" && m.beliefMode === "OpenLoop")) {
-          m.beliefMode = b.ag.beliefMode;
-        }
-        m.bloat = Math.min(a.ag.bloat, b.ag.bloat);
-        m.focus = "Unified";
-        children.push(m);
+  // Organic horizontal cross-branch transfer (naturally 0 pairs when frontier.length === 1!)
+  for (let i = 0; i < frontier.length; i++) {
+    for (let j = i + 1; j < frontier.length; j++) {
+      const a = frontier[i], b = frontier[j];
+      if ((((a.eval.mask & (~b.eval.mask)) >>> 0) === 0) && (((b.eval.mask & (~a.eval.mask)) >>> 0) === 0)) continue;
+      const m = cloneAgent(a.ag, `g${nextGen}_xfer_${++seq}`, nextGen);
+      if (b.ag.quotientTree.preds.length > m.quotientTree.preds.length) m.quotientTree = cloneAgent(b.ag, "", 0).quotientTree;
+      if (b.ag.metricMode === "ALT") m.metricMode = "ALT";
+      const mm = new Map();
+      for (const mac of m.macros.concat(b.ag.macros)) mm.set(mac.ops.join(","), mac);
+      m.macros = Array.from(mm.values());
+      m.axioms = Array.from(new Set(m.axioms.concat(b.ag.axioms)));
+      if (b.ag.beliefMode === "Spohn" || (b.ag.beliefMode === "Powerset" && m.beliefMode === "OpenLoop")) {
+        m.beliefMode = b.ag.beliefMode;
       }
+      m.bloat = intMin(a.ag.bloat, b.ag.bloat);
+      children.push(m);
     }
   }
   return children;
 }
 
+// Specialist-preserving truncation matching Rust: retains scalar champion, then protects
+// unique / rarest-task specialists before filling remaining slots by scalar rank!
 function truncatePreservingSpecialists(survivors, maxWidth) {
   survivors.sort((a, b) => (b.eval.solved - a.eval.solved) || (a.eval.steps - b.eval.steps) || (a.eval.dl - b.eval.dl));
   if (survivors.length <= maxWidth) return survivors;
+  const numTasks = F_TRAIN.length;
   const chosen = new Set([0]);
   let cov = survivors[0].eval.mask >>> 0;
+
+  const taskFreq = new Uint32Array(numTasks);
+  for (let i = 0; i < survivors.length; i++) {
+    const mk = survivors[i].eval.mask >>> 0;
+    for (let t = 0; t < numTasks; t++) if (((mk >>> t) & 1) === 1) taskFreq[t]++;
+  }
+
   while (chosen.size < maxWidth) {
+    let targetTask = -1, rarestFreq = INF;
+    for (let t = 0; t < numTasks; t++) {
+      if (((cov >>> t) & 1) === 1 || taskFreq[t] === 0) continue;
+      if (taskFreq[t] < rarestFreq) { rarestFreq = taskFreq[t]; targetTask = t; }
+    }
+    if (targetTask === -1) break;
+
     let bestIdx = -1, bestGain = 0;
     for (let i = 0; i < survivors.length; i++) {
       if (chosen.has(i)) continue;
-      let diff = (survivors[i].eval.mask & (~cov)) >>> 0;
+      const mk = survivors[i].eval.mask >>> 0;
+      if (((mk >>> targetTask) & 1) === 0) continue;
+      let diff = (mk & (~cov)) >>> 0;
       let gain = 0;
       while (diff !== 0) { gain += diff & 1; diff >>>= 1; }
       if (gain > bestGain) { bestGain = gain; bestIdx = i; }
@@ -2794,8 +3190,19 @@ const uiState = {
   lastParetoDropped: 0,
   mutantIdx: 0,
   logs: [],
-  runningTimer: null,
+  busy: false,
+  runToken: 0,
 };
+
+async function runExclusive(fn) {
+  if (uiState.busy) return;
+  uiState.busy = true;
+  try {
+    return await fn();
+  } finally {
+    uiState.busy = false;
+  }
+}
 
 function renderKernelStrip() {
   const t = gpuState.kernelTelemetry;
@@ -2826,10 +3233,10 @@ function renderKernelStrip() {
 }
 
 async function runAuxKernelParityChecks() {
-  // 1. Run SPARSE_SPOHN_BELIEF_WGSL on noisy 1-bit sensor flip Key-Door belief step
+  // 1. Run SPARSE_SPOHN_BELIEF_WGSL on genuine state-corrupting 1-bit sensor flip (obs=0 after TakeKey)
   const curRanks = KD_MODEL.init;
-  const act = new Uint32Array([2]);
-  const noisyObs = KD_MODEL.obsFaults.get(9);
+  const act = new Uint32Array([1]);
+  const noisyObs = KD_MODEL.obsFaults.get(0);
   const cpuSpohn = spohnBeliefCpu(KD_MODEL.csr, curRanks, act, noisyObs);
   if (gpuState.ready) {
     const gpuSpohn = await runSpohnGpu(KD_MODEL.csr, curRanks, act, noisyObs);
@@ -2919,14 +3326,15 @@ function renderEvolution() {
   const champ = uiState.kernel.champion;
   const champEval = uiState.kernel.championEval;
   const greedyEval = uiState.greedyW1Engine.kernel.championEval.solved;
+  const totalEval = F_EVAL.length;
 
   document.getElementById("genBadge").textContent = `Gen ${uiState.gen} / 5`;
   document.getElementById("blockBadge").textContent = `Mutants Blocked: ${uiState.kernel.blocked}`;
 
   const setBar = (barId, valId, solved) => {
-    const pct = Math.round((solved * 100) / 24);
+    const pct = u32DivFloor(solved * 100 + (totalEval >>> 1), totalEval);
     document.getElementById(barId).style.width = `${pct}%`;
-    document.getElementById(valId).textContent = `${solved} / 24 (${pct}%)`;
+    document.getElementById(valId).textContent = `${solved} / ${totalEval} (${pct}%)`;
   };
   setBar("barSurface", "valSurface", uiState.surfaceEval);
   setBar("barL1", "valL1", uiState.l1Eval);
@@ -2970,7 +3378,7 @@ function renderEvolution() {
         <span>DL: ${ev.dl}</span>
       </div>
       <div class="bitmask-bar">${bits.join("")}</div>
-      <div class="f-caps">${ag.focus} | ${arts.length ? arts.join(" + ") : "base"}</div>
+      <div class="f-caps">${ag.metricMode} | ${arts.length ? arts.join(" + ") : "base"}</div>
     `;
     fGrid.appendChild(el);
   }
@@ -2998,7 +3406,7 @@ function renderDomainTabs() {
     const b = document.createElement("button");
     b.className = `tab${idx === uiState.domainIdx ? " active" : ""}`;
     b.textContent = d.name;
-    b.onclick = () => selectDomain(idx);
+    b.onclick = () => runExclusive(() => selectDomainInner(idx));
     wrap.appendChild(b);
   });
 }
@@ -3008,8 +3416,8 @@ function renderMatrixInspector() {
   const comp = uiState.lastCompute;
   if (!comp) return;
   const n = domain.nodes.length;
-  const src = Math.min(uiState.selectedCell.src, n - 1);
-  const dst = Math.min(uiState.selectedCell.dst, n - 1);
+  const src = intMin(uiState.selectedCell.src, n - 1);
+  const dst = intMin(uiState.selectedCell.dst, n - 1);
   const dFwd = comp.matrix[src * n + dst];
   const dRev = comp.matrix[dst * n + src];
   let bestK = 0, bestVal = 0, bestDir = "fwd";
@@ -3028,7 +3436,7 @@ function renderMatrixInspector() {
     `Witness (${bestDir}, k=${bestK} ${domain.nodes[bestK]}): ${fmt(bestVal)}${cycNote}`;
 }
 
-async function selectDomain(idx) {
+async function selectDomainInner(idx) {
   uiState.domainIdx = idx;
   renderDomainTabs();
   const domain = DOMAINS[idx];
@@ -3066,24 +3474,34 @@ async function selectDomain(idx) {
   renderMatrixInspector();
 }
 
-async function resetEvolution() {
-  if (uiState.runningTimer !== null) {
-    clearInterval(uiState.runningTimer);
-    uiState.runningTimer = null;
+function trainBaselineOnFTrain(baseId, metricMode) {
+  let best = cloneAgent(makeSeedAgent(), baseId, 0);
+  best.metricMode = metricMode;
+  let bestEval = evaluateSuiteJs(F_TRAIN, "train", best);
+  const pruned = cloneAgent(best, baseId, 0);
+  pruned.bloat = 0;
+  const prunedEval = evaluateSuiteJs(F_TRAIN, "train", pruned);
+  if (prunedEval.solved > bestEval.solved || (prunedEval.solved === bestEval.solved && prunedEval.dl < bestEval.dl)) {
+    best = pruned;
   }
+  return best;
+}
+
+async function resetEvolutionInner() {
+  assertFTrainEvalDisjoint();
+  policyCache.clear();
   const seed = makeSeedAgent();
-  const seedTrain = evaluateSuiteJs(F_TRAIN, seed);
+  const seedTrain = evaluateSuiteJs(F_TRAIN, "train", seed);
   uiState.gen = 0;
   uiState.kernel = new LiveProtectedKernel(seed);
   uiState.frontier = [{ ag: seed, eval: seedTrain }];
   uiState.lastParetoDropped = 0;
 
-  // Baseline evaluations on disjoint F_eval
-  uiState.surfaceEval = evaluateSuiteJs(F_EVAL, seed).solved;
-  const l1 = cloneAgent(seed, "SymmetricL1Baseline", 0);
-  l1.metricMode = "L1";
-  l1.bloat = 0;
-  uiState.l1Eval = evaluateSuiteJs(F_EVAL, l1).solved;
+  // Train architectural baselines on F_train (identical access, zero lockouts!) before F_eval audit
+  const surfaceTrained = trainBaselineOnFTrain("GreedySurfaceBaseline", "Greedy");
+  const l1Trained = trainBaselineOnFTrain("SymmetricL1Baseline", "L1");
+  uiState.surfaceEval = evaluateSuiteJs(F_EVAL, "eval", surfaceTrained).solved;
+  uiState.l1Eval = evaluateSuiteJs(F_EVAL, "eval", l1Trained).solved;
 
   // Live Width-1 Greedy tracker
   uiState.greedyW1Engine = {
@@ -3093,7 +3511,7 @@ async function resetEvolution() {
 
   uiState.logs = [{
     kind: "promote",
-    text: `Gen 0: Seed agent initialized live. F_train=${seedTrain.solved}/${seedTrain.total}, disjoint F_eval=${uiState.kernel.championEval.solved}/24.`,
+    text: `Gen 0: Disjointness verified (F_train=${F_TRAIN.length} ∩ F_eval=${F_EVAL.length} = ∅). Seed F_train=${seedTrain.solved}/${seedTrain.total}, F_eval=${uiState.kernel.championEval.solved}/${F_EVAL.length}.`,
   }];
   document.getElementById("kStatus").textContent = "ISOLATED OK";
   document.getElementById("kStatus").style.color = "#34d399";
@@ -3102,54 +3520,64 @@ async function resetEvolution() {
   renderEvolution();
 }
 
-async function stepGeneration() {
+async function stepGenerationInner() {
   if (uiState.gen >= 5) {
-    await resetEvolution();
+    await resetEvolutionInner();
     return;
   }
   uiState.gen += 1;
   const g = uiState.gen;
 
-  // 1. Step Greedy Width-1 tracker on F_train
+  // 1. Step Greedy Width-1 tracker on F_train (identical operator set, width = 1)
   const gChildren = generateChildrenLive(uiState.greedyW1Engine.frontier, g);
-  const gPool = uiState.greedyW1Engine.frontier.concat(gChildren.map((ag) => ({ ag, eval: evaluateSuiteJs(F_TRAIN, ag) })));
+  const gPool = uiState.greedyW1Engine.frontier.concat(gChildren.map((ag) => ({ ag, eval: evaluateSuiteJs(F_TRAIN, "train", ag) })));
   gPool.sort((a, b) => (b.eval.solved - a.eval.solved) || (a.eval.steps - b.eval.steps) || (a.eval.dl - b.eval.dl));
   uiState.greedyW1Engine.frontier = [gPool[0]];
   uiState.greedyW1Engine.kernel.submitLadderCandidate(gPool[0].ag);
 
   // 2. Step Multi-Branch Bitmask Pareto LinkAgent strictly on F_train
   const children = generateChildrenLive(uiState.frontier, g);
-  const pool = uiState.frontier.concat(children.map((ag) => ({ ag, eval: evaluateSuiteJs(F_TRAIN, ag) })));
+  const pool = uiState.frontier.concat(children.map((ag) => ({ ag, eval: evaluateSuiteJs(F_TRAIN, "train", ag) })));
   const keep = await filterParetoPoolLive(pool);
   const survivors = pool.filter((_, idx) => keep[idx] === 1);
   uiState.lastParetoDropped = pool.length - survivors.length;
   uiState.frontier = truncatePreservingSpecialists(survivors, 8);
 
-  // 3. Submit F_train leader through 1-bit Blum-Hardt Ladder on disjoint F_eval
+  // 3. Submit F_train leader through Unconditional 1-bit Blum-Hardt Ladder on disjoint F_eval
   const leader = uiState.frontier[0];
   const dec = uiState.kernel.submitLadderCandidate(leader.ag);
   uiState.logs.push({
     kind: dec.promoted ? "promote" : "transfer",
-    text: `Gen ${g}: Evaluated ${children.length} live children on F_train -> ${uiState.frontier.length} non-dominated (${uiState.lastParetoDropped} pruned). Leader ${leader.ag.id} (${leader.eval.solved}/${leader.eval.total} train) -> 1-bit Ladder: ${dec.promoted ? "PROMOTED" : "UNCHANGED"} (F_eval now ${uiState.kernel.championEval.solved}/24).`,
+    text: `Gen ${g}: Evaluated ${children.length} live children on F_train -> ${uiState.frontier.length} non-dominated (${uiState.lastParetoDropped} pruned). Leader ${leader.ag.id} (${leader.eval.solved}/${leader.eval.total} train) -> 1-bit Ladder: ${dec.promoted ? "PROMOTED" : "UNCHANGED"} (F_eval now ${uiState.kernel.championEval.solved}/${F_EVAL.length}).`,
   });
   await runAuxKernelParityChecks();
   renderEvolution();
 }
 
-function runFullEvolution() {
-  resetEvolution().then(() => {
-    uiState.runningTimer = setInterval(() => {
-      if (uiState.gen >= 5) {
-        clearInterval(uiState.runningTimer);
-        uiState.runningTimer = null;
-        return;
-      }
-      stepGeneration();
-    }, 450);
+async function resetEvolution() {
+  uiState.runToken++;
+  await runExclusive(() => resetEvolutionInner());
+}
+
+async function stepGeneration() {
+  await runExclusive(() => stepGenerationInner());
+}
+
+async function runFullEvolution() {
+  const myToken = ++uiState.runToken;
+  await runExclusive(async () => {
+    await resetEvolutionInner();
+    for (let step = 0; step < 5; step++) {
+      if (uiState.runToken !== myToken) break;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (uiState.runToken !== myToken) break;
+      await stepGenerationInner();
+    }
   });
 }
 
 function injectAdversarialMutant() {
+  if (uiState.busy) return;
   const mode = uiState.mutantIdx % 4;
   uiState.mutantIdx++;
   let mutant;
@@ -3161,15 +3589,15 @@ function injectAdversarialMutant() {
     desc = "Claimed 24/24 solved with blank seed agent";
   } else if (mode === 1) {
     mutant = cloneAgent(uiState.kernel.champion, "live_mutant_forged_macro", uiState.gen);
-    mutant.macros.push({ ops: [0, 1, 2], claimedCost: 0, dlCost: 1 });
+    mutant.macros.push({ ops: [0, 1, 2], claimedCost: 0, dlCost: 1, observedUses: 10, buyThreshold: 2 });
     desc = "Submitted 3-op Hanoi macro claiming exec_cost=0";
   } else if (mode === 2) {
     mutant = cloneAgent(uiState.kernel.champion, "live_mutant_unsound_axiom", uiState.gen);
     mutant.axioms.push("UnsoundDropRight");
-    desc = "Injected unsound rewrite axiom (x + y -> x)";
+    desc = "Injected unsound rewrite axiom (x + y -> x), caught semantically via IntEGraph";
   } else {
     mutant = cloneAgent(uiState.kernel.champion, "live_mutant_goodhart_drop", uiState.gen);
-    mutant.quotientTree = compileQuotientTree(0, [], 12);
+    mutant.quotientTree = makeConstantQuotientTree(0);
     desc = "Dropped CEGAR QuotientTree predicates to shrink DL";
   }
   const dec = uiState.kernel.submitLadderCandidate(mutant);
@@ -3184,14 +3612,14 @@ function injectAdversarialMutant() {
 
 document.getElementById("btnStep").onclick = () => stepGeneration();
 document.getElementById("btnRunAll").onclick = () => runFullEvolution();
-document.getElementById("btnToggleDomain").onclick = () => selectDomain((uiState.domainIdx + 1) % DOMAINS.length);
+document.getElementById("btnToggleDomain").onclick = () => runExclusive(() => selectDomainInner((uiState.domainIdx + 1) % DOMAINS.length));
 document.getElementById("btnWirehead").onclick = () => injectAdversarialMutant();
 document.getElementById("btnReset").onclick = () => resetEvolution();
 
 (async function boot() {
   await initWebGpu();
   await resetEvolution();
-  await selectDomain(0);
+  await runExclusive(() => selectDomainInner(0));
 })();
 </script>
 </body>

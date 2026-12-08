@@ -17,10 +17,14 @@
  */
 
 import {
+  KRAFT_DENOM,
+  KRAFT_SCALE_BITS,
+  KRAFT_STOP_TOKEN,
   ONE_RATIO,
   OnlineSkiRentalAmortizer,
   ZERO_RATIO,
   bigintAbs,
+  canonicalValueDescriptionBits,
   checkExactBreakEven,
   makeRatio,
   ratioAdd,
@@ -36,6 +40,9 @@ import {
   ratioMin,
   ratioMul,
   ratioSub,
+  serializedIrBitLength,
+  type BoundaryStepMeter,
+  type DiscreteCandidateIr,
   type ExactBreakEvenResult,
   type ExactRatio,
   type OnlineSkiRentalStatus,
@@ -826,6 +833,10 @@ export interface SolverExecutionOutcome {
 export interface ExecutableCapabilityModule {
   readonly id: string
   readonly execute: (input: unknown, maxStepBudget: bigint) => SolverExecutionOutcome | null
+  readonly ir?: DiscreteCandidateIr
+  readonly descriptionBits?: bigint
+  readonly codeLengthBits?: bigint
+  readonly structure?: unknown
 }
 
 export interface EvolvableSolverAgent {
@@ -836,6 +847,7 @@ export interface EvolvableSolverAgent {
     instance: ProblemInstance,
     family: ProblemFamily,
     modules: readonly ExecutableCapabilityModule[],
+    meter?: BoundaryStepMeter,
   ) => SolverExecutionOutcome
 }
 
@@ -876,12 +888,86 @@ export interface CrossBranchTransferResult {
   readonly targetScoreAfter: ExactRatio
   readonly verifiedImprovement: boolean
   readonly regressedFamilies: readonly string[]
+  readonly rejectionReason?: 'disabled' | 'no_new_modules' | 'description_budget_exceeded' | 'kraft_violation' | 'no_improvement_or_regression'
+}
+
+function computeModuleDescriptionBits(mod: ExecutableCapabilityModule): bigint {
+  let canonical: bigint
+  if (mod.ir !== undefined) {
+    canonical = serializedIrBitLength(mod.ir)
+  } else if (mod.structure !== undefined) {
+    canonical = canonicalValueDescriptionBits(mod.structure)
+  } else {
+    canonical = canonicalValueDescriptionBits({
+      id: mod.id,
+      execute: Function.prototype.toString.call(mod.execute),
+    })
+  }
+  const declared = mod.descriptionBits ?? 0n
+  return declared > canonical ? declared : canonical
+}
+
+function computeAgentDescriptionBits(modules: readonly ExecutableCapabilityModule[]): {
+  readonly totalBits: bigint
+  readonly negativeTamper: boolean
+} {
+  let total = 0n
+  for (const mod of modules) {
+    if (mod.descriptionBits !== undefined && mod.descriptionBits < 0n) {
+      return { totalBits: 0n, negativeTamper: true }
+    }
+    total += computeModuleDescriptionBits(mod)
+  }
+  return { totalBits: total, negativeTamper: false }
+}
+
+/**
+ * Verifies prefix-free Kraft inequality WITH dedicated stop token `⊥` (dl(⊥) >= 1)
+ * across all modules that declare explicit `codeLengthBits`.
+ */
+function verifyModulesKraftWithStopToken(
+  modules: readonly ExecutableCapabilityModule[],
+  stopTokenBits: bigint = 1n,
+): boolean {
+  const explicit = modules.filter(m => m.codeLengthBits !== undefined)
+  if (explicit.length === 0) {
+    return true
+  }
+  const stopDl = stopTokenBits < 1n ? 1n : stopTokenBits
+  let maxDl = stopDl
+  let scaledSum = stopDl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> stopDl
+  for (const m of explicit) {
+    const dl = m.codeLengthBits!
+    if (dl < 1n) {
+      return false
+    }
+    if (dl > maxDl) {
+      maxDl = dl
+    }
+    scaledSum += dl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> dl
+  }
+  const commonDen = 1n << maxDl
+  let exactNum = 1n << (maxDl - stopDl)
+  for (const m of explicit) {
+    exactNum += 1n << (maxDl - m.codeLengthBits!)
+  }
+  void KRAFT_STOP_TOKEN
+  return exactNum <= commonDen && scaledSum <= KRAFT_DENOM
 }
 
 export class CoEvolutionMatrix {
   private readonly agents = new Map<string, EvolvableSolverAgent>()
   private readonly families = new Map<string, ProblemFamily>()
   private readonly scores = new Map<string, Map<string, ExactRatio>>()
+  private readonly maxDescriptionBits: bigint
+
+  constructor(options: { readonly maxDescriptionBits?: bigint } = {}) {
+    const dl = options.maxDescriptionBits ?? 1_000_000n
+    if (dl < 0n) {
+      throw new Error('CoEvolutionMatrix maxDescriptionBits must be non-negative')
+    }
+    this.maxDescriptionBits = dl
+  }
 
   private evaluateAgentOnFamily(
     agent: EvolvableSolverAgent,
@@ -890,10 +976,111 @@ export class CoEvolutionMatrix {
     if (family.instances.length === 0) {
       return ZERO_RATIO
     }
+    // Enforce B_dl and Kraft-with-stop-token on the agent's module library
+    const dlCheck = computeAgentDescriptionBits(agent.modules)
+    if (dlCheck.negativeTamper || dlCheck.totalBits > this.maxDescriptionBits) {
+      return ZERO_RATIO
+    }
+    if (!verifyModulesKraftWithStopToken(agent.modules)) {
+      return ZERO_RATIO
+    }
+
     let passed = 0n
     for (const instance of family.instances) {
-      const outcome = agent.solve(instance, family, agent.modules)
-      if (family.verify(instance, outcome.output, outcome.stepsUsed)) {
+      const budget = family.params.maxStepBudget
+      let meterSteps = 0n
+      let meterTamper = false
+      let meterExceeded = false
+      const meter: BoundaryStepMeter = Object.freeze({
+        maxSteps: budget,
+        stepsUsed: () => meterSteps,
+        chargeStep: (count = 1n): boolean => {
+          if (count < 0n) {
+            meterTamper = true
+            return false
+          }
+          if (meterSteps + count > budget) {
+            meterExceeded = true
+            return false
+          }
+          meterSteps += count
+          return true
+        },
+      })
+
+      const recordedOutputs: { readonly output: unknown; readonly stepsUsed: bigint }[] = []
+      let failedProbeCount = 0n
+      let moduleTamper = false
+
+      // Wrap every module in an unbypassable metered proxy so agents cannot under-report stepsUsed
+      const meteredModules: ExecutableCapabilityModule[] = agent.modules.map(mod =>
+        Object.freeze({
+          ...mod,
+          execute: (inp: unknown, requestedBudget: bigint): SolverExecutionOutcome | null => {
+            if (typeof requestedBudget !== 'bigint' || requestedBudget < 0n) {
+              moduleTamper = true
+              return null
+            }
+            const cappedBudget = requestedBudget < budget ? requestedBudget : budget
+            const res = mod.execute(inp, cappedBudget)
+            if (res === null) {
+              failedProbeCount += 1n
+              return null
+            }
+            if (typeof res.stepsUsed !== 'bigint' || res.stepsUsed < 0n) {
+              moduleTamper = true
+              return null
+            }
+            const safeSteps = res.stepsUsed > 0n ? res.stepsUsed : 1n
+            recordedOutputs.push({ output: res.output, stepsUsed: safeSteps })
+            return Object.freeze({ output: res.output, stepsUsed: safeSteps })
+          },
+        }),
+      )
+
+      const outcome = agent.solve(instance, family, Object.freeze(meteredModules), meter)
+      if (
+        meterTamper ||
+        moduleTamper ||
+        meterExceeded ||
+        outcome === null ||
+        typeof outcome !== 'object' ||
+        typeof outcome.stepsUsed !== 'bigint' ||
+        outcome.stepsUsed < 0n
+      ) {
+        continue
+      }
+
+      // Find the true metered step count backing the returned output
+      let matchingModuleMinSteps: bigint | null = null
+      for (const rec of recordedOutputs) {
+        if (Object.is(rec.output, outcome.output)) {
+          if (matchingModuleMinSteps === null || rec.stepsUsed < matchingModuleMinSteps) {
+            matchingModuleMinSteps = rec.stepsUsed
+          }
+        }
+      }
+
+      // Reject unmetered / self-reported answers that bypassed both metered modules AND meter
+      if (matchingModuleMinSteps === null && meterSteps === 0n) {
+        continue
+      }
+
+      // Reject lying agents whose self-reported stepsUsed under-reports true metered work
+      const baseMeteredSteps =
+        matchingModuleMinSteps !== null
+          ? matchingModuleMinSteps > meterSteps
+            ? matchingModuleMinSteps
+            : meterSteps
+          : meterSteps
+      if (outcome.stepsUsed < baseMeteredSteps) {
+        continue
+      }
+
+      const trustedSteps =
+        (outcome.stepsUsed > baseMeteredSteps ? outcome.stepsUsed : baseMeteredSteps) +
+        failedProbeCount
+      if (trustedSteps <= budget && family.verify(instance, outcome.output, trustedSteps)) {
         passed += 1n
       }
     }
@@ -1136,7 +1323,11 @@ export class CoEvolutionMatrix {
     sourceAgentId: string,
     targetAgentId: string,
     familyId: string,
-    options: { readonly allowCrossBranchTransfer?: boolean } = {},
+    options: {
+      readonly allowCrossBranchTransfer?: boolean
+      readonly maxDescriptionBits?: bigint
+      readonly stopTokenBits?: bigint
+    } = {},
   ): CrossBranchTransferResult {
     const source = this.agents.get(sourceAgentId)
     const target = this.agents.get(targetAgentId)
@@ -1161,6 +1352,7 @@ export class CoEvolutionMatrix {
         targetScoreAfter: beforeScore,
         verifiedImprovement: false,
         regressedFamilies: [],
+        rejectionReason: 'disabled',
       }
     }
 
@@ -1177,12 +1369,45 @@ export class CoEvolutionMatrix {
         targetScoreAfter: beforeScore,
         verifiedImprovement: false,
         regressedFamilies: [],
+        rejectionReason: 'no_new_modules',
+      }
+    }
+
+    const combinedModules = Object.freeze([...target.modules, ...missingModules])
+    const effectiveMaxDl = options.maxDescriptionBits ?? this.maxDescriptionBits
+    const dlCheck = computeAgentDescriptionBits(combinedModules)
+    if (dlCheck.negativeTamper || dlCheck.totalBits > effectiveMaxDl) {
+      return {
+        transferred: false,
+        sourceAgentId,
+        targetAgentId,
+        transferredModuleIds: missingModules.map(m => m.id),
+        familyId,
+        targetScoreBefore: beforeScore,
+        targetScoreAfter: beforeScore,
+        verifiedImprovement: false,
+        regressedFamilies: [],
+        rejectionReason: 'description_budget_exceeded',
+      }
+    }
+    if (!verifyModulesKraftWithStopToken(combinedModules, options.stopTokenBits ?? 1n)) {
+      return {
+        transferred: false,
+        sourceAgentId,
+        targetAgentId,
+        transferredModuleIds: missingModules.map(m => m.id),
+        familyId,
+        targetScoreBefore: beforeScore,
+        targetScoreAfter: beforeScore,
+        verifiedImprovement: false,
+        regressedFamilies: [],
+        rejectionReason: 'kraft_violation',
       }
     }
 
     const upgradedTarget: EvolvableSolverAgent = {
       ...target,
-      modules: Object.freeze([...target.modules, ...missingModules]),
+      modules: combinedModules,
     }
 
     const nextScores = new Map<string, ExactRatio>()
@@ -1214,6 +1439,7 @@ export class CoEvolutionMatrix {
         targetScoreAfter: afterScore,
         verifiedImprovement: false,
         regressedFamilies,
+        rejectionReason: 'no_improvement_or_regression',
       }
     }
 

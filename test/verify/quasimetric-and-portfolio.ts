@@ -24,6 +24,7 @@ import assert from 'node:assert/strict'
 import {
   type DiscreteCost,
   type ExactRatio,
+  CyclicCoordQuasimetric,
   INF_COST,
   ONE_RATIO,
   ZERO_COST,
@@ -1093,9 +1094,10 @@ function main(): void {
   assert.ok(kraft.programCount > 50n)
 
   // Test A: Long 28-step periodic branching corridor (pattern [2], NOT op 0!)
-  // Blind BFS blows past the 2,500-op budget on decoy branches while Levin finds loop(op(2))!
+  // Blind BFS blows past the 4,000-op budget on decoy branches while Levin finds loop(op(2))
+  // cleanly within the exact strict bound DL(p*) <= floor(log2(B / t(p*))) - 1!
   const corridorBudget: ResourceBudget = {
-    operations: 2500n,
+    operations: 4000n,
     memoryUnits: 100_000n,
     interactions: 10_000n,
   }
@@ -1105,7 +1107,7 @@ function main(): void {
   assert.equal(
     bfsPeriodic1.status,
     'unresolved',
-    'Blind flat BFS must exhaust 2,500-op budget on 28-step branching decoy corridor',
+    'Blind flat BFS must exhaust 4,000-op budget on 28-step branching decoy corridor',
   )
   assert.equal(bfsPeriodic1.unresolvedReason, 'budget_exhausted')
   assert.equal(
@@ -1120,14 +1122,100 @@ function main(): void {
   assert.equal(levinPeriodic1.levinTrace.phase, 11n)
   assert.equal(levinPeriodic1.levinTrace.stepQuota, 32n)
   assert.ok(
+    levinPeriodic1.usage.operations > levinPeriodic1.levinTrace.stepsExecuted,
+    'Metered Levin VM must bill AST frame pops (loop/seq/repeat/macro) beyond primitive step count',
+  )
+  assert.ok(
     levinPeriodic1.usage.operations < bfsPeriodic1.usage.operations,
     `Levin (${levinPeriodic1.usage.operations.toString()} ops) must drastically beat blind BFS (${bfsPeriodic1.usage.operations.toString()} ops)`,
   )
   assert.ok(
     levinPeriodic1.levinTrace.descriptionLength <=
       levinMaxDescriptionLength(corridorBudget.operations, levinPeriodic1.levinTrace.stepsExecuted),
-    'Solved Levin program must satisfy DL(p*) <= floor(log2(B / t(p*)))',
+    'Solved Levin program must satisfy strict DL(p*) <= floor(log2(B / t(p*))) - 1',
   )
+  assert.equal(levinMaxDescriptionLength(100n, 50n), 0n)
+  assert.equal(levinMaxDescriptionLength(99n, 50n), -1n)
+
+  // Verify cyclic Levin library macros are rejected fail-closed (direct & mutual cycles)
+  assert.throws(
+    () =>
+      solveLevinEnumeration(periodic1Corridor, {
+        libraryMacros: [{ name: 'self_cycle', program: { kind: 'prim', opIndex: 3 } }],
+      }),
+    /Cyclic Levin library macro/i,
+    'Direct self-cyclic Levin macro must throw fail-closed',
+  )
+  assert.throws(
+    () =>
+      solveLevinEnumeration(periodic1Corridor, {
+        libraryMacros: [
+          { name: 'mut_a', program: { kind: 'prim', opIndex: 4 } },
+          { name: 'mut_b', program: { kind: 'prim', opIndex: 3 } },
+        ],
+      }),
+    /Cyclic Levin library macro/i,
+    'Mutual cyclic Levin macros must throw fail-closed',
+  )
+
+  // Verify Chair 1 MAJ-1 4-state CyclicCoordQuasimetric bypass counterexample fails closed on TropicalPotentialQuasimetric!
+  const bypassStates = ['c0', 'c1', 'c2', 'b'] as const
+  const bypassEdges = [
+    { from: 'c0', to: 'c1', cost: c(1n) },
+    { from: 'c1', to: 'c2', cost: c(1n) },
+    { from: 'c2', to: 'c0', cost: c(1n) },
+    { from: 'c0', to: 'b', cost: ZERO_COST },
+    { from: 'b', to: 'c2', cost: ZERO_COST },
+  ]
+  const partialBypassCyc = new CyclicCoordQuasimetric(
+    3n,
+    new Map<string, bigint>([
+      ['c0', 0n],
+      ['c1', 1n],
+      ['c2', 2n],
+    ]),
+  )
+  const partialPot = new TropicalPotentialQuasimetric({
+    states: bypassStates,
+    anchorKeys: ['c0'],
+    cyclicCoords: [partialBypassCyc],
+  })
+  const partialRelax = partialPot.relaxBellmanFixedPoint(bypassEdges)
+  assert.equal(
+    partialRelax.isBellmanFixedPoint,
+    false,
+    'Partial-domain CyclicCoordQuasimetric missing bypass state MUST fail Bellman fixed-point verification',
+  )
+  assert.equal(partialRelax.converged, false)
+  assert.ok(partialRelax.edgeViolations > 0n)
+  assert.equal(
+    costEq(partialPot.distance('c0', 'b'), INF_COST),
+    true,
+    'distance() must NOT skip INF_COST from out-of-domain cyclic coordinate',
+  )
+
+  const badLipschitzCyc = new CyclicCoordQuasimetric(
+    3n,
+    new Map<string, bigint>([
+      ['c0', 0n],
+      ['c1', 1n],
+      ['c2', 2n],
+      ['b', 0n],
+    ]),
+  )
+  const badLipPot = new TropicalPotentialQuasimetric({
+    states: bypassStates,
+    anchorKeys: ['c0'],
+    cyclicCoords: [badLipschitzCyc],
+  })
+  const badLipRelax = badLipPot.relaxBellmanFixedPoint(bypassEdges)
+  assert.equal(
+    badLipRelax.isBellmanFixedPoint,
+    false,
+    'Full-domain CyclicCoordQuasimetric violating d_mod(b, c2) <= 0 MUST fail closed',
+  )
+  assert.equal(badLipRelax.converged, false)
+  assert.ok(badLipRelax.edgeViolations > 0n)
 
   // Test B: 2-step alternating periodic corridor (pattern [1, 2], length 20, branching 3)
   const periodic2Budget: ResourceBudget = {

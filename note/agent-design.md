@@ -117,6 +117,8 @@ type DiscretePredicateAst =
       readonly remainder: bigint
     }
   | { readonly kind: 'stencil_sum_eq'; readonly indices: readonly number[]; readonly target: bigint }
+  | { readonly kind: 'window_sum_eq'; readonly startChannel: number; readonly windowLength: number; readonly target: bigint }
+  | { readonly kind: 'aggregate_ge'; readonly startChannel: number; readonly length: number; readonly threshold: bigint }
   | {
       readonly kind: 'temporal_latch'
       readonly setAction: string

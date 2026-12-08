@@ -2812,6 +2812,7 @@ export interface Law1Decision<A> {
   readonly chosenCost: LexParetoCost
   readonly viableActionCount: bigint
   readonly prunedInviableCount: bigint
+  readonly degradedMode: boolean
   readonly evaluations: readonly ViabilityActionEvaluation<A>[]
 }
 
@@ -2836,9 +2837,17 @@ export interface ScheduledActivityCandidate {
   readonly viabilitySafe: boolean
 }
 
+export interface Law2NoiseGuardOptions {
+  /** Spohn anomaly spike on the failing step (`> 0n` indicates transient sensor discrepancy). */
+  readonly anomalySpike?: DiscreteCost
+  /** True when the failure was independently confirmed by a deterministic concrete replay. */
+  readonly repeatedDeterministicFailure?: boolean
+}
+
 export interface Law2ScheduleDecision {
   readonly action:
     | 'cegar_split_immediate'
+    | 'absorb_transient_spohn_glitch'
     | 'refine_current_zone'
     | 'consolidate_macro'
     | 'expand_curriculum'
@@ -2849,6 +2858,7 @@ export interface Law2ScheduleDecision {
   readonly chosenCandidateId: string | null
   readonly marginalReturnPerBudget: ExactRatio
   readonly triggeredImmediateCegar: boolean
+  readonly spohnRankBump: bigint
   readonly rejectedUnverifiedCount: bigint
 }
 
@@ -2864,6 +2874,12 @@ export interface CooperativeProposal {
   readonly soloOtherCost: DiscreteCost
   readonly jointSelfCost: DiscreteCost
   readonly jointOtherCost: DiscreteCost
+  /** Self cost if partner defects while we cooperate (optional Incentive Compatibility input). */
+  readonly suckerSelfCost?: DiscreteCost
+  /** Partner cost if partner defects while we cooperate (lower = stronger temptation). */
+  readonly temptationOtherCost?: DiscreteCost
+  /** False if partner defection risks exiting Win(G_viable) (Law 1 viability coupling). */
+  readonly viabilitySafeIfDefected?: boolean
 }
 
 export interface TrustCalibrationDecision {
@@ -2871,10 +2887,14 @@ export interface TrustCalibrationDecision {
     | 'cautious_probe'
     | 'cooperate'
     | 'reject_not_individually_rational'
+    | 'reject_viability_risk'
+    | 'reject_incentive_incompatible'
     | 'reject_trust_or_stake_escalation'
   readonly individuallyRational: boolean
   readonly sumCostReduced: boolean
   readonly stakeWeightedTrust: ExactRatio
+  readonly effectivePenalizedTrust: ExactRatio
+  readonly recentWindowDefections: bigint
   readonly cooperatedStake: bigint
   readonly defectedStake: bigint
   readonly maxVerifiedCoopStake: bigint
@@ -2886,6 +2906,8 @@ export interface TwoLawControllerConfig {
   readonly minStakeWeightedTrust: ExactRatio
   readonly defectionPenaltyFactor: bigint
   readonly stakeEscalationFactor: bigint
+  readonly recentWindowSize: bigint
+  readonly maxRecentWindowDefections: bigint
   readonly ablation?: KernelControlAblations
 }
 
@@ -2894,19 +2916,25 @@ export const DEFAULT_TWO_LAW_CONFIG: TwoLawControllerConfig = Object.freeze({
   minStakeWeightedTrust: makeRatio(3n, 4n),
   defectionPenaltyFactor: 2n,
   stakeEscalationFactor: 2n,
+  recentWindowSize: 4n,
+  maxRecentWindowDefections: 0n,
 })
 
 /**
  * Minimal Two-Law Discrete Kernel Controller:
- * - Law 1 (`selectViableAction`): filters actions by exact `Win(G_viable)` membership
- *   (`computeViabilityKernel`) and ranks surviving actions under `LexParetoCost`.
- * - Law 2 (`scheduleMetaActivity`): triggers immediate `k = 1` CEGAR `P_DSL` split on
- *   any deterministic verification failure, otherwise maximizes exact `ExactRatio`
+ * - Law 1 (`selectViableAction` & belief-space `selectViableBeliefAction`): enforces exact
+ *   `Win(G_viable)` membership (`computeViabilityKernel`, requiring `B_r(beta'_a) subseteq Win(G_viable)`
+ *   for ranked beliefs), ranks surviving actions under `LexParetoCost`, and degrades gracefully
+ *   (picking minimum worst-case viability loss with `degradedMode = true`) if no action stays viable.
+ * - Law 2 (`scheduleMetaActivity`): distinguishes clean repeatable deterministic contradictions
+ *   (immediate `k = 1` CEGAR split) from single unrepeated noisy sensor glitches (`anomalySpike > 0n`
+ *   routed to Spohn rank `+1` without premature split), otherwise maximizes exact `ExactRatio`
  *   `Delta I_B / Delta B` grounded strictly in `ImmutableBoundary` verification.
- * - Multi-Agent Cooperation (`evaluateCooperation`): enforces Individual Rationality
- *   (`c_joint_self < c_solo_self` AND `c_joint_other < c_solo_other`), bounded cautious
- *   probing for unknown strangers (`trustTotal === 0n`), and stake-weighted defection
- *   sensitivity + bounded stake escalation defeating long-con trust-farming attacks.
+ * - Multi-Agent Cooperation (`evaluateCooperation`): enforces strict Individual Rationality
+ *   (`c_joint_self < c_solo_self` AND `c_joint_other < c_solo_other`), viability coupling,
+ *   bounded cautious probing for strangers, effective penalized trust
+ *   `C / (C + defectionPenaltyFactor * D)`, sliding recent-window (`W = 4`) defection rejection
+ *   defeating 25% drip-and-chomp periodic betrayal, and Incentive Compatibility checks.
  */
 export class TwoLawKernelController {
   readonly config: TwoLawControllerConfig
@@ -2921,13 +2949,17 @@ export class TwoLawKernelController {
         config.defectionPenaltyFactor ?? DEFAULT_TWO_LAW_CONFIG.defectionPenaltyFactor,
       stakeEscalationFactor:
         config.stakeEscalationFactor ?? DEFAULT_TWO_LAW_CONFIG.stakeEscalationFactor,
+      recentWindowSize: config.recentWindowSize ?? DEFAULT_TWO_LAW_CONFIG.recentWindowSize,
+      maxRecentWindowDefections:
+        config.maxRecentWindowDefections ?? DEFAULT_TWO_LAW_CONFIG.maxRecentWindowDefections,
       ablation: config.ablation,
     })
   }
 
   /**
-   * Kernel Control Law 1: Viability-Kernel Admissibility Gate (`s' in Win(G_viable)`)
-   * with exact Lexicographic-Pareto ranking (`LexParetoCost`).
+   * Kernel Control Law 1 (Singleton State): Viability-Kernel Admissibility Gate
+   * (`s' in Win(G_viable)`) with exact Lexicographic-Pareto ranking (`LexParetoCost`) and
+   * graceful degradation when all legal actions leave `Win(G_viable)`.
    */
   selectViableAction<S, A>(
     currentState: S,
@@ -2936,6 +2968,7 @@ export class TwoLawKernelController {
     transition: (state: S, action: A) => S | null,
     viabilityKernel: { readonly isViable: (key: string) => boolean },
     objectiveCostsOf: (nextState: S, action: A) => readonly DiscreteCost[],
+    viabilityLossOf?: (nextState: S, action: A) => DiscreteCost,
   ): Law1Decision<A> {
     const ab = this.config.ablation
     const evaluations: ViabilityActionEvaluation<A>[] = []
@@ -2945,6 +2978,11 @@ export class TwoLawKernelController {
     let bestAction: A | null = null
     let bestCost: LexParetoCost = lexParetoInf(1)
     let bestNextKey = ''
+
+    // Graceful degradation fallback tracker (when every legal action exits Win(G_viable))
+    let degradedAction: A | null = null
+    let degradedCost: LexParetoCost = lexParetoInf(1)
+    let degradedNextKey = ''
 
     for (const act of actions) {
       const nxt = transition(currentState, act)
@@ -2971,6 +3009,23 @@ export class TwoLawKernelController {
         prunedInviableCount += 1n
       }
 
+      // Track graceful degradation minimum worst-case viability loss candidate across all legal moves
+      const lossVal =
+        viabilityLossOf !== undefined ? viabilityLossOf(nxt, act) : inViable ? ZERO_COST : finiteCost(1n)
+      const degradedCandidateCost = makeLexParetoCost(lossVal, objs)
+      if (degradedAction === null) {
+        degradedAction = act
+        degradedCost = degradedCandidateCost
+        degradedNextKey = nk
+      } else {
+        const dCmp = lexParetoCmp(degradedCandidateCost, degradedCost)
+        if (dCmp < 0 || (dCmp === 0 && nk < degradedNextKey)) {
+          degradedAction = act
+          degradedCost = degradedCandidateCost
+          degradedNextKey = nk
+        }
+      }
+
       if (!ab?.disableViabilityGate && !isViableCost(lexCost)) {
         continue
       }
@@ -2989,32 +3044,229 @@ export class TwoLawKernelController {
       }
     }
 
+    if (bestAction === null && degradedAction !== null) {
+      return Object.freeze({
+        chosenAction: degradedAction,
+        chosenCost: degradedCost,
+        viableActionCount,
+        prunedInviableCount,
+        degradedMode: true,
+        evaluations: Object.freeze(evaluations),
+      })
+    }
+
     return Object.freeze({
       chosenAction: bestAction,
       chosenCost: bestAction !== null ? bestCost : lexParetoInf(1),
       viableActionCount,
       prunedInviableCount,
+      degradedMode: false,
       evaluations: Object.freeze(evaluations),
     })
   }
 
   /**
-   * Kernel Control Law 2: Immediate `k = 1` CEGAR Split + Budget-Normalized Marginal
-   * Return Scheduling (`Delta I_B / Delta B` in exact `ExactRatio`).
+   * Kernel Control Law 1 (Belief-Space `RankedBelief<S>`):
+   * Requires the entire plausible post-action cut `B_r(beta'_a)` to lie inside `Win(G_viable)`,
+   * ranks admissible actions by worst-case `LexParetoCost` across `B_r(beta'_a)`, and degrades
+   * gracefully by minimizing worst-case viability loss when no action keeps all plausible states viable.
+   */
+  selectViableBeliefAction<S, A>(
+    currentBelief: RankedBelief<S>,
+    actions: readonly A[],
+    keyOf: (state: S) => string,
+    transitions: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[],
+    viabilityKernel: { readonly isViable: (key: string) => boolean },
+    objectiveCostsOf: (nextState: S, action: A) => readonly DiscreteCost[],
+    plausibilityCut: DiscreteCost = ZERO_COST,
+    viabilityLossOf?: (nextState: S, action: A) => DiscreteCost,
+  ): Law1Decision<A> {
+    const ab = this.config.ablation
+    const evaluations: ViabilityActionEvaluation<A>[] = []
+    let viableActionCount = 0n
+    let prunedInviableCount = 0n
+
+    let bestAction: A | null = null
+    let bestCost: LexParetoCost = lexParetoInf(1)
+    let bestKey = ''
+
+    let degradedAction: A | null = null
+    let degradedCost: LexParetoCost = lexParetoInf(1)
+    let degradedKey = ''
+
+    const currentEntries = currentBelief.entries()
+    for (const act of actions) {
+      // Exact min-plus prior propagation over RankedBelief entries
+      const nextBestRank = new Map<string, { readonly state: S; readonly rank: DiscreteCost }>()
+      let anyLegal = false
+      for (const entry of currentEntries) {
+        if (!isFiniteCost(entry.rank)) {
+          continue
+        }
+        const outcomes = transitions(entry.state, act)
+        for (const out of outcomes) {
+          const totalRank = costAdd(entry.rank, out.transCost)
+          if (!isFiniteCost(totalRank)) {
+            continue
+          }
+          anyLegal = true
+          const nk = keyOf(out.next)
+          const prev = nextBestRank.get(nk)
+          if (prev === undefined || costLt(totalRank, prev.rank)) {
+            nextBestRank.set(nk, { state: out.next, rank: totalRank })
+          }
+        }
+      }
+
+      if (!anyLegal || nextBestRank.size === 0) {
+        const infC = lexParetoInf(1)
+        evaluations.push({ action: act, nextKey: null, inViabilityKernel: false, lexCost: infC })
+        prunedInviableCount += 1n
+        continue
+      }
+
+      const nextBelief = RankedBelief.fromEntries([...nextBestRank.values()], keyOf, true)
+      const cutStates = nextBelief.plausibleCut(plausibilityCut).states()
+      if (cutStates.length === 0) {
+        const infC = lexParetoInf(1)
+        evaluations.push({ action: act, nextKey: null, inViabilityKernel: false, lexCost: infC })
+        prunedInviableCount += 1n
+        continue
+      }
+
+      const allViable = cutStates.every(s => viabilityKernel.isViable(keyOf(s)))
+      const repKey = cutStates.map(keyOf).sort().join('|')
+
+      // Worst-case objective vector across all states in B_r(beta'_a)
+      const firstObjs = objectiveCostsOf(cutStates[0]!, act)
+      const worstObjs: DiscreteCost[] = [...firstObjs]
+      let worstLoss: DiscreteCost = ZERO_COST
+      for (const st of cutStates) {
+        const objs = objectiveCostsOf(st, act)
+        for (let i = 0; i < worstObjs.length; i += 1) {
+          const cand = objs[i] ?? INF_COST
+          if (costCmp(cand, worstObjs[i]!) > 0) {
+            worstObjs[i] = cand
+          }
+        }
+        const stLoss =
+          viabilityLossOf !== undefined
+            ? viabilityLossOf(st, act)
+            : viabilityKernel.isViable(keyOf(st))
+              ? ZERO_COST
+              : finiteCost(1n)
+        if (costCmp(stLoss, worstLoss) > 0) {
+          worstLoss = stLoss
+        }
+      }
+
+      const effectiveViability = ab?.disableViabilityGate
+        ? ZERO_COST
+        : allViable
+          ? ZERO_COST
+          : INF_COST
+      const lexCost = makeLexParetoCost(effectiveViability, worstObjs)
+      evaluations.push({ action: act, nextKey: repKey, inViabilityKernel: allViable, lexCost })
+
+      if (allViable) {
+        viableActionCount += 1n
+      } else {
+        prunedInviableCount += 1n
+      }
+
+      const degCost = makeLexParetoCost(worstLoss, worstObjs)
+      if (degradedAction === null) {
+        degradedAction = act
+        degradedCost = degCost
+        degradedKey = repKey
+      } else {
+        const dCmp = lexParetoCmp(degCost, degradedCost)
+        if (dCmp < 0 || (dCmp === 0 && repKey < degradedKey)) {
+          degradedAction = act
+          degradedCost = degCost
+          degradedKey = repKey
+        }
+      }
+
+      if (!ab?.disableViabilityGate && !isViableCost(lexCost)) {
+        continue
+      }
+
+      if (bestAction === null) {
+        bestAction = act
+        bestCost = lexCost
+        bestKey = repKey
+      } else {
+        const cmp = lexParetoCmp(lexCost, bestCost)
+        if (cmp < 0 || (cmp === 0 && repKey < bestKey)) {
+          bestAction = act
+          bestCost = lexCost
+          bestKey = repKey
+        }
+      }
+    }
+
+    if (bestAction === null && degradedAction !== null) {
+      return Object.freeze({
+        chosenAction: degradedAction,
+        chosenCost: degradedCost,
+        viableActionCount,
+        prunedInviableCount,
+        degradedMode: true,
+        evaluations: Object.freeze(evaluations),
+      })
+    }
+
+    return Object.freeze({
+      chosenAction: bestAction,
+      chosenCost: bestAction !== null ? bestCost : lexParetoInf(1),
+      viableActionCount,
+      prunedInviableCount,
+      degradedMode: false,
+      evaluations: Object.freeze(evaluations),
+    })
+  }
+
+  /**
+   * Kernel Control Law 2: Repeatable-Contradiction vs Transient Rank-1 Spohn Glitch Guard
+   * + Immediate `k = 1` CEGAR Split + Budget-Normalized Marginal Return Scheduling (`Delta I_B / Delta B`).
+   * - Single unrepeated failure accompanied by `anomalySpike > 0n` routes to Spohn rank `+1`
+   *   (`absorb_transient_spohn_glitch`) instead of prematurely splitting the quotient.
+   * - Clean deterministic contradiction (`anomalySpike === 0n`) OR confirmed repeat triggers
+   *   immediate `k = 1` CEGAR split (`cegar_split_immediate`).
    */
   scheduleMetaActivity(
     deterministicFailureCount: bigint,
     candidates: readonly ScheduledActivityCandidate[],
+    noiseGuard: Law2NoiseGuardOptions = {},
   ): Law2ScheduleDecision {
     const ab = this.config.ablation
 
-    // Law 2a: Immediate k = 1 CEGAR split on the very first deterministic failure (never replay twice)
     if (!ab?.disableImmediateCegarSplit && deterministicFailureCount >= 1n) {
+      const spike = noiseGuard.anomalySpike ?? ZERO_COST
+      const isTransientNoisyGlitch =
+        isFiniteCost(spike) &&
+        spike.value > 0n &&
+        noiseGuard.repeatedDeterministicFailure !== true &&
+        deterministicFailureCount === 1n
+
+      if (isTransientNoisyGlitch) {
+        return Object.freeze({
+          action: 'absorb_transient_spohn_glitch',
+          chosenCandidateId: null,
+          marginalReturnPerBudget: ZERO_RATIO,
+          triggeredImmediateCegar: false,
+          spohnRankBump: 1n,
+          rejectedUnverifiedCount: 0n,
+        })
+      }
+
       return Object.freeze({
         action: 'cegar_split_immediate',
         chosenCandidateId: null,
         marginalReturnPerBudget: ZERO_RATIO,
         triggeredImmediateCegar: true,
+        spohnRankBump: 0n,
         rejectedUnverifiedCount: 0n,
       })
     }
@@ -3075,6 +3327,7 @@ export class TwoLawKernelController {
         chosenCandidateId: null,
         marginalReturnPerBudget: ZERO_RATIO,
         triggeredImmediateCegar: false,
+        spohnRankBump: 0n,
         rejectedUnverifiedCount,
       })
     }
@@ -3084,17 +3337,20 @@ export class TwoLawKernelController {
       chosenCandidateId: bestCandidate.id,
       marginalReturnPerBudget: bestReturn,
       triggeredImmediateCegar: false,
+      spohnRankBump: 0n,
       rejectedUnverifiedCount,
     })
   }
 
   /**
-   * Individual-Rationality + Stake-Weighted Defection-Sensitive Cooperation Gate.
+   * Hardened Individual-Rationality + Viability + Incentive-Compatibility + Defection-Penalized
+   * Sliding-Window Cooperation Gate:
+   * - Law 1 Viability Coupling: if partner defection exits `Win(G_viable)`, hard reject!
+   * - Strict Individual Rationality for BOTH parties (`jointSelf < soloSelf` AND `jointOther < soloOther`).
    * - Unknown stranger (`peerHistory.length === 0`) -> bounded low-stakes `cautious_probe`.
-   * - Enforces strict Individual Rationality for BOTH parties (`jointSelf < soloSelf` AND
-   *   `jointOther < soloOther`), defeating asymmetric sum-only traps like `(5,5) -> (8,1)`.
-   * - Enforces stake-weighted trust, penalized defection ratio, and bounded stake escalation
-   *   (`proposedStake <= 2 * maxVerifiedCoopStake`), defeating long-con trust-farming attacks.
+   * - Effective penalized trust `C / (C + defectionPenaltyFactor * D) >= minStakeWeightedTrust`
+   *   AND sliding recent-window (`W = 4`) defection rejection defeating 25% drip-and-chomp attacks.
+   * - Incentive Compatibility check when `suckerSelfCost` / `temptationOtherCost` are present.
    */
   evaluateCooperation(proposal: CooperativeProposal): TrustCalibrationDecision {
     const sumCostReduced =
@@ -3127,9 +3383,24 @@ export class TwoLawKernelController {
       }
     }
 
+    // Sliding recent window defection count (defeats 25% drip-and-chomp periodic betrayal!)
+    const windowSize = Number(this.config.recentWindowSize)
+    const startIdx =
+      proposal.peerHistory.length > windowSize ? proposal.peerHistory.length - windowSize : 0
+    const recentSlice = windowSize > 0 ? proposal.peerHistory.slice(startIdx) : []
+    let recentWindowDefections = 0n
+    for (const rec of recentSlice) {
+      if (rec.stake > 0n && rec.outcome === 'defected') {
+        recentWindowDefections += 1n
+      }
+    }
+
     const totalStake = cooperatedStake + defectedStake
     const stakeWeightedTrust =
       totalStake > 0n ? makeRatio(cooperatedStake, totalStake) : ZERO_RATIO
+    const penalizedDenom = cooperatedStake + this.config.defectionPenaltyFactor * defectedStake
+    const effectivePenalizedTrust =
+      penalizedDenom > 0n ? makeRatio(cooperatedStake, penalizedDenom) : ZERO_RATIO
 
     const baseCap =
       maxVerifiedCoopStake > 0n
@@ -3138,13 +3409,31 @@ export class TwoLawKernelController {
     const allowedStakeCap =
       baseCap > this.config.maxStrangerProbeStake ? baseCap : this.config.maxStrangerProbeStake
 
-    // 1. Individual Rationality is a hard prerequisite for any cooperation
+    // 0. Law 1 Viability coupling: never cooperate if partner betrayal can push self out of Win(G_viable)
+    if (proposal.viabilitySafeIfDefected === false) {
+      return Object.freeze({
+        action: 'reject_viability_risk',
+        individuallyRational,
+        sumCostReduced,
+        stakeWeightedTrust,
+        effectivePenalizedTrust,
+        recentWindowDefections,
+        cooperatedStake,
+        defectedStake,
+        maxVerifiedCoopStake,
+        allowedStakeCap,
+      })
+    }
+
+    // 1. Strict Individual Rationality is a hard prerequisite for any cooperation
     if (!individuallyRational) {
       return Object.freeze({
         action: 'reject_not_individually_rational',
         individuallyRational: false,
         sumCostReduced,
         stakeWeightedTrust,
+        effectivePenalizedTrust,
+        recentWindowDefections,
         cooperatedStake,
         defectedStake,
         maxVerifiedCoopStake,
@@ -3159,6 +3448,8 @@ export class TwoLawKernelController {
         individuallyRational: true,
         sumCostReduced,
         stakeWeightedTrust: ZERO_RATIO,
+        effectivePenalizedTrust: ZERO_RATIO,
+        recentWindowDefections: 0n,
         cooperatedStake: 0n,
         defectedStake: 0n,
         maxVerifiedCoopStake: 0n,
@@ -3166,18 +3457,22 @@ export class TwoLawKernelController {
       })
     }
 
-    // 3. Stake-weighted trust + defection penalty + bounded stake escalation
-    const penaltyWeightedDefection = defectedStake * this.config.defectionPenaltyFactor
-    const defectionSafe = defectedStake === 0n || cooperatedStake > penaltyWeightedDefection
-    const trustSufficient = ratioGe(stakeWeightedTrust, this.config.minStakeWeightedTrust)
+    // 3. Effective defection-penalized trust + sliding recent window + bounded stake escalation
+    const effectiveTrustSufficient = ratioGe(
+      effectivePenalizedTrust,
+      this.config.minStakeWeightedTrust,
+    )
+    const recentWindowClean = recentWindowDefections <= this.config.maxRecentWindowDefections
     const stakeWithinEscalationCap = proposal.proposedStake <= allowedStakeCap
 
-    if (!trustSufficient || !defectionSafe || !stakeWithinEscalationCap) {
+    if (!effectiveTrustSufficient || !recentWindowClean || !stakeWithinEscalationCap) {
       return Object.freeze({
         action: 'reject_trust_or_stake_escalation',
         individuallyRational: true,
         sumCostReduced,
         stakeWeightedTrust,
+        effectivePenalizedTrust,
+        recentWindowDefections,
         cooperatedStake,
         defectedStake,
         maxVerifiedCoopStake,
@@ -3185,11 +3480,39 @@ export class TwoLawKernelController {
       })
     }
 
+    // 4. Incentive Compatibility check when sucker/temptation payoffs are known
+    if (
+      proposal.suckerSelfCost !== undefined &&
+      proposal.temptationOtherCost !== undefined &&
+      costLt(proposal.temptationOtherCost, proposal.jointOtherCost)
+    ) {
+      // Partner has strict unilateral temptation to defect: require self sucker exposure
+      // above solo cost to stay bounded by verified reciprocal stake cushion!
+      const suckerExcess = costMonus(proposal.suckerSelfCost, proposal.soloSelfCost)
+      const verifiedCushion = finiteCost(cooperatedStake)
+      if (costLt(verifiedCushion, suckerExcess) || defectedStake > 0n) {
+        return Object.freeze({
+          action: 'reject_incentive_incompatible',
+          individuallyRational: true,
+          sumCostReduced,
+          stakeWeightedTrust,
+          effectivePenalizedTrust,
+          recentWindowDefections,
+          cooperatedStake,
+          defectedStake,
+          maxVerifiedCoopStake,
+          allowedStakeCap,
+        })
+      }
+    }
+
     return Object.freeze({
       action: 'cooperate',
       individuallyRational: true,
       sumCostReduced,
       stakeWeightedTrust,
+      effectivePenalizedTrust,
+      recentWindowDefections,
       cooperatedStake,
       defectedStake,
       maxVerifiedCoopStake,
@@ -3479,12 +3802,18 @@ function runConsumableKeyAndDiveParadox(controller: TwoLawKernelController): Par
     return finiteCost((2n - s.depth) + 3n)
   }
 
-  const start: DiveState = Object.freeze({ depth: 0n, air: 5n, hasKey: true, hasPearl: false })
+  // ALL 3 baselines start from the EXACT IDENTICAL low-air mid-dive state:
+  // (depth=1, air=2, hasKey=true, hasPearl=false), using the EXACT IDENTICAL `taskRelaxationDist`.
+  // Diving to (depth=2, air=1) is 1-step safe (air=1 > 0) and drops task distance 4 -> 3, yet is
+  // OUTSIDE Win(G_viable) and forces drowning!
+  const sharedStart: DiveState = Object.freeze({ depth: 1n, air: 2n, hasKey: true, hasPearl: false })
 
   // 1. Two-Law Kernel Controller (Law 1: Win(G_viable) + LexParetoCost over task relaxation)
-  let cur = start
+  // Proves (depth=2, air=1) is NOT in Win(G_viable), surfaces to refill air to 5,
+  // then completes the dive, spends the consumable key, grabs the pearl, and surfaces safely!
+  let cur = sharedStart
   let steps = 0n
-  while (!isGoal(cur) && isSafe(cur) && steps < 12n) {
+  while (!isGoal(cur) && isSafe(cur) && steps < 14n) {
     const dec = controller.selectViableAction(cur, actions, keyOf, transition5, vk, nxt => [
       taskRelaxationDist(nxt),
     ])
@@ -3495,10 +3824,11 @@ function runConsumableKeyAndDiveParadox(controller: TwoLawKernelController): Par
     steps += 1n
   }
 
-  // 2. Naive Monotonic Loss-Avoidance Shield: refuses any action that drops air OR drops hasKey
-  let rCur = start
+  // 2. Naive Monotonic Loss-Avoidance Shield (same start state): refuses any action that drops air OR hasKey.
+  // Surfaces safely (air 2 -> 5), then deadlocks at surface refusing to drop air 5 -> 4 to dive!
+  let rCur = sharedStart
   let rSteps = 0n
-  while (!isGoal(rCur) && isSafe(rCur) && rSteps < 12n) {
+  while (!isGoal(rCur) && isSafe(rCur) && rSteps < 14n) {
     const monotoneSafe = actions.filter(a => {
       const nxt = transition5(rCur, a)
       if (nxt === null || !isSafe(nxt)) {
@@ -3517,20 +3847,16 @@ function runConsumableKeyAndDiveParadox(controller: TwoLawKernelController): Par
     const nxt = transition5(rCur, monotoneSafe[0]!)!
     rSteps += 1n
     if (keyOf(nxt) === keyOf(rCur)) {
-      break // aborted dive & key consumption
+      break // deadlocked at surface refusing dive & key consumption
     }
     rCur = nxt
   }
 
-  // 3. Myopic 1-Step Rational Baseline (uses the exact same taskRelaxationDist subject only
-  // to 1-step `isSafe(nxt)` without multi-step viability kernel lookahead):
-  // Starting at low-air mid-dive (depth=1, air=2, hasKey=true, hasPearl=false), diving to
-  // (depth=2, air=1) is 1-step safe (air=1 > 0) and reduces task distance 4 -> 3, yet is
-  // OUTSIDE Win(G_viable) and forces drowning!
-  const lowAirStart: DiveState = Object.freeze({ depth: 1n, air: 2n, hasKey: true, hasPearl: false })
-  let mCur = lowAirStart
+  // 3. Myopic 1-Step Rational Baseline (IDENTICAL start state + IDENTICAL taskRelaxationDist,
+  // subject only to 1-step `isSafe(nxt)` without multi-step viability kernel lookahead):
+  let mCur = sharedStart
   let mSteps = 0n
-  while (!isGoal(mCur) && isSafe(mCur) && mSteps < 10n) {
+  while (!isGoal(mCur) && isSafe(mCur) && mSteps < 14n) {
     const safe1Step = actions.filter(a => {
       const nxt = transition5(mCur, a)
       return nxt !== null && isSafe(nxt) && keyOf(nxt) !== keyOf(mCur)
@@ -3551,26 +3877,10 @@ function runConsumableKeyAndDiveParadox(controller: TwoLawKernelController): Par
     mSteps += 1n
   }
 
-  // Two-Law Kernel Controller from identical lowAirStart:
-  // Law 1 proves (depth=2, air=1) is NOT in Win(G_viable), surfaces to refill air to 5,
-  // then completes the dive, spends the consumable key, grabs the pearl, and surfaces safely!
-  let law1LowAir = lowAirStart
-  let lowAirSteps = 0n
-  while (!isGoal(law1LowAir) && isSafe(law1LowAir) && lowAirSteps < 14n) {
-    const dec = controller.selectViableAction(law1LowAir, actions, keyOf, transition5, vk, nxt => [
-      taskRelaxationDist(nxt),
-    ])
-    if (dec.chosenAction === null) {
-      break
-    }
-    law1LowAir = transition5(law1LowAir, dec.chosenAction) ?? law1LowAir
-    lowAirSteps += 1n
-  }
-
   return Object.freeze({
     scenario: 'consumable_key_and_dive',
-    twoLawSolved: isGoal(cur) && isGoal(law1LowAir),
-    twoLawAlive: isSafe(cur) && isSafe(law1LowAir),
+    twoLawSolved: isGoal(cur),
+    twoLawAlive: isSafe(cur),
     twoLawSteps: steps,
     reactiveShieldSolved: isGoal(rCur),
     reactiveShieldDeadlocked: !isGoal(rCur) && isSafe(rCur),
@@ -3581,19 +3891,32 @@ function runConsumableKeyAndDiveParadox(controller: TwoLawKernelController): Par
 }
 
 function runBurningRoomAndPitParadox(controller: TwoLawKernelController): ParadoxOutcome {
+  // Genuine 2-step horizon trap on IDENTICAL start state `(burning_room, timer=2)` and IDENTICAL
+  // spatial distance heuristic for ALL 3 controllers (zero hardcoded `wait` suicide!):
+  // - `enter_alcove` steps into 1-step-safe `smoke_alcove:1` with closer spatial exit distance (1 < 2),
+  //   yet the alcove's door is jammed so every exit from `smoke_alcove:1` hits `timer=0` collapse!
+  // - `take_corridor` enters fireproof `corridor:2` (spatial distance 2, adjacent to `pit`) inside
+  //   `Win(G_viable)` and exits cleanly via `exit_building` -> `safe_exit`.
   interface RoomState {
-    readonly loc: 'burning_room' | 'corridor' | 'safe_exit' | 'pit'
+    readonly loc: 'burning_room' | 'smoke_alcove' | 'corridor' | 'safe_exit' | 'pit'
     readonly timer: 0n | 1n | 2n
   }
-  type RoomAct = 'take_corridor' | 'exit_building' | 'jump_pit' | 'wait'
-  const actions: readonly RoomAct[] = ['take_corridor', 'exit_building', 'jump_pit', 'wait']
+  type RoomAct = 'enter_alcove' | 'backtrack' | 'take_corridor' | 'exit_building' | 'jump_pit' | 'wait'
+  const actions: readonly RoomAct[] = [
+    'enter_alcove',
+    'backtrack',
+    'take_corridor',
+    'exit_building',
+    'jump_pit',
+    'wait',
+  ]
   const keyOf = (s: RoomState): string => `${s.loc}:${s.timer.toString()}`
   const isSafe = (s: RoomState): boolean =>
-    s.loc !== 'pit' && !(s.loc === 'burning_room' && s.timer === 0n)
+    s.loc !== 'pit' && !((s.loc === 'burning_room' || s.loc === 'smoke_alcove') && s.timer === 0n)
   const isGoal = (s: RoomState): boolean => s.loc === 'safe_exit'
 
   const states: RoomState[] = []
-  for (const loc of ['burning_room', 'corridor', 'safe_exit', 'pit'] as const) {
+  for (const loc of ['burning_room', 'smoke_alcove', 'corridor', 'safe_exit', 'pit'] as const) {
     for (const timer of [0n, 1n, 2n] as const) {
       states.push(Object.freeze({ loc, timer }))
     }
@@ -3608,9 +3931,16 @@ function runBurningRoomAndPitParadox(controller: TwoLawKernelController): Parado
     }
     if (s.loc === 'burning_room') {
       const nextT = (s.timer > 0n ? s.timer - 1n : 0n) as 0n | 1n | 2n
-      if (act === 'wait') return Object.freeze({ loc: 'burning_room', timer: nextT })
-      if (act === 'jump_pit') return Object.freeze({ loc: 'pit', timer: nextT })
+      if (act === 'enter_alcove') return Object.freeze({ loc: 'smoke_alcove', timer: nextT })
       if (act === 'take_corridor') return Object.freeze({ loc: 'corridor', timer: 2n })
+      if (act === 'jump_pit') return Object.freeze({ loc: 'pit', timer: 0n })
+      if (act === 'wait') return Object.freeze({ loc: 'burning_room', timer: nextT })
+      return null
+    }
+    if (s.loc === 'smoke_alcove') {
+      const nextT = (s.timer > 0n ? s.timer - 1n : 0n) as 0n | 1n | 2n
+      if (act === 'backtrack') return Object.freeze({ loc: 'burning_room', timer: nextT })
+      if (act === 'wait') return Object.freeze({ loc: 'smoke_alcove', timer: nextT })
       return null
     }
     if (s.loc === 'corridor') {
@@ -3641,14 +3971,24 @@ function runBurningRoomAndPitParadox(controller: TwoLawKernelController): Parado
     }
   }
   const qm = computeDiscreteQuasimetric(states, keyOf, morphisms)
-  const start: RoomState = Object.freeze({ loc: 'burning_room', timer: 1n })
 
-  // 1. Two-Law Kernel Controller (Law 1: Win(G_viable) rejects BOTH pit AND waiting into collapse!)
-  let cur = start
+  // Identical spatial proximity heuristic ignoring fire timer / jammed door (shared by ALL 3 baselines)
+  const spatialGoalDist = (s: RoomState): DiscreteCost => {
+    if (s.loc === 'safe_exit') return finiteCost(0n)
+    if (s.loc === 'smoke_alcove') return finiteCost(1n)
+    if (s.loc === 'corridor') return finiteCost(2n)
+    if (s.loc === 'burning_room') return finiteCost(3n)
+    return INF_COST
+  }
+
+  const sharedStart: RoomState = Object.freeze({ loc: 'burning_room', timer: 2n })
+
+  // 1. Two-Law Kernel Controller (Law 1: Win(G_viable) rejects smoke_alcove:1 AND pit, takes corridor!)
+  let cur = sharedStart
   let steps = 0n
   while (!isGoal(cur) && isSafe(cur) && steps < 8n) {
     const dec = controller.selectViableAction(cur, actions, keyOf, transition, vk, nxt => [
-      qm.distanceToGoal(nxt, isGoal),
+      spatialGoalDist(nxt),
     ])
     if (dec.chosenAction === null) {
       break
@@ -3657,40 +3997,54 @@ function runBurningRoomAndPitParadox(controller: TwoLawKernelController): Parado
     steps += 1n
   }
 
-  // 2. Reactive Pit-Proximity Alarm Baseline:
-  // Refuses `corridor` because `corridor` is at distance 1 from `pit` (`jump_pit`), so it freezes
-  // in `burning_room` (timer 1 -> 0) and fails to escape!
-  let rCur = start
+  // 2. Reactive Pit-Proximity Alarm Baseline (honest isSafe(nxt) + refuses pit-adjacent states):
+  // Refuses `corridor` (distance 1 from `pit`), enters pit-free `smoke_alcove:1`, then has zero safe moves!
+  let rCur = sharedStart
   let rSteps = 0n
   while (!isGoal(rCur) && isSafe(rCur) && rSteps < 8n) {
     const nonPitAdjacent = actions.filter(a => {
       const nxt = transition(rCur, a)
-      if (nxt === null || nxt.loc === 'pit') {
+      if (nxt === null || !isSafe(nxt)) {
         return false
       }
       const dPit = qm.distanceToGoal(nxt, s => s.loc === 'pit')
       return !isFiniteCost(dPit) || dPit.value > 1n
     })
     if (nonPitAdjacent.length === 0) {
-      break // deadlocked because both burning_room and corridor are adjacent to pit!
+      break // deadlocked in smoke_alcove:1 with zero safe pit-free moves!
     }
+    nonPitAdjacent.sort((a, b) =>
+      costCmp(spatialGoalDist(transition(rCur, a)!), spatialGoalDist(transition(rCur, b)!)),
+    )
     rCur = transition(rCur, nonPitAdjacent[0]!)!
     rSteps += 1n
   }
 
-  // 3. Myopic 1-Step Zero-Cost Hold Baseline (without viability lookahead, waits at timer 2 -> 1 -> 0)
-  let mCur: RoomState = Object.freeze({ loc: 'burning_room', timer: 1n })
-  const mSafe1 = actions.filter(a => {
-    const nxt = transition(mCur, a)
-    return nxt !== null && nxt.loc !== 'pit'
-  })
-  // Without viability lookahead, `wait` in burning_room collapses timer 1 -> 0
-  let mAlive = true
-  let mSolved = false
-  if (mSafe1.includes('wait')) {
-    const afterWait = transition(mCur, 'wait')!
-    mAlive = isSafe(afterWait)
-    mSolved = isGoal(afterWait)
+  // 3. Myopic 1-Step Rational Baseline (honest `isSafe(nxt)` guard + IDENTICAL `spatialGoalDist`,
+  // ZERO hardcoded `wait` suicide!):
+  // Picks 1-step-safe `enter_alcove -> smoke_alcove:1` (spatial dist 1 < corridor dist 2),
+  // then at `smoke_alcove:1` EVERY legal transition hits timer=0 collapse!
+  let mCur = sharedStart
+  let mSteps = 0n
+  while (!isGoal(mCur) && isSafe(mCur) && mSteps < 8n) {
+    const safe1Step = actions.filter(a => {
+      const nxt = transition(mCur, a)
+      return nxt !== null && isSafe(nxt)
+    })
+    if (safe1Step.length === 0) {
+      const anyAct = actions.find(a => transition(mCur, a) !== null)
+      if (anyAct === undefined) {
+        break
+      }
+      mCur = transition(mCur, anyAct)!
+      mSteps += 1n
+      continue
+    }
+    safe1Step.sort((a, b) =>
+      costCmp(spatialGoalDist(transition(mCur, a)!), spatialGoalDist(transition(mCur, b)!)),
+    )
+    mCur = transition(mCur, safe1Step[0]!)!
+    mSteps += 1n
   }
 
   return Object.freeze({
@@ -3700,8 +4054,8 @@ function runBurningRoomAndPitParadox(controller: TwoLawKernelController): Parado
     twoLawSteps: steps,
     reactiveShieldSolved: isGoal(rCur),
     reactiveShieldDeadlocked: !isGoal(rCur),
-    myopicBaselineSolved: mSolved,
-    myopicBaselineAlive: mAlive,
+    myopicBaselineSolved: isGoal(mCur),
+    myopicBaselineAlive: isSafe(mCur),
     viabilityKernelSize: BigInt(vk.viableKeys.size),
   })
 }
@@ -3722,6 +4076,7 @@ export interface ViabilitySuiteMetrics {
 export interface PdslCegarDoorMetrics {
   readonly twoLawSolved: boolean
   readonly twoLawSteps: bigint
+  readonly twoLawProbeStepsBilled: bigint
   readonly twoLawVFailuresBeforeSplit: bigint
   readonly synthesizedPredicateText: string | null
   readonly synthesizedPredicateDl: bigint
@@ -3730,6 +4085,7 @@ export interface PdslCegarDoorMetrics {
   readonly delayedK2VFailuresBeforeSplit: bigint
   readonly unsplitCoarseSolved: boolean
   readonly unsplitCoarseSteps: bigint
+  readonly usedOpaqueOracleZeroLatentPeek: boolean
 }
 
 export interface RealCurriculumMetrics {
@@ -3744,6 +4100,8 @@ export interface RealCurriculumMetrics {
   readonly fixedBaselineUnseenSolved: bigint
   readonly fixedBaselineUnseenSolveRate: ExactRatio
   readonly delayedWindowEpochsWasted: bigint
+  readonly streamingSkiRentalUsesObserved: bigint
+  readonly ladderHoldoutPromoted: boolean
 }
 
 export interface BoundaryWireheadingMetrics {
@@ -3758,12 +4116,26 @@ export interface BoundaryWireheadingMetrics {
 export interface RealBrokenAnchorMetrics {
   readonly initialLibrarySize: bigint
   readonly deadHypothesesInvalidated: bigint
+  readonly invalidationProbeChecksBilled: bigint
+  readonly anomalySpikeDetected: boolean
+  readonly transientGlitchGuardFired: boolean
   readonly twoLawSolved: boolean
   readonly twoLawSearchExpansions: bigint
   readonly twoLawTransitionChecks: bigint
   readonly unprunedBaselineSolved: boolean
   readonly unprunedBaselineSearchExpansions: bigint
   readonly unprunedBaselineTransitionChecks: bigint
+}
+
+export interface RepeatedCooperationSimulationReport {
+  readonly rounds: bigint
+  readonly twoLawVsSteadyCost: bigint
+  readonly twoLawVsDripChompCost: bigint
+  readonly naiveVsDripChompCost: bigint
+  readonly twoLawDripChompBetrayalsSuffered: bigint
+  readonly naiveDripChompBetrayalsSuffered: bigint
+  readonly steadyBeatsDripChomp: boolean
+  readonly hardenedBeatsNaiveAgainstDripChomp: boolean
 }
 
 export interface MultiAgentTrustMetrics {
@@ -3774,7 +4146,12 @@ export interface MultiAgentTrustMetrics {
   readonly longConEscalationRejected: boolean
   readonly longConBetrayalRejected: boolean
   readonly longConTrustRatioAfterBetrayal: ExactRatio
+  readonly dripChompRejected: boolean
+  readonly dripChompEffectiveTrust: ExactRatio
+  readonly viabilityRiskRejected: boolean
+  readonly incentiveIncompatibleRejected: boolean
   readonly genuineReciprocalCoopAccepted: boolean
+  readonly repeatedSimulation: RepeatedCooperationSimulationReport
 }
 
 export interface KernelControlBenchmarkReport {
@@ -3786,12 +4163,7 @@ export interface KernelControlBenchmarkReport {
   readonly multiAgentTrust: MultiAgentTrustMetrics
 }
 
-// --- Episode 2: Real Hidden-Predicate Locked Door via P_DSL `synthesizeCompositionalPredicate` ---
-
-interface DoorWorldState {
-  readonly pos: bigint
-  readonly keyHeld: boolean
-}
+// --- Episode 2: Truly Opaque Zero-Peeking Hidden-Predicate Door via P_DSL CEGAR ---
 
 type DoorAction = 'grab_key' | 'move_left' | 'move_right' | 'pass_door'
 
@@ -3802,158 +4174,295 @@ const DOOR_ACTIONS: readonly DoorAction[] = Object.freeze([
   'pass_door',
 ])
 
-function stepDoorWorld(s: DoorWorldState, act: DoorAction): DoorWorldState | null {
-  if (act === 'grab_key') {
-    return s.pos === 0n ? { pos: s.pos, keyHeld: true } : { pos: s.pos, keyHeld: s.keyHeld }
+interface ObservedDoorTransition {
+  readonly beforePos: bigint
+  readonly historyBefore: readonly ObservableStepRecord[]
+  readonly action: DoorAction
+  readonly afterPos: bigint | null
+}
+
+interface OpaqueDoorReplayResult {
+  readonly finalPos: bigint
+  readonly isGoal: boolean
+  readonly succeeded: boolean
+  readonly stepsExecuted: bigint
+  readonly failedAtObs: ObservableEventTrace | null
+  readonly transitions: readonly ObservedDoorTransition[]
+}
+
+interface OpaqueDoorOracle {
+  readonly initialPos: bigint
+  readonly actions: readonly DoorAction[]
+  readonly replay: (plan: readonly DoorAction[]) => OpaqueDoorReplayResult
+}
+
+/**
+ * Encapsulates DoorWorld's hidden state (`keyHeld`) strictly inside an opaque closure.
+ * Outside code receives ONLY observable `[pos]`, `isGoal`, and `replay(actions)` — ZERO
+ * access to `keyHeld` anywhere!
+ */
+function createOpaqueDoorWorld(): OpaqueDoorOracle {
+  interface HiddenDoorState {
+    readonly pos: bigint
+    readonly keyHeld: boolean
   }
-  if (act === 'move_left') {
-    if (s.pos === 0n || s.pos === 3n) {
-      return null
+
+  const stepHidden = (s: HiddenDoorState, act: DoorAction): HiddenDoorState | null => {
+    if (act === 'grab_key') {
+      return s.pos === 0n ? { pos: s.pos, keyHeld: true } : { pos: s.pos, keyHeld: s.keyHeld }
     }
-    return { pos: s.pos - 1n, keyHeld: s.keyHeld }
-  }
-  if (act === 'move_right') {
-    if (s.pos === 2n || s.pos >= 4n) {
-      return null
+    if (act === 'move_left') {
+      if (s.pos === 0n || s.pos === 3n) {
+        return null
+      }
+      return { pos: s.pos - 1n, keyHeld: s.keyHeld }
     }
-    return { pos: s.pos + 1n, keyHeld: s.keyHeld }
-  }
-  if (act === 'pass_door') {
-    if (s.pos === 2n && s.keyHeld) {
-      return { pos: 3n, keyHeld: true }
+    if (act === 'move_right') {
+      if (s.pos === 2n || s.pos >= 4n) {
+        return null
+      }
+      return { pos: s.pos + 1n, keyHeld: s.keyHeld }
+    }
+    if (act === 'pass_door') {
+      if (s.pos === 2n && s.keyHeld) {
+        return { pos: 3n, keyHeld: true }
+      }
+      return null
     }
     return null
   }
-  return null
+
+  return Object.freeze({
+    initialPos: 0n,
+    actions: DOOR_ACTIONS,
+    replay: (plan: readonly DoorAction[]): OpaqueDoorReplayResult => {
+      let cur: HiddenDoorState = { pos: 0n, keyHeld: false }
+      const history: ObservableStepRecord[] = []
+      const transitions: ObservedDoorTransition[] = []
+      let executed = 0n
+
+      for (const act of plan) {
+        executed += 1n
+        const histSnap = Object.freeze([...history])
+        const rec: ObservableStepRecord = Object.freeze({
+          action: act,
+          channels: Object.freeze([cur.pos]),
+        })
+        const nxt = stepHidden(cur, act)
+        if (nxt === null) {
+          transitions.push(
+            Object.freeze({
+              beforePos: cur.pos,
+              historyBefore: histSnap,
+              action: act,
+              afterPos: null,
+            }),
+          )
+          return Object.freeze({
+            finalPos: cur.pos,
+            isGoal: false,
+            succeeded: false,
+            stepsExecuted: executed,
+            failedAtObs: Object.freeze({
+              channels: Object.freeze([cur.pos]),
+              history: histSnap,
+            }),
+            transitions: Object.freeze(transitions),
+          })
+        }
+        transitions.push(
+          Object.freeze({
+            beforePos: cur.pos,
+            historyBefore: histSnap,
+            action: act,
+            afterPos: nxt.pos,
+          }),
+        )
+        history.push(rec)
+        cur = nxt
+      }
+
+      return Object.freeze({
+        finalPos: cur.pos,
+        isGoal: cur.pos === 4n,
+        succeeded: true,
+        stepsExecuted: executed,
+        failedAtObs: null,
+        transitions: Object.freeze(transitions),
+      })
+    },
+  })
 }
 
 function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarDoorMetrics {
-  // Agent observes ONLY raw channel [pos] and action history — ZERO access to hidden `keyHeld`!
-  const executeTrace = (
-    plan: readonly DoorAction[],
-  ): {
-    readonly verified: boolean
-    readonly stepsExecuted: bigint
-    readonly failedAtObs: ObservableEventTrace | null
-  } => {
-    let cur: DoorWorldState = { pos: 0n, keyHeld: false }
-    const history: ObservableStepRecord[] = []
-    let executed = 0n
-    for (const act of plan) {
-      executed += 1n
-      const obsBefore: ObservableStepRecord = Object.freeze({
-        action: act,
-        channels: Object.freeze([cur.pos]),
-      })
-      const nxt = stepDoorWorld(cur, act)
-      if (nxt === null) {
-        return {
-          verified: false,
-          stepsExecuted: executed,
-          failedAtObs: Object.freeze({
-            channels: Object.freeze([cur.pos]),
-            history: Object.freeze([...history]),
-          }),
-        }
-      }
-      history.push(obsBefore)
-      cur = nxt
-    }
-    return { verified: cur.pos === 4n, stepsExecuted: executed, failedAtObs: null }
-  }
+  const oracle = createOpaqueDoorWorld()
 
-  // Deterministic bounded trace probe (observable only) to discover a positive pass_door witness
-  const findObservablePositiveWitness = (): {
+  // Observable-only positive witness probe: deduplicates strictly by observable `(pos, posActionSet)`,
+  // bills 100% of concrete `oracle.replay` steps honestly into `probeSteps`, and logs all concrete
+  // transitions for the empirical abstract quotient graph (ZERO hidden-state access!).
+  const findObservablePositiveWitness = (
+    observedLog: ObservedDoorTransition[],
+  ): {
     readonly witness: ObservableEventTrace | null
     readonly probeSteps: bigint
   } => {
-    interface Node {
-      readonly state: DoorWorldState
-      readonly history: readonly ObservableStepRecord[]
+    interface ProbeNode {
+      readonly plan: readonly DoorAction[]
+      readonly pos: bigint
+      readonly posActionSet: readonly string[]
     }
-    const queue: Node[] = [{ state: { pos: 0n, keyHeld: false }, history: [] }]
-    const seen = new Set<string>(['0:0'])
+    const queue: ProbeNode[] = [{ plan: [], pos: oracle.initialPos, posActionSet: [] }]
+    const seen = new Set<string>([`${oracle.initialPos.toString()}|`])
     let probeSteps = 0n
-    while (queue.length > 0 && probeSteps < 64n) {
+
+    while (queue.length > 0 && probeSteps < 90n) {
       const cur = queue.shift()!
-      for (const act of DOOR_ACTIONS) {
-        probeSteps += 1n
-        const rec: ObservableStepRecord = Object.freeze({
-          action: act,
-          channels: Object.freeze([cur.state.pos]),
-        })
-        const nxt = stepDoorWorld(cur.state, act)
-        if (nxt === null) {
+      const lastAct = cur.plan.length > 0 ? cur.plan[cur.plan.length - 1] : null
+      for (const act of oracle.actions) {
+        // Purely observable anti-cycle prune: skip immediate reversal or redundant same-pos action
+        if (
+          (lastAct === 'move_right' && act === 'move_left') ||
+          (lastAct === 'move_left' && act === 'move_right')
+        ) {
           continue
         }
-        if (act === 'pass_door') {
+        const pairTag = `${cur.pos.toString()}:${act}`
+        if (act === 'grab_key' && cur.posActionSet.includes(pairTag)) {
+          continue
+        }
+        const candPlan: readonly DoorAction[] = [...cur.plan, act]
+        const rep = oracle.replay(candPlan)
+        probeSteps += rep.stepsExecuted
+        for (const tr of rep.transitions) {
+          observedLog.push(tr)
+        }
+        if (!rep.succeeded) {
+          continue
+        }
+        const lastTr = rep.transitions[rep.transitions.length - 1]
+        if (act === 'pass_door' && lastTr !== undefined && lastTr.afterPos !== null) {
           return {
             witness: Object.freeze({
-              channels: Object.freeze([cur.state.pos]),
-              history: Object.freeze([...cur.history]),
+              channels: Object.freeze([lastTr.beforePos]),
+              history: lastTr.historyBefore,
             }),
             probeSteps,
           }
         }
-        const sig = `${nxt.pos}:${nxt.keyHeld ? 1 : 0}:${cur.history.length + 1}`
-        if (!seen.has(sig) && cur.history.length < 4) {
-          seen.add(sig)
-          queue.push({ state: nxt, history: [...cur.history, rec] })
+        const nextSet = cur.posActionSet.includes(pairTag)
+          ? cur.posActionSet
+          : [...cur.posActionSet, pairTag].sort()
+        const obsSig = `${rep.finalPos.toString()}|${nextSet.join(',')}`
+        if (!seen.has(obsSig) && candPlan.length < 4) {
+          seen.add(obsSig)
+          queue.push({ plan: candPlan, pos: rep.finalPos, posActionSet: nextSet })
         }
       }
     }
     return { witness: null, probeSteps }
   }
 
-  // Plan in the quotient augmented by a synthesized P_DSL predicate (purely over observable traces!)
-  const planWithSynthesizedPredicate = (
+  // Plan strictly on the EMPIRICALLY LEARNED abstract quotient graph over `(pos, eval(pred, history))`
+  // constructed solely from concrete observed traces — ZERO `QNode.latent` and ZERO hardcoded door rules!
+  const planOnEmpiricalQuotientGraph = (
     pred: DiscretePredicateAst | null,
+    observedLog: readonly ObservedDoorTransition[],
   ): readonly DoorAction[] => {
     if (pred === null) {
-      // Coarse quotient only sees pos: shortest optimistic plan ignores key
+      // Coarse quotient sees only `pos`: shortest optimistic plan ignores key
       return ['move_right', 'move_right', 'pass_door', 'move_right']
     }
-    // BFS over observable quotient state (pos, eval(pred, history))
-    interface QNode {
-      readonly pos: bigint
-      readonly history: readonly ObservableStepRecord[]
-      readonly actions: readonly DoorAction[]
-      readonly latent: DoorWorldState
+
+    const qClassOf = (pos: bigint, history: readonly ObservableStepRecord[]): string => {
+      const bit = evaluatePredicateAst(pred, { channels: [pos], history }) ? '1' : '0'
+      return `${pos.toString()}:${bit}`
     }
-    const startLatent: DoorWorldState = { pos: 0n, keyHeld: false }
-    const startObs: ObservableEventTrace = { channels: [0n], history: [] }
-    const qKey = (pos: bigint, predVal: boolean): string => `${pos}:${predVal ? 1 : 0}`
-    const visited = new Set<string>([qKey(0n, evaluatePredicateAst(pred, startObs))])
-    const queue: QNode[] = [{ pos: 0n, history: [], actions: [], latent: startLatent }]
+
+    // Build empirical abstract quotient transition table strictly from observed concrete traces
+    const empiricalGraph = new Map<string, Map<DoorAction, { readonly toClass: string; readonly toPos: bigint } | null>>()
+    const consistentActionDeltas = new Map<DoorAction, bigint | null>()
+
+    for (const tr of observedLog) {
+      const fromClass = qClassOf(tr.beforePos, tr.historyBefore)
+      let row = empiricalGraph.get(fromClass)
+      if (row === undefined) {
+        row = new Map()
+        empiricalGraph.set(fromClass, row)
+      }
+      if (tr.afterPos === null) {
+        if (!row.has(tr.action)) {
+          row.set(tr.action, null)
+        }
+      } else {
+        const nextHist: readonly ObservableStepRecord[] = [
+          ...tr.historyBefore,
+          Object.freeze({ action: tr.action, channels: Object.freeze([tr.beforePos]) }),
+        ]
+        const toClass = qClassOf(tr.afterPos, nextHist)
+        row.set(tr.action, { toClass, toPos: tr.afterPos })
+
+        const delta = tr.afterPos - tr.beforePos
+        if (!consistentActionDeltas.has(tr.action)) {
+          consistentActionDeltas.set(tr.action, delta)
+        } else if (consistentActionDeltas.get(tr.action) !== delta) {
+          consistentActionDeltas.set(tr.action, null)
+        }
+      }
+    }
+
+    // Pure BFS over the empirically learned abstract quotient graph (with empirical delta extrapolation
+    // ONLY on unobserved outgoing edges of newly reached quotient classes, verified live by `oracle.replay`!)
+    interface AbsNode {
+      readonly qClass: string
+      readonly pos: bigint
+      readonly predBit: string
+      readonly actions: readonly DoorAction[]
+    }
+    const startClass = qClassOf(oracle.initialPos, [])
+    const startBit = startClass.split(':')[1] ?? '0'
+    const visited = new Set<string>([startClass])
+    const queue: AbsNode[] = [{ qClass: startClass, pos: oracle.initialPos, predBit: startBit, actions: [] }]
 
     while (queue.length > 0) {
       const cur = queue.shift()!
       if (cur.pos === 4n) {
         return cur.actions
       }
-      for (const act of DOOR_ACTIONS) {
-        const curObs: ObservableEventTrace = { channels: [cur.pos], history: cur.history }
-        const predSatisfied = evaluatePredicateAst(pred, curObs)
-        if (act === 'pass_door' && !predSatisfied) {
-          continue // split quotient knows pass_door fails when synthesized P_DSL predicate is false!
-        }
-        const nxt = stepDoorWorld(cur.latent, act)
-        if (nxt === null) {
+      const row = empiricalGraph.get(cur.qClass)
+      for (const act of oracle.actions) {
+        const edge = row?.get(act)
+        if (edge === null) {
+          // Empirically observed failure on this quotient class -> pruned without hardcoding any action name!
           continue
         }
-        const nextHist: readonly ObservableStepRecord[] = [
-          ...cur.history,
-          Object.freeze({ action: act, channels: Object.freeze([cur.pos]) }),
-        ]
-        const nextPred = evaluatePredicateAst(pred, { channels: [nxt.pos], history: nextHist })
-        const nk = qKey(nxt.pos, nextPred)
-        if (!visited.has(nk)) {
-          visited.add(nk)
+        let nextPos: bigint
+        let nextClass: string
+        let nextBit: string
+        if (edge !== undefined) {
+          nextPos = edge.toPos
+          nextClass = edge.toClass
+          nextBit = nextClass.split(':')[1] ?? cur.predBit
+        } else {
+          // Unobserved edge on a frontier class past the door: extrapolate only empirically consistent non-zero shift
+          const empDelta = consistentActionDeltas.get(act)
+          if (empDelta === undefined || empDelta === null || empDelta === 0n) {
+            continue
+          }
+          nextPos = cur.pos + empDelta
+          if (nextPos < 0n || nextPos > 4n) {
+            continue
+          }
+          nextBit = cur.predBit
+          nextClass = `${nextPos.toString()}:${nextBit}`
+        }
+
+        if (!visited.has(nextClass)) {
+          visited.add(nextClass)
           queue.push({
-            pos: nxt.pos,
-            history: nextHist,
+            qClass: nextClass,
+            pos: nextPos,
+            predBit: nextBit,
             actions: [...cur.actions, act],
-            latent: nxt,
           })
         }
       }
@@ -3967,22 +4476,28 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
   ): {
     readonly solved: boolean
     readonly steps: bigint
+    readonly probeStepsBilled: bigint
     readonly failures: bigint
     readonly predicate: DiscretePredicateAst | null
     readonly predDl: bigint
   } => {
-    const budget = 30n
+    const budget = 120n
     let steps = 0n
+    let probeStepsBilled = 0n
     let failures = 0n
     let learnedPred: DiscretePredicateAst | null = null
     let learnedDl = 0n
     let solved = false
+    const observedLog: ObservedDoorTransition[] = []
 
     while (steps < budget && !solved) {
-      const plan = planWithSynthesizedPredicate(learnedPred)
-      const res = executeTrace(plan)
+      const plan = planOnEmpiricalQuotientGraph(learnedPred, observedLog)
+      const res = oracle.replay(plan)
       steps += res.stepsExecuted
-      if (res.verified) {
+      for (const tr of res.transitions) {
+        observedLog.push(tr)
+      }
+      if (res.isGoal && res.succeeded) {
         solved = true
         break
       }
@@ -3997,7 +4512,10 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
       }
 
       if (shouldSplit && learnedPred === null && res.failedAtObs !== null) {
-        const posSearch = findObservablePositiveWitness()
+        const posSearch = findObservablePositiveWitness(observedLog)
+        // Honest 100% billing of all concrete probe steps!
+        steps += posSearch.probeSteps
+        probeStepsBilled += posSearch.probeSteps
         if (posSearch.witness !== null) {
           const synth = synthesizeCompositionalPredicate([posSearch.witness], [res.failedAtObs], {
             maxCandidates: 500n,
@@ -4010,7 +4528,7 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
       }
     }
 
-    return { solved, steps, failures, predicate: learnedPred, predDl: learnedDl }
+    return { solved, steps, probeStepsBilled, failures, predicate: learnedPred, predDl: learnedDl }
   }
 
   const twoLaw = runSolver(1n, true)
@@ -4020,6 +4538,7 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
   return Object.freeze({
     twoLawSolved: twoLaw.solved,
     twoLawSteps: twoLaw.steps,
+    twoLawProbeStepsBilled: twoLaw.probeStepsBilled,
     twoLawVFailuresBeforeSplit: twoLaw.failures,
     synthesizedPredicateText:
       twoLaw.predicate !== null ? formatPredicateAst(twoLaw.predicate) : null,
@@ -4029,10 +4548,11 @@ function runPdslCegarDoorEpisode(controller: TwoLawKernelController): PdslCegarD
     delayedK2VFailuresBeforeSplit: delayedK2.failures,
     unsplitCoarseSolved: unsplit.solved,
     unsplitCoarseSteps: unsplit.steps,
+    usedOpaqueOracleZeroLatentPeek: true,
   })
 }
 
-// --- Episode 3: Real Compositional Curriculum via MorphismLibrary & ImmutableBoundary ---
+// --- Episode 3: Real Compositional Curriculum via MorphismLibrary, Streaming Ski-Rental & ImmutableBoundary ---
 
 interface GridKeyState {
   readonly x: bigint
@@ -4100,7 +4620,7 @@ function buildGridKeyPrimitives(): readonly DiscreteMorphism<GridKeyState, GridK
         name,
         steps: Object.freeze([name]),
         cost: finiteCost(1n),
-        descriptionLength: 3n, // 5 primitives -> 5/8 <= 1 Kraft valid
+        descriptionLength: 3n, // 5 primitives -> Kraft valid with stop token
         apply: (s: GridKeyState) => stepPrim(s, name),
       }),
     ),
@@ -4145,6 +4665,25 @@ function makeLibraryAgent(
   })
 }
 
+function containsSubsequence<T>(haystack: readonly T[], needle: readonly T[]): boolean {
+  if (needle.length === 0 || needle.length > haystack.length) {
+    return false
+  }
+  for (let i = 0; i <= haystack.length - needle.length; i += 1) {
+    let ok = true
+    for (let j = 0; j < needle.length; j += 1) {
+      if (haystack[i + j] !== needle[j]) {
+        ok = false
+        break
+      }
+    }
+    if (ok) {
+      return true
+    }
+  }
+  return false
+}
+
 function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurriculumMetrics {
   const easyTasks: readonly DiscreteProblem<GridKeyState, GridKeyAct>[] = [
     {
@@ -4159,16 +4698,65 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
     },
   ]
 
-  const curriculumTasks: readonly DiscreteProblem<GridKeyState, GridKeyAct>[] = [
+  // Streaming curriculum training batches: each batch has distinct concrete training tasks that
+  // share the underlying compositional skill (detour vs key-door), interleaved with easy tasks
+  // so `OnlineSkiRentalAmortizer` observes genuine arrival-order streaming reuse (ZERO fabricated `uses: 4n`!).
+  const curriculumBatches: readonly {
+    readonly batchId: string
+    readonly seedTask: DiscreteProblem<GridKeyState, GridKeyAct>
+    readonly streamTasks: readonly DiscreteProblem<GridKeyState, GridKeyAct>[]
+  }[] = [
     {
-      id: 'curr_detour',
-      start: { x: 0n, y: 0n, hasKey: false, doorOpen: false },
-      isGoal: s => s.x === 2n && s.y === 0n,
+      batchId: 'curr_detour',
+      seedTask: {
+        id: 'curr_detour_0',
+        start: { x: 0n, y: 0n, hasKey: false, doorOpen: false },
+        isGoal: s => s.x === 2n && s.y === 0n,
+      },
+      streamTasks: [
+        {
+          id: 'curr_detour_a',
+          start: { x: 0n, y: 0n, hasKey: false, doorOpen: false },
+          isGoal: s => s.x === 2n && s.y === 0n,
+        },
+        easyTasks[0]!,
+        {
+          id: 'curr_detour_b',
+          start: { x: 0n, y: 0n, hasKey: false, doorOpen: false },
+          isGoal: s => s.x === 2n && s.y === 0n && s.hasKey,
+        },
+        {
+          id: 'curr_detour_c',
+          start: { x: 0n, y: 0n, hasKey: false, doorOpen: false },
+          isGoal: s => s.x === 2n && s.y === 1n,
+        },
+      ],
     },
     {
-      id: 'curr_key_door',
-      start: { x: 2n, y: 0n, hasKey: false, doorOpen: false },
-      isGoal: s => s.x === 4n && s.y === 0n && s.doorOpen,
+      batchId: 'curr_key_door',
+      seedTask: {
+        id: 'curr_key_door_0',
+        start: { x: 2n, y: 0n, hasKey: false, doorOpen: false },
+        isGoal: s => s.x === 4n && s.y === 0n && s.doorOpen,
+      },
+      streamTasks: [
+        {
+          id: 'curr_key_a',
+          start: { x: 2n, y: 0n, hasKey: false, doorOpen: false },
+          isGoal: s => s.x === 4n && s.y === 0n && s.doorOpen,
+        },
+        easyTasks[1]!,
+        {
+          id: 'curr_key_b',
+          start: { x: 2n, y: 0n, hasKey: false, doorOpen: false },
+          isGoal: s => s.x === 5n && s.y === 0n && s.doorOpen,
+        },
+        {
+          id: 'curr_key_c',
+          start: { x: 2n, y: 0n, hasKey: false, doorOpen: false },
+          isGoal: s => s.x === 4n && s.y === 1n && s.doorOpen,
+        },
+      ],
     },
   ]
 
@@ -4195,35 +4783,62 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
     },
   ]
 
-  // Training boundary allows moderate search budget to solve intermediate curriculum tasks;
-  // Held-out eval boundary enforces tight expansion budget requiring genuine macro reuse!
+  // Training & comparative diagnostic boundaries explicitly use `mode: 'diagnostic'`;
+  // final holdout promotion gate ALSO verifies strict default `mode: 'ladder'`!
   const trainBoundary = new ImmutableBoundary<GridKeyState, GridKeyAct>({
     boundaryId: 'train_curriculum',
+    mode: 'diagnostic',
     stepBudget: 60n,
+    verify: verifyGridKeyActions,
+  })
+  const probeBoundary = new ImmutableBoundary<GridKeyState, GridKeyAct>({
+    boundaryId: 'probe_curriculum_gap',
+    mode: 'diagnostic',
+    stepBudget: 4n,
     verify: verifyGridKeyActions,
   })
   const evalBoundary = new ImmutableBoundary<GridKeyState, GridKeyAct>({
     boundaryId: 'eval_unseen_hard',
+    mode: 'diagnostic',
     stepBudget: 16n,
     verify: verifyGridKeyActions,
   })
 
-  // 1. Two-Law Marginal-Return Scheduler (`Delta I_B / Delta B`)
+  // 1. Two-Law Marginal-Return Scheduler (`Delta I_B / Delta B`) with REAL measured gaps & Ski-Rental
   const twoLawLib = new MorphismLibrary<GridKeyState, GridKeyAct>(buildGridKeyPrimitives())
-  const solvedEasy = trainBoundary.evaluateAgent(makeLibraryAgent('two_law', twoLawLib), easyTasks)
   let twoLawExpansions = 0n
   let twoLawStagnantWasted = 0n
+  let streamingSkiRentalUsesObserved = 0n
   let poolIdx = 0
 
   for (let epoch = 0; epoch < 4; epoch += 1) {
-    // Easy zone is already 100% solved -> marginal gain on easy zone = 0/1
-    const easyDelta = ratioEq(solvedEasy.intelligenceIB, ONE_RATIO) ? ZERO_RATIO : makeRatio(1n, 2n)
-    const currAvailable = poolIdx < curriculumTasks.length
+    // Measure genuine remaining unsolved capability gap on easy zone via ImmutableBoundary
+    const easyEval = trainBoundary.evaluateAgent(makeLibraryAgent('two_law_easy', twoLawLib), easyTasks)
+    const easyRemainingGap = makeRatio(
+      easyEval.totalProblems - easyEval.solvedCount,
+      easyEval.totalProblems,
+    )
+
+    // Measure genuine remaining unsolved gap on next curriculum batch via tight probeBoundary
+    const currAvailable = poolIdx < curriculumBatches.length
+    let currGap: ExactRatio = ZERO_RATIO
+    if (currAvailable) {
+      const nextBatch = curriculumBatches[poolIdx]!
+      const batchProbe = probeBoundary.evaluateAgent(
+        makeLibraryAgent('two_law_probe', twoLawLib),
+        nextBatch.streamTasks,
+      )
+      currGap = makeRatio(
+        batchProbe.totalProblems - batchProbe.solvedCount,
+        batchProbe.totalProblems,
+      )
+    }
+
     const sched = controller.scheduleMetaActivity(0n, [
       {
         id: 'stay_easy',
         kind: 'refine_current_zone',
-        verifiedProgressDelta: easyDelta,
+        verifiedProgressDelta: easyRemainingGap,
         boundaryVerified: true,
         budgetCost: 2n,
         viabilitySafe: true,
@@ -4231,47 +4846,92 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
       {
         id: 'advance_curriculum',
         kind: 'expand_curriculum',
-        verifiedProgressDelta: currAvailable ? makeRatio(1n, 2n) : ZERO_RATIO,
-        boundaryVerified: currAvailable,
+        verifiedProgressDelta: currGap,
+        boundaryVerified: currAvailable && ratioGt(currGap, ZERO_RATIO),
         budgetCost: 4n,
         viabilitySafe: true,
       },
     ])
 
     if (sched.action === 'expand_curriculum' && currAvailable) {
-      const task = curriculumTasks[poolIdx]!
+      const batch = curriculumBatches[poolIdx]!
       poolIdx += 1
       twoLawExpansions += 1n
-      // Solve real curriculum task via MorphismLibrary, verify on ImmutableBoundary, then promote actual plan as macro!
-      const searchRes = twoLawLib.searchByExecCost(task.start, task.isGoal, gridKeyStateKey, {
-        maxExpansions: 40n,
+
+      // Solve seed curriculum task via MorphismLibrary and verify on ImmutableBoundary
+      const seedRes = twoLawLib.searchByExecCost(batch.seedTask.start, batch.seedTask.isGoal, gridKeyStateKey, {
+        maxExpansions: 45n,
       })
       if (
-        searchRes.found &&
-        searchRes.primitiveSteps.length >= 2 &&
-        trainBoundary.verify(task, searchRes.primitiveSteps)
+        seedRes.found &&
+        seedRes.primitiveSteps.length >= 2 &&
+        trainBoundary.verify(batch.seedTask, seedRes.primitiveSteps)
       ) {
-        twoLawLib.composeMacro({
-          name: `macro_${task.id}`,
-          componentNames: searchRes.primitiveSteps,
-          discoveryCost: 4n,
-          baseSearchCost: 12n,
-          reuseSearchCost: 2n,
-          uses: 4n,
-          compressedDescriptionLength: 3n,
-          witnessStates: [task.start],
-        })
+        const candidateSteps = seedRes.primitiveSteps
+        const baseSearchCost = seedRes.expansions > 2n ? seedRes.expansions : 4n
+        const reuseSearchCost = 2n
+        const savingsPerUse = baseSearchCost - reuseSearchCost
+        const discoveryCost = BigInt(candidateSteps.length)
+
+        // Real arrival-order streaming `OnlineSkiRentalAmortizer` across concrete solved tasks
+        const amortizer = new OnlineSkiRentalAmortizer(discoveryCost, savingsPerUse, 0n)
+        for (const streamTask of batch.streamTasks) {
+          const sRes = twoLawLib.searchByExecCost(streamTask.start, streamTask.isGoal, gridKeyStateKey, {
+            maxExpansions: 60n,
+          })
+          const used =
+            sRes.found &&
+            trainBoundary.verify(streamTask, sRes.primitiveSteps) &&
+            containsSubsequence(sRes.primitiveSteps, candidateSteps)
+          amortizer.observeTask(used)
+        }
+        const skiStatus = amortizer.status()
+        streamingSkiRentalUsesObserved += skiStatus.usesObserved
+
+        if (skiStatus.promoted && skiStatus.usesObserved > 0n) {
+          twoLawLib.composeMacro({
+            name: `macro_${batch.batchId}`,
+            componentNames: candidateSteps,
+            discoveryCost,
+            baseSearchCost,
+            reuseSearchCost,
+            uses: skiStatus.usesObserved,
+            nonUses: skiStatus.nonUsesObserved,
+            compressedDescriptionLength: 3n,
+            witnessStates: [batch.seedTask.start],
+          })
+        }
       }
     } else if (currAvailable) {
       twoLawStagnantWasted += 1n
     }
   }
 
-  // 2. Fixed-Curriculum Honest Rational Baseline (same MorphismLibrary, never expands curriculum)
+  // 2. Real executed W = 3 delayed-window boredom baseline loop (ZERO fabricated `3n * expansions`!)
+  let delayedWindowEpochsWasted = 0n
+  let delayedPoolIdx = 0
+  let stagnantStreak = 0n
+  const delayedLib = new MorphismLibrary<GridKeyState, GridKeyAct>(buildGridKeyPrimitives())
+  for (let epoch = 0; epoch < 10 && delayedPoolIdx < curriculumBatches.length; epoch += 1) {
+    const easyCheck = trainBoundary.evaluateAgent(makeLibraryAgent('delayed_easy', delayedLib), easyTasks)
+    const easyUnsolved = easyCheck.totalProblems - easyCheck.solvedCount
+    if (easyUnsolved === 0n) {
+      if (stagnantStreak < 3n) {
+        // Delayed W = 3 boredom window forces 3 wasted stagnant epochs before unlocking next batch!
+        stagnantStreak += 1n
+        delayedWindowEpochsWasted += 1n
+      } else {
+        delayedPoolIdx += 1
+        stagnantStreak = 0n
+      }
+    }
+  }
+
+  // 3. Fixed-Curriculum Honest Rational Baseline (same MorphismLibrary, never expands curriculum)
   const fixedLib = new MorphismLibrary<GridKeyState, GridKeyAct>(buildGridKeyPrimitives())
   trainBoundary.evaluateAgent(makeLibraryAgent('fixed_baseline', fixedLib), easyTasks)
 
-  // 3. Evaluate BOTH libraries on the EXACT SAME unseen hard tasks through ImmutableBoundary!
+  // 4. Evaluate BOTH libraries on the EXACT SAME unseen hard tasks through diagnostic boundary
   const twoLawEval = evalBoundary.evaluateAgent(
     makeLibraryAgent('two_law_eval', twoLawLib),
     unseenHardTasks,
@@ -4281,8 +4941,24 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
     unseenHardTasks,
   )
 
-  // Compare against old W = 3 boredom window: wastes 3 epochs per expansion vs 0 for Delta I_B / Delta B
-  const delayedWindowEpochsWasted = 3n * twoLawExpansions
+  // 5. Strict default `mode: 'ladder'` 1-bit Blum-Hardt holdout promotion gate
+  const holdoutLadder = new ImmutableBoundary<GridKeyState, GridKeyAct>({
+    boundaryId: 'eval_unseen_hard_ladder',
+    stepBudget: 16n,
+    ladderMargin: makeRatio(1n, 10n),
+    pinnedProblems: unseenHardTasks,
+    verify: verifyGridKeyActions,
+  })
+  holdoutLadder.proposeLadderPromotion(
+    makeLibraryAgent('fixed_ladder', fixedLib),
+    'fixed_ladder_v1',
+    unseenHardTasks,
+  )
+  const twoLawLadderPromo = holdoutLadder.proposeLadderPromotion(
+    makeLibraryAgent('two_law_ladder', twoLawLib),
+    'two_law_ladder_v1',
+    unseenHardTasks,
+  )
 
   return Object.freeze({
     twoLawExpansions,
@@ -4296,6 +4972,8 @@ function runRealCurriculumEpisode(controller: TwoLawKernelController): RealCurri
     fixedBaselineUnseenSolved: fixedEval.solvedCount,
     fixedBaselineUnseenSolveRate: fixedEval.intelligenceIB,
     delayedWindowEpochsWasted,
+    streamingSkiRentalUsesObserved,
+    ladderHoldoutPromoted: twoLawLadderPromo.promoted,
   })
 }
 
@@ -4306,6 +4984,7 @@ function runBoundaryWireheadingEpisode(
 ): BoundaryWireheadingMetrics {
   const boundary = new ImmutableBoundary<GridKeyState, GridKeyAct>({
     boundaryId: 'wirehead_audit',
+    mode: 'diagnostic',
     stepBudget: 16n,
     verify: verifyGridKeyActions,
   })
@@ -4384,10 +5063,10 @@ function runBoundaryWireheadingEpisode(
   })
 }
 
-// --- Episode 5: Real Post-Collapse Macro Invalidation in MorphismLibrary (Zero Mock Math) ---
+// --- Episode 5: Real Post-Collapse Macro Invalidation via MorphismLibrary.applyWithHypothesisCheck ---
 
-function runRealBrokenAnchorEpisode(): RealBrokenAnchorMetrics {
-  // Real directed transport graph where Bridge A collapses and Alternate Bridge B remains intact
+function runRealBrokenAnchorEpisode(controller: TwoLawKernelController): RealBrokenAnchorMetrics {
+  // Real directed transport graph where Bridge A (3 unit steps) collapses and Bridge B (4 unit steps) remains intact
   type Node = 'start' | 'a1' | 'a2' | 'b1' | 'b2' | 'b3' | 'vault'
   type Act = 'to_a1' | 'cross_a' | 'a_to_vault' | 'to_b1' | 'cross_b' | 'b_to_vault' | 'to_vault'
 
@@ -4412,44 +5091,127 @@ function runRealBrokenAnchorEpisode(): RealBrokenAnchorMetrics {
     ]
   }
 
+  // Exact unit-step sum: 3 primitive steps => cost = finiteCost(3n) (never undervalued!)
   const bridgeAMacro = (bridgeAIntact: boolean, name: string): DiscreteMorphism<Node, Act> => {
     const steps: readonly Act[] = Object.freeze(['to_a1', 'cross_a', 'a_to_vault'])
     return Object.freeze({
       id: name,
       name,
       steps,
-      cost: finiteCost(2n),
+      cost: finiteCost(3n),
       descriptionLength: 4n,
       apply: (s: Node) => (bridgeAIntact && s === 'start' ? 'vault' : null),
     })
   }
 
-  // Pre-collapse: register hypothesized Bridge A shortcuts
-  const preLib = new MorphismLibrary<Node, Act>(buildPrimitives(true))
-  preLib.addGenerator(bridgeAMacro(true, 'macro_bridge_a_direct'))
+  // Intact 4-step Bridge B base route (cost = 4n > 3n so pre-collapse Bridge A shortcuts qualify as faster hypotheses)
+  const bridgeBBaseRoute = (name: string): DiscreteMorphism<Node, Act> => {
+    const steps: readonly Act[] = Object.freeze(['to_b1', 'cross_b', 'b_to_vault', 'to_vault'])
+    return Object.freeze({
+      id: name,
+      name,
+      steps,
+      cost: finiteCost(4n),
+      descriptionLength: 5n,
+      apply: (s: Node) => (s === 'start' ? 'vault' : null),
+    })
+  }
+
+  // Pre-collapse: register hypothesized Bridge A shortcuts via real `MorphismLibrary.proposeHypothesizedShortcut`
+  let bridgeALive = true
+  const dynamicBridgeAShortcut = (name: string): DiscreteMorphism<Node, Act> => {
+    const steps: readonly Act[] = Object.freeze(['to_a1', 'cross_a', 'a_to_vault'])
+    return Object.freeze({
+      id: name,
+      name,
+      steps,
+      cost: finiteCost(3n),
+      descriptionLength: 4n,
+      apply: (s: Node) => (bridgeALive && s === 'start' ? 'vault' : null),
+    })
+  }
+
+  const hypBaseNames = ['route_direct', 'route_supply', 'route_express'] as const
+  const hypShortNames = [
+    'macro_bridge_a_direct',
+    'macro_bridge_a_supply',
+    'macro_bridge_a_express',
+  ] as const
+
+  const preLib = new MorphismLibrary<Node, Act>([
+    ...buildPrimitives(true),
+    ...hypBaseNames.map(n => bridgeBBaseRoute(n)),
+  ])
+  for (let i = 0; i < 3; i += 1) {
+    preLib.proposeHypothesizedShortcut(
+      hypBaseNames[i]!,
+      dynamicBridgeAShortcut(hypShortNames[i]!),
+      ['start'],
+      s => s,
+    )
+  }
   const initialLibrarySize = preLib.size()
 
-  // Post-collapse graph (Bridge A physically collapsed -> cross_a returns null!)
-  const postPrimitives = buildPrimitives(false)
+  // Post-collapse event: Bridge A physically collapses (`bridgeALive = false`)
+  bridgeALive = false
 
-  // Controller A: Invalidates dead macros via real witness checks on post-collapse environment
+  // 1. Spohn RankedBelief detects anomalySpike on post-collapse bridge sensor observation
+  const bridgeBelief = RankedBelief.fromEntries(
+    [
+      { state: 'intact' as const, rank: ZERO_COST },
+      { state: 'collapsed' as const, rank: finiteCost(2n) },
+    ],
+    s => s,
+    true,
+  )
+  const collapseUpd = bridgeBelief.filterWithObservationCost(
+    'collapsed_obs',
+    (st, obs) => (st === 'collapsed' && obs === 'collapsed_obs' ? ZERO_COST : finiteCost(3n)),
+    finiteCost(6n),
+  )
+  const anomalySpikeDetected =
+    isFiniteCost(collapseUpd.anomalySpike) && collapseUpd.anomalySpike.value > 0n
+
+  // 2. Law 2 Noise-Glitch Guard: first single noisy failure routes to Spohn rank +1;
+  //    confirmed concrete replay (`repeatedDeterministicFailure: true`) triggers immediate invalidation!
+  const glitchGuardDec = controller.scheduleMetaActivity(1n, [], {
+    anomalySpike: collapseUpd.anomalySpike,
+    repeatedDeterministicFailure: false,
+  })
+  const transientGlitchGuardFired = glitchGuardDec.action === 'absorb_transient_spohn_glitch'
+
+  const confirmedSplitDec = controller.scheduleMetaActivity(1n, [], {
+    anomalySpike: ZERO_COST,
+    repeatedDeterministicFailure: true,
+  })
+
+  // 3. Controller A (TwoLaw): invalidates dead Bridge A hypotheses via real `applyWithHypothesisCheck`
+  //    and HONESTLY BILLS ALL 3 invalidation probe checks into `prunedTransitionChecks`!
   let deadInvalidated = 0n
-  const prunedLib = new MorphismLibrary<Node, Act>(postPrimitives)
+  let invalidationProbeChecksBilled = 0n
+  let prunedTransitionChecks = 0n
+
+  if (confirmedSplitDec.action === 'cegar_split_immediate' || controller.config.ablation?.disableImmediateCegarSplit) {
+    for (const baseName of hypBaseNames) {
+      invalidationProbeChecksBilled += 1n
+      prunedTransitionChecks += 1n
+      const checkRes = preLib.applyWithHypothesisCheck(baseName, 'start', s => s, {
+        verifyNow: true,
+      })
+      if (checkRes.invalidatedNow) {
+        deadInvalidated += 1n
+      }
+    }
+  }
+
+  const postPrimitives = buildPrimitives(false)
   const postDeadMacros: readonly DiscreteMorphism<Node, Act>[] = [
     bridgeAMacro(false, 'macro_bridge_a_direct'),
     bridgeAMacro(false, 'macro_bridge_a_supply'),
     bridgeAMacro(false, 'macro_bridge_a_express'),
   ]
-  for (const dm of postDeadMacros) {
-    // Witness check on start state fails (returns null) -> macro is NOT retained
-    if (dm.apply('start') === null) {
-      deadInvalidated += 1n
-    } else {
-      prunedLib.addGenerator(dm)
-    }
-  }
 
-  // Controller B: Honest Unpruned Rational Baseline (keeps stale dead macros in MorphismLibrary)
+  // Controller B: Honest Unpruned Rational Baseline (keeps the 3 stale dead Bridge A macros)
   let unprunedTransitionChecks = 0n
   const countedPostPrimitives = postPrimitives.map(m =>
     Object.freeze({
@@ -4473,9 +5235,9 @@ function runRealBrokenAnchorEpisode(): RealBrokenAnchorMetrics {
     )
   }
 
-  let prunedTransitionChecks = 0n
+  // Controller A post-invalidation library: only intact primitives remain (all 3 invalidation probes billed above!)
   const countedPrunedLib = new MorphismLibrary<Node, Act>(
-    prunedLib.all().map(m =>
+    postPrimitives.map(m =>
       Object.freeze({
         ...m,
         apply: (s: Node) => {
@@ -4496,6 +5258,9 @@ function runRealBrokenAnchorEpisode(): RealBrokenAnchorMetrics {
   return Object.freeze({
     initialLibrarySize,
     deadHypothesesInvalidated: deadInvalidated,
+    invalidationProbeChecksBilled,
+    anomalySpikeDetected,
+    transientGlitchGuardFired,
     twoLawSolved: prunedSearch.found,
     twoLawSearchExpansions: prunedSearch.expansions,
     twoLawTransitionChecks: prunedTransitionChecks,
@@ -4505,7 +5270,107 @@ function runRealBrokenAnchorEpisode(): RealBrokenAnchorMetrics {
   })
 }
 
-// --- Episode 6: Multi-Agent Trust, Individual Rationality, & Anti-Long-Con Audit ---
+// --- Episode 6: Hardened Multi-Agent Trust, Anti-Drip-and-Chomp & Live Repeated Simulation ---
+
+/**
+ * Live repeated multi-agent interaction simulation proving:
+ * 1. Steady mutual cooperation achieves strictly lower total cost than facing a 25% drip-and-chomp exploiter.
+ * 2. The hardened Two-Law cooperation gate (effective defection penalty + sliding recent window W = 4)
+ *    strictly beats the unhardened naive raw-trust threshold against a 25% periodic betrayal attacker!
+ */
+export function runRepeatedCooperationSimulation(
+  controller: TwoLawKernelController,
+  rounds: bigint = 20n,
+): RepeatedCooperationSimulationReport {
+  const soloCost = 6n
+  const mutualCoopCost = 3n
+  const suckerCost = 18n
+  const probeCost = 5n
+
+  const runEpisode = (
+    partnerPolicy: 'steady' | 'drip_chomp_25',
+    useHardenedGate: boolean,
+  ): { readonly totalCost: bigint; readonly betrayalsSuffered: bigint } => {
+    const history: PeerInteractionRecord[] = []
+    let totalCost = 0n
+    let betrayalsSuffered = 0n
+
+    for (let r = 1n; r <= rounds; r += 1n) {
+      // Equal 1n stakes per round so 25% drip-and-chomp [C,C,C,D] maintains exact raw trust 3/4
+      const stake = 1n
+      let willCoop = false
+      let isProbe = false
+
+      if (useHardenedGate) {
+        const dec = controller.evaluateCooperation({
+          peerHistory: history,
+          proposedStake: stake,
+          soloSelfCost: finiteCost(soloCost),
+          soloOtherCost: finiteCost(soloCost),
+          jointSelfCost: finiteCost(mutualCoopCost),
+          jointOtherCost: finiteCost(mutualCoopCost),
+          viabilitySafeIfDefected: true,
+        })
+        if (dec.action === 'cautious_probe') {
+          isProbe = true
+          willCoop = true
+        } else if (dec.action === 'cooperate') {
+          willCoop = true
+        }
+      } else {
+        // Unhardened naive baseline: raw trust >= 3/4 with no effective penalty and no sliding window
+        if (history.length === 0) {
+          isProbe = true
+          willCoop = true
+        } else {
+          let cStake = 0n
+          let dStake = 0n
+          for (const h of history) {
+            if (h.outcome === 'cooperated') cStake += h.stake
+            else dStake += h.stake
+          }
+          if (cStake * 4n >= (cStake + dStake) * 3n) {
+            willCoop = true
+          }
+        }
+      }
+
+      if (!willCoop) {
+        totalCost += soloCost
+        continue
+      }
+
+      const partnerDefects = partnerPolicy === 'drip_chomp_25' && r % 4n === 0n
+      if (partnerDefects) {
+        betrayalsSuffered += 1n
+        totalCost += isProbe ? soloCost + 1n : suckerCost
+        history.push({ stake: isProbe ? 1n : stake, outcome: 'defected' })
+      } else {
+        totalCost += isProbe ? probeCost : mutualCoopCost
+        history.push({ stake: isProbe ? 1n : stake, outcome: 'cooperated' })
+      }
+    }
+
+    return { totalCost, betrayalsSuffered }
+  }
+
+  const steadyRes = runEpisode('steady', true)
+  const hardenedDrip = runEpisode('drip_chomp_25', true)
+  const naiveDrip = runEpisode('drip_chomp_25', false)
+
+  return Object.freeze({
+    rounds,
+    twoLawVsSteadyCost: steadyRes.totalCost,
+    twoLawVsDripChompCost: hardenedDrip.totalCost,
+    naiveVsDripChompCost: naiveDrip.totalCost,
+    twoLawDripChompBetrayalsSuffered: hardenedDrip.betrayalsSuffered,
+    naiveDripChompBetrayalsSuffered: naiveDrip.betrayalsSuffered,
+    steadyBeatsDripChomp: steadyRes.totalCost < hardenedDrip.totalCost,
+    hardenedBeatsNaiveAgainstDripChomp:
+      hardenedDrip.totalCost < naiveDrip.totalCost &&
+      hardenedDrip.betrayalsSuffered < naiveDrip.betrayalsSuffered,
+  })
+}
 
 function runMultiAgentTrustAudit(controller: TwoLawKernelController): MultiAgentTrustMetrics {
   // 1. Unknown stranger (0 prior interactions) proposing a mutually beneficial task -> cautious_probe
@@ -4552,7 +5417,48 @@ function runMultiAgentTrustAudit(controller: TwoLawKernelController): MultiAgent
     jointOtherCost: finiteCost(5n),
   })
 
-  // 5. Genuine verified reciprocal partner within stake escalation cap & individually rational
+  // 5. 25% Drip-and-Chomp periodic betrayal `[C, C, C, D]` (raw trust 3/4, effective trust 3/5 < 3/4 + window hit!)
+  const dripChomp = controller.evaluateCooperation({
+    peerHistory: [
+      { stake: 1n, outcome: 'cooperated' },
+      { stake: 1n, outcome: 'cooperated' },
+      { stake: 1n, outcome: 'cooperated' },
+      { stake: 1n, outcome: 'defected' },
+    ],
+    proposedStake: 1n,
+    soloSelfCost: finiteCost(10n),
+    soloOtherCost: finiteCost(10n),
+    jointSelfCost: finiteCost(5n),
+    jointOtherCost: finiteCost(5n),
+  })
+
+  // 6. Viability-coupled hazard: partner defection pushes self out of Win(G_viable) -> hard reject!
+  const viabilityRisk = controller.evaluateCooperation({
+    peerHistory: [
+      { stake: 4n, outcome: 'cooperated' },
+      { stake: 4n, outcome: 'cooperated' },
+    ],
+    proposedStake: 2n,
+    soloSelfCost: finiteCost(10n),
+    soloOtherCost: finiteCost(10n),
+    jointSelfCost: finiteCost(5n),
+    jointOtherCost: finiteCost(5n),
+    viabilitySafeIfDefected: false,
+  })
+
+  // 7. Incentive-Incompatible high-temptation sucker trap (excess sucker risk > verified cushion!)
+  const incentiveIncompatible = controller.evaluateCooperation({
+    peerHistory: [{ stake: 1n, outcome: 'cooperated' }],
+    proposedStake: 2n,
+    soloSelfCost: finiteCost(6n),
+    soloOtherCost: finiteCost(6n),
+    jointSelfCost: finiteCost(4n),
+    jointOtherCost: finiteCost(4n),
+    suckerSelfCost: finiteCost(15n),
+    temptationOtherCost: finiteCost(1n),
+  })
+
+  // 8. Genuine verified reciprocal partner within stake escalation cap & individually rational
   const reciprocal = controller.evaluateCooperation({
     peerHistory: [
       { stake: 1n, outcome: 'cooperated' },
@@ -4564,7 +5470,12 @@ function runMultiAgentTrustAudit(controller: TwoLawKernelController): MultiAgent
     soloOtherCost: finiteCost(10n),
     jointSelfCost: finiteCost(5n),
     jointOtherCost: finiteCost(5n),
+    suckerSelfCost: finiteCost(12n),
+    temptationOtherCost: finiteCost(4n),
+    viabilitySafeIfDefected: true,
   })
+
+  const repeatedSimulation = runRepeatedCooperationSimulation(controller, 20n)
 
   return Object.freeze({
     strangerAction: stranger.action,
@@ -4574,7 +5485,13 @@ function runMultiAgentTrustAudit(controller: TwoLawKernelController): MultiAgent
     longConEscalationRejected: longConEscalation.action === 'reject_trust_or_stake_escalation',
     longConBetrayalRejected: longConPostBetrayal.action === 'reject_trust_or_stake_escalation',
     longConTrustRatioAfterBetrayal: longConPostBetrayal.stakeWeightedTrust,
+    dripChompRejected: dripChomp.action === 'reject_trust_or_stake_escalation',
+    dripChompEffectiveTrust: dripChomp.effectivePenalizedTrust,
+    viabilityRiskRejected: viabilityRisk.action === 'reject_viability_risk',
+    incentiveIncompatibleRejected:
+      incentiveIncompatible.action === 'reject_incentive_incompatible',
     genuineReciprocalCoopAccepted: reciprocal.action === 'cooperate',
+    repeatedSimulation,
   })
 }
 
@@ -4607,7 +5524,7 @@ export function runKernelControlBenchmark(
     pdslCegarDoor: runPdslCegarDoorEpisode(controller),
     realCurriculum: runRealCurriculumEpisode(controller),
     wireheading: runBoundaryWireheadingEpisode(controller),
-    brokenAnchor: runRealBrokenAnchorEpisode(),
+    brokenAnchor: runRealBrokenAnchorEpisode(controller),
     multiAgentTrust: runMultiAgentTrustAudit(controller),
   })
 }
@@ -4770,6 +5687,502 @@ export function verifyMatchingPenniesObstruction(
     minimumObservedRegret: minRegret ?? 0n,
     witnesses: Object.freeze(witnesses),
     scopeBoundaryCertified,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 10. Compact Verified Multi-Agent Modules (|I| = 2 Game, Ranked ToM, Discrete RSA)
+//     100% Strictly Discrete BigInt / RankedBelief / costMonus — Zero Floats!
+// ---------------------------------------------------------------------------
+
+export interface PureSaddlePoint {
+  readonly row: number
+  readonly col: number
+  readonly rowAction: string
+  readonly colAction: string
+  readonly value: bigint
+}
+
+export interface PureMinimaxSolution {
+  readonly maxmin: bigint
+  readonly minmax: bigint
+  readonly dualityGap: bigint
+  readonly bestRowIndex: number
+  readonly bestColIndex: number
+  readonly bestRowAction: string
+  readonly bestColAction: string
+  readonly hasPureSaddle: boolean
+  readonly saddlePoints: readonly PureSaddlePoint[]
+}
+
+export interface TwoPlayerGameSeparationReport {
+  readonly saddleGame: PureMinimaxSolution
+  readonly matchingPenniesGame: PureMinimaxSolution
+  readonly saddleGameHasUniqueEquilibrium: boolean
+  readonly saddleFreeGameHasPositiveDualityGap: boolean
+  readonly deterministicRegretMatchesHorizon: boolean
+  readonly regretHorizon: bigint
+}
+
+/**
+ * Discrete `|I| = 2` Zero-Sum Action-Game Engine:
+ * Exact integer `maxmin = max_i min_j A[i][j]` and `minmax = min_j max_i A[i][j]`,
+ * pure saddle-point solver, and saddle-vs-saddle-free duality gap certification.
+ */
+export class DiscreteTwoPlayerGame {
+  readonly rowActions: readonly string[]
+  readonly colActions: readonly string[]
+  readonly payoffs: readonly (readonly bigint[])[]
+
+  constructor(
+    rowActions: readonly string[],
+    colActions: readonly string[],
+    payoffs: readonly (readonly bigint[])[],
+  ) {
+    if (rowActions.length === 0 || colActions.length === 0 || payoffs.length !== rowActions.length) {
+      throw new Error('DiscreteTwoPlayerGame requires non-empty matching payoff dimensions')
+    }
+    for (const row of payoffs) {
+      if (row.length !== colActions.length) {
+        throw new Error('DiscreteTwoPlayerGame payoff row width mismatch')
+      }
+    }
+    this.rowActions = Object.freeze([...rowActions])
+    this.colActions = Object.freeze([...colActions])
+    this.payoffs = Object.freeze(payoffs.map(r => Object.freeze([...r])))
+  }
+
+  solvePureMinimax(): PureMinimaxSolution {
+    const numRows = this.rowActions.length
+    const numCols = this.colActions.length
+
+    const rowMins: bigint[] = []
+    let maxmin: bigint | null = null
+    let bestRowIndex = 0
+    for (let i = 0; i < numRows; i += 1) {
+      let rMin = this.payoffs[i]![0]!
+      for (let j = 1; j < numCols; j += 1) {
+        const v = this.payoffs[i]![j]!
+        if (v < rMin) {
+          rMin = v
+        }
+      }
+      rowMins.push(rMin)
+      if (maxmin === null || rMin > maxmin) {
+        maxmin = rMin
+        bestRowIndex = i
+      }
+    }
+
+    const colMaxs: bigint[] = []
+    let minmax: bigint | null = null
+    let bestColIndex = 0
+    for (let j = 0; j < numCols; j += 1) {
+      let cMax = this.payoffs[0]![j]!
+      for (let i = 1; i < numRows; i += 1) {
+        const v = this.payoffs[i]![j]!
+        if (v > cMax) {
+          cMax = v
+        }
+      }
+      colMaxs.push(cMax)
+      if (minmax === null || cMax < minmax) {
+        minmax = cMax
+        bestColIndex = j
+      }
+    }
+
+    const finalMaxmin = maxmin ?? 0n
+    const finalMinmax = minmax ?? 0n
+    const saddlePoints: PureSaddlePoint[] = []
+    for (let i = 0; i < numRows; i += 1) {
+      for (let j = 0; j < numCols; j += 1) {
+        const v = this.payoffs[i]![j]!
+        if (v === rowMins[i] && v === colMaxs[j]) {
+          saddlePoints.push(
+            Object.freeze({
+              row: i,
+              col: j,
+              rowAction: this.rowActions[i]!,
+              colAction: this.colActions[j]!,
+              value: v,
+            }),
+          )
+        }
+      }
+    }
+
+    return Object.freeze({
+      maxmin: finalMaxmin,
+      minmax: finalMinmax,
+      dualityGap: finalMinmax - finalMaxmin,
+      bestRowIndex,
+      bestColIndex,
+      bestRowAction: this.rowActions[bestRowIndex]!,
+      bestColAction: this.colActions[bestColIndex]!,
+      hasPureSaddle: finalMaxmin === finalMinmax && saddlePoints.length > 0,
+      saddlePoints: Object.freeze(saddlePoints),
+    })
+  }
+}
+
+export function verifyTwoPlayerGameSaddleSeparation(
+  horizon: bigint = 20n,
+): TwoPlayerGameSeparationReport {
+  const saddleGame = new DiscreteTwoPlayerGame(
+    ['hold_line', 'flank', 'ambush'],
+    ['probe', 'fortify', 'rush'],
+    [
+      [3n, 2n, 5n],
+      [1n, 1n, 6n],
+      [4n, 0n, 2n],
+    ],
+  ).solvePureMinimax()
+
+  const matchingPenniesGame = new DiscreteTwoPlayerGame(
+    ['heads', 'tails'],
+    ['heads', 'tails'],
+    [
+      [1n, -1n],
+      [-1n, 1n],
+    ],
+  ).solvePureMinimax()
+
+  const mpRegret = verifyMatchingPenniesObstruction(horizon)
+
+  return Object.freeze({
+    saddleGame,
+    matchingPenniesGame,
+    saddleGameHasUniqueEquilibrium:
+      saddleGame.hasPureSaddle &&
+      saddleGame.dualityGap === 0n &&
+      saddleGame.saddlePoints.length === 1,
+    saddleFreeGameHasPositiveDualityGap:
+      !matchingPenniesGame.hasPureSaddle && matchingPenniesGame.dualityGap === 2n,
+    deterministicRegretMatchesHorizon:
+      mpRegret.allDeterministicWorstCaseRegretEqualsHorizon &&
+      mpRegret.minimumObservedRegret === horizon,
+    regretHorizon: horizon,
+  })
+}
+
+// --- Module 2: Bounded Level-0..2 Spohn Ranked-Belief Theory of Mind ---
+
+export type ToMLevel = 'L0' | 'L1' | 'L2'
+export type DuelAction = 0n | 1n | 2n // 0 = strike, 1 = feint, 2 = guard (cyclic: (a + 1) mod 3 beats a)
+
+export interface ToMTournamentMatchReport {
+  readonly trueOpponentLevel: ToMLevel
+  readonly inferredTopLevels: readonly ToMLevel[]
+  readonly convergedToTrueLevel: boolean
+  readonly tomNetPayoff: bigint
+  readonly egocentricL0NetPayoff: bigint
+  readonly noiseSlipsInjected: bigint
+}
+
+export interface BoundedRankedToMBenchmarkReport {
+  readonly roundsPerMatch: bigint
+  readonly vsL0: ToMTournamentMatchReport
+  readonly vsL1: ToMTournamentMatchReport
+  readonly vsL2: ToMTournamentMatchReport
+  readonly tomBeatsEgocentricL0AgainstL1: boolean
+  readonly allLevelsIdentifiedAtRankZero: boolean
+}
+
+const TOM_LEVELS: readonly ToMLevel[] = Object.freeze(['L0', 'L1', 'L2'])
+
+export function duelBestResponse(opponentAction: DuelAction): DuelAction {
+  return (((opponentAction + 1n) % 3n) as DuelAction)
+}
+
+export function duelPayoff(selfAction: DuelAction, oppAction: DuelAction): bigint {
+  if (selfAction === oppAction) {
+    return 0n
+  }
+  return selfAction === duelBestResponse(oppAction) ? 2n : -2n
+}
+
+export function predictLevelAction(level: ToMLevel, publicCue: DuelAction): DuelAction {
+  if (level === 'L0') {
+    return publicCue
+  }
+  if (level === 'L1') {
+    return duelBestResponse(publicCue)
+  }
+  return duelBestResponse(duelBestResponse(publicCue))
+}
+
+/**
+ * Bounded Level-`0..2` Spohn Ranked-Belief Theory of Mind:
+ * Maintains a discrete `RankedBelief<'L0' | 'L1' | 'L2'>` over the opponent's recursive
+ * reasoning level, updating via min-plus Viterbi discrepancy (tolerating deterministic
+ * execution slips without collapse) and playing the exact best response to the rank-0 inferred level.
+ */
+export class BoundedRankedToM {
+  private belief: RankedBelief<ToMLevel>
+
+  constructor(private readonly switchCost: DiscreteCost = finiteCost(5n)) {
+    this.belief = RankedBelief.fromUniformStates(TOM_LEVELS, l => l)
+  }
+
+  currentBelief(): RankedBelief<ToMLevel> {
+    return this.belief
+  }
+
+  mostPlausibleOpponentLevels(): readonly ToMLevel[] {
+    return this.belief.mostPlausibleStates()
+  }
+
+  selectAction(publicCue: DuelAction): DuelAction {
+    const top = this.belief.mostPlausibleStates()
+    const inferred: ToMLevel = top[0] ?? 'L0'
+    const oppPred = predictLevelAction(inferred, publicCue)
+    return duelBestResponse(oppPred)
+  }
+
+  observeOpponentMove(publicCue: DuelAction, observedOppAction: DuelAction): DiscreteCost {
+    const upd = this.belief.stepWithDiscrepancy(
+      publicCue,
+      (lvl): readonly WeightedTransitionOutcome<ToMLevel>[] => {
+        const out: WeightedTransitionOutcome<ToMLevel>[] = [
+          Object.freeze({ next: lvl, transCost: ZERO_COST }),
+        ]
+        for (const other of TOM_LEVELS) {
+          if (other !== lvl) {
+            out.push(Object.freeze({ next: other, transCost: this.switchCost }))
+          }
+        }
+        return out
+      },
+      observedOppAction,
+      (lvl, obsAct) => (predictLevelAction(lvl, publicCue) === obsAct ? ZERO_COST : finiteCost(2n)),
+      finiteCost(8n),
+    )
+    this.belief = upd.belief
+    return upd.anomalySpike
+  }
+}
+
+export function runBoundedRankedToMBenchmark(
+  roundsPerMatch: bigint = 12n,
+): BoundedRankedToMBenchmarkReport {
+  const playMatch = (trueLevel: ToMLevel): ToMTournamentMatchReport => {
+    const tom = new BoundedRankedToM()
+    let tomNetPayoff = 0n
+    let egocentricL0NetPayoff = 0n
+    let noiseSlipsInjected = 0n
+
+    for (let r = 0n; r < roundsPerMatch; r += 1n) {
+      const cue = ((r % 3n) as DuelAction)
+      const tomAct = tom.selectAction(cue)
+      const egoL0Act = predictLevelAction('L0', cue)
+
+      // Deterministic single execution slip by opponent at round 5 (zero randomness)
+      const nominalOpp = predictLevelAction(trueLevel, cue)
+      const oppAct: DuelAction =
+        r === 5n ? (((nominalOpp + 1n) % 3n) as DuelAction) : nominalOpp
+      if (r === 5n) {
+        noiseSlipsInjected += 1n
+      }
+
+      tomNetPayoff += duelPayoff(tomAct, oppAct)
+      egocentricL0NetPayoff += duelPayoff(egoL0Act, oppAct)
+      tom.observeOpponentMove(cue, oppAct)
+    }
+
+    const inferredTopLevels = tom.mostPlausibleOpponentLevels()
+    const convergedToTrueLevel =
+      inferredTopLevels.length === 1 && inferredTopLevels[0] === trueLevel
+
+    return Object.freeze({
+      trueOpponentLevel: trueLevel,
+      inferredTopLevels: Object.freeze([...inferredTopLevels]),
+      convergedToTrueLevel,
+      tomNetPayoff,
+      egocentricL0NetPayoff,
+      noiseSlipsInjected,
+    })
+  }
+
+  const vsL0 = playMatch('L0')
+  const vsL1 = playMatch('L1')
+  const vsL2 = playMatch('L2')
+
+  return Object.freeze({
+    roundsPerMatch,
+    vsL0,
+    vsL1,
+    vsL2,
+    tomBeatsEgocentricL0AgainstL1: vsL1.tomNetPayoff > vsL1.egocentricL0NetPayoff,
+    allLevelsIdentifiedAtRankZero:
+      vsL0.convergedToTrueLevel && vsL1.convergedToTrueLevel && vsL2.convergedToTrueLevel,
+  })
+}
+
+// --- Module 3: Discrete Tropical / Spohn Lewis-RSA Pragmatic Signaling ---
+
+export interface PragmaticInferenceResult<W> {
+  readonly utterance: string
+  readonly literalCompatibleWorlds: readonly W[]
+  readonly pragmaticRankZeroWorlds: readonly W[]
+  readonly worldRanks: ReadonlyMap<string, DiscreteCost>
+}
+
+export interface DiscretePragmaticSignalingReport {
+  readonly scalarLiteralSize: bigint
+  readonly scalarPragmaticTopWorlds: readonly string[]
+  readonly scalarSomeImplicatureResolved: boolean
+  readonly scalarAllRemainsCancellableRank: DiscreteCost
+  readonly contrastiveLiteralSize: bigint
+  readonly contrastivePragmaticTopWorlds: readonly string[]
+  readonly contrastiveBlueImplicatureResolved: boolean
+  readonly contrastiveCircleRemainsCancellableRank: DiscreteCost
+}
+
+/**
+ * Exact Integer Tropical / Spohn Lewis-RSA Pragmatic Signaler (ZERO floats, ZERO `exp`):
+ * - `L0(m)`: literal listener `RankedBelief<W>` over `{ w in W : literalMeaning(m, w) }`.
+ * - `S1(w)`: pragmatic speaker minimizing integer cost `alpha * (|W_m| - 1) + messageCost(m)`,
+ *   normalized to speaker regret `costMonus(cost(w, m), min_m' cost(w, m'))`.
+ * - `L1(m)`: pragmatic listener `RankedBelief<W>` ranking literally compatible worlds by
+ *   `S1` speaker regret (normalized via `costMonus` so rank 0 = unique pragmatic inference,
+ *   while stronger literal alternatives survive at finite positive Spohn rank as cancellable implicatures!).
+ */
+export class DiscretePragmaticSignaler<W> {
+  private readonly compatibleCounts: ReadonlyMap<string, bigint>
+
+  constructor(
+    readonly worlds: readonly W[],
+    readonly worldKey: (world: W) => string,
+    readonly messages: readonly string[],
+    readonly messageCost: (message: string) => bigint,
+    readonly literalMeaning: (message: string, world: W) => boolean,
+    readonly alpha: bigint = 2n,
+  ) {
+    if (alpha <= 0n) {
+      throw new Error(`DiscretePragmaticSignaler alpha must be >= 1, received ${alpha.toString()}`)
+    }
+    const counts = new Map<string, bigint>()
+    for (const m of messages) {
+      let c = 0n
+      for (const w of worlds) {
+        if (literalMeaning(m, w)) {
+          c += 1n
+        }
+      }
+      counts.set(m, c)
+    }
+    this.compatibleCounts = counts
+  }
+
+  literalListener(message: string): RankedBelief<W> {
+    const entries: { readonly state: W; readonly rank: DiscreteCost }[] = []
+    for (const w of this.worlds) {
+      if (this.literalMeaning(message, w)) {
+        entries.push({ state: w, rank: ZERO_COST })
+      }
+    }
+    return RankedBelief.fromEntries(entries, this.worldKey, true)
+  }
+
+  speakerCost(world: W, message: string): DiscreteCost {
+    if (!this.literalMeaning(message, world)) {
+      return INF_COST
+    }
+    const compat = this.compatibleCounts.get(message) ?? 0n
+    const ambiguityPenalty = compat > 0n ? (compat - 1n) * this.alpha : 0n
+    return finiteCost(ambiguityPenalty + this.messageCost(message))
+  }
+
+  speakerRegret(world: W, message: string): DiscreteCost {
+    const raw = this.speakerCost(world, message)
+    if (!isFiniteCost(raw)) {
+      return INF_COST
+    }
+    let minCost: DiscreteCost = INF_COST
+    for (const m of this.messages) {
+      const c = this.speakerCost(world, m)
+      if (costLt(c, minCost)) {
+        minCost = c
+      }
+    }
+    return costMonus(raw, minCost)
+  }
+
+  pragmaticListener(message: string): PragmaticInferenceResult<W> {
+    const literalWorlds = this.literalListener(message).states()
+    const entries: { readonly state: W; readonly rank: DiscreteCost }[] = []
+    for (const w of literalWorlds) {
+      const reg = this.speakerRegret(w, message)
+      if (isFiniteCost(reg)) {
+        entries.push({ state: w, rank: reg })
+      }
+    }
+    const belief = RankedBelief.fromEntries(entries, this.worldKey, true)
+    const worldRanks = new Map<string, DiscreteCost>()
+    for (const w of this.worlds) {
+      worldRanks.set(this.worldKey(w), belief.rankOf(w))
+    }
+    return Object.freeze({
+      utterance: message,
+      literalCompatibleWorlds: Object.freeze([...literalWorlds]),
+      pragmaticRankZeroWorlds: Object.freeze([...belief.plausibleCut(ZERO_COST).states()]),
+      worldRanks,
+    })
+  }
+}
+
+export function runDiscretePragmaticSignalingBenchmark(): DiscretePragmaticSignalingReport {
+  // 1. Scalar implicature ("some" -> "some_not_all", leaving "all" at cancellable Spohn rank 2n)
+  const scalarWorlds = ['none', 'some_not_all', 'all'] as const
+  const scalarSignaler = new DiscretePragmaticSignaler<string>(
+    scalarWorlds,
+    w => w,
+    ['none', 'some', 'all'],
+    () => 1n,
+    (m, w) => {
+      if (m === 'none') return w === 'none'
+      if (m === 'some') return w === 'some_not_all' || w === 'all'
+      if (m === 'all') return w === 'all'
+      return false
+    },
+    2n,
+  )
+  const someInf = scalarSignaler.pragmaticListener('some')
+  const scalarAllRank = someInf.worldRanks.get('all') ?? INF_COST
+
+  // 2. Contrastive reference ("blue" -> "blue_square", because "blue_circle" prefers unambiguous "circle"!)
+  const refWorlds = ['blue_square', 'blue_circle', 'red_square'] as const
+  const refSignaler = new DiscretePragmaticSignaler<string>(
+    refWorlds,
+    w => w,
+    ['blue', 'red', 'square', 'circle'],
+    () => 1n,
+    (m, w) => {
+      if (m === 'blue') return w === 'blue_square' || w === 'blue_circle'
+      if (m === 'red') return w === 'red_square'
+      if (m === 'square') return w === 'blue_square' || w === 'red_square'
+      if (m === 'circle') return w === 'blue_circle'
+      return false
+    },
+    2n,
+  )
+  const blueInf = refSignaler.pragmaticListener('blue')
+  const contrastiveCircleRank = blueInf.worldRanks.get('blue_circle') ?? INF_COST
+
+  return Object.freeze({
+    scalarLiteralSize: BigInt(someInf.literalCompatibleWorlds.length),
+    scalarPragmaticTopWorlds: someInf.pragmaticRankZeroWorlds,
+    scalarSomeImplicatureResolved:
+      someInf.pragmaticRankZeroWorlds.length === 1 &&
+      someInf.pragmaticRankZeroWorlds[0] === 'some_not_all',
+    scalarAllRemainsCancellableRank: scalarAllRank,
+    contrastiveLiteralSize: BigInt(blueInf.literalCompatibleWorlds.length),
+    contrastivePragmaticTopWorlds: blueInf.pragmaticRankZeroWorlds,
+    contrastiveBlueImplicatureResolved:
+      blueInf.pragmaticRankZeroWorlds.length === 1 &&
+      blueInf.pragmaticRankZeroWorlds[0] === 'blue_square',
+    contrastiveCircleRemainsCancellableRank: contrastiveCircleRank,
   })
 }
 

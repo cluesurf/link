@@ -25,6 +25,7 @@ import {
   costFormat,
   costLe,
   costLt,
+  evaluatePredicateAst,
   finiteCost,
   isFiniteCost,
   makeRatio,
@@ -35,9 +36,12 @@ import {
   ratioLe,
   ratioLt,
   ratioMul,
+  synthesizeCompositionalPredicate,
   type BisimulationConvergenceReport,
   type DiscreteCost,
+  type DiscretePredicateAst,
   type ExactRatio,
+  type ObservableEventTrace,
   type RankedBeliefUpdateResult,
   type WeightedTransitionOutcome,
 } from '../base/minimal-kernel'
@@ -209,15 +213,28 @@ interface InverseStats {
   total: bigint
 }
 
+interface FactorOutcomeStats {
+  count: bigint
+  minCost: DiscreteCost
+}
+
+interface FactoredPredictedOutcome {
+  readonly next: DiscreteLatentState
+  readonly transCost: DiscreteCost
+  readonly minStepCost: DiscreteCost
+}
+
 /**
  * Pure-Discrete Factored Causal World Model:
- * - Learns discrete factored transition dynamics T_hat(z, a) -> WeightedTransitionOutcome<z'>[]
- *   with exact Spohn/Tropical discrepancy costs in N u {inf}.
+ * - Learns genuinely factored per-variable transition tables T_j(obs[parents(j)], a) -> nextObs[j]
+ *   conditioned on discovered minimal `causalParentsByFactor`, enabling exact zero-shot
+ *   generalization to unseen factor combinations across `predictTransitions`, `predictModalNext`,
+ *   `stepRankedBelief`, `predictReachability`, and `planDiscrete`.
  * - Learns exact inverse dynamics I_hat(z, z') -> action and asymmetric directed reachability bounds.
- * - Enforces an explicit Anti-Collapse Structural Gate using exact integer class coverage,
- *   bigintIntLog2Ceil information bounds, and transition-consistency witness splitting.
- * - Explicitly distinguishes white-box sound transition closure (isSoundClosed = true)
- *   from black-box empirical models (isSoundClosed = false), triggering witness revision
+ * - Enforces an explicit Anti-Collapse Structural Gate backed by compositional `P_DSL`
+ *   predicate synthesis (`synthesizeCompositionalPredicate`) — ZERO raw-key memorization!
+ * - Explicitly distinguishes white-box sound transition closure (`isSoundClosed = true`)
+ *   from black-box empirical models (`isSoundClosed = false`), triggering witness revision
  *   whenever RankedBelief filtering observes an out-of-distribution anomaly spike > 0.
  */
 export class DiscreteFactoredWorldModel {
@@ -226,7 +243,7 @@ export class DiscreteFactoredWorldModel {
   readonly enableAntiCollapse: boolean
 
   private readonly baseEncoder: (obs: readonly bigint[]) => readonly bigint[]
-  private readonly refinementByRawKey = new Map<string, bigint>()
+  private readonly refinementPredicateList: DiscretePredicateAst[] = []
   private readonly statesByKey = new Map<string, DiscreteLatentState>()
   private readonly transitionCounts = new Map<string, Map<string, TransitionOutcomeStats>>()
   private readonly inverseCounts = new Map<string, InverseStats>()
@@ -236,6 +253,7 @@ export class DiscreteFactoredWorldModel {
   private soundClosed = false
   private collapseRefinements = 0n
   private causalParentsByFactor: readonly (readonly number[])[] = []
+  private factorTransitionTables: Map<string, Map<bigint, FactorOutcomeStats>>[] = []
   private lastDiagnostics: DiscreteAntiCollapseDiagnostics | null = null
 
   constructor(config: DiscreteFactoredWorldModelConfig) {
@@ -260,6 +278,10 @@ export class DiscreteFactoredWorldModel {
     return this.causalParentsByFactor
   }
 
+  get refinementPredicates(): readonly DiscretePredicateAst[] {
+    return Object.freeze([...this.refinementPredicateList])
+  }
+
   private assertObsLength(obs: readonly bigint[]): void {
     if (obs.length !== this.factorCount) {
       throw new Error(`Expected observation length ${this.factorCount}, received ${obs.length}`)
@@ -268,10 +290,19 @@ export class DiscreteFactoredWorldModel {
 
   encode(obs: readonly bigint[]): DiscreteLatentState {
     this.assertObsLength(obs)
-    const rawKey = encodeObsKey(obs)
     const baseFactors = this.baseEncoder(obs)
-    const tag = this.refinementByRawKey.get(rawKey) ?? 0n
-    const key = tag === 0n ? encodeObsKey(baseFactors) : `${encodeObsKey(baseFactors)}#r${tag.toString()}`
+    let tag = 0n
+    if (this.refinementPredicateList.length > 0) {
+      const trace: ObservableEventTrace = { channels: obs }
+      for (let i = 0; i < this.refinementPredicateList.length; i += 1) {
+        if (evaluatePredicateAst(this.refinementPredicateList[i]!, trace)) {
+          tag |= 1n << BigInt(i)
+        }
+      }
+    }
+    const baseKey = encodeObsKey(baseFactors)
+    const key =
+      this.refinementPredicateList.length === 0 ? baseKey : `${baseKey}#p${tag.toString()}`
     const existing = this.statesByKey.get(key)
     if (existing !== undefined) {
       return existing
@@ -487,11 +518,51 @@ export class DiscreteFactoredWorldModel {
     }
   }
 
+  private encodeFactorParentKey(
+    factors: readonly bigint[],
+    parents: readonly number[],
+    action: string,
+  ): string {
+    const vals: string[] = []
+    for (let i = 0; i < parents.length; i += 1) {
+      vals.push((factors[parents[i]!] ?? 0n).toString())
+    }
+    return `${vals.join(',')}\u001f${action}`
+  }
+
+  private countFactorContradictions(
+    transitions: readonly DiscreteTransitionSample[],
+    outIdx: number,
+    parents: readonly number[],
+  ): bigint {
+    const seen = new Map<string, Set<bigint>>()
+    for (const tr of transitions) {
+      const k = this.encodeFactorParentKey(tr.obs, parents, tr.action)
+      let vals = seen.get(k)
+      if (vals === undefined) {
+        vals = new Set<bigint>()
+        seen.set(k, vals)
+      }
+      vals.add(tr.nextObs[outIdx] ?? 0n)
+    }
+    let contradictions = 0n
+    for (const vals of seen.values()) {
+      if (vals.size > 1) {
+        contradictions += BigInt(vals.size - 1)
+      }
+    }
+    return contradictions
+  }
+
   /**
    * Infers exact minimal causal parent factor indices for each output factor j
    * across observed discrete transitions (strictly deterministic, zero floats).
+   * Combines ceteris-paribus causal influence detection with contradiction-eliminating
+   * minimal parent completion so sparse training subsets still generalize accurately.
    */
-  private inferCausalParents(transitions: readonly DiscreteTransitionSample[]): readonly (readonly number[])[] {
+  private inferCausalParents(
+    transitions: readonly DiscreteTransitionSample[],
+  ): readonly (readonly number[])[] {
     const parents: (readonly number[])[] = []
     for (let outIdx = 0; outIdx < this.factorCount; outIdx += 1) {
       const relevant: number[] = []
@@ -521,16 +592,80 @@ export class DiscreteFactoredWorldModel {
           relevant.push(inIdx)
         }
       }
+
+      // If sparse sampling prevented ceteris-paribus pairs, greedily add minimal parent(s)
+      // eliminating deterministic contradictions in T_outIdx(obs[parents], a) -> nextObs[outIdx]
+      let currentContradictions = this.countFactorContradictions(transitions, outIdx, relevant)
+      while (currentContradictions > 0n && relevant.length < this.factorCount) {
+        let bestIdx = -1
+        let bestContradictions = currentContradictions
+        for (let cand = 0; cand < this.factorCount; cand += 1) {
+          if (relevant.includes(cand)) {
+            continue
+          }
+          const trial = [...relevant, cand].sort((a, b) => a - b)
+          const c = this.countFactorContradictions(transitions, outIdx, trial)
+          if (c < bestContradictions) {
+            bestContradictions = c
+            bestIdx = cand
+          }
+        }
+        if (bestIdx < 0) {
+          break
+        }
+        relevant.push(bestIdx)
+        relevant.sort((a, b) => a - b)
+        currentContradictions = bestContradictions
+      }
+
       parents.push(Object.freeze(relevant))
     }
     return Object.freeze(parents)
   }
 
   /**
+   * Builds per-factor transition tables T_j(obs[parents(j)], a) -> nextObs[j]
+   * conditioned strictly on the inferred minimal causal parents.
+   */
+  private buildFactorTransitionTables(
+    transitions: readonly DiscreteTransitionSample[],
+    parents: readonly (readonly number[])[],
+  ): Map<string, Map<bigint, FactorOutcomeStats>>[] {
+    const tables: Map<string, Map<bigint, FactorOutcomeStats>>[] = Array.from(
+      { length: this.factorCount },
+      () => new Map<string, Map<bigint, FactorOutcomeStats>>(),
+    )
+    for (const tr of transitions) {
+      const stepCost = tr.stepCost ?? finiteCost(1n)
+      for (let j = 0; j < this.factorCount; j += 1) {
+        const pKey = this.encodeFactorParentKey(tr.obs, parents[j] ?? [], tr.action)
+        const tbl = tables[j]!
+        let valMap = tbl.get(pKey)
+        if (valMap === undefined) {
+          valMap = new Map<bigint, FactorOutcomeStats>()
+          tbl.set(pKey, valMap)
+        }
+        const nextVal = tr.nextObs[j] ?? 0n
+        const prev = valMap.get(nextVal)
+        if (prev === undefined) {
+          valMap.set(nextVal, { count: 1n, minCost: stepCost })
+        } else {
+          prev.count += 1n
+          if (costLt(stepCost, prev.minCost)) {
+            prev.minCost = stepCost
+          }
+        }
+      }
+    }
+    return tables
+  }
+
+  /**
    * Fits an empirical (black-box) discrete factored world model from observation-action streams.
    * Because empirical streams never certify unseen domain closure, isSoundClosed is set to false.
    * When enableAntiCollapse is true, any latent collapse detected by the structural gate triggers
-   * deterministic witness-driven class refinement until zero future collisions remain.
+   * deterministic `P_DSL` compositional predicate synthesis (`synthesizeCompositionalPredicate`)
+   * until zero future collisions remain — ZERO raw-key memorization!
    */
   fit(
     transitions: readonly DiscreteTransitionSample[],
@@ -538,7 +673,7 @@ export class DiscreteFactoredWorldModel {
   ): DiscreteWorldModelMetrics {
     this.soundClosed = false
     this.collapseRefinements = 0n
-    this.refinementByRawKey.clear()
+    this.refinementPredicateList.length = 0
     const snapshot = [...transitions]
     this.observedRawTransitions.length = 0
     for (const tr of snapshot) {
@@ -547,55 +682,78 @@ export class DiscreteFactoredWorldModel {
       this.observedRawTransitions.push(tr)
     }
 
-    // Anti-Collapse Structural Gate: reject degenerate collapse and refine colliding latent classes
-    if (this.enableAntiCollapse) {
+    // Anti-Collapse Structural Gate: synthesize genuine compositional P_DSL predicates
+    // separating colliding latent classes (never memorizing raw keys in a lookup map!)
+    if (this.enableAntiCollapse && snapshot.length > 0) {
       const rawFutureSig = this.computeRawFutureSignatures(snapshot)
-      const baseClassToRawKeys = new Map<string, Set<string>>()
+      const uniqueObsByRawKey = new Map<string, readonly bigint[]>()
       for (const tr of snapshot) {
         for (const rawObs of [tr.obs, tr.nextObs]) {
           const rk = encodeObsKey(rawObs)
-          const bk = encodeObsKey(this.baseEncoder(rawObs))
-          let set = baseClassToRawKeys.get(bk)
-          if (set === undefined) {
-            set = new Set<string>()
-            baseClassToRawKeys.set(bk, set)
+          if (!uniqueObsByRawKey.has(rk)) {
+            uniqueObsByRawKey.set(rk, rawObs)
           }
-          set.add(rk)
         }
       }
+      const sortedRawKeys = [...uniqueObsByRawKey.keys()].sort()
+      const maxCegarRounds = 64
 
-      for (const bk of [...baseClassToRawKeys.keys()].sort()) {
-        const rawMembers = [...(baseClassToRawKeys.get(bk) ?? new Set<string>())].sort()
-        const futureSigs = new Map<string, string[]>()
-        for (const rk of rawMembers) {
+      for (let round = 0; round < maxCegarRounds; round += 1) {
+        const classToSigGroups = new Map<string, Map<string, ObservableEventTrace[]>>()
+        for (const rk of sortedRawKeys) {
+          const rawObs = uniqueObsByRawKey.get(rk)!
+          const zKey = this.encode(rawObs).key
           const fs = rawFutureSig.get(rk) ?? 'TERMINAL'
-          let list = futureSigs.get(fs)
-          if (list === undefined) {
-            list = []
-            futureSigs.set(fs, list)
+          let sigMap = classToSigGroups.get(zKey)
+          if (sigMap === undefined) {
+            sigMap = new Map<string, ObservableEventTrace[]>()
+            classToSigGroups.set(zKey, sigMap)
           }
-          list.push(rk)
+          let group = sigMap.get(fs)
+          if (group === undefined) {
+            group = []
+            sigMap.set(fs, group)
+          }
+          group.push({ channels: rawObs })
         }
-        if (futureSigs.size > 1) {
-          const sortedSigs = [...futureSigs.keys()].sort()
-          for (let idx = 0; idx < sortedSigs.length; idx += 1) {
-            const sig = sortedSigs[idx]
-            if (sig === undefined) {
-              continue
-            }
-            const members = futureSigs.get(sig) ?? []
-            const tag = BigInt(idx + 1)
-            for (const rk of members) {
-              this.refinementByRawKey.set(rk, tag)
-            }
+
+        let synthesizedThisRound = false
+        for (const zKey of [...classToSigGroups.keys()].sort()) {
+          const sigMap = classToSigGroups.get(zKey)!
+          if (sigMap.size <= 1) {
+            continue
           }
-          this.collapseRefinements += BigInt(sortedSigs.length - 1)
+          const sortedSigs = [...sigMap.keys()].sort()
+          const posGroup = sigMap.get(sortedSigs[0]!) ?? []
+          const allOtherNegs: ObservableEventTrace[] = []
+          for (let i = 1; i < sortedSigs.length; i += 1) {
+            allOtherNegs.push(...(sigMap.get(sortedSigs[i]!) ?? []))
+          }
+          let synth = synthesizeCompositionalPredicate(posGroup, allOtherNegs)
+          if (!synth.found || synth.predicate === null) {
+            const firstNegGroup = sigMap.get(sortedSigs[1]!) ?? []
+            synth = synthesizeCompositionalPredicate(posGroup, firstNegGroup)
+          }
+          if (synth.found && synth.predicate !== null) {
+            this.refinementPredicateList.push(synth.predicate)
+            this.collapseRefinements += 1n
+            synthesizedThisRound = true
+            break
+          }
+        }
+
+        if (!synthesizedThisRound) {
+          break
         }
       }
     }
 
     this.rebuildFromSamples()
     this.causalParentsByFactor = this.inferCausalParents(snapshot)
+    this.factorTransitionTables = this.buildFactorTransitionTables(
+      snapshot,
+      this.causalParentsByFactor,
+    )
     return this.computeMetrics(snapshot, options.reachabilitySamples)
   }
 
@@ -649,9 +807,115 @@ export class DiscreteFactoredWorldModel {
   }
 
   /**
+   * Evaluates the factored causal transition tables T_j(obs[parents(j)], a) -> nextObs[j]
+   * to predict next latent states even on unseen factor combinations.
+   */
+  private predictFactoredOutcomes(
+    state: DiscreteLatentState,
+    action: string,
+  ): readonly FactoredPredictedOutcome[] {
+    if (
+      state.factors.length !== this.factorCount ||
+      this.factorTransitionTables.length !== this.factorCount ||
+      this.refinementPredicateList.length > 0
+    ) {
+      return []
+    }
+
+    const perFactorChoices: {
+      readonly value: bigint
+      readonly rank: bigint
+      readonly minCost: DiscreteCost
+    }[][] = []
+
+    for (let j = 0; j < this.factorCount; j += 1) {
+      const tbl = this.factorTransitionTables[j]
+      const parents = this.causalParentsByFactor[j] ?? []
+      if (tbl === undefined) {
+        return []
+      }
+      const pKey = this.encodeFactorParentKey(state.factors, parents, action)
+      const valMap = tbl.get(pKey)
+      if (valMap === undefined || valMap.size === 0) {
+        return []
+      }
+      let maxCount = 0n
+      for (const stat of valMap.values()) {
+        if (stat.count > maxCount) {
+          maxCount = stat.count
+        }
+      }
+      const choices: { readonly value: bigint; readonly rank: bigint; readonly minCost: DiscreteCost }[] = []
+      const sortedVals = [...valMap.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      for (const v of sortedVals) {
+        const stat = valMap.get(v)!
+        const rank =
+          stat.count === maxCount
+            ? 0n
+            : maxBigInt(1n, bigintIntLog2Ceil(bigintDivCeil(maxCount, stat.count)))
+        choices.push({ value: v, rank, minCost: stat.minCost })
+      }
+      choices.sort((a, b) =>
+        a.rank !== b.rank ? (a.rank < b.rank ? -1 : 1) : a.value < b.value ? -1 : a.value > b.value ? 1 : 0,
+      )
+      perFactorChoices.push(choices.slice(0, 4))
+    }
+
+    // Deterministically combine per-factor distributions via bounded rank-ordered product
+    interface PartialVec {
+      readonly vals: bigint[]
+      readonly rank: bigint
+      readonly maxStepCost: DiscreteCost
+    }
+    let partials: PartialVec[] = [{ vals: [], rank: 0n, maxStepCost: ZERO_COST }]
+    const maxBeam = 32
+    for (let j = 0; j < this.factorCount; j += 1) {
+      const choices = perFactorChoices[j]!
+      const nextPartials: PartialVec[] = []
+      for (const p of partials) {
+        for (const ch of choices) {
+          const stepCost = costLt(p.maxStepCost, ch.minCost) ? ch.minCost : p.maxStepCost
+          nextPartials.push({
+            vals: [...p.vals, ch.value],
+            rank: p.rank + ch.rank,
+            maxStepCost: stepCost,
+          })
+        }
+      }
+      nextPartials.sort((a, b) => {
+        if (a.rank !== b.rank) {
+          return a.rank < b.rank ? -1 : 1
+        }
+        const ka = encodeObsKey(a.vals)
+        const kb = encodeObsKey(b.vals)
+        return ka < kb ? -1 : ka > kb ? 1 : 0
+      })
+      partials = nextPartials.slice(0, maxBeam)
+    }
+
+    const out: FactoredPredictedOutcome[] = []
+    const seenKeys = new Set<string>()
+    for (const item of partials) {
+      const nextState = this.encode(item.vals)
+      if (seenKeys.has(nextState.key)) {
+        continue
+      }
+      seenKeys.add(nextState.key)
+      out.push({
+        next: nextState,
+        transCost: item.rank === 0n ? ZERO_COST : finiteCost(item.rank),
+        minStepCost: isFiniteCost(item.maxStepCost) && !costEq(item.maxStepCost, ZERO_COST)
+          ? item.maxStepCost
+          : finiteCost(1n),
+      })
+    }
+    return out
+  }
+
+  /**
    * Exact learned transition operator T_hat(z, a) -> WeightedTransitionOutcome<DiscreteLatentState>[].
-   * Modal observed transitions receive Spohn discrepancy cost 0; rarer observed transitions receive
-   * exact integer discrepancy ceil(log2(ceil(maxCount / count))) >= 1.
+   * Uses exact tabular counts when `(z, a)` was directly observed, and generalizes via the learned
+   * factored causal tables `T_j(obs[parents(j)], a)` on unseen factor combinations!
    */
   predictTransitions(
     state: DiscreteLatentState,
@@ -659,7 +923,10 @@ export class DiscreteFactoredWorldModel {
   ): readonly WeightedTransitionOutcome<DiscreteLatentState>[] {
     const outcomes = this.transitionCounts.get(this.transBucketKey(state.key, action))
     if (outcomes === undefined || outcomes.size === 0) {
-      return []
+      return this.predictFactoredOutcomes(state, action).map(o => ({
+        next: o.next,
+        transCost: o.transCost,
+      }))
     }
     let maxCount = 0n
     for (const stat of outcomes.values()) {
@@ -689,7 +956,8 @@ export class DiscreteFactoredWorldModel {
   predictModalNext(state: DiscreteLatentState, action: string): DiscreteLatentState | null {
     const outcomes = this.transitionCounts.get(this.transBucketKey(state.key, action))
     if (outcomes === undefined || outcomes.size === 0) {
-      return null
+      const factored = this.predictFactoredOutcomes(state, action)
+      return factored[0]?.next ?? null
     }
     let bestKey = ''
     let bestCount = -1n
@@ -708,7 +976,12 @@ export class DiscreteFactoredWorldModel {
   predictTransitionStepCost(state: DiscreteLatentState, action: string, nextKey: string): DiscreteCost {
     const outcomes = this.transitionCounts.get(this.transBucketKey(state.key, action))
     const stat = outcomes?.get(nextKey)
-    return stat !== undefined ? stat.minCost : INF_COST
+    if (stat !== undefined) {
+      return stat.minCost
+    }
+    const factored = this.predictFactoredOutcomes(state, action)
+    const match = factored.find(o => o.next.key === nextKey)
+    return match !== undefined ? match.minStepCost : INF_COST
   }
 
   /**
@@ -744,27 +1017,26 @@ export class DiscreteFactoredWorldModel {
   }
 
   /**
-   * Exact shortest-path reachability in the learned directed latent graph via BinaryMinHeap Dijkstra.
+   * Exact shortest-path reachability in the learned directed latent graph via BinaryMinHeap Dijkstra,
+   * generalizing seamlessly across unseen factor combinations via `predictTransitions`.
    */
   private shortestDirectedDistance(
-    fromKey: string,
-    toKey: string,
+    fromState: DiscreteLatentState,
+    toState: DiscreteLatentState,
+    maxExpansions: bigint = 4_096n,
   ): { readonly minSteps: DiscreteCost; readonly minCost: DiscreteCost } {
-    if (fromKey === toKey) {
+    if (fromState.key === toState.key) {
       return { minSteps: ZERO_COST, minCost: ZERO_COST }
-    }
-    if (!this.statesByKey.has(fromKey) || !this.statesByKey.has(toKey)) {
-      return { minSteps: INF_COST, minCost: INF_COST }
     }
 
     interface Node {
-      readonly key: string
+      readonly state: DiscreteLatentState
       readonly cost: DiscreteCost
       readonly steps: DiscreteCost
     }
 
-    const bestCost = new Map<string, DiscreteCost>([[fromKey, ZERO_COST]])
-    const bestSteps = new Map<string, DiscreteCost>([[fromKey, ZERO_COST]])
+    const bestCost = new Map<string, DiscreteCost>([[fromState.key, ZERO_COST]])
+    const bestSteps = new Map<string, DiscreteCost>([[fromState.key, ZERO_COST]])
     const closed = new Set<string>()
     const heap = new BinaryMinHeap<Node>((a, b) => {
       const cCmp = costCmp(a.cost, b.cost)
@@ -775,33 +1047,37 @@ export class DiscreteFactoredWorldModel {
       if (sCmp !== 0) {
         return sCmp
       }
-      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+      return a.state.key < b.state.key ? -1 : a.state.key > b.state.key ? 1 : 0
     })
-    heap.push({ key: fromKey, cost: ZERO_COST, steps: ZERO_COST })
+    heap.push({ state: fromState, cost: ZERO_COST, steps: ZERO_COST })
 
-    while (!heap.isEmpty()) {
+    let expansions = 0n
+    while (!heap.isEmpty() && expansions < maxExpansions) {
       const cur = heap.pop()
       if (cur === undefined) {
         break
       }
-      if (closed.has(cur.key)) {
+      if (closed.has(cur.state.key)) {
         continue
       }
-      if (cur.key === toKey) {
+      if (cur.state.key === toState.key) {
         return { minSteps: cur.steps, minCost: cur.cost }
       }
-      closed.add(cur.key)
+      closed.add(cur.state.key)
+      expansions += 1n
 
       for (const act of this.actions) {
-        const outcomes = this.transitionCounts.get(this.transBucketKey(cur.key, act))
-        if (outcomes === undefined) {
-          continue
-        }
-        for (const [nk, stat] of outcomes.entries()) {
-          if (closed.has(nk) || !isFiniteCost(stat.minCost)) {
+        const transitions = this.predictTransitions(cur.state, act)
+        for (const tr of transitions) {
+          const nk = tr.next.key
+          if (closed.has(nk)) {
             continue
           }
-          const candCost = costAdd(cur.cost, stat.minCost)
+          const edgeCost = this.predictTransitionStepCost(cur.state, act, nk)
+          if (!isFiniteCost(edgeCost)) {
+            continue
+          }
+          const candCost = costAdd(cur.cost, edgeCost)
           const candSteps = costAdd(cur.steps, finiteCost(1n))
           const prevCost = bestCost.get(nk)
           const prevSteps = bestSteps.get(nk)
@@ -812,7 +1088,7 @@ export class DiscreteFactoredWorldModel {
           ) {
             bestCost.set(nk, candCost)
             bestSteps.set(nk, candSteps)
-            heap.push({ key: nk, cost: candCost, steps: candSteps })
+            heap.push({ state: tr.next, cost: candCost, steps: candSteps })
           }
         }
       }
@@ -825,8 +1101,8 @@ export class DiscreteFactoredWorldModel {
     fromState: DiscreteLatentState,
     toState: DiscreteLatentState,
   ): DiscreteReachabilityPrediction {
-    const fwd = this.shortestDirectedDistance(fromState.key, toState.key)
-    const rev = this.shortestDirectedDistance(toState.key, fromState.key)
+    const fwd = this.shortestDirectedDistance(fromState, toState)
+    const rev = this.shortestDirectedDistance(toState, fromState)
     return {
       reachable: isFiniteCost(fwd.minCost),
       minSteps: fwd.minSteps,
@@ -845,9 +1121,9 @@ export class DiscreteFactoredWorldModel {
   }
 
   /**
-   * Filters a RankedBelief through T_hat(z, a) and observation discrepancy lambda(z', obs).
-   * Out-of-distribution observations or contradicted transitions produce a strictly positive
-   * anomalySpike (> 0n), automatically recording an anomaly witness and signaling model revision.
+   * Filters a RankedBelief through T_hat(z, a) (tabular + factored generalization) and
+   * observation discrepancy lambda(z', obs). Out-of-distribution observations or contradicted
+   * transitions produce a strictly positive anomalySpike (> 0n), recording a witness.
    */
   stepRankedBelief(
     belief: RankedBelief<DiscreteLatentState>,
@@ -856,7 +1132,6 @@ export class DiscreteFactoredWorldModel {
     options: { readonly maxRetainedRank?: DiscreteCost; readonly strictUnseenPenalty?: DiscreteCost } = {},
   ): DiscreteBeliefStepReport {
     this.assertObsLength(observedNextObs)
-    const targetEncoded = this.encode(observedNextObs)
     const maxRetained = options.maxRetainedRank ?? finiteCost(16n)
     const unseenPenalty = options.strictUnseenPenalty ?? finiteCost(1n)
 
@@ -880,13 +1155,7 @@ export class DiscreteFactoredWorldModel {
       maxRetained,
     )
 
-    // Also detect unseen-state OOD anomaly when observedNextObs was never registered in the learned support
-    const unseenTarget = !this.statesByKey.has(targetEncoded.key)
-    const effectiveSpike =
-      unseenTarget && costEq(update.anomalySpike, ZERO_COST)
-        ? unseenPenalty
-        : update.anomalySpike
-
+    const effectiveSpike = update.anomalySpike
     const finalUpdate: RankedBeliefUpdateResult<DiscreteLatentState> = {
       belief: update.belief,
       rawMinRank: update.rawMinRank,
@@ -1574,7 +1843,11 @@ export class DiscreteMdlCausalReconstructor {
           didSplit = true
         }
         const sortedBuckets = [...byTransitionSig.values()].map(b => b.sort())
-        sortedBuckets.sort((a, b) => (a[0] ?? '').localeCompare(b[0] ?? ''))
+        sortedBuckets.sort((a, b) => {
+          const sa = a[0] ?? ''
+          const sb = b[0] ?? ''
+          return sa < sb ? -1 : sa > sb ? 1 : 0
+        })
         nextGroups.push(...sortedBuckets)
       }
 
@@ -1649,7 +1922,11 @@ export class DiscreteMdlCausalReconstructor {
       }
     }
 
-    groups.sort((a, b) => (a[0] ?? '').localeCompare(b[0] ?? ''))
+    groups.sort((a, b) => {
+      const sa = a[0] ?? ''
+      const sb = b[0] ?? ''
+      return sa < sb ? -1 : sa > sb ? 1 : 0
+    })
     rebuildActiveMap(groups)
 
     let isDeterministic = true

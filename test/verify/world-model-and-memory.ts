@@ -228,7 +228,7 @@ function verifyDiscreteFactoredWorldModel(): {
   assert.equal(whiteBox.model.isSoundClosed, true, 'White-box closure must certify isSoundClosed=true')
   assert.equal(whiteBox.metrics.isSoundClosed, true)
 
-  // 1c. Anti-Collapse Structural Gate rescues a degenerate constant encoder via witness refinement
+  // 1c. Anti-Collapse Structural Gate rescues a degenerate constant encoder via P_DSL predicate synthesis
   const rescued = new DiscreteFactoredWorldModel({
     factorCount: 3,
     actions,
@@ -238,6 +238,10 @@ function verifyDiscreteFactoredWorldModel(): {
   const rescuedMetrics = rescued.fit(transitions, { reachabilitySamples })
   assert.equal(rescuedMetrics.antiCollapseDiagnostics.isCollapsed, false, 'Anti-Collapse Gate must prevent single-class collapse')
   assert.ok(rescuedMetrics.collapseRefinementsApplied > 0n, 'Anti-Collapse Gate must apply structural witness splits')
+  assert.ok(
+    rescued.refinementPredicates.length > 0,
+    'Anti-Collapse Gate must synthesize genuine compositional P_DSL predicates (ZERO raw-key memorization)',
+  )
   assert.equal(ratioEq(rescuedMetrics.forwardAccuracy, ONE_RATIO), true, 'Refined quotient must achieve 1/1 forward accuracy')
   assert.equal(ratioEq(rescuedMetrics.reachabilityAccuracy, ONE_RATIO), true, 'Refined quotient must achieve 1/1 reachability accuracy')
 
@@ -291,6 +295,77 @@ function verifyDiscreteFactoredWorldModel(): {
     true,
     'Post-revision transition must now be explained with zero anomaly spike',
   )
+
+  // 1e. Held-out unseen factor-combination generalization test (Chair 5 MAJ-5):
+  //     3 independent factors (a, b, c) in {0, 1, 2}^3. Hold out ALL states with (a === 2 && b === 2)!
+  //     A flat tabular lookup fails completely on unseen (2, 2, 0) -> (2, 2, 1) -> (2, 2, 2),
+  //     whereas the factored world model discovers sparse causal parents [[0], [1], [2]] and
+  //     generalizes cleanly across predictModalNext, predictTransitions, stepRankedBelief, and planDiscrete!
+  const factActions = ['inc_a', 'inc_b', 'inc_c'] as const
+  const step3Factor = (obs: readonly bigint[], act: string): readonly bigint[] => {
+    const a = obs[0] ?? 0n
+    const b = obs[1] ?? 0n
+    const c = obs[2] ?? 0n
+    if (act === 'inc_a') return [a < 2n ? a + 1n : 2n, b, c]
+    if (act === 'inc_b') return [a, b < 2n ? b + 1n : 2n, c]
+    return [a, b, c < 2n ? c + 1n : 2n]
+  }
+  const trainFactored: DiscreteTransitionSample[] = []
+  const flatTabularLookup = new Map<string, string>()
+  for (let a = 0n; a <= 2n; a += 1n) {
+    for (let b = 0n; b <= 2n; b += 1n) {
+      for (let c = 0n; c <= 2n; c += 1n) {
+        // Hold out the entire unseen corner (a === 2n && b === 2n)
+        if (a === 2n && b === 2n) {
+          continue
+        }
+        const cur: readonly bigint[] = [a, b, c]
+        for (const act of factActions) {
+          const nxt = step3Factor(cur, act)
+          // Also hold out transitions entering the unseen corner from training data
+          if (nxt[0] === 2n && nxt[1] === 2n) {
+            continue
+          }
+          trainFactored.push({ obs: cur, action: act, nextObs: nxt, stepCost: finiteCost(1n) })
+          flatTabularLookup.set(`${a},${b},${c}|${act}`, `${nxt[0]},${nxt[1]},${nxt[2]}`)
+        }
+      }
+    }
+  }
+  const factoredModel = new DiscreteFactoredWorldModel({
+    factorCount: 3,
+    actions: factActions,
+    enableAntiCollapse: true,
+  })
+  factoredModel.fit(trainFactored)
+  assert.deepEqual(factoredModel.causalParents[0], [0], 'Factor 0 depends solely on factor 0')
+  assert.deepEqual(factoredModel.causalParents[1], [1], 'Factor 1 depends solely on factor 1')
+  assert.deepEqual(factoredModel.causalParents[2], [2], 'Factor 2 depends solely on factor 2')
+
+  // Flat tabular baseline FAILS on unseen (2, 2, 0) --inc_c--> (2, 2, 1)
+  assert.equal(flatTabularLookup.has('2,2,0|inc_c'), false, 'Flat tabular baseline has zero entry for unseen combination')
+  const unseen220 = factoredModel.encode([2n, 2n, 0n])
+  const pred221 = factoredModel.predictModalNext(unseen220, 'inc_c')
+  assert.ok(pred221 !== null, 'Factored model must predict modal next state on unseen factor combination')
+  assert.deepEqual(pred221.factors, [2n, 2n, 1n])
+  assert.equal(factoredModel.predictTransitions(unseen220, 'inc_c').length, 1)
+
+  // RankedBelief accepts generalized factored transition with 0 anomaly, while still flagging real physics break!
+  const unseenBelief = factoredModel.createRankedBelief([unseen220])
+  const genStep = factoredModel.stepRankedBelief(unseenBelief, 'inc_c', [2n, 2n, 1n])
+  assert.equal(genStep.anomalyDetected, false, 'Generalized factored transition must incur 0 anomaly')
+  const brokenUnseenStep = factoredModel.stepRankedBelief(unseenBelief, 'inc_c', [0n, 0n, 0n])
+  assert.equal(brokenUnseenStep.anomalyDetected, true, 'Contradicted physics on unseen combination must still trigger anomaly')
+
+  // Discrete planner plans all the way from (0,0,0) into held-out unseen target (2,2,2) in 6 optimal steps!
+  const unseenPlan = factoredModel.planDiscrete([0n, 0n, 0n], [2n, 2n, 2n])
+  assert.equal(unseenPlan.found, true, 'Factored planner must synthesize optimal plan to held-out unseen factor combination')
+  assert.equal(unseenPlan.actions.length, 6)
+  let sim3: readonly bigint[] = [0n, 0n, 0n]
+  for (const act of unseenPlan.actions) {
+    sim3 = step3Factor(sim3, act)
+  }
+  assert.deepEqual(sim3, [2n, 2n, 2n])
 
   return {
     latentClasses: empMetrics.antiCollapseDiagnostics.latentClassCount,

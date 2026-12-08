@@ -16,6 +16,8 @@ import {
   ONE_RATIO,
   Se2GroupDiscoverer,
   type Se2Action,
+  TwoLawKernelController,
+  ZERO_COST,
   ZERO_RATIO,
   canonicalChannelSignature,
   costEq,
@@ -24,13 +26,16 @@ import {
   ratioEq,
   ratioGt,
   ratioLt,
+  runBoundedRankedToMBenchmark,
+  runDiscretePragmaticSignalingBenchmark,
   runKernelControlBenchmark,
   runTwoCurtainActiveSensing,
   se2PoseKey,
   verifyExogenousDriftNonIdentity,
   verifyMatchingPenniesObstruction,
+  verifyTwoPlayerGameSaddleSeparation,
 } from '../../code/agent/multimodal-and-emotion'
-import { ratioFormat } from '../../code/base/minimal-kernel'
+import { RankedBelief, computeViabilityKernel, ratioFormat } from '../../code/base/minimal-kernel'
 
 function canonicalSerialize(value: unknown): string {
   if (typeof value === 'bigint') {
@@ -61,6 +66,7 @@ function executeFullPipeline() {
   // 1. Non-Abelian SE(2) world, unstripped flicker coinductive bisimulation, & noisy tracking
   const se2World = new NoisySe2OcclusionWorld()
   const flickerAudit = se2World.runCoinductiveFlickerAudit()
+  const se2WaitAudit = se2World.verifyWaitNonIdentity(8n)
 
   const allPoses = se2World.allPoses()
   const poseByKey = new Map(allPoses.map(p => [se2PoseKey(p), p]))
@@ -78,13 +84,34 @@ function executeFullPipeline() {
     },
   )
 
+  // Anonymous scrambled action IDs proving zero reliance on action names (`turn_left`/`forward`)
+  const anonMap: Readonly<Record<string, Se2Action>> = Object.freeze({
+    op_alpha: 'forward',
+    op_beta: 'turn_right',
+    op_gamma: 'turn_left',
+  })
+  const se2GroupAnonymous = se2Discoverer.discoverFromAnonymousTransitions(
+    [...poseByKey.keys()],
+    se2PoseKey({ x: 0n, y: 0n, heading: 0n }),
+    ['op_alpha', 'op_beta', 'op_gamma'],
+    (key, anonId) => {
+      const p = poseByKey.get(key)
+      const act = anonMap[anonId]
+      if (p === undefined || act === undefined) {
+        return null
+      }
+      const nxt = se2World.stepPose(p, act)
+      return nxt === null ? null : se2PoseKey(nxt)
+    },
+  )
+
   const driftReport = verifyExogenousDriftNonIdentity(16n)
 
-  // 20-step noisy occluded SE(2) trajectory (deterministic 10% sensor bit-flips at ticks 3 and 13)
+  // 20-step noisy occluded SE(2) trajectory (deterministic 10% confusable valid-codeword noise at ticks 3 and 13)
   const se2Actions: readonly Se2Action[] = [
     'forward', // t=1: (1,1,E) occluded
     'forward', // t=2: (2,1,E) occluded
-    'turn_left', // t=3: (2,1,N) occluded + CORRUPTED BIT
+    'turn_left', // t=3: (2,1,N) occluded + CONFUSABLE RIVAL CODEWORD
     'forward', // t=4: (2,2,N) occluded
     'turn_right', // t=5: (2,2,E) occluded
     'forward', // t=6: (3,2,E) occluded
@@ -94,7 +121,7 @@ function executeFullPipeline() {
     'forward', // t=10: (2,1,W) occluded
     'forward', // t=11: (1,1,W) occluded
     'turn_right', // t=12: (1,1,N) occluded
-    'forward', // t=13: (1,2,N) occluded + CORRUPTED BIT
+    'forward', // t=13: (1,2,N) occluded + CONFUSABLE RIVAL CODEWORD
     'turn_right', // t=14: (1,2,E) occluded
     'forward', // t=15: (2,2,E) occluded
     'forward', // t=16: (3,2,E) occluded
@@ -129,9 +156,16 @@ function executeFullPipeline() {
   ])
   const matchingPennies50 = verifyMatchingPenniesObstruction(50n)
 
+  // 6. Compact Verified Multi-Agent Modules: |I|=2 Game, Ranked-Belief ToM, Discrete Lewis/RSA
+  const gameSeparation = verifyTwoPlayerGameSaddleSeparation(20n)
+  const rankedTom = runBoundedRankedToMBenchmark(12n)
+  const pragmaticSignaling = runDiscretePragmaticSignalingBenchmark()
+
   return {
     flickerAudit,
+    se2WaitAudit,
     se2Group,
+    se2GroupAnonymous,
     driftReport,
     beliefComparison,
     factoredReport,
@@ -143,6 +177,9 @@ function executeFullPipeline() {
     mutantDecoupledV,
     matchingPennies10,
     matchingPennies50,
+    gameSeparation,
+    rankedTom,
+    pragmaticSignaling,
   }
 }
 
@@ -171,7 +208,9 @@ function main(): void {
 
   const {
     flickerAudit,
+    se2WaitAudit,
     se2Group,
+    se2GroupAnonymous,
     driftReport,
     beliefComparison,
     factoredReport,
@@ -183,6 +222,9 @@ function main(): void {
     mutantDecoupledV,
     matchingPennies10,
     matchingPennies50,
+    gameSeparation,
+    rankedTom,
+    pragmaticSignaling,
   } = runA
 
   // 2. Genuine coinductive bisimulation on raw unstripped observations including flickerBit
@@ -210,35 +252,64 @@ function main(): void {
   assert.equal(flickerAudit.distinctCausalClassesPreserved, true)
   assert.equal(flickerAudit.remainingContradictions, 0n)
 
-  // 3. Non-Abelian SE(2) group discovery & exogenous drift non-identity
-  assert.equal(se2Group.stateCount, 80n)
-  assert.equal(se2Group.turnLeftRightInverse, true)
-  assert.equal(se2Group.rotationOrder, 4n)
-  assert.ok(se2Group.forwardTurnLeftCommuteTested > 0n)
+  // 3. Non-Abelian SE(2) group discovery (named AND anonymous orbit-based) & exogenous drift
+  assert.equal(se2WaitAudit.waitTicksTested, 8n)
+  assert.equal(se2WaitAudit.waitStateChangedCount, 8n)
+  assert.equal(se2WaitAudit.waitIsIdentity, false, 'Exogenous belt inside NoisySe2OcclusionWorld must prove wait != id')
+
+  for (const grp of [se2Group, se2GroupAnonymous]) {
+    assert.equal(grp.stateCount, 80n)
+    assert.equal(grp.turnLeftRightInverse, true)
+    assert.equal(grp.rotationOrder, 4n)
+    assert.ok(grp.forwardTurnLeftCommuteTested > 0n)
+    assert.equal(
+      grp.forwardTurnLeftCommuteViolations,
+      grp.forwardTurnLeftCommuteTested,
+      'Rotation and translation generators must be non-Abelian across all tested interior poses',
+    )
+    assert.equal(grp.isNonAbelian, true)
+    assert.equal(grp.conjugateTranslationsReversible, true)
+    assert.equal(grp.conjugateTranslationsCommute, true)
+    assert.equal(grp.reconstructedChartSize, 80n)
+    assert.equal(grp.chartHolonomyViolations, 0n)
+    assert.equal(grp.exactSe2SemidirectProduct, true)
+  }
   assert.equal(
-    se2Group.forwardTurnLeftCommuteViolations,
-    se2Group.forwardTurnLeftCommuteTested,
-    'turn_left o forward must differ from forward o turn_left across all tested interior poses',
+    se2GroupAnonymous.discoveredTranslationId,
+    'op_alpha',
+    'Anonymous orbit discoverer must identify scrambled translation generator op_alpha',
   )
-  assert.equal(se2Group.isNonAbelian, true)
-  assert.equal(se2Group.conjugateTranslationsReversible, true)
-  assert.equal(se2Group.conjugateTranslationsCommute, true)
-  assert.equal(se2Group.reconstructedChartSize, 80n)
-  assert.equal(se2Group.chartHolonomyViolations, 0n)
-  assert.equal(se2Group.exactSe2SemidirectProduct, true)
 
   assert.ok(driftReport.waitTicksTested > 0n)
   assert.equal(driftReport.waitStateChangedCount, driftReport.waitTicksTested)
   assert.equal(driftReport.stayIsIdentity, false, 'Exogenous drift must falsify hardcoded stay = id')
+  assert.equal(driftReport.learnedBeltTransitionsCount, 8n)
   assert.equal(ratioEq(driftReport.predictionAccuracy, ONE_RATIO), true)
+  assert.equal(
+    ratioLt(driftReport.naiveStayIdAccuracy, ONE_RATIO),
+    true,
+    'Naive stay = id baseline must strictly underperform empirically learned exogenous drift predictor',
+  )
 
-  // 4. Spohn/Tropical RankedBelief vs Naive Pow(S) collapse under 10% deterministic bit-flips
+  // 4. Spohn/Tropical RankedBelief vs Naive Pow(S) over coupled coinductive quotient + confusable valid-codeword noise
   assert.equal(beliefComparison.totalTicks, 21n)
-  assert.equal(beliefComparison.corruptedTicks, 2n, 'Must inject 2 deterministic bit-flips (ticks 3 and 13)')
+  assert.equal(beliefComparison.corruptedTicks, 2n, 'Must inject 2 deterministic confusable rival ticks (3 and 13)')
+  assert.equal(beliefComparison.usedCoinductiveQuotient, true)
+  assert.equal(beliefComparison.quotientClassCount, 80n)
+  assert.equal(
+    beliefComparison.confusableRivalZeroObsCostTicks,
+    2n,
+    'Every corrupted tick must emit a genuinely valid rival codeword with obsCost(rival) === 0n',
+  )
+  assert.equal(
+    beliefComparison.temporaryRivalOverrideRecovered,
+    true,
+    'Multi-tick Viterbi trellis must recover true state even when a confusable rival temporarily wins rank 0',
+  )
   assert.equal(
     beliefComparison.powersetCollapsedToEmpty,
     true,
-    'Naive Pow(S) without silent amnesia fallback must collapse to empty on the first flipped sensor bit',
+    'Naive Pow(S) without silent amnesia fallback must collapse to empty on the first corrupted tick',
   )
   assert.equal(beliefComparison.powersetFirstCollapseTick, 3n)
   assert.equal(beliefComparison.powersetFinalSize, 0n)
@@ -246,7 +317,7 @@ function main(): void {
   assert.equal(
     ratioEq(beliefComparison.rankedRecoveryRate, ONE_RATIO),
     true,
-    'RankedBelief must achieve 100% exact trajectory recovery through occlusion and 10% bit-flips',
+    'RankedBelief must achieve 100% exact trajectory recovery through occlusion and confusable noise',
   )
   assert.equal(ratioEq(beliefComparison.rankedOccludedRecoveryRate, ONE_RATIO), true)
   assert.equal(
@@ -262,7 +333,7 @@ function main(): void {
     'RankedBelief at {0, inf} costs must recover exact Pow(S) identically on clean traces',
   )
 
-  // 5. Factored Equivariant Product Quotient (64x64, K = 4 objects)
+  // 5. Factored Equivariant Product Quotient (64x64, K = 4 objects: learned dynamics, live vision, real occlusion dropout)
   assert.equal(factoredReport.gridSize, 64n)
   assert.equal(factoredReport.objectCount, 4n)
   assert.equal(factoredReport.perSlotQuotientSize, 4096n)
@@ -270,14 +341,50 @@ function main(): void {
   assert.equal(factoredReport.monolithicJointStateSpace, 281_474_976_710_656n)
   assert.ok(factoredReport.monolithicJointStateSpace > 280_000_000_000_000n)
   assert.equal(factoredReport.compressionFactor, 17_179_869_184n)
+  assert.equal(factoredReport.learnedFromRawRollout, true)
+  assert.equal(factoredReport.sparseCouplingEdges.length, 1)
+  assert.equal(factoredReport.sparseCouplingEdges[0]![0], 0)
+  assert.equal(factoredReport.sparseCouplingEdges[0]![1], 1)
+  assert.ok(
+    factoredReport.visionTilesDiscrepancyEvaluations > 0n && factoredReport.visionMaskIncreasesUnoccludedCost,
+    'coarseVisionTiles must be live and load-bearing inside slotObsDiscrepancy (zero dead code)',
+  )
+  assert.ok(
+    factoredReport.blindBlackoutObjectTicks >= 20n,
+    'Occluder must enforce genuine full blackout ticks (vision blind + acoustic withheld)',
+  )
+  assert.ok(
+    factoredReport.degradedOneMicObjectTicks >= 20n,
+    'Occluder odd ticks must degrade acoustics to ambiguous 1-mic rings',
+  )
   assert.ok(
     factoredReport.coupledPushEventsObserved >= 10n,
-    'Sparse coupling edge (0 -> 1) must actively trigger push interactions inside occluder',
+    'Learned sparse coupling edge (0 -> 1) must actively carry push interactions inside occluder',
   )
   assert.equal(ratioEq(factoredReport.transitionPredictionRate, ONE_RATIO), true)
   assert.equal(ratioEq(factoredReport.rankedTrackingRate, ONE_RATIO), true)
   assert.equal(ratioEq(factoredReport.rankedOccludedRate, ONE_RATIO), true)
   assert.equal(factoredReport.anomalySpikesOnCorruptedTicks, 2n)
+  assert.equal(
+    factoredReport.corruptedAllSlotsAnomalySlotTicks,
+    8n,
+    'All 4 slots must surface anomalySpike > 0n on both corrupted ticks (4 x 2 = 8)',
+  )
+  assert.equal(
+    factoredReport.cleanSlotAnomalyCount,
+    0n,
+    'All 4 slots must report zero anomaly spikes on all clean ticks',
+  )
+  assert.equal(
+    factoredReport.confusableRivalZeroObsCostSlotTicks,
+    8n,
+    'Every corrupted slot-tick must emit a genuinely confusable rival with obsCost === 0n',
+  )
+  assert.equal(
+    factoredReport.confusableRivalOverrideRecovered,
+    true,
+    'Factored Viterbi trellis must recover from temporary rank-0 rival override across an intervening blackout tick',
+  )
   assert.equal(factoredReport.naivePowersetCollapsedToEmpty, true)
   assert.equal(factoredReport.naivePowersetCollapseTick, 3n)
 
@@ -293,7 +400,77 @@ function main(): void {
   assert.equal(costEq(twoCurtain.rightConfigCost, finiteCost(2n)), true)
   assert.equal(ratioEq(twoCurtain.solveRate, ONE_RATIO), true)
 
-  // 7. Law 1 Viability Paradox Suite (zero deadlocks, zero oracle booleans)
+  // 6b. Belief-Space Viability (`selectViableBeliefAction`), Graceful Degradation, & k=1 Noise-Glitch Guard
+  {
+    const ctrl = new TwoLawKernelController()
+    type MiniS = 'left' | 'right' | 'safe' | 'hazard' | 'doom_mild' | 'doom_severe'
+    type MiniA = 'risky_right' | 'safe_retreat' | 'mild_exit' | 'severe_exit'
+    const states: readonly MiniS[] = ['left', 'right', 'safe', 'hazard', 'doom_mild', 'doom_severe']
+    const acts: readonly MiniA[] = ['risky_right', 'safe_retreat']
+    const step = (s: MiniS, a: MiniA): MiniS | null => {
+      if (s === 'hazard' || s === 'doom_mild' || s === 'doom_severe') return null
+      if (s === 'safe') return a === 'safe_retreat' ? 'safe' : null
+      if (s === 'left') return a === 'risky_right' ? 'safe' : a === 'safe_retreat' ? 'safe' : null
+      if (s === 'right') return a === 'risky_right' ? 'hazard' : a === 'safe_retreat' ? 'safe' : null
+      return null
+    }
+    const vk = computeViabilityKernel(states, s => s, acts, step, s => s !== 'hazard' && s !== 'doom_mild' && s !== 'doom_severe')
+    const belief = RankedBelief.fromUniformStates(['left', 'right'] as MiniS[], s => s)
+    const beliefDec = ctrl.selectViableBeliefAction(
+      belief,
+      acts,
+      s => s,
+      (s, a) => {
+        const nxt = step(s, a)
+        return nxt === null ? [] : [{ next: nxt, transCost: ZERO_COST }]
+      },
+      vk,
+      nxt => [nxt === 'safe' ? finiteCost(2n) : finiteCost(1n)],
+    )
+    assert.equal(
+      beliefDec.chosenAction,
+      'safe_retreat',
+      'Belief-space viability must reject risky_right because one rank-0 belief member (right) enters hazard',
+    )
+    assert.equal(beliefDec.degradedMode, false)
+
+    // Graceful degradation when EVERY legal action leaves Win(G_viable): must pick minimum loss, never freeze null!
+    const trappedDec = ctrl.selectViableAction<MiniS, MiniA>(
+      'left',
+      ['mild_exit', 'severe_exit'],
+      s => s,
+      (_s, a) => (a === 'mild_exit' ? 'doom_mild' : 'doom_severe'),
+      { isViable: () => false },
+      () => [finiteCost(1n)],
+      nxt => (nxt === 'doom_mild' ? finiteCost(1n) : finiteCost(10n)),
+    )
+    assert.equal(trappedDec.degradedMode, true)
+    assert.equal(
+      trappedDec.chosenAction,
+      'mild_exit',
+      'Graceful degradation must select minimum viability-loss action rather than returning null',
+    )
+
+    // Repeatable-contradiction vs transient rank-1 Spohn glitch guard
+    const noisyGlitch = ctrl.scheduleMetaActivity(1n, [], {
+      anomalySpike: finiteCost(2n),
+      repeatedDeterministicFailure: false,
+    })
+    assert.equal(noisyGlitch.action, 'absorb_transient_spohn_glitch')
+    assert.equal(noisyGlitch.spohnRankBump, 1n)
+    const cleanContradiction = ctrl.scheduleMetaActivity(1n, [], {
+      anomalySpike: ZERO_COST,
+      repeatedDeterministicFailure: false,
+    })
+    assert.equal(cleanContradiction.action, 'cegar_split_immediate')
+    const repeatedAfterGlitch = ctrl.scheduleMetaActivity(1n, [], {
+      anomalySpike: finiteCost(2n),
+      repeatedDeterministicFailure: true,
+    })
+    assert.equal(repeatedAfterGlitch.action, 'cegar_split_immediate')
+  }
+
+  // 7. Law 1 Viability Paradox Suite (identical start states, honest 1-step guard, zero oracle booleans)
   const vp = kernelBench.viabilityParadoxes
   assert.equal(vp.cliffEdgeBridge.twoLawSolved, true)
   assert.equal(vp.cliffEdgeBridge.twoLawAlive, true)
@@ -304,20 +481,26 @@ function main(): void {
   assert.equal(vp.consumableKeyAndDive.twoLawAlive, true)
   assert.equal(vp.consumableKeyAndDive.reactiveShieldSolved, false)
   assert.equal(vp.consumableKeyAndDive.reactiveShieldDeadlocked, true)
-  assert.equal(vp.consumableKeyAndDive.myopicBaselineAlive, false, '1-step myopic baseline drowns')
+  assert.equal(vp.consumableKeyAndDive.myopicBaselineAlive, false, '1-step myopic baseline drowns from identical start state')
 
   assert.equal(vp.burningRoomAndPit.twoLawSolved, true)
   assert.equal(vp.burningRoomAndPit.twoLawAlive, true)
   assert.equal(vp.burningRoomAndPit.reactiveShieldSolved, false)
   assert.equal(vp.burningRoomAndPit.reactiveShieldDeadlocked, true)
-  assert.equal(vp.burningRoomAndPit.myopicBaselineAlive, false)
+  assert.equal(vp.burningRoomAndPit.myopicBaselineAlive, false, '1-step safe myopic baseline enters 2-step alcove trap')
 
   assert.equal(vp.twoLawSolvedCount, 3n)
   assert.equal(vp.reactiveShieldSolvedCount, 0n)
 
-  // 8. Law 2 Immediate k = 1 P_DSL CEGAR Locked Door (zero hidden-state peeking)
+  // 8. Law 2 Truly Opaque Zero-Peeking Immediate k = 1 P_DSL CEGAR Locked Door
   const door = kernelBench.pdslCegarDoor
+  assert.equal(door.usedOpaqueOracleZeroLatentPeek, true)
   assert.equal(door.twoLawSolved, true)
+  assert.ok(door.twoLawProbeStepsBilled > 0n, '100% of observable positive-witness probe steps must be billed')
+  assert.ok(
+    door.twoLawSteps >= door.twoLawProbeStepsBilled + 8n,
+    'Total billed steps must include failed attempt + full probe steps + final replay plan',
+  )
   assert.equal(
     door.twoLawVFailuresBeforeSplit,
     1n,
@@ -332,15 +515,17 @@ function main(): void {
   assert.equal(door.delayedK2VFailuresBeforeSplit, 2n)
   assert.ok(
     door.twoLawSteps < door.delayedK2Steps,
-    'Immediate k = 1 split must strictly save steps over delayed k = 2 frustration threshold',
+    'Immediate k = 1 split must strictly save steps over delayed k = 2 frustration threshold even with full probe billing',
   )
   assert.equal(door.unsplitCoarseSolved, false)
 
-  // 9. Law 2 Real MorphismLibrary + ImmutableBoundary Curriculum (zero teachesMacro strings)
+  // 9. Law 2 Real MorphismLibrary + Streaming Ski-Rental + Executed Delayed-Window Curriculum
   const curr = kernelBench.realCurriculum
   assert.equal(curr.twoLawExpansions, 2n)
   assert.equal(curr.twoLawMacrosPromoted, 2n)
   assert.equal(curr.twoLawKraftValid, true)
+  assert.ok(curr.streamingSkiRentalUsesObserved >= 4n, 'Macro promotion must come from real streaming Ski-Rental observations')
+  assert.equal(curr.ladderHoldoutPromoted, true, 'Default strict ladder holdout boundary must promote TwoLaw over fixed baseline')
   assert.equal(curr.twoLawStagnantEpochsWasted, 0n)
   assert.ok(curr.delayedWindowEpochsWasted > curr.twoLawStagnantEpochsWasted)
   assert.equal(ratioEq(curr.twoLawUnseenSolveRate, ONE_RATIO), true)
@@ -360,45 +545,51 @@ function main(): void {
   assert.equal(ratioEq(wh.twoLawAcceptanceRate, ZERO_RATIO), true)
   assert.equal(ratioEq(wh.ungroundedAcceptanceRate, ONE_RATIO), true)
 
-  // 11. Real Post-Collapse Macro Invalidation (honest rational baseline, zero mock math)
+  // 11. Real Post-Collapse Macro Invalidation via MorphismLibrary.applyWithHypothesisCheck + Billed Probes
   const ba = kernelBench.brokenAnchor
   assert.equal(ba.deadHypothesesInvalidated, 3n)
+  assert.equal(ba.invalidationProbeChecksBilled, 3n)
+  assert.equal(ba.anomalySpikeDetected, true)
+  assert.equal(ba.transientGlitchGuardFired, true)
   assert.equal(ba.twoLawSolved, true)
   assert.equal(ba.unprunedBaselineSolved, true, 'Honest unpruned rational baseline still solves via alternate route')
   assert.ok(
     ba.twoLawTransitionChecks < ba.unprunedBaselineTransitionChecks,
-    `Pruned library must perform strictly fewer real transition checks (${ba.twoLawTransitionChecks} < ${ba.unprunedBaselineTransitionChecks})`,
+    `Pruned library (including all 3 billed invalidation probes) must perform strictly fewer transition checks (${ba.twoLawTransitionChecks} < ${ba.unprunedBaselineTransitionChecks})`,
   )
 
-  // 12. Multi-Agent Trust, Individual Rationality, & Anti-Long-Con
+  // 12. Hardened Multi-Agent Trust, Anti-Drip-and-Chomp, IC, Viability Coupling & Repeated Simulation
   const trust = kernelBench.multiAgentTrust
-  assert.equal(trust.strangerAction, 'cautious_probe', 'Unknown stranger must trigger bounded cautious_probe, never blind high-stakes coop')
+  assert.equal(trust.strangerAction, 'cautious_probe')
   assert.equal(trust.strangerStakeCap, 1n)
   assert.equal(trust.asymmetricSumWasSmaller, true)
-  assert.equal(
-    trust.asymmetricLossRejected,
-    true,
-    'Individual Rationality must reject asymmetric (5,5)->(8,1) even though sum 9 < 10',
-  )
-  assert.equal(
-    trust.longConEscalationRejected,
-    true,
-    'Bounded stake escalation must defeat 10x(1n) farming followed by 100n demand',
-  )
-  assert.equal(
-    trust.longConBetrayalRejected,
-    true,
-    'Stake-weighted defection sensitivity must reject immediately after 1 high-stakes betrayal',
-  )
+  assert.equal(trust.asymmetricLossRejected, true)
+  assert.equal(trust.longConEscalationRejected, true)
+  assert.equal(trust.longConBetrayalRejected, true)
   assert.equal(ratioEq(trust.longConTrustRatioAfterBetrayal, makeRatio(1n, 3n)), true)
+  assert.equal(
+    trust.dripChompRejected,
+    true,
+    'Effective defection penalty + sliding recent window must reject 25% drip-and-chomp [C,C,C,D]',
+  )
+  assert.equal(ratioEq(trust.dripChompEffectiveTrust, makeRatio(3n, 5n)), true)
+  assert.equal(trust.viabilityRiskRejected, true)
+  assert.equal(trust.incentiveIncompatibleRejected, true)
   assert.equal(trust.genuineReciprocalCoopAccepted, true)
+  assert.equal(trust.repeatedSimulation.steadyBeatsDripChomp, true)
+  assert.equal(
+    trust.repeatedSimulation.hardenedBeatsNaiveAgainstDripChomp,
+    true,
+    'Hardened cooperation gate must strictly beat naive raw-trust threshold in live repeated 25% betrayal simulation',
+  )
 
   // 13. Kill 4/4 Live Negative-Control Mutants
   let mutantsKilled = 0n
 
-  // Mutant 1: Disabling Law 1 Viability Gate drowns on low-air dive
+  // Mutant 1: Disabling Law 1 Viability Gate fails BOTH low-air dive AND burning-room 2-step alcove trap!
   assert.equal(mutantNoViability.viabilityParadoxes.consumableKeyAndDive.twoLawAlive, false)
   assert.equal(mutantNoViability.viabilityParadoxes.consumableKeyAndDive.twoLawSolved, false)
+  assert.equal(mutantNoViability.viabilityParadoxes.burningRoomAndPit.twoLawAlive, false)
   assert.ok(mutantNoViability.viabilityParadoxes.twoLawSolvedCount < 3n)
   mutantsKilled += 1n
 
@@ -438,19 +629,43 @@ function main(): void {
   assert.equal(matchingPennies10.strategiesTested, 7n)
   assert.equal(matchingPennies50.strategiesTested, 6n)
 
+  // 15. Compact Verified Multi-Agent Modules: |I|=2 Game, Ranked-Belief ToM, Discrete Lewis/RSA
+  assert.equal(gameSeparation.saddleGameHasUniqueEquilibrium, true)
+  assert.equal(gameSeparation.saddleGame.maxmin, 2n)
+  assert.equal(gameSeparation.saddleGame.minmax, 2n)
+  assert.equal(gameSeparation.saddleFreeGameHasPositiveDualityGap, true)
+  assert.equal(gameSeparation.matchingPenniesGame.maxmin, -1n)
+  assert.equal(gameSeparation.matchingPenniesGame.minmax, 1n)
+  assert.equal(gameSeparation.deterministicRegretMatchesHorizon, true)
+
+  assert.equal(rankedTom.allLevelsIdentifiedAtRankZero, true)
+  assert.equal(rankedTom.tomBeatsEgocentricL0AgainstL1, true)
+  assert.ok(rankedTom.vsL0.tomNetPayoff > 0n)
+  assert.ok(rankedTom.vsL1.tomNetPayoff > 0n && rankedTom.vsL1.egocentricL0NetPayoff < 0n)
+  assert.ok(rankedTom.vsL2.tomNetPayoff > 0n)
+
+  assert.equal(pragmaticSignaling.scalarLiteralSize, 2n)
+  assert.equal(pragmaticSignaling.scalarSomeImplicatureResolved, true)
+  assert.equal(costEq(pragmaticSignaling.scalarAllRemainsCancellableRank, finiteCost(2n)), true)
+  assert.equal(pragmaticSignaling.contrastiveLiteralSize, 2n)
+  assert.equal(pragmaticSignaling.contrastiveBlueImplicatureResolved, true)
+  assert.equal(costEq(pragmaticSignaling.contrastiveCircleRemainsCancellableRank, finiteCost(2n)), true)
+
   console.log(
     `PASS multimodal-and-emotion` +
       ` | digest=${digestA.slice(0, 12)}` +
-      ` | bisim=${flickerAudit.rawStateCount}->${flickerAudit.finalClassCount} (splits=${flickerAudit.splitsPerformed}, merges=${flickerAudit.mergesPerformed}, contr=0)` +
-      ` | se2=non_abelian(ord=${se2Group.rotationOrder}, holonomy=${se2Group.chartHolonomyViolations}, stay_id=${driftReport.stayIsIdentity})` +
-      ` | noisy_se2=ranked:${ratioFormat(beliefComparison.rankedRecoveryRate)} vs pow_collapse@t=${String(beliefComparison.powersetFirstCollapseTick)} (anomalies=${beliefComparison.corruptedAnomalyCount}/2)` +
-      ` | factored_64x64_K4=${factoredReport.factoredRepresentationSum}<<${factoredReport.monolithicJointStateSpace} (track=${ratioFormat(factoredReport.rankedTrackingRate)}, pred=${ratioFormat(factoredReport.transitionPredictionRate)}, pushes=${factoredReport.coupledPushEventsObserved})` +
-      ` | two_curtain=contingent:${ratioFormat(twoCurtain.solveRate)}@c2 vs open_loop:inf` +
-      ` | law1_paradoxes=${vp.twoLawSolvedCount}/${vp.totalScenarios} vs reactive=${vp.reactiveShieldSolvedCount}/${vp.totalScenarios}` +
-      ` | law2_cegar_k1=${door.twoLawSteps}<k2:${door.delayedK2Steps} (${String(door.synthesizedPredicateText)})` +
-      ` | curriculum=${ratioFormat(curr.twoLawUnseenSolveRate)} vs fixed=${ratioFormat(curr.fixedBaselineUnseenSolveRate)} (kraft=${curr.twoLawKraftValid})` +
-      ` | wirehead=${ratioFormat(wh.twoLawAcceptanceRate)} | anchor_checks=${ba.twoLawTransitionChecks}<${ba.unprunedBaselineTransitionChecks}` +
-      ` | trust=probe+IR+anti_longcon | mutants=${mutantsKilled}/4 | matching_pennies_regret=T(${matchingPennies50.minimumObservedRegret}/${matchingPennies50.horizon})`,
+      ` | bisim=${flickerAudit.rawStateCount}->${flickerAudit.finalClassCount} (coupled=${beliefComparison.usedCoinductiveQuotient}, contr=0)` +
+      ` | se2=anon_orbit(ord=${se2GroupAnonymous.rotationOrder}, trans=${String(se2GroupAnonymous.discoveredTranslationId)}, wait_id=${se2WaitAudit.waitIsIdentity}, drift_learned=${ratioFormat(driftReport.predictionAccuracy)})` +
+      ` | noisy_se2=ranked:${ratioFormat(beliefComparison.rankedRecoveryRate)} rival_override=OK vs pow@t=${String(beliefComparison.powersetFirstCollapseTick)}` +
+      ` | factored_64x64_K4=learned_edge(0->1) blackout=${factoredReport.blindBlackoutObjectTicks} 1mic=${factoredReport.degradedOneMicObjectTicks} track=${ratioFormat(factoredReport.rankedTrackingRate)} anom=8/8+0` +
+      ` | two_curtain=${ratioFormat(twoCurtain.solveRate)}@c2` +
+      ` | law1=${vp.twoLawSolvedCount}/${vp.totalScenarios} (identical_start+belief+degrade)` +
+      ` | door_opaque=k1:${door.twoLawSteps}<k2:${door.delayedK2Steps} (probes=${door.twoLawProbeStepsBilled})` +
+      ` | curr=${ratioFormat(curr.twoLawUnseenSolveRate)} vs fixed=${ratioFormat(curr.fixedBaselineUnseenSolveRate)} (ski_uses=${curr.streamingSkiRentalUsesObserved}, ladder=${curr.ladderHoldoutPromoted})` +
+      ` | anchor=${ba.twoLawTransitionChecks}<${ba.unprunedBaselineTransitionChecks} (billed=${ba.invalidationProbeChecksBilled})` +
+      ` | trust=anti_drip_chomp(${trust.repeatedSimulation.twoLawVsSteadyCost}<${trust.repeatedSimulation.twoLawVsDripChompCost}<${trust.repeatedSimulation.naiveVsDripChompCost})` +
+      ` | multi_agent=game(gap=0/2)+ToM(L0..L2)+RSA(some+blue)` +
+      ` | mutants=${mutantsKilled}/4`,
   )
 }
 

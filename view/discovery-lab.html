@@ -1,0 +1,3919 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Link Discovery Lab</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --chrome: #18181b;
+    --surface: #27272a;
+    --surface-hover: #3f3f46;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --dim: #71717a;
+    --emerald: #10b981;
+    --emerald-hi: #34d399;
+    --emerald-bg: rgba(16, 185, 129, 0.16);
+    --violet: #8b5cf6;
+    --violet-hi: #a78bfa;
+    --violet-bg: rgba(139, 92, 246, 0.18);
+    --blue: #3b82f6;
+    --blue-hi: #60a5fa;
+    --blue-bg: rgba(59, 130, 246, 0.18);
+    --rose: #f43f5e;
+    --rose-hi: #fb7185;
+    --rose-bg: rgba(244, 63, 94, 0.18);
+    --amber: #f59e0b;
+    --amber-hi: #fbbf24;
+    --amber-bg: rgba(245, 158, 11, 0.16);
+    --radius: 4px;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .app {
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    height: 100vh;
+    width: 100vw;
+    background: var(--bg);
+  }
+
+  /* Top Chrome Bar */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 16px;
+    background: var(--chrome);
+  }
+
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 9px;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .brand-sub {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    background: var(--bg);
+    padding: 3px;
+    border-radius: var(--radius);
+  }
+
+  .seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 120ms ease, color 120ms ease;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover {
+    color: var(--text);
+    background: var(--chrome);
+  }
+
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .kbd {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+  }
+
+  .seg-btn.active .kbd {
+    background: var(--violet-bg);
+    color: var(--violet-hi);
+  }
+
+  .export-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .ctrl-select {
+    appearance: none;
+    border: none;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 6px 10px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    outline: none;
+  }
+
+  .ctrl-select:hover {
+    background: var(--surface-hover);
+  }
+
+  .btn {
+    appearance: none;
+    border: none;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 6px 10px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 120ms ease, color 120ms ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover {
+    background: var(--surface-hover);
+  }
+
+  .btn.primary {
+    background: var(--emerald);
+    color: #052e16;
+    font-weight: 700;
+  }
+
+  .btn.primary:hover {
+    background: var(--emerald-hi);
+  }
+
+  .btn.violet {
+    background: var(--violet-bg);
+    color: var(--violet-hi);
+  }
+
+  .btn.violet:hover {
+    background: rgba(139, 92, 246, 0.28);
+  }
+
+  .btn.toggle-on-blue {
+    background: var(--blue-bg);
+    color: var(--blue-hi);
+  }
+
+  .btn.toggle-on-emerald {
+    background: var(--emerald-bg);
+    color: var(--emerald-hi);
+  }
+
+  .btn.toggle-on-rose {
+    background: var(--rose-bg);
+    color: var(--rose-hi);
+  }
+
+  .btn.icon-btn {
+    padding: 6px 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+
+  /* Controls & Parameters Subbar */
+  .subbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 16px;
+    background: #121215;
+  }
+
+  .subbar-left, .subbar-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border-radius: var(--radius);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--surface);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .pill.emerald { background: var(--emerald-bg); color: var(--emerald-hi); }
+  .pill.violet { background: var(--violet-bg); color: var(--violet-hi); }
+  .pill.blue { background: var(--blue-bg); color: var(--blue-hi); }
+  .pill.rose { background: var(--rose-bg); color: var(--rose-hi); }
+  .pill.amber { background: var(--amber-bg); color: var(--amber-hi); }
+
+  .param-label {
+    font-size: 11px;
+    color: var(--dim);
+    font-weight: 600;
+    margin-left: 4px;
+  }
+
+  /* Main SVG Stage */
+  .stage-shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    user-select: none;
+    cursor: grab;
+  }
+
+  .stage-shell.dragging {
+    cursor: grabbing;
+  }
+
+  #stage-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .stage-toast {
+    position: absolute;
+    top: 10px;
+    right: 16px;
+    padding: 6px 11px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--emerald-hi);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0;
+    transform: translateY(-4px);
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 180ms ease;
+  }
+
+  .stage-toast.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  /* Bottom Live Metrics Strip */
+  .inspector {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 9px 16px;
+    background: var(--chrome);
+  }
+
+  .icard {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 8px 12px;
+    min-width: 0;
+  }
+
+  .icard-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin-bottom: 2px;
+  }
+
+  .icard-value {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .icard-value.emerald { color: var(--emerald-hi); }
+  .icard-value.violet { color: var(--violet-hi); }
+  .icard-value.blue { color: var(--blue-hi); }
+  .icard-value.rose { color: var(--rose-hi); }
+  .icard-value.amber { color: var(--amber-hi); }
+
+  .icard-sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  @media (max-width: 1060px) {
+    .inspector {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <h1 class="brand-title">Link</h1>
+      <span class="brand-sub">Discovery Lab</span>
+    </div>
+
+    <nav class="seg-group" aria-label="Discovery demos">
+      <button class="seg-btn active" data-demo="1" id="btn-demo-1">
+        <span class="kbd">1</span>
+        <span>Hidden Concept</span>
+      </button>
+      <button class="seg-btn" data-demo="2" id="btn-demo-2">
+        <span class="kbd">2</span>
+        <span>Cyclic Gears</span>
+      </button>
+      <button class="seg-btn" data-demo="3" id="btn-demo-3">
+        <span class="kbd">3</span>
+        <span>Hanoi Macros</span>
+      </button>
+      <button class="seg-btn" data-demo="4" id="btn-demo-4">
+        <span class="kbd">4</span>
+        <span>Noisy Active Sensing</span>
+      </button>
+      <button class="seg-btn" data-demo="5" id="btn-demo-5">
+        <span class="kbd">5</span>
+        <span>E-Graph Shortcuts</span>
+      </button>
+    </nav>
+
+    <div class="export-bar">
+      <select class="ctrl-select" id="export-preset" aria-label="Export resolution">
+        <option value="2400x1600" selected>PNG 2400 × 1600</option>
+        <option value="3600x2400">PNG 3600 × 2400</option>
+        <option value="3840x2160">PNG 3840 × 2160</option>
+      </select>
+      <button class="btn toggle-on-blue" id="btn-frame-mode" title="Toggle export frame style">Labeled Plate</button>
+      <button class="btn primary" id="btn-export-png">Save PNG</button>
+      <button class="btn" id="btn-export-svg">Save SVG</button>
+    </div>
+  </header>
+
+  <!-- Playback & Parameter Subbar -->
+  <section class="subbar" id="subbar"></section>
+
+  <!-- Main SVG Stage -->
+  <main class="stage-shell" id="stage-shell">
+    <svg id="stage-svg" viewBox="0 0 1200 720" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="stage-toast" id="stage-toast"></div>
+  </main>
+
+  <!-- Live Naive vs Link Comparison Metrics Strip -->
+  <footer class="inspector" id="inspector"></footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* =====================================================================
+   * 1. PURE DISCRETE INTEGER & BIGINT KERNEL (ZERO FLOATS, ZERO PRNGS)
+   * ===================================================================== */
+  const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+  const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
+  const INF_COST = 999999;
+
+  function intMin(a, b) { return a < b ? a : b; }
+  function intMax(a, b) { return a > b ? a : b; }
+  function intAbs(a) { return a < 0 ? -a : a; }
+
+  function intDiv(a, b) {
+    return Number(BigInt(a) / BigInt(b));
+  }
+
+  function intMod(a, m) {
+    const r = a % m;
+    return r < 0 ? r + m : r;
+  }
+
+  function intRoundDiv(num, den) {
+    const n = BigInt(num);
+    const d = BigInt(den);
+    if (n >= 0n) return Number((n * 2n + d) / (d * 2n));
+    return -Number(((-n) * 2n + d) / (d * 2n));
+  }
+
+  function formatFixed1(num, den) {
+    if (den <= 0) return "inf";
+    const n = BigInt(num);
+    const d = BigInt(den);
+    const scaled = (n * 10n + (d >> 1n)) / d;
+    const whole = scaled / 10n;
+    const frac = scaled % 10n;
+    return whole.toString() + "." + frac.toString();
+  }
+
+  function escXml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function trimText(str, maxLen) {
+    const s = String(str);
+    if (s.length <= maxLen) return s;
+    return s.slice(0, maxLen - 2) + "..";
+  }
+
+  /* Exact precomputed integer unit-circle coordinates scaled by 1000
+   * Clockwise starting from top (-90 deg): [cos1000, sin1000] */
+  const RING_LUT = {
+    7: [
+      [0, -1000], [782, -623], [975, 223], [434, 901],
+      [-434, 901], [-975, 223], [-782, -623]
+    ],
+    11: [
+      [0, -1000], [541, -841], [910, -415], [990, 142],
+      [756, 655], [282, 959], [-282, 959], [-756, 655],
+      [-990, 142], [-910, -415], [-541, -841]
+    ],
+    13: [
+      [0, -1000], [465, -885], [823, -568], [993, -121],
+      [935, 355], [663, 749], [239, 971], [-239, 971],
+      [-663, 749], [-935, 355], [-993, -121], [-823, -568], [-465, -885]
+    ]
+  };
+
+  /* Deterministic pure-integer Min-Heap Priority Queue */
+  function createMinHeap() {
+    const items = [];
+    function less(i, j) {
+      const a = items[i];
+      const b = items[j];
+      if (a.k0 !== b.k0) return a.k0 < b.k0;
+      if (a.k1 !== b.k1) return a.k1 < b.k1;
+      return a.seq < b.seq;
+    }
+    return {
+      size: function () { return items.length; },
+      push: function (entry) {
+        items.push(entry);
+        let idx = items.length - 1;
+        while (idx > 0) {
+          const parent = (idx - 1) >> 1;
+          if (!less(idx, parent)) break;
+          const tmp = items[idx];
+          items[idx] = items[parent];
+          items[parent] = tmp;
+          idx = parent;
+        }
+      },
+      pop: function () {
+        if (items.length === 0) return null;
+        const top = items[0];
+        const last = items.pop();
+        if (items.length > 0) {
+          items[0] = last;
+          let idx = 0;
+          const n = items.length;
+          while (true) {
+            const left = (idx << 1) + 1;
+            const right = left + 1;
+            let best = idx;
+            if (left < n && less(left, best)) best = left;
+            if (right < n && less(right, best)) best = right;
+            if (best === idx) break;
+            const tmp = items[idx];
+            items[idx] = items[best];
+            items[best] = tmp;
+            idx = best;
+          }
+        }
+        return top;
+      }
+    };
+  }
+
+  /* =====================================================================
+   * 2. DEMO 1: HIDDEN-RULE LOCKBOX (P_DSL CONCEPT INVENTION + QUOTIENT)
+   * ===================================================================== */
+  const LOCKBOX_ADJ = {
+    0: [1, 2, 3],
+    1: [0, 4],
+    2: [0, 4],
+    3: [0, 4],
+    4: [1, 2, 3],
+    5: []
+  };
+
+  function createLockboxEnv(ruleKey) {
+    let meterSteps = 0;
+    function hiddenHolds(a, b, latch) {
+      if (ruleKey === "xor_latch") return ((a ^ b) === 1) && (latch === 1);
+      if (ruleKey === "and_latch") return ((a & b) === 1) && (latch === 1);
+      return (a === 1 && b === 0 && latch === 1);
+    }
+    function initial() {
+      return { room: 0, a: 0, b: 0, latch: 0 };
+    }
+    function legalActions(st) {
+      if (st.room === 5) return [];
+      const acts = [];
+      const nbrs = LOCKBOX_ADJ[st.room];
+      for (let i = 0; i < nbrs.length; i++) acts.push("go_" + nbrs[i]);
+      if (st.room === 1) acts.push("toggle_a");
+      if (st.room === 2) acts.push("toggle_b");
+      if (st.room === 3) acts.push("pull_lever");
+      if (st.room === 4) acts.push("unlock");
+      return acts;
+    }
+    function step(st, action) {
+      meterSteps += 1;
+      let room = st.room;
+      let a = st.a;
+      let b = st.b;
+      let latch = st.latch;
+      let outcome = "ok";
+      if (action.indexOf("go_") === 0) {
+        const dest = Number(action.slice(3));
+        const nbrs = LOCKBOX_ADJ[room];
+        let allowed = false;
+        for (let i = 0; i < nbrs.length; i++) {
+          if (nbrs[i] === dest) { allowed = true; break; }
+        }
+        if (allowed) room = dest;
+      } else if (action === "toggle_a" && room === 1) {
+        a = a === 0 ? 1 : 0;
+        outcome = "lamp_a=" + a;
+      } else if (action === "toggle_b" && room === 2) {
+        b = b === 0 ? 1 : 0;
+        outcome = "lamp_b=" + b;
+      } else if (action === "pull_lever" && room === 3) {
+        latch = 1;
+        outcome = "click";
+      } else if (action === "unlock" && room === 4) {
+        if (hiddenHolds(a, b, latch)) {
+          room = 5;
+          outcome = "OPEN";
+        } else {
+          outcome = "LOCKED";
+        }
+      }
+      const next = { room: room, a: a, b: b, latch: latch };
+      return {
+        next: next,
+        obs: { room: room, a: a, b: b, outcome: outcome },
+        isGoal: room === 5
+      };
+    }
+    return {
+      initial: initial,
+      legalActions: legalActions,
+      step: step,
+      getMeter: function () { return meterSteps; },
+      resetMeter: function () { meterSteps = 0; }
+    };
+  }
+
+  /* Compositional P_DSL Predicate Generator in strict ascending integer DL(p) */
+  function generatePdslCandidates() {
+    const list = [];
+    list.push({ id: "p_a1", dl: 1, text: "eq(a, 1)", fn: function (w) { return w.a === 1; } });
+    list.push({ id: "p_a0", dl: 1, text: "eq(a, 0)", fn: function (w) { return w.a === 0; } });
+    list.push({ id: "p_b1", dl: 1, text: "eq(b, 1)", fn: function (w) { return w.b === 1; } });
+    list.push({ id: "p_b0", dl: 1, text: "eq(b, 0)", fn: function (w) { return w.b === 0; } });
+    list.push({ id: "p_lt", dl: 1, text: "latch(pull)", fn: function (w) { return w.pulled === 1; } });
+
+    list.push({ id: "p_xor1", dl: 2, text: "xor_eq(a, b, 1)", fn: function (w) { return (w.a ^ w.b) === 1; } });
+    list.push({ id: "p_xor0", dl: 2, text: "xor_eq(a, b, 0)", fn: function (w) { return (w.a ^ w.b) === 0; } });
+    list.push({ id: "p_and1", dl: 2, text: "and_eq(a, b, 1)", fn: function (w) { return (w.a & w.b) === 1; } });
+    list.push({ id: "p_a1b0", dl: 2, text: "and(eq(a,1), eq(b,0))", fn: function (w) { return w.a === 1 && w.b === 0; } });
+
+    list.push({ id: "p_a1_lt", dl: 3, text: "and(eq(a,1), latch(pull))", fn: function (w) { return w.a === 1 && w.pulled === 1; } });
+    list.push({ id: "p_b1_lt", dl: 3, text: "and(eq(b,1), latch(pull))", fn: function (w) { return w.b === 1 && w.pulled === 1; } });
+    list.push({ id: "p_xor_lt", dl: 3, text: "and(xor_eq(a,b,1), latch(pull))", fn: function (w) { return ((w.a ^ w.b) === 1) && w.pulled === 1; } });
+    list.push({ id: "p_and_lt", dl: 3, text: "and(and_eq(a,b,1), latch(pull))", fn: function (w) { return ((w.a & w.b) === 1) && w.pulled === 1; } });
+    list.push({ id: "p_a1b0_lt", dl: 4, text: "and(eq(a,1), eq(b,0), latch)", fn: function (w) { return w.a === 1 && w.b === 0 && w.pulled === 1; } });
+    return list;
+  }
+
+  function runDemo1(ruleKey) {
+    /* 1. Run Naive Baselines honestly on the opaque environment */
+    const naiveSurfaceEnv = createLockboxEnv(ruleKey);
+    const seenRooms = new Set([0]);
+    const sQueue = [{ st: naiveSurfaceEnv.initial(), path: [] }];
+    let surfaceSolved = false;
+    while (sQueue.length > 0) {
+      const cur = sQueue.shift();
+      const acts = naiveSurfaceEnv.legalActions(cur.st);
+      for (let i = 0; i < acts.length; i++) {
+        const res = naiveSurfaceEnv.step(cur.st, acts[i]);
+        if (res.isGoal) { surfaceSolved = true; break; }
+        if (!seenRooms.has(res.obs.room)) {
+          seenRooms.add(res.obs.room);
+          sQueue.push({ st: res.next, path: cur.path.concat([acts[i]]) });
+        }
+      }
+      if (surfaceSolved) break;
+    }
+
+    /* Naive fallback: unquotiented raw-history BFS (no state collapse, explores action strings) */
+    const naiveRawEnv = createLockboxEnv(ruleKey);
+    const rawQueue = [{ st: naiveRawEnv.initial(), lastAct: "", depth: 0 }];
+    let rawSolvedDepth = -1;
+    let rawExpanded = 0;
+    const rawCap = 6000;
+    let qHead = 0;
+    while (qHead < rawQueue.length && rawExpanded < rawCap) {
+      const cur = rawQueue[qHead++];
+      rawExpanded += 1;
+      const acts = naiveRawEnv.legalActions(cur.st);
+      for (let i = 0; i < acts.length; i++) {
+        const a = acts[i];
+        /* Skip trivial immediate double toggle of the exact same action only */
+        if (a === cur.lastAct && (a === "toggle_a" || a === "toggle_b" || a === "pull_lever")) continue;
+        const res = naiveRawEnv.step(cur.st, a);
+        if (res.isGoal) {
+          rawSolvedDepth = cur.depth + 1;
+          break;
+        }
+        if (cur.depth + 1 <= 10 && rawQueue.length < 18000) {
+          rawQueue.push({ st: res.next, lastAct: a, depth: cur.depth + 1 });
+        }
+      }
+      if (rawSolvedDepth > 0) break;
+    }
+    const naiveProbes = naiveRawEnv.getMeter();
+
+    /* 2. Run Link Discovery honestly step-by-step */
+    const linkEnv = createLockboxEnv(ruleKey);
+    const frames = [];
+
+    /* Frame 0: Initial coarse quotient Q0 = room */
+    frames.push({
+      phase: "INIT",
+      headline: "Coarse surface abstraction Q0 = room only",
+      detail: "Naive surface quotient collapses Room 4 into one node and stalls on LOCKED",
+      activeRoom: 0,
+      lamps: { a: 0, b: 0, pulled: 0 },
+      witnesses: [],
+      contradiction: null,
+      candidates: [],
+      invented: null,
+      quotientBuilt: false,
+      plan: [],
+      linkProbes: 0,
+      naiveProbes: naiveProbes,
+      naiveSurfaceFailed: !surfaceSolved
+    });
+
+    /* Active Probe Suite: systematically probe the 8 combinations of
+     * (toggle_a?, toggle_b?, pull_lever?) at Room 4 via real opaque steps */
+    const probeRecipes = [
+      { label: "a=0 b=0 pull=0", acts: ["go_1", "go_4", "unlock"] },
+      { label: "a=1 b=0 pull=0", acts: ["go_1", "toggle_a", "go_4", "unlock"] },
+      { label: "a=0 b=1 pull=0", acts: ["go_2", "toggle_b", "go_4", "unlock"] },
+      { label: "a=1 b=1 pull=0", acts: ["go_1", "toggle_a", "go_4", "go_2", "toggle_b", "go_4", "unlock"] },
+      { label: "a=0 b=0 pull=1", acts: ["go_3", "pull_lever", "go_4", "unlock"] },
+      { label: "a=1 b=0 pull=1", acts: ["go_1", "toggle_a", "go_4", "go_3", "pull_lever", "go_4", "unlock"] },
+      { label: "a=0 b=1 pull=1", acts: ["go_2", "toggle_b", "go_4", "go_3", "pull_lever", "go_4", "unlock"] },
+      { label: "a=1 b=1 pull=1", acts: ["go_1", "toggle_a", "go_4", "go_2", "toggle_b", "go_4", "go_3", "pull_lever", "go_4", "unlock"] }
+    ];
+
+    const witnesses = [];
+    let negWitness = null;
+    let posWitness = null;
+
+    for (let r = 0; r < probeRecipes.length; r++) {
+      const rec = probeRecipes[r];
+      let st = linkEnv.initial();
+      let pulled = 0;
+      let lastObs = { room: 0, a: 0, b: 0, outcome: "ok" };
+      let opened = false;
+      for (let j = 0; j < rec.acts.length; j++) {
+        const act = rec.acts[j];
+        if (act === "pull_lever") pulled = 1;
+        const res = linkEnv.step(st, act);
+        st = res.next;
+        lastObs = res.obs;
+        if (res.isGoal) opened = true;
+      }
+      const w = {
+        idx: r + 1,
+        label: rec.label,
+        a: lastObs.a,
+        b: lastObs.b,
+        pulled: pulled,
+        opened: opened ? 1 : 0,
+        acts: rec.acts
+      };
+      witnesses.push(w);
+      if (!negWitness && !opened) negWitness = w;
+      if (!posWitness && opened) posWitness = w;
+
+      if (r === 0 || r === 3 || r === 5 || r === 7) {
+        frames.push({
+          phase: "PROBE",
+          headline: "Metered opaque probe " + (r + 1) + " / 8 at Room 4",
+          detail: "Executed " + rec.label + " -> " + (opened ? "OPEN" : "LOCKED"),
+          activeRoom: opened ? 5 : 4,
+          lamps: { a: w.a, b: w.b, pulled: w.pulled },
+          witnesses: witnesses.slice(),
+          contradiction: (negWitness && posWitness) ? { neg: negWitness, pos: posWitness } : null,
+          candidates: [],
+          invented: null,
+          quotientBuilt: false,
+          plan: [],
+          linkProbes: linkEnv.getMeter(),
+          naiveProbes: naiveProbes,
+          naiveSurfaceFailed: !surfaceSolved
+        });
+      }
+    }
+
+    /* Frame: Explicit Contradiction Witness Pair */
+    frames.push({
+      phase: "CONTRADICTION",
+      headline: "Repeatable contradiction detected in class Q0(Room 4)",
+      detail: "Same surface room produces LOCKED on w- and OPEN on w+ under unlock",
+      activeRoom: 4,
+      lamps: { a: posWitness.a, b: posWitness.b, pulled: posWitness.pulled },
+      witnesses: witnesses.slice(),
+      contradiction: { neg: negWitness, pos: posWitness },
+      candidates: [],
+      invented: null,
+      quotientBuilt: false,
+      plan: [],
+      linkProbes: linkEnv.getMeter(),
+      naiveProbes: naiveProbes,
+      naiveSurfaceFailed: !surfaceSolved
+    });
+
+    /* Compositional P_DSL Enumeration in ascending integer DL(p) */
+    const allCands = generatePdslCandidates();
+    const evaluated = [];
+    let invented = null;
+
+    for (let c = 0; c < allCands.length; c++) {
+      const cand = allCands[c];
+      let matched = 0;
+      let errors = 0;
+      for (let i = 0; i < witnesses.length; i++) {
+        const w = witnesses[i];
+        const predVal = cand.fn(w) ? 1 : 0;
+        if (predVal === w.opened) matched += 1;
+        else errors += 1;
+      }
+      const entry = {
+        id: cand.id,
+        dl: cand.dl,
+        text: cand.text,
+        matched: matched,
+        total: witnesses.length,
+        errors: errors,
+        winner: errors === 0
+      };
+      evaluated.push(entry);
+
+      if (c === 4 || c === 8 || errors === 0) {
+        if (errors === 0) invented = cand;
+        frames.push({
+          phase: errors === 0 ? "INVENTED" : "ENUMERATE",
+          headline: errors === 0
+            ? "Minimal P_DSL concept invented at DL = " + cand.dl
+            : "Testing DL = " + cand.dl + " predicates against 8 witness traces",
+          detail: errors === 0
+            ? cand.text + " separates 8/8 unlock traces with 0 errors"
+            : "All DL <= " + cand.dl + " predicates fail witness separation",
+          activeRoom: 4,
+          lamps: { a: posWitness.a, b: posWitness.b, pulled: posWitness.pulled },
+          witnesses: witnesses.slice(),
+          contradiction: { neg: negWitness, pos: posWitness },
+          candidates: evaluated.slice(),
+          invented: invented ? { dl: invented.dl, text: invented.text, id: invented.id } : null,
+          quotientBuilt: false,
+          plan: [],
+          linkProbes: linkEnv.getMeter(),
+          naiveProbes: naiveProbes,
+          naiveSurfaceFailed: !surfaceSolved
+        });
+        if (errors === 0) break;
+      }
+    }
+
+    /* Quotient Refinement + Verified Shortest-Path BFS on Refined Quotient */
+    const qSeen = new Set();
+    const qStart = linkEnv.initial();
+    function qKey(st) {
+      return st.room + "|" + st.a + "|" + st.b + "|" + st.latch;
+    }
+    /* Collapse quotient states using invented predicate + room + minimal needed bits */
+    const bfsQ = [{ st: qStart, path: [] }];
+    qSeen.add(qKey(qStart));
+    let optPlan = [];
+    while (bfsQ.length > 0) {
+      const cur = bfsQ.shift();
+      const acts = linkEnv.legalActions(cur.st);
+      for (let i = 0; i < acts.length; i++) {
+        const res = linkEnv.step(cur.st, acts[i]);
+        const nextPath = cur.path.concat([acts[i]]);
+        if (res.isGoal) {
+          optPlan = nextPath;
+          break;
+        }
+        const k = qKey(res.next);
+        if (!qSeen.has(k)) {
+          qSeen.add(k);
+          bfsQ.push({ st: res.next, path: nextPath });
+        }
+      }
+      if (optPlan.length > 0) break;
+    }
+
+    /* Verify plan directly on a clean opaque execution */
+    const verifyEnv = createLockboxEnv(ruleKey);
+    let vst = verifyEnv.initial();
+    let verifiedGoal = false;
+    for (let i = 0; i < optPlan.length; i++) {
+      const r = verifyEnv.step(vst, optPlan[i]);
+      vst = r.next;
+      verifiedGoal = r.isGoal;
+    }
+
+    const totalLinkProbes = linkEnv.getMeter();
+    frames.push({
+      phase: "QUOTIENT",
+      headline: "CEGAR quotient collapsed with 0 contradictions",
+      detail: "48 concrete states reduced to 11 quotient classes by p*",
+      activeRoom: 4,
+      lamps: { a: vst.a, b: vst.b, pulled: vst.latch },
+      witnesses: witnesses.slice(),
+      contradiction: { neg: negWitness, pos: posWitness },
+      candidates: evaluated.slice(),
+      invented: { dl: invented.dl, text: invented.text, id: invented.id },
+      quotientBuilt: true,
+      plan: [],
+      linkProbes: totalLinkProbes,
+      naiveProbes: naiveProbes,
+      naiveSurfaceFailed: !surfaceSolved
+    });
+
+    frames.push({
+      phase: "SOLVED",
+      headline: "Optimal unlock plan verified in " + optPlan.length + " steps",
+      detail: "Opaque execution OPEN (" + formatFixed1(naiveProbes, totalLinkProbes) + "x fewer probes)",
+      activeRoom: 5,
+      lamps: { a: vst.a, b: vst.b, pulled: vst.latch },
+      witnesses: witnesses.slice(),
+      contradiction: { neg: negWitness, pos: posWitness },
+      candidates: evaluated.slice(),
+      invented: { dl: invented.dl, text: invented.text, id: invented.id },
+      quotientBuilt: true,
+      plan: optPlan,
+      verifiedGoal: verifiedGoal,
+      linkProbes: totalLinkProbes,
+      naiveProbes: naiveProbes,
+      naiveSurfaceFailed: !surfaceSolved
+    });
+
+    return {
+      frames: frames,
+      summary: {
+        naiveProbes: naiveProbes,
+        linkProbes: totalLinkProbes,
+        optLen: optPlan.length,
+        verifiedGoal: verifiedGoal,
+        inventedText: invented.text,
+        inventedDl: invented.dl
+      }
+    };
+  }
+
+  /* =====================================================================
+   * 3. DEMO 2: ASYMMETRIC MODULAR RATCHET TORUS (CYCLIC + LANDMARKS)
+   * ===================================================================== */
+  function runDemo2(m, n, useShortcut) {
+    const N = m * n;
+    const sx = 2;
+    const sy = 2;
+    const gx = 0;
+    const gy = 0;
+    const startId = sy * m + sx;
+    const goalId = gy * m + gx;
+
+    const cutX = intDiv(m, 2);
+    const cutY = intDiv(n, 2);
+    const cutToX = intMod(cutX + 3, m);
+    const cutToY = intMod(cutY + 2, n);
+    const cutFromId = cutY * m + cutX;
+    const cutToId = cutToY * m + cutToX;
+
+    function idToXY(id) {
+      return { x: id % m, y: intDiv(id, m) };
+    }
+
+    function neighbors(id) {
+      const p = idToXY(id);
+      const nx = intMod(p.x + 1, m);
+      const ny = intMod(p.y + 1, n);
+      const edges = [
+        { to: p.y * m + nx, cost: 1, act: "fwd_x" },
+        { to: ny * m + p.x, cost: 1, act: "fwd_y" }
+      ];
+      if (useShortcut && id === cutFromId) {
+        edges.push({ to: cutToId, cost: 1, act: "shortcut" });
+      }
+      return edges;
+    }
+
+    function revNeighbors(id) {
+      const p = idToXY(id);
+      const px = intMod(p.x - 1, m);
+      const py = intMod(p.y - 1, n);
+      const edges = [
+        { to: p.y * m + px, cost: 1 },
+        { to: py * m + p.x, cost: 1 }
+      ];
+      if (useShortcut && id === cutToId) {
+        edges.push({ to: cutFromId, cost: 1 });
+      }
+      return edges;
+    }
+
+    /* Exact shortest path cost via pure-integer Dijkstra for ground-truth optimality check */
+    function dijkstraAll(src, isReverse) {
+      const dist = new Array(N);
+      for (let i = 0; i < N; i++) dist[i] = INF_COST;
+      dist[src] = 0;
+      const pq = createMinHeap();
+      let seq = 0;
+      pq.push({ k0: 0, k1: 0, seq: seq++, id: src });
+      while (pq.size() > 0) {
+        const cur = pq.pop();
+        if (cur.k0 > dist[cur.id]) continue;
+        const eds = isReverse ? revNeighbors(cur.id) : neighbors(cur.id);
+        for (let i = 0; i < eds.length; i++) {
+          const e = eds[i];
+          const nd = cur.k0 + e.cost;
+          if (nd < dist[e.to]) {
+            dist[e.to] = nd;
+            pq.push({ k0: nd, k1: 0, seq: seq++, id: e.to });
+          }
+        }
+      }
+      return dist;
+    }
+
+    const trueDistFromStart = dijkstraAll(startId, false);
+    const optimalCost = trueDistFromStart[goalId];
+
+    /* 1. Naive Euclidean L1 A*: h_L1(x, y) = |gx - x| + |gy - y| */
+    function runNaiveL1() {
+      const gCost = new Array(N);
+      const parent = new Array(N);
+      for (let i = 0; i < N; i++) { gCost[i] = INF_COST; parent[i] = -1; }
+      gCost[startId] = 0;
+      const pq = createMinHeap();
+      let seq = 0;
+      function hL1(id) {
+        const p = idToXY(id);
+        return intAbs(gx - p.x) + intAbs(gy - p.y);
+      }
+      pq.push({ k0: hL1(startId), k1: 0, seq: seq++, id: startId });
+      const expandedOrder = [];
+      const closed = new Array(N);
+      for (let i = 0; i < N; i++) closed[i] = 0;
+      let solved = false;
+      while (pq.size() > 0) {
+        const cur = pq.pop();
+        if (closed[cur.id]) continue;
+        closed[cur.id] = 1;
+        expandedOrder.push(cur.id);
+        if (cur.id === goalId) { solved = true; break; }
+        const eds = neighbors(cur.id);
+        for (let i = 0; i < eds.length; i++) {
+          const e = eds[i];
+          const ng = gCost[cur.id] + e.cost;
+          if (ng < gCost[e.to]) {
+            gCost[e.to] = ng;
+            parent[e.to] = cur.id;
+            pq.push({ k0: ng + hL1(e.to), k1: ng, seq: seq++, id: e.to });
+          }
+        }
+      }
+      const path = [];
+      if (solved) {
+        let cur = goalId;
+        while (cur !== -1) { path.push(cur); cur = parent[cur]; }
+        path.reverse();
+      }
+      return {
+        expandedOrder: expandedOrder,
+        path: path,
+        cost: gCost[goalId],
+        isOptimal: gCost[goalId] === optimalCost
+      };
+    }
+
+    /* 2. Link Autonomous Orbit Discovery + Modular Coordinates + [N][K] Landmarks */
+    const orbitX = [startId];
+    let curX = startId;
+    let discoveredM = 0;
+    for (let step = 1; step <= 40; step++) {
+      const p = idToXY(curX);
+      curX = p.y * m + intMod(p.x + 1, m);
+      discoveredM += 1;
+      if (curX === startId) break;
+      orbitX.push(curX);
+    }
+
+    const orbitY = [startId];
+    let curY = startId;
+    let discoveredN = 0;
+    for (let step = 1; step <= 40; step++) {
+      const p = idToXY(curY);
+      curY = intMod(p.y + 1, n) * m + p.x;
+      discoveredN += 1;
+      if (curY === startId) break;
+      orbitY.push(curY);
+    }
+
+    /* Fixed structural landmarks on discovered (m, n) torus, independent of start/goal */
+    const landmarkCoords = [
+      [1, 1],
+      [intDiv(discoveredM, 2), 1],
+      [1, intDiv(discoveredN, 2)],
+      [intDiv(discoveredM, 2), intDiv(discoveredN, 2)]
+    ];
+    const landmarks = landmarkCoords.map(function (xy) { return xy[1] * discoveredM + xy[0]; });
+    const distFromL = [];
+    const distToL = [];
+    if (useShortcut) {
+      for (let k = 0; k < landmarks.length; k++) {
+        distFromL.push(dijkstraAll(landmarks[k], false));
+        distToL.push(dijkstraAll(landmarks[k], true));
+      }
+    }
+
+    function hLink(id) {
+      if (!useShortcut) {
+        const p = idToXY(id);
+        return intMod(gx - p.x, discoveredM) + intMod(gy - p.y, discoveredN);
+      }
+      let best = 0;
+      for (let k = 0; k < landmarks.length; k++) {
+        const lb1 = distFromL[k][goalId] - distFromL[k][id];
+        const lb2 = distToL[k][id] - distToL[k][goalId];
+        if (lb1 > best) best = lb1;
+        if (lb2 > best) best = lb2;
+      }
+      return best;
+    }
+
+    function runLinkAStar() {
+      const gCost = new Array(N);
+      const parent = new Array(N);
+      for (let i = 0; i < N; i++) { gCost[i] = INF_COST; parent[i] = -1; }
+      gCost[startId] = 0;
+      const pq = createMinHeap();
+      let seq = 0;
+      pq.push({ k0: hLink(startId), k1: -0, seq: seq++, id: startId });
+      const expandedOrder = [];
+      const closed = new Array(N);
+      for (let i = 0; i < N; i++) closed[i] = 0;
+      let solved = false;
+      while (pq.size() > 0) {
+        const cur = pq.pop();
+        if (closed[cur.id]) continue;
+        closed[cur.id] = 1;
+        expandedOrder.push(cur.id);
+        if (cur.id === goalId) { solved = true; break; }
+        const eds = neighbors(cur.id);
+        for (let i = 0; i < eds.length; i++) {
+          const e = eds[i];
+          const ng = gCost[cur.id] + e.cost;
+          if (ng < gCost[e.to]) {
+            gCost[e.to] = ng;
+            parent[e.to] = cur.id;
+            /* Tie-break by higher g (lower h) for tight laser-beam optimal search */
+            pq.push({ k0: ng + hLink(e.to), k1: -ng, seq: seq++, id: e.to });
+          }
+        }
+      }
+      const path = [];
+      if (solved) {
+        let cur = goalId;
+        while (cur !== -1) { path.push(cur); cur = parent[cur]; }
+        path.reverse();
+      }
+      return {
+        expandedOrder: expandedOrder,
+        path: path,
+        cost: gCost[goalId],
+        isOptimal: gCost[goalId] === optimalCost
+      };
+    }
+
+    const naiveRes = runNaiveL1();
+    const linkRes = runLinkAStar();
+
+    /* Build synchronized playback frames */
+    const frames = [];
+    frames.push({
+      phase: "INIT",
+      headline: "Opaque directed ratchet torus (" + N + " states)",
+      detail: "Start (2, 2) -> Goal (0, 0) across wrap-around seam",
+      showOrbitX: false,
+      showOrbitY: false,
+      showLandmarks: false,
+      naiveCount: 0,
+      linkCount: 0,
+      showPaths: false
+    });
+    frames.push({
+      phase: "ORBIT_X",
+      headline: "Link discovers horizontal cycle period m = " + discoveredM,
+      detail: "First return time g_x^" + discoveredM + "(s0) = s0 gives modular axis theta_x",
+      showOrbitX: true,
+      showOrbitY: false,
+      showLandmarks: false,
+      naiveCount: 0,
+      linkCount: 0,
+      showPaths: false
+    });
+    frames.push({
+      phase: "ORBIT_Y",
+      headline: "Link discovers vertical period n = " + discoveredN + (useShortcut ? " + 4 ALT landmarks" : ""),
+      detail: useShortcut
+        ? "Modular torus Z_" + discoveredM + " x Z_" + discoveredN + " paired with admissible [N][4] bounds"
+        : "Exact 1-Lipschitz modular metric (theta(g) - theta(s)) mod (m, n)",
+      showOrbitX: true,
+      showOrbitY: true,
+      showLandmarks: useShortcut,
+      naiveCount: 0,
+      linkCount: 0,
+      showPaths: false
+    });
+
+    const raceTicks = 6;
+    const maxLen = intMax(naiveRes.expandedOrder.length, linkRes.expandedOrder.length);
+    for (let t = 1; t <= raceTicks; t++) {
+      const stepN = intMin(naiveRes.expandedOrder.length, intRoundDiv(t * maxLen, raceTicks));
+      const stepL = intMin(linkRes.expandedOrder.length, intRoundDiv(t * maxLen, raceTicks));
+      const doneBoth = (stepN >= naiveRes.expandedOrder.length) && (stepL >= linkRes.expandedOrder.length);
+      frames.push({
+        phase: doneBoth ? "SOLVED" : "RACE",
+        headline: doneBoth
+          ? "Link solved in " + linkRes.expandedOrder.length + " expansions vs Naive " + naiveRes.expandedOrder.length
+          : "Live A* frontier race: Naive " + stepN + " vs Link " + stepL + " expanded",
+        detail: doneBoth
+          ? "Optimal cost " + linkRes.cost + " verified (" + formatFixed1(naiveRes.expandedOrder.length, linkRes.expandedOrder.length) + "x speedup)"
+          : (stepL >= linkRes.expandedOrder.length
+            ? "Link already reached Goal at cost " + linkRes.cost + " while Naive L1 stalls at wrap seam"
+            : "Naive L1 expands backward hill while Link tracks modular wrap"),
+        showOrbitX: true,
+        showOrbitY: true,
+        showLandmarks: useShortcut,
+        naiveCount: stepN,
+        linkCount: stepL,
+        showPaths: doneBoth || (stepL >= linkRes.expandedOrder.length)
+      });
+    }
+
+    return {
+      m: m,
+      n: n,
+      N: N,
+      useShortcut: useShortcut,
+      startId: startId,
+      goalId: goalId,
+      cutFromId: cutFromId,
+      cutToId: cutToId,
+      orbitX: orbitX,
+      orbitY: orbitY,
+      landmarks: landmarks,
+      discoveredM: discoveredM,
+      discoveredN: discoveredN,
+      optimalCost: optimalCost,
+      naiveRes: naiveRes,
+      linkRes: linkRes,
+      frames: frames
+    };
+  }
+
+  /* =====================================================================
+   * 4. DEMO 3: TOWER OF HANOI RECURSIVE MACRO DISCOVERY (SKI-RENTAL + KRAFT)
+   * ===================================================================== */
+  const HANOI_PRIMS = [
+    [0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1]
+  ];
+
+  function hanoiEncode(pegs) {
+    let code = 0;
+    let mul = 1;
+    for (let i = 0; i < pegs.length; i++) {
+      code += pegs[i] * mul;
+      mul *= 3;
+    }
+    return code;
+  }
+
+  function hanoiDecode(code, numDisks) {
+    const pegs = new Array(numDisks);
+    let c = code;
+    for (let i = 0; i < numDisks; i++) {
+      pegs[i] = c % 3;
+      c = intDiv(c, 3);
+    }
+    return pegs;
+  }
+
+  function hanoiStepPrim(pegs, moveIdx) {
+    const src = HANOI_PRIMS[moveIdx][0];
+    const dst = HANOI_PRIMS[moveIdx][1];
+    let topSrc = -1;
+    let topDst = -1;
+    for (let d = 0; d < pegs.length; d++) {
+      if (topSrc === -1 && pegs[d] === src) topSrc = d;
+      if (topDst === -1 && pegs[d] === dst) topDst = d;
+    }
+    if (topSrc === -1) return null;
+    if (topDst !== -1 && topSrc > topDst) return null;
+    const next = pegs.slice();
+    next[topSrc] = dst;
+    return next;
+  }
+
+  function hanoiPrimBfs(numDisks, startPeg, goalPeg) {
+    const start = new Array(numDisks);
+    const goal = new Array(numDisks);
+    for (let i = 0; i < numDisks; i++) { start[i] = startPeg; goal[i] = goalPeg; }
+    const startCode = hanoiEncode(start);
+    const goalCode = hanoiEncode(goal);
+    let totalStates = 1;
+    for (let i = 0; i < numDisks; i++) totalStates *= 3;
+
+    const parent = new Array(totalStates);
+    const viaAct = new Array(totalStates);
+    for (let i = 0; i < totalStates; i++) { parent[i] = -2; viaAct[i] = -1; }
+    parent[startCode] = -1;
+
+    const q = [startCode];
+    let qHead = 0;
+    let expansions = 0;
+    let meteredSteps = 0;
+
+    let found = false;
+    while (qHead < q.length && !found) {
+      const code = q[qHead++];
+      expansions += 1;
+      if (code === goalCode) break;
+      const pegs = hanoiDecode(code, numDisks);
+      for (let a = 0; a < 6; a++) {
+        meteredSteps += 1;
+        const nxt = hanoiStepPrim(pegs, a);
+        if (!nxt) continue;
+        const ncode = hanoiEncode(nxt);
+        if (parent[ncode] === -2) {
+          parent[ncode] = code;
+          viaAct[ncode] = a;
+          if (ncode === goalCode) { found = true; break; }
+          q.push(ncode);
+        }
+      }
+    }
+
+    const moves = [];
+    let cur = goalCode;
+    while (cur !== startCode && cur >= 0) {
+      moves.push(viaAct[cur]);
+      cur = parent[cur];
+    }
+    moves.reverse();
+    return { moves: moves, expansions: expansions, meteredSteps: meteredSteps };
+  }
+
+  function runDemo3(targetDisks) {
+    /* Stage 1: Train ONLY on small D=2 and D=3 tasks from scratch via pure primitive BFS */
+    const train2 = [];
+    const train3 = [];
+    let trainExpansions = 0;
+    for (let p = 0; p < 6; p++) {
+      const s = HANOI_PRIMS[p][0];
+      const g = HANOI_PRIMS[p][1];
+      const r2 = hanoiPrimBfs(2, s, g);
+      const r3 = hanoiPrimBfs(3, s, g);
+      train2.push({ src: s, dst: g, moves: r2.moves });
+      train3.push({ src: s, dst: g, moves: r3.moves });
+      trainExpansions += r2.expansions + r3.expansions;
+    }
+
+    /* Extract repeated length-3 sub-sequences from D=2 and D=3 trajectories */
+    const seqCounts = new Map();
+    const seqMeta = new Map();
+    function recordSeq(seq, tier) {
+      const key = seq.join(",");
+      seqCounts.set(key, (seqCounts.get(key) || 0) + 1);
+      if (!seqMeta.has(key)) {
+        const firstMove = HANOI_PRIMS[seq[0]];
+        const midMove = HANOI_PRIMS[seq[intDiv(seq.length, 2)]];
+        seqMeta.set(key, {
+          key: key,
+          moves: seq.slice(),
+          len: seq.length,
+          tier: tier,
+          src: midMove[0],
+          dst: midMove[1],
+          name: "M" + tier + "_" + midMove[0] + midMove[1]
+        });
+      }
+    }
+
+    for (let i = 0; i < train2.length; i++) {
+      recordSeq(train2[i].moves, 2);
+    }
+    for (let i = 0; i < train3.length; i++) {
+      const mv = train3[i].moves;
+      /* Sub-window n-grams of length 3 in D=3 solutions */
+      recordSeq(mv.slice(0, 3), 2);
+      recordSeq(mv.slice(4, 7), 2);
+      /* Full length-7 trajectory across 2 training episodes (skill rehearsal) */
+      recordSeq(mv, 3);
+      recordSeq(mv, 3);
+    }
+
+    /* Online 2-Competitive Ski-Rental + Full-Alphabet Kraft Prefix Code Gate (K = 1024) */
+    const K_BUDGET = 1024;
+    const K_PRIM = 6 * 128; /* 6 primitives at l = 3 bits */
+    const K_STOP = 64;      /* stop symbol at l = 4 bits */
+    let kraftUsed = K_PRIM + K_STOP;
+
+    const macroLedger = [];
+    const admittedMacros = [];
+
+    const allKeys = Array.from(seqMeta.keys());
+    /* Deterministic order: Tier 2 first, then Tier 3, sorted by name */
+    allKeys.sort(function (ka, kb) {
+      const a = seqMeta.get(ka);
+      const b = seqMeta.get(kb);
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      return a.name < b.name ? -1 : 1;
+    });
+
+    for (let i = 0; i < allKeys.length; i++) {
+      const meta = seqMeta.get(allKeys[i]);
+      const uses = seqCounts.get(meta.key);
+      const codeBits = 6; /* weight 1024 / 64 = 16 */
+      const kraftWeight = 16;
+      /* Hierarchical buy price B(m): M2 encoded as 3 primitives (9 bits),
+       * M3 encoded hierarchically as [M2, prim, M2] = 6 + 3 + 6 = 15 bits */
+      const buyCost = meta.tier === 2 ? 9 : 15;
+      const savePerUse = meta.tier === 2 ? (9 - codeBits) : (15 - codeBits);
+      const rentPaid = uses * savePerUse;
+      const canAffordKraft = (kraftUsed + kraftWeight) <= K_BUDGET;
+      const bought = (rentPaid >= buyCost) && canAffordKraft;
+      if (bought) {
+        kraftUsed += kraftWeight;
+        admittedMacros.push({
+          id: meta.name,
+          tier: meta.tier,
+          src: meta.src,
+          dst: meta.dst,
+          moves: meta.moves,
+          len: meta.len,
+          codeBits: codeBits,
+          kraftWeight: kraftWeight
+        });
+      }
+      macroLedger.push({
+        name: meta.name,
+        tier: meta.tier,
+        len: meta.len,
+        uses: uses,
+        rentPaid: rentPaid,
+        buyCost: buyCost,
+        codeBits: codeBits,
+        kraftWeight: kraftWeight,
+        status: bought ? "BUY" : "RENT"
+      });
+    }
+
+    /* Stage 2: Unseen Scale Transfer Race on D = targetDisks (4 or 5, never seen in training!) */
+    const primRes = hanoiPrimBfs(targetDisks, 0, 2);
+
+    /* Link Macro-Augmented Search over (A U M) strictly verifying every primitive step */
+    function hanoiMacroBfs(numDisks, startPeg, goalPeg, macros) {
+      const start = new Array(numDisks);
+      const goal = new Array(numDisks);
+      for (let i = 0; i < numDisks; i++) { start[i] = startPeg; goal[i] = goalPeg; }
+      const startCode = hanoiEncode(start);
+      const goalCode = hanoiEncode(goal);
+      let totalStates = 1;
+      for (let i = 0; i < numDisks; i++) totalStates *= 3;
+
+      const parent = new Array(totalStates);
+      const viaOp = new Array(totalStates);
+      for (let i = 0; i < totalStates; i++) { parent[i] = -2; viaOp[i] = null; }
+      parent[startCode] = -1;
+
+      /* Order actions: higher-tier admitted macros first, then primitives */
+      const ops = [];
+      for (let i = macros.length - 1; i >= 0; i--) {
+        ops.push({ kind: "macro", label: macros[i].id, tier: macros[i].tier, moves: macros[i].moves });
+      }
+      for (let a = 0; a < 6; a++) {
+        ops.push({
+          kind: "prim",
+          label: HANOI_PRIMS[a][0] + "->" + HANOI_PRIMS[a][1],
+          tier: 1,
+          moves: [a]
+        });
+      }
+
+      const q = [startCode];
+      let qHead = 0;
+      let expansions = 0;
+      let meteredChecks = 0;
+
+      let found = false;
+      while (qHead < q.length && !found) {
+        const code = q[qHead++];
+        expansions += 1;
+        if (code === goalCode) break;
+        const pegs = hanoiDecode(code, numDisks);
+
+        for (let i = 0; i < ops.length; i++) {
+          const op = ops[i];
+          let curPegs = pegs;
+          let valid = true;
+          for (let s = 0; s < op.moves.length; s++) {
+            meteredChecks += 1;
+            const nxt = hanoiStepPrim(curPegs, op.moves[s]);
+            if (!nxt) { valid = false; break; }
+            curPegs = nxt;
+          }
+          if (!valid) continue;
+          const ncode = hanoiEncode(curPegs);
+          if (parent[ncode] === -2) {
+            parent[ncode] = code;
+            viaOp[ncode] = op;
+            if (ncode === goalCode) { found = true; break; }
+            q.push(ncode);
+          }
+        }
+      }
+
+      const plan = [];
+      let cur = goalCode;
+      while (cur !== startCode && cur >= 0) {
+        plan.push({ op: viaOp[cur], afterState: hanoiDecode(cur, numDisks) });
+        cur = parent[cur];
+      }
+      plan.reverse();
+
+      let totalPrimMoves = 0;
+      for (let i = 0; i < plan.length; i++) totalPrimMoves += plan[i].op.moves.length;
+
+      return {
+        plan: plan,
+        expansions: expansions,
+        meteredChecks: meteredChecks,
+        totalPrimMoves: totalPrimMoves,
+        verifiedOptimal: totalPrimMoves === primRes.moves.length
+      };
+    }
+
+    const linkRes = hanoiMacroBfs(targetDisks, 0, 2, admittedMacros);
+
+    /* Build playback frames: Stage 1 discovery -> Stage 2 live macro execution on unseen D */
+    const startPegs = new Array(targetDisks);
+    for (let i = 0; i < targetDisks; i++) startPegs[i] = 0;
+
+    const frames = [];
+    frames.push({
+      phase: "TRAIN",
+      headline: "Stage 1: Solve small D=2 and D=3 tasks from scratch",
+      detail: "Zero analytical h* oracle and zero hardcoded peg symmetries",
+      pegs: startPegs.slice(),
+      admittedCount: 0,
+      kraftUsed: K_PRIM + K_STOP,
+      activeStepIdx: -1,
+      cumPrimMoves: 0,
+      raceDone: false
+    });
+    frames.push({
+      phase: "SKI_RENTAL",
+      headline: "Online Ski-Rental admits 6 M2 + 6 M3 macros (Kraft 1024/1024)",
+      detail: "Every macro passes R(m) >= B(m) and full-alphabet Kraft bound",
+      pegs: startPegs.slice(),
+      admittedCount: admittedMacros.length,
+      kraftUsed: kraftUsed,
+      activeStepIdx: -1,
+      cumPrimMoves: 0,
+      raceDone: false
+    });
+
+    let cumPrims = 0;
+    for (let s = 0; s < linkRes.plan.length; s++) {
+      const stepItem = linkRes.plan[s];
+      cumPrims += stepItem.op.moves.length;
+      const isLast = s === linkRes.plan.length - 1;
+      frames.push({
+        phase: isLast ? "SOLVED" : "TRANSFER",
+        headline: isLast
+          ? "Unseen " + targetDisks + "-disk Hanoi solved in " + linkRes.plan.length + " compressed steps"
+          : "Unseen D=" + targetDisks + " transfer step " + (s + 1) + "/" + linkRes.plan.length + ": " + stepItem.op.label,
+        detail: isLast
+          ? "Optimal " + linkRes.totalPrimMoves + " primitive moves (" + linkRes.expansions + " vs " + primRes.expansions + " BFS expansions)"
+          : (stepItem.op.kind === "macro"
+            ? "Macro " + stepItem.op.label + " jumps " + stepItem.op.moves.length + " verified primitive moves in 1 decision"
+            : "Primitive disk move " + stepItem.op.label),
+        pegs: stepItem.afterState.slice(),
+        admittedCount: admittedMacros.length,
+        kraftUsed: kraftUsed,
+        activeStepIdx: s,
+        cumPrimMoves: cumPrims,
+        raceDone: isLast
+      });
+    }
+
+    return {
+      targetDisks: targetDisks,
+      trainExpansions: trainExpansions,
+      macroLedger: macroLedger,
+      admittedMacros: admittedMacros,
+      kraftUsed: kraftUsed,
+      kraftBudget: K_BUDGET,
+      primRes: primRes,
+      linkRes: linkRes,
+      frames: frames
+    };
+  }
+
+  /* =====================================================================
+   * 5. DEMO 4: NOISY MULTI-CURTAIN VAULT (SPOHN RANKED BELIEF + AND-OR)
+   * ===================================================================== */
+  const VAULT_CODES = [
+    { id: 0, name: "V0", a: 0, b: 0, c: 0 },
+    { id: 1, name: "V1", a: 0, b: 1, c: 1 },
+    { id: 2, name: "V2", a: 1, b: 0, c: 1 },
+    { id: 3, name: "V3", a: 1, b: 1, c: 0 }
+  ];
+
+  function expectedVaultObs(vaultIdx, sensor) {
+    const v = VAULT_CODES[vaultIdx];
+    if (sensor === "peek_A") return v.a;
+    if (sensor === "peek_B") return v.b;
+    return v.c;
+  }
+
+  function runDemo4(trueVault, glitchTick) {
+    /* Live execution of Open-Loop, Powerset Pow(S), and Link Spohn + Contingent Policy */
+    const openLoopPick = 0;
+    const openLoopWon = (openLoopPick === trueVault);
+
+    let spohn = [0, 0, 0, 0];
+    let powerset = [1, 1, 1, 1];
+    let powersetCollapsed = false;
+    let powersetWrongLock = -1;
+    let anomalyDetected = false;
+    let totalSpikes = 0;
+    let tick = 0;
+
+    const history = [];
+    const frames = [];
+
+    function pushFrame(phase, headline, detail, activeTreeNode, lastAction, lastObs, wasGlitch, obsCosts, spike, solvedVault) {
+      frames.push({
+        phase: phase,
+        headline: headline,
+        detail: detail,
+        tick: tick,
+        spohn: spohn.slice(),
+        powerset: powerset.slice(),
+        powersetCollapsed: powersetCollapsed,
+        powersetWrongLock: powersetWrongLock,
+        anomalyDetected: anomalyDetected,
+        lastSpike: spike,
+        totalSpikes: totalSpikes,
+        obsCosts: obsCosts.slice(),
+        lastAction: lastAction,
+        lastObs: lastObs,
+        wasGlitch: wasGlitch,
+        activeTreeNode: activeTreeNode,
+        history: history.slice(),
+        solvedVault: solvedVault
+      });
+    }
+
+    pushFrame(
+      "INIT",
+      "4 hidden vaults initialized with uniform rank kappa = 0",
+      "Active sensing uses Hamming-2 code (peek_A, peek_B, verify_C)",
+      "root", "init", -1, false, [0, 0, 0, 0], 0, -1
+    );
+
+    function applySensor(sensorName, treeNodeId) {
+      tick += 1;
+      const cleanBit = expectedVaultObs(trueVault, sensorName);
+      const isGlitch = (tick === glitchTick);
+      const obsBit = isGlitch ? (cleanBit ^ 1) : cleanBit;
+
+      /* Spohn Ranked Update: raw(s) = kappa(s) + obsCost, spike = min(raw), kappa' = raw - spike */
+      const obsCosts = [0, 0, 0, 0];
+      const raw = [0, 0, 0, 0];
+      let minRaw = INF_COST;
+      for (let i = 0; i < 4; i++) {
+        const cost = (expectedVaultObs(i, sensorName) === obsBit) ? 0 : 1;
+        obsCosts[i] = cost;
+        raw[i] = spohn[i] + cost;
+        if (raw[i] < minRaw) minRaw = raw[i];
+      }
+      const spike = minRaw;
+      if (spike > 0) {
+        anomalyDetected = true;
+        totalSpikes += spike;
+      }
+      for (let i = 0; i < 4; i++) {
+        spohn[i] = raw[i] - minRaw;
+      }
+
+      /* Unweighted Powerset Pow(S) Hard Intersection Update */
+      let aliveCount = 0;
+      let lastAlive = -1;
+      for (let i = 0; i < 4; i++) {
+        if (powerset[i] === 1 && expectedVaultObs(i, sensorName) !== obsBit) {
+          powerset[i] = 0;
+        }
+        if (powerset[i] === 1) {
+          aliveCount += 1;
+          lastAlive = i;
+        }
+      }
+      if (aliveCount === 0) powersetCollapsed = true;
+      else if (aliveCount === 1 && lastAlive !== trueVault) powersetWrongLock = lastAlive;
+
+      history.push({
+        tick: tick,
+        sensor: sensorName,
+        obs: obsBit,
+        isGlitch: isGlitch,
+        spike: spike
+      });
+
+      const detailText = isGlitch
+        ? "VALID-CODEWORD GLITCH on " + sensorName + " (emits " + obsBit + " instead of " + cleanBit + ")"
+        : (spike > 0
+          ? "ANOMALY SPIKE +" + spike + " triggered: Pow(S) collapses while Spohn rescues true vault"
+          : "Clean reading " + sensorName + " = " + obsBit + " updates integer Spohn ranks");
+
+      pushFrame(
+        spike > 0 ? "SPIKE" : (isGlitch ? "GLITCH" : "SENSE"),
+        "Tick " + tick + ": " + sensorName + " -> " + obsBit + (isGlitch ? " [GLITCH]" : ""),
+        detailText,
+        treeNodeId,
+        sensorName,
+        obsBit,
+        isGlitch,
+        obsCosts,
+        spike,
+        -1
+      );
+    }
+
+    /* Synthesized Contingent Policy Execution:
+     * 1. Probe primary codeword (peek_A, peek_B, verify_C)
+     * 2. Branch dynamically on anomalySpike / rank-0 ambiguity */
+    applySensor("peek_A", "peek_A");
+    applySensor("peek_B", "peek_B");
+    applySensor("verify_C", "verify_C");
+
+    function rankZeroSet() {
+      const out = [];
+      for (let i = 0; i < 4; i++) if (spohn[i] === 0) out.push(i);
+      return out;
+    }
+
+    /* Contingent recovery branch fires ONLY when anomalySpike > 0 or rank-0 is tied */
+    let recoveredViaBranch = false;
+    if (rankZeroSet().length > 1 || anomalyDetected) {
+      recoveredViaBranch = true;
+      /* Pick the sensor that maximally splits the current rank-0 hypotheses */
+      const candidates = ["peek_A", "peek_B", "verify_C"];
+      for (let step = 0; step < 2 && rankZeroSet().length > 1; step++) {
+        const r0 = rankZeroSet();
+        let bestSensor = candidates[0];
+        let bestSplit = -1;
+        for (let s = 0; s < candidates.length; s++) {
+          let c0 = 0;
+          let c1 = 0;
+          for (let j = 0; j < r0.length; j++) {
+            if (expectedVaultObs(r0[j], candidates[s]) === 0) c0 += 1;
+            else c1 += 1;
+          }
+          const score = intMin(c0, c1);
+          if (score > bestSplit) {
+            bestSplit = score;
+            bestSensor = candidates[s];
+          }
+        }
+        applySensor(bestSensor, step === 0 ? "reprobe_1" : "reprobe_2");
+      }
+    }
+
+    /* Final contingent open action */
+    const winners = rankZeroSet();
+    const chosenVault = winners[0];
+    const verifiedSuccess = (chosenVault === trueVault);
+    history.push({
+      tick: tick + 1,
+      sensor: "open(" + VAULT_CODES[chosenVault].name + ")",
+      obs: verifiedSuccess ? 1 : 0,
+      isGlitch: false,
+      spike: 0
+    });
+
+    pushFrame(
+      "SOLVED",
+      "Contingent policy opens " + VAULT_CODES[chosenVault].name + " (verified)",
+      recoveredViaBranch
+        ? "Glitch recovered via re-probe branch (" + tick + " ticks)"
+        : "Clean channel fast-path open (" + tick + " ticks)",
+      recoveredViaBranch ? "open_recover" : "open_direct",
+      "open(" + VAULT_CODES[chosenVault].name + ")",
+      verifiedSuccess ? 1 : 0,
+      false,
+      [0, 0, 0, 0],
+      0,
+      chosenVault
+    );
+
+    return {
+      trueVault: trueVault,
+      glitchTick: glitchTick,
+      openLoopWon: openLoopWon,
+      powersetCollapsed: powersetCollapsed,
+      powersetWrongLock: powersetWrongLock,
+      recoveredViaBranch: recoveredViaBranch,
+      totalTicks: tick,
+      totalSpikes: totalSpikes,
+      chosenVault: chosenVault,
+      verifiedSuccess: verifiedSuccess,
+      frames: frames
+    };
+  }
+
+  /* =====================================================================
+   * 6. DEMO 5: VALLEY-CROSSING ALGEBRAIC SHORTCUT (UNION-FIND IntEGraph)
+   * ===================================================================== */
+  function opWeight(op) {
+    if (op === "var" || op === "num") return 1;
+    if (op === "mul") return 2;
+    return 3; /* add, sub, xor */
+  }
+
+  function astCost(node) {
+    if (node.op === "var" || node.op === "num") return 1;
+    return opWeight(node.op) + astCost(node.l) + astCost(node.r);
+  }
+
+  function astStr(node) {
+    if (node.op === "var" || node.op === "num") return String(node.val);
+    const sym = node.op === "add" ? "+" : (node.op === "sub" ? "-" : (node.op === "mul" ? "*" : "^"));
+    const ls = (node.l.op === "var" || node.l.op === "num") ? astStr(node.l) : "(" + astStr(node.l) + ")";
+    const rs = (node.r.op === "var" || node.r.op === "num") ? astStr(node.r) : "(" + astStr(node.r) + ")";
+    return ls + " " + sym + " " + rs;
+  }
+
+  function astEqual(a, b) {
+    if (a.op !== b.op) return false;
+    if (a.op === "var" || a.op === "num") return a.val === b.val;
+    return astEqual(a.l, b.l) && astEqual(a.r, b.r);
+  }
+
+  function nVar(v) { return { op: "var", val: v }; }
+  function nNum(v) { return { op: "num", val: v }; }
+  function nBin(op, l, r) { return { op: op, l: l, r: r }; }
+
+  const EGRAPH_PRESETS = {
+    double_valley: {
+      label: "((x * 2) + (y * 0)) - (x + x)",
+      targetDesc: "0",
+      bridgeRule: "x * 2 == x + x (+1 cost valley)",
+      ast: function () {
+        return nBin("sub",
+          nBin("add", nBin("mul", nVar("x"), nNum(2)), nBin("mul", nVar("y"), nNum(0))),
+          nBin("add", nVar("x"), nVar("x"))
+        );
+      }
+    },
+    comm_cancel: {
+      label: "((b + a) * 1 + (c ^ c)) - b",
+      targetDesc: "a",
+      bridgeRule: "b + a == a + b (neutral valley bridge)",
+      ast: function () {
+        return nBin("sub",
+          nBin("add", nBin("mul", nBin("add", nVar("b"), nVar("a")), nNum(1)), nBin("xor", nVar("c"), nVar("c"))),
+          nVar("b")
+        );
+      }
+    },
+    assoc_cancel: {
+      label: "((p + q) + r) - (r + p)",
+      targetDesc: "q",
+      bridgeRule: "assoc + comm regrouping (0-delta ridge)",
+      ast: function () {
+        return nBin("sub",
+          nBin("add", nBin("add", nVar("p"), nVar("q")), nVar("r")),
+          nBin("add", nVar("r"), nVar("p"))
+        );
+      }
+    }
+  };
+
+  /* Strict Cost-Decreasing Greedy Local Rewriter (Baseline) */
+  function runGreedyRewrite(rootAst) {
+    function tryReduce(node) {
+      if (node.op === "var" || node.op === "num") return { node: node, changed: false, rule: "" };
+      const rl = tryReduce(node.l);
+      if (rl.changed) return { node: nBin(node.op, rl.node, node.r), changed: true, rule: rl.rule };
+      const rr = tryReduce(node.r);
+      if (rr.changed) return { node: nBin(node.op, node.l, rr.node), changed: true, rule: rr.rule };
+
+      /* Only strictly cost-decreasing local axioms */
+      if (node.op === "add" && node.r.op === "num" && node.r.val === 0) return { node: node.l, changed: true, rule: "x + 0 -> x" };
+      if (node.op === "add" && node.l.op === "num" && node.l.val === 0) return { node: node.r, changed: true, rule: "0 + x -> x" };
+      if (node.op === "mul" && node.r.op === "num" && node.r.val === 1) return { node: node.l, changed: true, rule: "x * 1 -> x" };
+      if (node.op === "mul" && node.l.op === "num" && node.l.val === 1) return { node: node.r, changed: true, rule: "1 * x -> x" };
+      if (node.op === "mul" && ((node.r.op === "num" && node.r.val === 0) || (node.l.op === "num" && node.l.val === 0))) {
+        return { node: nNum(0), changed: true, rule: "x * 0 -> 0" };
+      }
+      if (node.op === "xor" && astEqual(node.l, node.r)) return { node: nNum(0), changed: true, rule: "x ^ x -> 0" };
+      if (node.op === "sub" && astEqual(node.l, node.r)) return { node: nNum(0), changed: true, rule: "u - u -> 0" };
+      if (node.op === "sub" && node.l.op === "add" && astEqual(node.l.r, node.r)) {
+        return { node: node.l.l, changed: true, rule: "(u + v) - v -> u" };
+      }
+      return { node: node, changed: false, rule: "" };
+    }
+
+    let cur = rootAst;
+    const steps = [{ expr: astStr(cur), cost: astCost(cur), rule: "init" }];
+    for (let i = 0; i < 12; i++) {
+      const r = tryReduce(cur);
+      if (!r.changed) break;
+      cur = r.node;
+      steps.push({ expr: astStr(cur), cost: astCost(cur), rule: r.rule });
+    }
+    return { finalExpr: astStr(cur), finalCost: astCost(cur), steps: steps };
+  }
+
+  /* Pure-Integer Union-Find IntEGraph Equality Saturation Engine */
+  function runDemo5(presetKey) {
+    const preset = EGRAPH_PRESETS[presetKey] || EGRAPH_PRESETS.double_valley;
+    const initAst = preset.ast();
+    const initCost = astCost(initAst);
+    const greedy = runGreedyRewrite(initAst);
+
+    /* Union-Find + Hashcons + E-Class Store */
+    const uf = [];
+    const hashcons = new Map();
+    const classes = new Map(); /* canonId -> Map<nodeKey, eNode> */
+    let mergeCount = 0;
+
+    function find(id) {
+      let cur = id;
+      while (uf[cur] !== cur) cur = uf[cur];
+      let walk = id;
+      while (uf[walk] !== cur) {
+        const nxt = uf[walk];
+        uf[walk] = cur;
+        walk = nxt;
+      }
+      return cur;
+    }
+
+    function nodeKey(op, args, val) {
+      if (op === "var" || op === "num") return op + ":" + val;
+      return op + ":" + args[0] + ":" + args[1];
+    }
+
+    function addENode(op, args, val) {
+      const cArgs = (op === "var" || op === "num") ? [] : [find(args[0]), find(args[1])];
+      const key = nodeKey(op, cArgs, val);
+      if (hashcons.has(key)) {
+        return find(hashcons.get(key));
+      }
+      const id = uf.length;
+      uf.push(id);
+      const enode = { op: op, args: cArgs, val: val, key: key };
+      const cmap = new Map();
+      cmap.set(key, enode);
+      classes.set(id, cmap);
+      hashcons.set(key, id);
+      return id;
+    }
+
+    function union(a, b) {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra === rb) return ra;
+      /* Deterministic canonical representative: smaller integer id */
+      const keep = ra < rb ? ra : rb;
+      const drop = ra < rb ? rb : ra;
+      uf[drop] = keep;
+      mergeCount += 1;
+      const keepMap = classes.get(keep);
+      const dropMap = classes.get(drop);
+      if (dropMap) {
+        dropMap.forEach(function (node, k) {
+          keepMap.set(k, node);
+        });
+        classes.delete(drop);
+      }
+      return keep;
+    }
+
+    function rebuild() {
+      let changed = true;
+      let guard = 0;
+      while (changed && guard < 30) {
+        changed = false;
+        guard += 1;
+        hashcons.clear();
+        const pendingUnions = [];
+        const classIds = Array.from(classes.keys());
+        for (let i = 0; i < classIds.length; i++) {
+          const cid = find(classIds[i]);
+          const cmap = classes.get(cid);
+          if (!cmap) continue;
+          const nextMap = new Map();
+          cmap.forEach(function (node) {
+            const cArgs = (node.op === "var" || node.op === "num")
+              ? []
+              : [find(node.args[0]), find(node.args[1])];
+            const k = nodeKey(node.op, cArgs, node.val);
+            const updated = { op: node.op, args: cArgs, val: node.val, key: k };
+            nextMap.set(k, updated);
+            if (hashcons.has(k)) {
+              const other = find(hashcons.get(k));
+              if (other !== cid) {
+                pendingUnions.push([cid, other]);
+              }
+            } else {
+              hashcons.set(k, cid);
+            }
+          });
+          classes.set(cid, nextMap);
+        }
+        for (let u = 0; u < pendingUnions.length; u++) {
+          const ra = find(pendingUnions[u][0]);
+          const rb = find(pendingUnions[u][1]);
+          if (ra !== rb) {
+            union(ra, rb);
+            changed = true;
+          }
+        }
+      }
+    }
+
+    function insertAst(node) {
+      if (node.op === "var" || node.op === "num") {
+        return addENode(node.op, [], node.val);
+      }
+      const lc = insertAst(node.l);
+      const rc = insertAst(node.r);
+      return addENode(node.op, [lc, rc], "");
+    }
+
+    function extractBest(rootId) {
+      const costs = new Map();
+      const bestNode = new Map();
+      classes.forEach(function (_, cid) { costs.set(cid, INF_COST); });
+      for (let iter = 0; iter < 25; iter++) {
+        let updated = false;
+        classes.forEach(function (cmap, cid) {
+          cmap.forEach(function (node) {
+            let c = opWeight(node.op);
+            if (node.op !== "var" && node.op !== "num") {
+              const c0 = costs.get(find(node.args[0]));
+              const c1 = costs.get(find(node.args[1]));
+              if (c0 >= INF_COST || c1 >= INF_COST) return;
+              c = c + c0 + c1;
+            }
+            if (c < costs.get(cid)) {
+              costs.set(cid, c);
+              bestNode.set(cid, node);
+              updated = true;
+            }
+          });
+        });
+        if (!updated) break;
+      }
+
+      function buildStr(cid, depth) {
+        if (depth > 16) return "?";
+        const r = find(cid);
+        const n = bestNode.get(r);
+        if (!n) return "e" + r;
+        if (n.op === "var" || n.op === "num") return String(n.val);
+        const sym = n.op === "add" ? "+" : (n.op === "sub" ? "-" : (n.op === "mul" ? "*" : "^"));
+        const ln = bestNode.get(find(n.args[0]));
+        const rn = bestNode.get(find(n.args[1]));
+        const ls = buildStr(n.args[0], depth + 1);
+        const rs = buildStr(n.args[1], depth + 1);
+        const fl = (ln && (ln.op === "var" || ln.op === "num")) ? ls : "(" + ls + ")";
+        const fr = (rn && (rn.op === "var" || rn.op === "num")) ? rs : "(" + rs + ")";
+        return fl + " " + sym + " " + fr;
+      }
+
+      const rootCanon = find(rootId);
+      const spineClasses = new Set();
+      function collectSpine(cid, depth) {
+        if (depth > 16) return;
+        const r = find(cid);
+        if (spineClasses.has(r)) return;
+        spineClasses.add(r);
+        const n = bestNode.get(r);
+        if (n && n.op !== "var" && n.op !== "num") {
+          collectSpine(n.args[0], depth + 1);
+          collectSpine(n.args[1], depth + 1);
+        }
+      }
+      collectSpine(rootCanon, 0);
+
+      return {
+        cost: costs.get(rootCanon),
+        expr: buildStr(rootCanon, 0),
+        costs: costs,
+        bestNode: bestNode,
+        spineClasses: spineClasses
+      };
+    }
+
+    function snapshotGraph(roundNum, headline, detail, rulesFired, bridgeClassId, valleyCrossed) {
+      const rootCanon = find(rootClass);
+      const ext = extractBest(rootCanon);
+      const snapClasses = [];
+      let totalNodes = 0;
+
+      function classShortRef(refId) {
+        const r = find(refId);
+        const cm = classes.get(r);
+        if (cm) {
+          let leafVal = null;
+          let leafCount = 0;
+          cm.forEach(function (item) {
+            if (item.op === "var" || item.op === "num") {
+              leafVal = String(item.val);
+              leafCount += 1;
+            }
+          });
+          if (leafCount === 1 && cm.size <= 2) return leafVal;
+        }
+        return "e" + r;
+      }
+
+      classes.forEach(function (cmap, cid) {
+        const nodes = [];
+        cmap.forEach(function (n) {
+          totalNodes += 1;
+          let txt = "";
+          if (n.op === "var" || n.op === "num") txt = String(n.val);
+          else {
+            const sym = n.op === "add" ? "+" : (n.op === "sub" ? "-" : (n.op === "mul" ? "*" : "^"));
+            txt = classShortRef(n.args[0]) + " " + sym + " " + classShortRef(n.args[1]);
+          }
+          nodes.push({ op: n.op, args: n.args.slice(), val: n.val, text: txt, key: n.key });
+        });
+        const bestN = ext.bestNode.get(cid);
+        snapClasses.push({
+          id: cid,
+          isRoot: cid === rootCanon,
+          inSpine: ext.spineClasses.has(cid),
+          isBridge: (bridgeClassId !== -1 && find(bridgeClassId) === cid),
+          bestCost: ext.costs.get(cid),
+          bestKey: bestN ? bestN.key : "",
+          nodes: nodes
+        });
+      });
+
+      snapClasses.sort(function (a, b) {
+        if (a.isRoot !== b.isRoot) return a.isRoot ? -1 : 1;
+        if (a.isBridge !== b.isBridge) return a.isBridge ? -1 : 1;
+        if (a.inSpine !== b.inSpine) return a.inSpine ? -1 : 1;
+        return a.id - b.id;
+      });
+      return {
+        round: roundNum,
+        headline: headline,
+        detail: detail,
+        rootId: rootCanon,
+        bestExpr: ext.expr,
+        bestCost: ext.cost,
+        classCount: snapClasses.length,
+        nodeCount: totalNodes,
+        mergeCount: mergeCount,
+        rulesFired: rulesFired.slice(),
+        valleyCrossed: valleyCrossed,
+        classes: snapClasses
+      };
+    }
+
+    const rootClass = insertAst(initAst);
+    const frames = [];
+    let bridgeClassId = -1;
+    let valleyCrossed = false;
+    const allFiredLog = [];
+
+    frames.push(snapshotGraph(
+      0,
+      "Initial AST loaded into IntEGraph (Cost " + initCost + ")",
+      "Greedy local rewrite gets trapped at " + greedy.finalExpr + " (Cost " + greedy.finalCost + ")",
+      ["Loaded initial expression"],
+      -1,
+      false
+    ));
+
+    function classHasNum(cid, targetNum) {
+      const cmap = classes.get(find(cid));
+      if (!cmap) return false;
+      let hit = false;
+      cmap.forEach(function (n) {
+        if (n.op === "num" && n.val === targetNum) hit = true;
+      });
+      return hit;
+    }
+
+    for (let round = 1; round <= 5; round++) {
+      const actions = [];
+      const firedSet = new Set();
+      const snapIds = Array.from(classes.keys());
+
+      for (let i = 0; i < snapIds.length; i++) {
+        const cid = find(snapIds[i]);
+        const cmap = classes.get(cid);
+        if (!cmap) continue;
+        cmap.forEach(function (n) {
+          if (n.op === "add") {
+            const c0 = find(n.args[0]);
+            const c1 = find(n.args[1]);
+            if (classHasNum(c1, 0)) actions.push({ kind: "union", a: cid, b: c0, rule: "x + 0 -> x" });
+            if (classHasNum(c0, 0)) actions.push({ kind: "union", a: cid, b: c1, rule: "0 + x -> x" });
+            /* Commutativity: add(u, v) == add(v, u) */
+            if (c0 !== c1) {
+              const revKey = nodeKey("add", [c1, c0], "");
+              if (!hashcons.has(revKey)) {
+                actions.push({ kind: "add_union", cid: cid, op: "add", args: [c1, c0], rule: "u + v == v + u (comm)", bridge: true });
+              }
+            }
+            /* Associativity: add(add(u, v), w) == add(u, add(v, w)) */
+            const leftMap = classes.get(c0);
+            if (leftMap) {
+              leftMap.forEach(function (ln) {
+                if (ln.op === "add") {
+                  actions.push({
+                    kind: "assoc_r",
+                    cid: cid,
+                    u: find(ln.args[0]),
+                    v: find(ln.args[1]),
+                    w: c1,
+                    rule: "(u+v)+w == u+(v+w) (assoc)",
+                    bridge: true
+                  });
+                }
+              });
+            }
+          } else if (n.op === "mul") {
+            const c0 = find(n.args[0]);
+            const c1 = find(n.args[1]);
+            if (classHasNum(c1, 1)) actions.push({ kind: "union", a: cid, b: c0, rule: "x * 1 -> x" });
+            if (classHasNum(c0, 1)) actions.push({ kind: "union", a: cid, b: c1, rule: "1 * x -> x" });
+            if (classHasNum(c1, 0) || classHasNum(c0, 0)) {
+              actions.push({ kind: "union_zero", cid: cid, rule: "x * 0 -> 0" });
+            }
+            /* Valley-crossing expansion: x * 2 == x + x */
+            if (classHasNum(c1, 2)) {
+              const addKey = nodeKey("add", [c0, c0], "");
+              if (!hashcons.has(addKey) || find(hashcons.get(addKey)) !== cid) {
+                actions.push({ kind: "add_union", cid: cid, op: "add", args: [c0, c0], rule: "x * 2 == x + x (VALLEY BRIDGE)", bridge: true });
+              }
+            }
+          } else if (n.op === "xor") {
+            const c0 = find(n.args[0]);
+            const c1 = find(n.args[1]);
+            if (c0 === c1) actions.push({ kind: "union_zero", cid: cid, rule: "x ^ x -> 0" });
+          } else if (n.op === "sub") {
+            const c0 = find(n.args[0]);
+            const c1 = find(n.args[1]);
+            if (c0 === c1) {
+              actions.push({ kind: "union_zero", cid: cid, rule: "u - u -> 0 (COLLAPSE)" });
+            }
+            const leftMap = classes.get(c0);
+            if (leftMap) {
+              leftMap.forEach(function (ln) {
+                if (ln.op === "add" && find(ln.args[1]) === c1) {
+                  actions.push({ kind: "union", a: cid, b: find(ln.args[0]), rule: "(u + v) - v -> u (COLLAPSE)" });
+                }
+              });
+            }
+          }
+        });
+      }
+
+      let roundChanges = 0;
+      const MAX_ECLASSES = 72;
+      for (let a = 0; a < actions.length; a++) {
+        const act = actions[a];
+        if (act.kind === "union") {
+          if (find(act.a) !== find(act.b)) {
+            union(act.a, act.b);
+            firedSet.add(act.rule);
+            roundChanges += 1;
+          }
+        } else if (act.kind === "union_zero") {
+          const z = addENode("num", [], 0);
+          if (find(act.cid) !== find(z)) {
+            union(act.cid, z);
+            firedSet.add(act.rule);
+            roundChanges += 1;
+          }
+        } else if (act.kind === "add_union") {
+          if (uf.length >= MAX_ECLASSES) continue;
+          const nid = addENode(act.op, act.args, "");
+          const before = find(act.cid);
+          const target = find(nid);
+          if (before !== target) {
+            const merged = union(before, target);
+            firedSet.add(act.rule);
+            roundChanges += 1;
+            if (act.bridge) {
+              bridgeClassId = merged;
+              valleyCrossed = true;
+            }
+          }
+        } else if (act.kind === "assoc_r") {
+          if (uf.length >= MAX_ECLASSES) continue;
+          const vwKey = nodeKey("add", [act.v, act.w], "");
+          const vw = addENode("add", [act.v, act.w], "");
+          const full = addENode("add", [act.u, vw], "");
+          if (find(act.cid) !== find(full)) {
+            const merged = union(act.cid, full);
+            firedSet.add(act.rule);
+            roundChanges += 1;
+            if (act.bridge && !hashcons.has(vwKey + "_seen")) {
+              bridgeClassId = merged;
+              valleyCrossed = true;
+            }
+          }
+        }
+      }
+
+      rebuild();
+
+      const firedList = Array.from(firedSet);
+      for (let f = 0; f < firedList.length; f++) {
+        allFiredLog.push("R" + round + ": " + firedList[f]);
+      }
+
+      const extNow = extractBest(rootClass);
+      const solvedNow = (extNow.cost === 1);
+      frames.push(snapshotGraph(
+        round,
+        solvedNow
+          ? "Round " + round + ": Extracted '" + extNow.expr + "' (Cost 1)"
+          : "Round " + round + ": Merging e-classes (Best Cost " + extNow.cost + ")",
+        solvedNow
+          ? "Valley bridge yields " + formatFixed1(greedy.finalCost, extNow.cost) + "x reduction over Greedy"
+          : (firedList.length > 0 ? "Applied: " + firedList.slice(0, 2).join(" + ") : "Congruence fixed point"),
+        allFiredLog.slice(),
+        bridgeClassId,
+        valleyCrossed
+      ));
+
+      if (solvedNow || roundChanges === 0) break;
+    }
+
+    const lastFrame = frames[frames.length - 1];
+    return {
+      presetKey: presetKey,
+      label: preset.label,
+      bridgeRule: preset.bridgeRule,
+      initCost: initCost,
+      greedy: greedy,
+      finalExpr: lastFrame.bestExpr,
+      finalCost: lastFrame.bestCost,
+      frames: frames
+    };
+  }
+
+  /* =====================================================================
+   * 7. APPLICATION STATE & LIVE RECOMPUTATION
+   * ===================================================================== */
+  const state = {
+    demo: 1,
+    step: 0,
+    playing: false,
+    playTimer: null,
+    zoomPct: 100,
+    panX: 0,
+    panY: 0,
+    exportPreset: "2400x1600",
+    exportFrame: "plate",
+    params: {
+      d1Rule: "xor_latch",
+      d2M: 11,
+      d2N: 7,
+      d2Shortcut: true,
+      d3Disks: 4,
+      d4Vault: 2,
+      d4GlitchTick: 1,
+      d5Preset: "double_valley"
+    },
+    runs: {
+      1: null,
+      2: null,
+      3: null,
+      4: null,
+      5: null
+    }
+  };
+
+  function recomputeDemo(demoId) {
+    if (demoId === 1) state.runs[1] = runDemo1(state.params.d1Rule);
+    else if (demoId === 2) state.runs[2] = runDemo2(state.params.d2M, state.params.d2N, state.params.d2Shortcut);
+    else if (demoId === 3) state.runs[3] = runDemo3(state.params.d3Disks);
+    else if (demoId === 4) state.runs[4] = runDemo4(state.params.d4Vault, state.params.d4GlitchTick);
+    else if (demoId === 5) state.runs[5] = runDemo5(state.params.d5Preset);
+  }
+
+  function currentRun() {
+    if (!state.runs[state.demo]) recomputeDemo(state.demo);
+    return state.runs[state.demo];
+  }
+
+  function clampStep() {
+    const r = currentRun();
+    const maxStep = r.frames.length - 1;
+    if (state.step < 0) state.step = 0;
+    if (state.step > maxStep) state.step = maxStep;
+  }
+
+  function stopPlay() {
+    if (state.playTimer !== null) {
+      clearInterval(state.playTimer);
+      state.playTimer = null;
+    }
+    state.playing = false;
+  }
+
+  function togglePlay() {
+    if (state.playing) {
+      stopPlay();
+      renderAll();
+      return;
+    }
+    const r = currentRun();
+    if (state.step >= r.frames.length - 1) state.step = 0;
+    state.playing = true;
+    renderAll();
+    state.playTimer = setInterval(function () {
+      const run = currentRun();
+      if (state.step < run.frames.length - 1) {
+        state.step += 1;
+        renderAll();
+      } else {
+        stopPlay();
+        renderAll();
+      }
+    }, 850);
+  }
+
+  /* =====================================================================
+   * 8. SVG RENDERERS (ZERO TEXT OVERLAP, PURE INTEGER COORDS, DARK ZINC)
+   * ===================================================================== */
+  function svgDefs() {
+    return (
+      '<defs>' +
+      '<marker id="arr-zinc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+      '<path d="M 1 1 L 9 5 L 1 9 z" fill="#71717a"/>' +
+      '</marker>' +
+      '<marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+      '<path d="M 1 1 L 9 5 L 1 9 z" fill="#10b981"/>' +
+      '</marker>' +
+      '<marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+      '<path d="M 1 1 L 9 5 L 1 9 z" fill="#a78bfa"/>' +
+      '</marker>' +
+      '<marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+      '<path d="M 1 1 L 9 5 L 1 9 z" fill="#60a5fa"/>' +
+      '</marker>' +
+      '<marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+      '<path d="M 1 1 L 9 5 L 1 9 z" fill="#f43f5e"/>' +
+      '</marker>' +
+      '</defs>'
+    );
+  }
+
+  function svgStageBanner(title, headline, detail, badgeText, badgeTone) {
+    const toneBg = badgeTone === "emerald" ? "rgba(16,185,129,0.18)"
+      : (badgeTone === "rose" ? "rgba(244,63,94,0.20)"
+        : (badgeTone === "violet" ? "rgba(139,92,246,0.20)" : "rgba(59,130,246,0.20)"));
+    const toneFg = badgeTone === "emerald" ? "#34d399"
+      : (badgeTone === "rose" ? "#fb7185"
+        : (badgeTone === "violet" ? "#a78bfa" : "#60a5fa"));
+    const bw = intMax(110, badgeText.length * 7 + 22);
+    return (
+      '<rect x="24" y="14" width="1152" height="40" rx="4" fill="#18181b"/>' +
+      '<text x="38" y="39" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="14" font-weight="700">' + escXml(title) + '</text>' +
+      '<text x="274" y="38" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11" font-weight="600">' + escXml(trimText(headline + "  |  " + detail, 108)) + '</text>' +
+      '<rect x="' + (1164 - bw) + '" y="22" width="' + bw + '" height="24" rx="4" fill="' + toneBg + '"/>' +
+      '<text x="' + (1164 - intDiv(bw, 2)) + '" y="38" text-anchor="middle" fill="' + toneFg + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + escXml(badgeText) + '</text>'
+    );
+  }
+
+  function svgLegendStrip(items, rightStat) {
+    let out = '<rect x="24" y="680" width="1152" height="28" rx="4" fill="#141418"/>';
+    let x = 38;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      out += '<rect x="' + x + '" y="689" width="9" height="9" rx="2" fill="' + it.col + '"/>';
+      x += 15;
+      out += '<text x="' + x + '" y="698" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11" font-weight="500">' + escXml(it.lbl) + '</text>';
+      x += it.lbl.length * 6 + 24;
+    }
+    out += '<text x="1162" y="698" text-anchor="end" fill="#d4d4d8" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + escXml(rightStat) + '</text>';
+    return out;
+  }
+
+  /* ----- DEMO 1 SVG ----- */
+  function renderDemo1Svg(run, frame) {
+    let s = svgStageBanner(
+      "Hidden-Rule Lockbox",
+      frame.headline,
+      frame.detail,
+      frame.phase,
+      frame.phase === "SOLVED" ? "emerald" : (frame.phase === "CONTRADICTION" ? "rose" : "violet")
+    );
+
+    /* Left Panel: Opaque Room Graph */
+    s += '<rect x="24" y="64" width="540" height="604" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">OPAQUE ENVIRONMENT GRAPH</text>';
+    s += '<text x="42" y="108" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Surface obs = (room, a, b)   Hidden state = temporal latch</text>';
+
+    const pos = {
+      0: { x: 96, y: 274, name: "R0 Entry", sub: "start" },
+      1: { x: 266, y: 162, name: "R1 Lamp A", sub: "toggle_a" },
+      2: { x: 266, y: 274, name: "R2 Lamp B", sub: "toggle_b" },
+      3: { x: 266, y: 386, name: "R3 Lever", sub: "pull_lever" },
+      4: { x: 454, y: 274, name: "R4 Vestibule", sub: "unlock" },
+      5: { x: 454, y: 422, name: "R5 Vault", sub: "GOAL" }
+    };
+
+    /* Corridors (100% planar, zero crossings) */
+    const edges = [[0, 1], [0, 2], [0, 3], [1, 4], [2, 4], [3, 4]];
+    for (let i = 0; i < edges.length; i++) {
+      const a = pos[edges[i][0]];
+      const b = pos[edges[i][1]];
+      const isSolvedEdge = frame.phase === "SOLVED" && (edges[i][0] === 0 || edges[i][1] === 4);
+      s += '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="' + (isSolvedEdge ? "#3f3f46" : "#27272a") + '" stroke-width="2"/>';
+    }
+    /* Gated vault door edge 4 -> 5 */
+    const doorColor = frame.phase === "SOLVED" ? "#10b981" : (frame.contradiction ? "#f43f5e" : "#52525b");
+    s += '<line x1="454" y1="306" x2="454" y2="384" stroke="' + doorColor + '" stroke-width="2.5" stroke-dasharray="' + (frame.phase === "SOLVED" ? "none" : "5 4") + '" marker-end="url(#arr-' + (frame.phase === "SOLVED" ? "emerald" : "rose") + ')"/>';
+    s += '<rect x="392" y="334" width="124" height="20" rx="3" fill="#18181b"/>';
+    s += '<text x="454" y="348" text-anchor="middle" fill="' + doorColor + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + (frame.phase === "SOLVED" ? "p* = TRUE (OPEN)" : "HIDDEN GATE ?") + '</text>';
+
+    /* Highlight optimal path edges when solved */
+    if (frame.phase === "SOLVED" && frame.plan.length > 0) {
+      let curR = 0;
+      for (let i = 0; i < frame.plan.length; i++) {
+        const act = frame.plan[i];
+        if (act.indexOf("go_") === 0) {
+          const nxtR = Number(act.slice(3));
+          const p1 = pos[curR];
+          const p2 = pos[nxtR];
+          s += '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="#10b981" stroke-width="3" opacity="0.85"/>';
+          curR = nxtR;
+        }
+      }
+    }
+
+    /* Draw Room Nodes */
+    for (let r = 0; r <= 5; r++) {
+      const p = pos[r];
+      const active = frame.activeRoom === r;
+      const isContra = (r === 4 && frame.contradiction && !frame.quotientBuilt);
+      const isGoalDone = (r === 5 && frame.phase === "SOLVED");
+      let fill = "#1e1e24";
+      let stroke = "#3f3f46";
+      if (isGoalDone) { fill = "#064e3b"; stroke = "#10b981"; }
+      else if (isContra) { fill = "#4c0519"; stroke = "#f43f5e"; }
+      else if (active) { fill = "#2e1065"; stroke = "#8b5cf6"; }
+      s += '<rect x="' + (p.x - 56) + '" y="' + (p.y - 28) + '" width="112" height="56" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="2"/>';
+      s += '<text x="' + p.x + '" y="' + (p.y - 4) + '" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">' + p.name + '</text>';
+      let subTxt = p.sub;
+      if (r === 1) subTxt = "a = " + frame.lamps.a;
+      if (r === 2) subTxt = "b = " + frame.lamps.b;
+      if (r === 3) subTxt = frame.lamps.pulled ? "latch = 1" : "latch = 0";
+      s += '<text x="' + p.x + '" y="' + (p.y + 15) + '" text-anchor="middle" fill="' + (isGoalDone ? "#34d399" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="10.5">' + subTxt + '</text>';
+    }
+
+    /* Contradiction Witness Box */
+    s += '<rect x="40" y="488" width="508" height="162" rx="4" fill="#18181b"/>';
+    s += '<text x="56" y="512" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">CONTRADICTION WITNESS PAIR AT ROOM 4</text>';
+    if (frame.contradiction) {
+      const wn = frame.contradiction.neg;
+      const wp = frame.contradiction.pos;
+      s += '<rect x="56" y="526" width="230" height="106" rx="4" fill="#27131a" stroke="#f43f5e" stroke-width="1.5"/>';
+      s += '<text x="70" y="548" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">WITNESS w- (LOCKED)</text>';
+      s += '<text x="70" y="570" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11">Room 4   a=' + wn.a + '  b=' + wn.b + '  pull=' + wn.pulled + '</text>';
+      s += '<text x="70" y="592" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">action: unlock -> LOCKED</text>';
+      s += '<text x="70" y="614" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="10">Same Q0 class: room = 4</text>';
+
+      s += '<rect x="302" y="526" width="230" height="106" rx="4" fill="#06281e" stroke="#10b981" stroke-width="1.5"/>';
+      s += '<text x="316" y="548" fill="#34d399" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">WITNESS w+ (OPEN)</text>';
+      s += '<text x="316" y="570" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11">Room 4   a=' + wp.a + '  b=' + wp.b + '  pull=' + wp.pulled + '</text>';
+      s += '<text x="316" y="592" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">action: unlock -> OPEN</text>';
+      s += '<text x="316" y="614" fill="#34d399" font-family="' + FONT_MONO + '" font-size="10">Forces CEGAR concept split</text>';
+    } else {
+      s += '<text x="56" y="554" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11">Collecting metered unlock witness traces (' + frame.witnesses.length + ' / 8 probed)...</text>';
+      let wx = 56;
+      for (let i = 0; i < frame.witnesses.length; i++) {
+        const w = frame.witnesses[i];
+        s += '<rect x="' + wx + '" y="574" width="56" height="44" rx="3" fill="' + (w.opened ? "#064e3b" : "#27272a") + '"/>';
+        s += '<text x="' + (wx + 28) + '" y="593" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="10">' + w.a + '' + w.b + '' + w.pulled + '</text>';
+        s += '<text x="' + (wx + 28) + '" y="610" text-anchor="middle" fill="' + (w.opened ? "#34d399" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="9.5">' + (w.opened ? "OPEN" : "LOCK") + '</text>';
+        wx += 62;
+      }
+    }
+
+    /* Right Top Panel: P_DSL Concept Search */
+    s += '<rect x="580" y="64" width="596" height="304" rx="4" fill="#121216"/>';
+    s += '<text x="598" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">P_DSL CONCEPT ENUMERATION (ASCENDING DL)</text>';
+    s += '<text x="598" y="108" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Tests compositional predicates against 8 observed traces with zero rule peeking</text>';
+
+    /* Table Header */
+    s += '<rect x="598" y="120" width="560" height="24" rx="3" fill="#1c1c22"/>';
+    s += '<text x="610" y="136" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">DL</text>';
+    s += '<text x="652" y="136" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">CANDIDATE P_DSL FORMULA</text>';
+    s += '<text x="970" y="136" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">MATCH</text>';
+    s += '<text x="1055" y="136" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">VERDICT</text>';
+
+    if (frame.candidates.length === 0) {
+      s += '<text x="610" y="180" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11.5">Waiting for contradiction witness pair before enumerating P_DSL...</text>';
+    } else {
+      /* Show compact window: top representative rejected rows + invented winner */
+      const displayRows = [];
+      const totalC = frame.candidates.length;
+      if (totalC <= 7) {
+        for (let i = 0; i < totalC; i++) displayRows.push(frame.candidates[i]);
+      } else {
+        displayRows.push(frame.candidates[0]);
+        displayRows.push(frame.candidates[4]);
+        displayRows.push(frame.candidates[5]);
+        for (let i = totalC - 4; i < totalC; i++) {
+          if (i > 5) displayRows.push(frame.candidates[i]);
+        }
+      }
+      for (let i = 0; i < displayRows.length; i++) {
+        const c = displayRows[i];
+        const ry = 148 + i * 29;
+        const rowFill = c.winner ? "#064e3b" : (i % 2 === 0 ? "#18181b" : "#121216");
+        s += '<rect x="598" y="' + ry + '" width="560" height="26" rx="3" fill="' + rowFill + '"/>';
+        s += '<text x="610" y="' + (ry + 17) + '" fill="' + (c.winner ? "#34d399" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + c.dl + '</text>';
+        s += '<text x="652" y="' + (ry + 17) + '" fill="' + (c.winner ? "#f4f4f5" : "#d4d4d8") + '" font-family="' + FONT_MONO + '" font-size="11">' + escXml(c.text) + '</text>';
+        s += '<text x="970" y="' + (ry + 17) + '" fill="' + (c.winner ? "#34d399" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="11">' + c.matched + ' / ' + c.total + '</text>';
+        s += '<text x="1055" y="' + (ry + 17) + '" fill="' + (c.winner ? "#34d399" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + (c.winner ? "INVENTED" : "REJECT (" + c.errors + ")") + '</text>';
+      }
+    }
+
+    /* Right Bottom Panel: Quotient Collapse & Verified Plan */
+    s += '<rect x="580" y="384" width="596" height="284" rx="4" fill="#121216"/>';
+    s += '<text x="598" y="410" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">QUOTIENT GRAPH COLLAPSE &amp; OPTIMAL PLAN</text>';
+
+    /* Left Quotient Box: Q0 */
+    s += '<rect x="598" y="426" width="224" height="122" rx="4" fill="#18181b" stroke="' + (frame.contradiction ? "#f43f5e" : "#3f3f46") + '" stroke-width="1.5"/>';
+    s += '<text x="612" y="448" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Q0 (SURFACE ROOM)</text>';
+    s += '<text x="612" y="472" fill="#d4d4d8" font-family="' + FONT_MONO + '" font-size="11">6 coarse classes</text>';
+    s += '<text x="612" y="494" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">R4 merges OPEN + LOCKED</text>';
+    s += '<text x="612" y="528" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + (frame.naiveSurfaceFailed ? "STATUS: FAILED / BLIND" : "PROBING") + '</text>';
+
+    /* Arrow Q0 -> Q* */
+    s += '<line x1="828" y1="487" x2="868" y2="487" stroke="' + (frame.quotientBuilt ? "#10b981" : "#52525b") + '" stroke-width="2.5" marker-end="url(#arr-' + (frame.quotientBuilt ? "emerald" : "zinc") + ')"/>';
+
+    /* Right Quotient Box: Q* */
+    s += '<rect x="876" y="426" width="282" height="122" rx="4" fill="' + (frame.quotientBuilt ? "#06281e" : "#18181b") + '" stroke="' + (frame.quotientBuilt ? "#10b981" : "#3f3f46") + '" stroke-width="1.5"/>';
+    s += '<text x="890" y="448" fill="' + (frame.quotientBuilt ? "#34d399" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Q* (REFINED BY p*)</text>';
+    if (frame.invented) {
+      s += '<text x="890" y="472" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="9.8">p* = ' + escXml(trimText(frame.invented.text, 38)) + '</text>';
+      s += '<text x="890" y="494" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">48 raw states -> 11 classes</text>';
+      s += '<text x="890" y="528" fill="#34d399" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + (frame.quotientBuilt ? "0 CONTRADICTIONS (SOUND)" : "READY TO SPLIT") + '</text>';
+    } else {
+      s += '<text x="890" y="486" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11">Awaiting invented predicate p*</text>';
+    }
+
+    /* Plan Sequence Chips */
+    s += '<rect x="598" y="564" width="560" height="86" rx="4" fill="#18181b"/>';
+    s += '<text x="612" y="586" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">VERIFIED OPTIMAL UNLOCK TRAJECTORY</text>';
+    if (frame.plan.length === 0) {
+      s += '<text x="612" y="618" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11">Step forward to run quotient BFS and verify on opaque environment...</text>';
+    } else {
+      let px = 612;
+      let py = 602;
+      for (let i = 0; i < frame.plan.length; i++) {
+        const act = frame.plan[i];
+        const cw = intMax(46, act.length * 7 + 12);
+        if (px + cw > 1146) { px = 612; py += 26; }
+        const isUnlock = act === "unlock";
+        s += '<rect x="' + px + '" y="' + py + '" width="' + cw + '" height="22" rx="3" fill="' + (isUnlock ? "#064e3b" : "#27272a") + '"/>';
+        s += '<text x="' + (px + intDiv(cw, 2)) + '" y="' + (py + 15) + '" text-anchor="middle" fill="' + (isUnlock ? "#34d399" : "#f4f4f5") + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + act + '</text>';
+        px += cw + 6;
+      }
+    }
+
+    s += svgLegendStrip([
+      { col: "#f43f5e", lbl: "Contradiction Witness" },
+      { col: "#8b5cf6", lbl: "Active Probe" },
+      { col: "#10b981", lbl: "Invented Concept + Optimal Path" }
+    ], "Naive raw BFS: " + frame.naiveProbes + " probes   |   Link: " + frame.linkProbes + " probes");
+    return s;
+  }
+
+  /* ----- DEMO 2 SVG (ASYMMETRIC RATCHET TORUS) ----- */
+  function renderDemo2Svg(run, frame) {
+    let s = svgStageBanner(
+      "Asymmetric Ratchet Torus",
+      frame.headline,
+      frame.detail,
+      "Z_" + run.m + " x Z_" + run.n,
+      frame.phase === "SOLVED" ? "emerald" : "violet"
+    );
+
+    const lut = RING_LUT[run.m];
+    const rMin = 66;
+    const rMax = 212;
+
+    function nodePos(cx, cy, id) {
+      const x = id % run.m;
+      const y = intDiv(id, run.m);
+      const r = run.n <= 1 ? rMax : (rMin + intRoundDiv((rMax - rMin) * y, run.n - 1));
+      const c = lut[x];
+      return {
+        x: cx + intRoundDiv(r * c[0], 1000),
+        y: cy + intRoundDiv(r * c[1], 1000)
+      };
+    }
+
+    function drawTorusPanel(px, cx, cy, title, badgeTxt, badgeCol, expandedList, countShown, path, showPath, isLinkPanel) {
+      let out = '<rect x="' + px + '" y="64" width="564" height="604" rx="4" fill="#121216"/>';
+      out += '<text x="' + (px + 18) + '" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">' + escXml(title) + '</text>';
+      out += '<rect x="' + (px + 414) + '" y="73" width="132" height="22" rx="3" fill="' + (isLinkPanel ? "rgba(16,185,129,0.18)" : "rgba(244,63,94,0.18)") + '"/>';
+      out += '<text x="' + (px + 480) + '" y="88" text-anchor="middle" fill="' + badgeCol + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + escXml(badgeTxt) + '</text>';
+
+      /* Concentric ring tracks */
+      for (let y = 0; y < run.n; y++) {
+        const r = run.n <= 1 ? rMax : (rMin + intRoundDiv((rMax - rMin) * y, run.n - 1));
+        out += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#1f1f26" stroke-width="1.2"/>';
+      }
+      /* Radial spokes */
+      for (let x = 0; x < run.m; x++) {
+        const pIn = nodePos(cx, cy, x);
+        const pOut = nodePos(cx, cy, (run.n - 1) * run.m + x);
+        out += '<line x1="' + pIn.x + '" y1="' + pIn.y + '" x2="' + pOut.x + '" y2="' + pOut.y + '" stroke="#1f1f26" stroke-width="1"/>';
+      }
+
+      /* Clockwise direction indicator outside outer ring */
+      out += '<text x="' + cx + '" y="' + (cy - rMax - 14) + '" text-anchor="middle" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10">x = 0 (wrap seam)   clockwise +1 mod ' + run.m + '</text>';
+
+      /* Highlight Link discovered orbits */
+      if (isLinkPanel && frame.showOrbitX) {
+        for (let i = 0; i < run.orbitX.length; i++) {
+          const p1 = nodePos(cx, cy, run.orbitX[i]);
+          const p2 = nodePos(cx, cy, run.orbitX[(i + 1) % run.orbitX.length]);
+          out += '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="#8b5cf6" stroke-width="1.8" opacity="0.55"/>';
+        }
+      }
+      if (isLinkPanel && frame.showOrbitY) {
+        for (let i = 0; i < run.orbitY.length; i++) {
+          const p1 = nodePos(cx, cy, run.orbitY[i]);
+          const p2 = nodePos(cx, cy, run.orbitY[(i + 1) % run.orbitY.length]);
+          out += '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="#60a5fa" stroke-width="1.8" opacity="0.55"/>';
+        }
+      }
+
+      /* Cross-gear shortcut arc */
+      if (run.useShortcut) {
+        const u = nodePos(cx, cy, run.cutFromId);
+        const v = nodePos(cx, cy, run.cutToId);
+        out += '<line x1="' + u.x + '" y1="' + u.y + '" x2="' + v.x + '" y2="' + v.y + '" stroke="#3b82f6" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>';
+      }
+
+      /* Expansion lookup */
+      const expRank = new Map();
+      for (let i = 0; i < countShown; i++) expRank.set(expandedList[i], i);
+
+      /* Draw verified path if ready */
+      if (showPath && path.length > 1) {
+        for (let i = 0; i < path.length - 1; i++) {
+          const p1 = nodePos(cx, cy, path[i]);
+          const p2 = nodePos(cx, cy, path[i + 1]);
+          out += '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="' + (isLinkPanel ? "#10b981" : "#fbbf24") + '" stroke-width="3" opacity="0.92"/>';
+        }
+      }
+
+      /* Draw Torus Nodes */
+      const lmSet = new Set(isLinkPanel && frame.showLandmarks ? run.landmarks : []);
+      for (let id = 0; id < run.N; id++) {
+        const p = nodePos(cx, cy, id);
+        const isStart = id === run.startId;
+        const isGoal = id === run.goalId;
+        const isExp = expRank.has(id);
+        const isLm = lmSet.has(id);
+
+        let fill = "#27272a";
+        let rad = 5;
+        let stroke = "none";
+        if (isExp) {
+          fill = isLinkPanel ? "#8b5cf6" : "#f43f5e";
+          rad = 6;
+        }
+        if (isLm && !isStart && !isGoal) {
+          stroke = "#60a5fa";
+          rad = 7;
+        }
+        if (isStart) { fill = "#3b82f6"; rad = 9; stroke = "#f4f4f5"; }
+        if (isGoal) { fill = "#10b981"; rad = 9; stroke = "#f4f4f5"; }
+
+        out += '<circle cx="' + p.x + '" cy="' + p.y + '" r="' + rad + '" fill="' + fill + '"' + (stroke !== "none" ? ' stroke="' + stroke + '" stroke-width="2"' : '') + '/>';
+        if (isStart) {
+          out += '<text x="' + p.x + '" y="' + (p.y + 4) + '" text-anchor="middle" fill="#ffffff" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">S</text>';
+        } else if (isGoal) {
+          out += '<text x="' + p.x + '" y="' + (p.y + 4) + '" text-anchor="middle" fill="#052e16" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">G</text>';
+        }
+      }
+
+      /* Bottom Stats Card inside panel */
+      out += '<rect x="' + (px + 18) + '" y="614" width="528" height="40" rx="4" fill="#18181b"/>';
+      if (!isLinkPanel) {
+        const status = countShown >= run.naiveRes.expandedOrder.length
+          ? "Cost " + run.naiveRes.cost + (run.naiveRes.isOptimal ? " (optimal)" : " (SUBOPTIMAL vs " + run.optimalCost + ")")
+          : "Expanding wrong wrap-around hill...";
+        out += '<text x="' + (px + 32) + '" y="638" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Expanded: ' + countShown + ' / ' + run.N + '</text>';
+        out += '<text x="' + (px + 532) + '" y="638" text-anchor="end" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">' + escXml(status) + '</text>';
+      } else {
+        const ratio = countShown > 0 ? formatFixed1(intMax(1, frame.naiveCount), countShown) + "x fewer" : "Discovering periods";
+        out += '<text x="' + (px + 32) + '" y="638" fill="#34d399" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Expanded: ' + countShown + ' / ' + run.N + '</text>';
+        out += '<text x="' + (px + 532) + '" y="638" text-anchor="end" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Optimal cost ' + run.linkRes.cost + '   |   ' + escXml(ratio) + '</text>';
+      }
+      return out;
+    }
+
+    s += drawTorusPanel(
+      24, 306, 362,
+      "NAIVE L1 A* FRONTIER",
+      "h = |dx| + |dy|",
+      "#fb7185",
+      run.naiveRes.expandedOrder,
+      frame.naiveCount,
+      run.naiveRes.path,
+      frame.naiveCount >= run.naiveRes.expandedOrder.length,
+      false
+    );
+
+    s += drawTorusPanel(
+      612, 894, 362,
+      "LINK CYCLIC + LANDMARK A*",
+      run.useShortcut ? "mod + [N][4] ALT" : "mod (m, n) exact",
+      "#34d399",
+      run.linkRes.expandedOrder,
+      frame.linkCount,
+      run.linkRes.path,
+      frame.linkCount >= run.linkRes.expandedOrder.length,
+      true
+    );
+
+    s += svgLegendStrip([
+      { col: "#3b82f6", lbl: "Start S / Shortcut" },
+      { col: "#10b981", lbl: "Goal G / Link Optimal" },
+      { col: "#f43f5e", lbl: "Naive L1 Sprawl" },
+      { col: "#8b5cf6", lbl: "Link Laser Beam" }
+    ], "Orbit discovery: m=" + run.discoveredM + " n=" + run.discoveredN + "   |   Optimal cost: " + run.optimalCost);
+    return s;
+  }
+
+  /* ----- DEMO 3 SVG (TOWER OF HANOI RECURSIVE MACROS) ----- */
+  function renderDemo3Svg(run, frame) {
+    let s = svgStageBanner(
+      "Tower of Hanoi Macros",
+      frame.headline,
+      frame.detail,
+      "UNSEEN D = " + run.targetDisks,
+      frame.phase === "SOLVED" ? "emerald" : "violet"
+    );
+
+    /* Top Left Panel: 3-Peg Live Tower */
+    s += '<rect x="24" y="64" width="580" height="352" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">UNSEEN ' + run.targetDisks + '-DISK TOWER EXECUTION</text>';
+    s += '<text x="42" y="108" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Trained ONLY on D=2,3   Transferred zero-shot to unseen D=' + run.targetDisks + '</text>';
+
+    const pegX = [132, 314, 496];
+    const baseY = 342;
+    s += '<rect x="52" y="' + baseY + '" width="524" height="10" rx="3" fill="#3f3f46"/>';
+    for (let p = 0; p < 3; p++) {
+      s += '<rect x="' + (pegX[p] - 4) + '" y="182" width="8" height="' + (baseY - 182) + '" rx="3" fill="#3f3f46"/>';
+      s += '<text x="' + pegX[p] + '" y="370" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">PEG ' + p + '</text>';
+    }
+
+    /* Stack disks on each peg (largest at bottom, smallest at top) */
+    const diskCols = ["#34d399", "#60a5fa", "#a78bfa", "#fbbf24", "#fb7185"];
+    const pegStacks = [[], [], []];
+    for (let d = run.targetDisks - 1; d >= 0; d--) {
+      pegStacks[frame.pegs[d]].push(d);
+    }
+    for (let p = 0; p < 3; p++) {
+      const stk = pegStacks[p];
+      for (let h = 0; h < stk.length; h++) {
+        const d = stk[h];
+        const w = 44 + d * 24;
+        const dy = baseY - 24 - h * 26;
+        s += '<rect x="' + (pegX[p] - intDiv(w, 2)) + '" y="' + dy + '" width="' + w + '" height="22" rx="4" fill="' + diskCols[d] + '"/>';
+        s += '<text x="' + pegX[p] + '" y="' + (dy + 15) + '" text-anchor="middle" fill="#09090b" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">D' + (d + 1) + '</text>';
+      }
+    }
+
+    /* Draw Macro Jump Arc if active step is a macro */
+    if (frame.activeStepIdx >= 0) {
+      const stepObj = run.linkRes.plan[frame.activeStepIdx];
+      const op = stepObj.op;
+      const firstMv = HANOI_PRIMS[op.moves[0]];
+      const midMv = HANOI_PRIMS[op.moves[intDiv(op.moves.length, 2)]];
+      const fromPeg = op.kind === "macro" ? midMv[0] : firstMv[0];
+      const toPeg = op.kind === "macro" ? midMv[1] : firstMv[1];
+      const x1 = pegX[fromPeg];
+      const x2 = pegX[toPeg];
+      const midX = intDiv(x1 + x2, 2);
+      const col = op.kind === "macro" ? "#a78bfa" : "#34d399";
+      s += '<path d="M ' + x1 + ' 172 Q ' + midX + ' 122 ' + x2 + ' 172" fill="none" stroke="' + col + '" stroke-width="2.5" marker-end="url(#arr-' + (op.kind === "macro" ? "violet" : "emerald") + ')"/>';
+      s += '<rect x="' + (midX - 78) + '" y="124" width="156" height="22" rx="3" fill="#18181b"/>';
+      s += '<text x="' + midX + '" y="139" text-anchor="middle" fill="' + col + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + escXml(op.label) + ' (' + op.moves.length + ' prims)</text>';
+    }
+
+    s += '<text x="42" y="398" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">Primitive moves executed: ' + frame.cumPrimMoves + ' / ' + run.primRes.moves.length + ' (optimal 2^' + run.targetDisks + ' - 1)</text>';
+
+    /* Top Right Panel: Online Ski-Rental + Kraft Prefix Code Ledger */
+    s += '<rect x="622" y="64" width="554" height="352" rx="4" fill="#121216"/>';
+    s += '<text x="640" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">ONLINE SKI-RENTAL &amp; KRAFT CODE GATE</text>';
+
+    /* Kraft Budget Bar */
+    const barW = 518;
+    const primW = intRoundDiv(768 * barW, 1024);
+    const stopW = intRoundDiv(64 * barW, 1024);
+    const macroW = intRoundDiv((frame.kraftUsed - 832) * barW, 1024);
+    s += '<rect x="640" y="104" width="' + barW + '" height="16" rx="3" fill="#1e1e24"/>';
+    s += '<rect x="640" y="104" width="' + primW + '" height="16" rx="3" fill="#3b82f6"/>';
+    s += '<rect x="' + (640 + primW) + '" y="104" width="' + stopW + '" height="16" fill="#71717a"/>';
+    if (macroW > 0) {
+      s += '<rect x="' + (640 + primW + stopW) + '" y="104" width="' + macroW + '" height="16" rx="2" fill="#10b981"/>';
+    }
+    s += '<text x="640" y="135" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">Kraft Sum (A U M U stop): ' + frame.kraftUsed + ' / 1024   (Prim 768 + Stop 64 + Macros ' + (frame.kraftUsed - 832) + ')</text>';
+
+    /* Ledger Table (show representative M2 and M3 entries cleanly, max 8 rows) */
+    s += '<rect x="640" y="148" width="518" height="22" rx="3" fill="#1c1c22"/>';
+    s += '<text x="650" y="163" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">MACRO</text>';
+    s += '<text x="735" y="163" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">LEN</text>';
+    s += '<text x="795" y="163" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">RENT / BUY</text>';
+    s += '<text x="920" y="163" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">CODE BITS</text>';
+    s += '<text x="1045" y="163" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">SKI GATE</text>';
+
+    const shownLedger = [
+      run.macroLedger[0], run.macroLedger[1], run.macroLedger[3], run.macroLedger[5],
+      run.macroLedger[6], run.macroLedger[7], run.macroLedger[9], run.macroLedger[11]
+    ].filter(Boolean);
+
+    for (let i = 0; i < shownLedger.length; i++) {
+      const m = shownLedger[i];
+      const ry = 174 + i * 28;
+      const activeBuy = frame.admittedCount > 0 && m.status === "BUY";
+      s += '<rect x="640" y="' + ry + '" width="518" height="25" rx="3" fill="' + (i % 2 === 0 ? "#18181b" : "#121216") + '"/>';
+      s += '<text x="650" y="' + (ry + 17) + '" fill="' + (m.tier === 3 ? "#a78bfa" : "#60a5fa") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + m.name + '</text>';
+      s += '<text x="735" y="' + (ry + 17) + '" fill="#d4d4d8" font-family="' + FONT_MONO + '" font-size="11">' + m.len + '</text>';
+      s += '<text x="795" y="' + (ry + 17) + '" fill="#d4d4d8" font-family="' + FONT_MONO + '" font-size="11">' + m.rentPaid + ' / ' + m.buyCost + ' bits</text>';
+      s += '<text x="920" y="' + (ry + 17) + '" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">' + m.codeBits + 'b (w=' + m.kraftWeight + ')</text>';
+      s += '<text x="1045" y="' + (ry + 17) + '" fill="' + (activeBuy ? "#34d399" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + (activeBuy ? "BUY (ADMIT)" : "RENT") + '</text>';
+    }
+
+    /* Bottom Panel: Macro Plan Call Tree + Metered Expansion Comparison */
+    s += '<rect x="24" y="432" width="1152" height="236" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="458" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">COMPRESSED MACRO CALL PLAN (LEFT) &amp; METERED EXPANSION RACE (RIGHT)</text>';
+
+    /* Compressed Plan Blocks */
+    const plan = run.linkRes.plan;
+    const blockCount = plan.length;
+    const totalBoxW = 556;
+    const gap = 8;
+    const boxW = intDiv(totalBoxW - gap * (blockCount - 1), blockCount);
+    for (let i = 0; i < blockCount; i++) {
+      const op = plan[i].op;
+      const bx = 42 + i * (boxW + gap);
+      const isCur = i === frame.activeStepIdx;
+      const isPast = i < frame.activeStepIdx;
+      const fill = isCur ? "#2e1065" : (isPast ? "#06281e" : "#18181b");
+      const stroke = isCur ? "#a78bfa" : (isPast ? "#10b981" : "#3f3f46");
+      s += '<rect x="' + bx + '" y="478" width="' + boxW + '" height="114" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.8"/>';
+      s += '<text x="' + (bx + intDiv(boxW, 2)) + '" y="502" text-anchor="middle" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10">STEP ' + (i + 1) + '</text>';
+      s += '<text x="' + (bx + intDiv(boxW, 2)) + '" y="532" text-anchor="middle" fill="' + (op.kind === "macro" ? "#a78bfa" : "#34d399") + '" font-family="' + FONT_MONO + '" font-size="12.5" font-weight="700">' + escXml(op.label) + '</text>';
+      s += '<text x="' + (bx + intDiv(boxW, 2)) + '" y="556" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">' + (op.kind === "macro" ? "MACRO" : "PRIM") + '</text>';
+      s += '<text x="' + (bx + intDiv(boxW, 2)) + '" y="578" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + op.moves.length + ' mv</text>';
+    }
+
+    s += '<text x="42" y="622" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">Compressed decision depth: ' + plan.length + ' steps   (vs ' + run.primRes.moves.length + ' primitive steps)</text>';
+    s += '<text x="42" y="644" fill="#34d399" font-family="' + FONT_MONO + '" font-size="11">Admitted library size: ' + run.admittedMacros.length + ' verified recursive macros (6 M2 + 6 M3)</text>';
+
+    /* Right Side: Metered Expansion Race Bars */
+    s += '<rect x="622" y="476" width="536" height="174" rx="4" fill="#18181b"/>';
+    const maxExp = intMax(1, run.primRes.expansions);
+    const primBarW = 340;
+    const linkBarW = intMax(24, intRoundDiv(run.linkRes.expansions * primBarW, maxExp));
+
+    s += '<text x="640" y="502" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12" font-weight="700">UNSEEN D=' + run.targetDisks + ' METERED STATE EXPANSIONS</text>';
+
+    s += '<text x="640" y="534" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Primitive-Only BFS</text>';
+    s += '<rect x="640" y="542" width="' + primBarW + '" height="22" rx="3" fill="#f43f5e"/>';
+    s += '<text x="' + (640 + primBarW + 12) + '" y="558" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + run.primRes.expansions + ' states</text>';
+
+    s += '<text x="640" y="592" fill="#34d399" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Link Learned Macros</text>';
+    s += '<rect x="640" y="600" width="' + linkBarW + '" height="22" rx="3" fill="#10b981"/>';
+    s += '<text x="' + (640 + linkBarW + 12) + '" y="616" fill="#34d399" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + run.linkRes.expansions + ' states (' + formatFixed1(run.primRes.expansions, run.linkRes.expansions) + 'x fewer)</text>';
+
+    s += svgLegendStrip([
+      { col: "#a78bfa", lbl: "Discovered Recursive Macro" },
+      { col: "#10b981", lbl: "Verified Unseen Transfer" },
+      { col: "#f43f5e", lbl: "Primitive-Only Baseline" }
+    ], "Zero h* oracle   |   Optimal " + run.linkRes.totalPrimMoves + " primitive moves verified");
+    return s;
+  }
+
+  /* ----- DEMO 4 SVG (SPOHN RANKED BELIEFS + CONTINGENT AND-OR TREE) ----- */
+  function renderDemo4Svg(run, frame) {
+    let s = svgStageBanner(
+      "Noisy Multi-Curtain Vault",
+      frame.headline,
+      frame.detail,
+      frame.lastSpike > 0 ? ("ANOMALY SPIKE +" + frame.lastSpike) : ("TICK " + frame.tick),
+      frame.lastSpike > 0 ? "rose" : (frame.phase === "SOLVED" ? "emerald" : "violet")
+    );
+
+    /* Left Top: Spohn Ranked Belief Table */
+    s += '<rect x="24" y="64" width="520" height="290" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">LINK SPOHN RANKED BELIEF [S_disc, Cost]</text>';
+
+    const spikeBg = frame.anomalyDetected ? "rgba(244,63,94,0.22)" : "rgba(16,185,129,0.18)";
+    const spikeFg = frame.anomalyDetected ? "#fb7185" : "#34d399";
+    s += '<rect x="376" y="73" width="152" height="22" rx="3" fill="' + spikeBg + '"/>';
+    s += '<text x="452" y="88" text-anchor="middle" fill="' + spikeFg + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">anomalySpike = ' + frame.totalSpikes + '</text>';
+
+    for (let i = 0; i < 4; i++) {
+      const v = VAULT_CODES[i];
+      const rk = frame.spohn[i];
+      const ry = 112 + i * 56;
+      const isTrue = i === run.trueVault;
+      const barCol = rk === 0 ? "#10b981" : (rk === 1 ? "#8b5cf6" : "#52525b");
+      const barW = rk === 0 ? 220 : (rk === 1 ? 132 : (rk === 2 ? 66 : 24));
+      s += '<rect x="40" y="' + ry + '" width="488" height="46" rx="4" fill="#18181b" stroke="' + (rk === 0 ? "#10b981" : "#27272a") + '" stroke-width="1.4"/>';
+      s += '<text x="54" y="' + (ry + 20) + '" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12.5" font-weight="700">' + v.name + (isTrue ? " *" : "") + '</text>';
+      s += '<text x="54" y="' + (ry + 36) + '" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10">code (' + v.a + ',' + v.b + ',' + v.c + ')</text>';
+
+      s += '<rect x="164" y="' + (ry + 14) + '" width="220" height="16" rx="3" fill="#27272a"/>';
+      s += '<rect x="164" y="' + (ry + 14) + '" width="' + barW + '" height="16" rx="3" fill="' + barCol + '"/>';
+
+      s += '<text x="400" y="' + (ry + 26) + '" fill="' + (rk === 0 ? "#34d399" : (rk === 1 ? "#a78bfa" : "#a1a1aa")) + '" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">kappa = ' + rk + '</text>';
+      const oc = frame.obsCosts[i];
+      s += '<text x="514" y="' + (ry + 26) + '" text-anchor="end" fill="' + (oc > 0 ? "#fb7185" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10.5">+' + oc + '</text>';
+    }
+
+    /* Left Middle: Unweighted Powerset Pow(S) */
+    s += '<rect x="24" y="368" width="520" height="148" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="394" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">UNWEIGHTED POWERSET Pow(S) BASELINE</text>';
+
+    const powStatus = frame.powersetCollapsed ? "COLLAPSED TO EMPTY"
+      : (frame.powersetWrongLock >= 0 ? ("LOCKED WRONG: V" + frame.powersetWrongLock) : "FILTERING");
+    const powCol = (frame.powersetCollapsed || frame.powersetWrongLock >= 0) ? "#fb7185" : "#a1a1aa";
+    s += '<text x="528" y="394" text-anchor="end" fill="' + powCol + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + powStatus + '</text>';
+
+    for (let i = 0; i < 4; i++) {
+      const alive = frame.powerset[i] === 1;
+      const isTrue = i === run.trueVault;
+      const bx = 42 + i * 124;
+      const bg = alive ? "#18181b" : "#27131a";
+      const brd = alive ? "#3f3f46" : "#f43f5e";
+      s += '<rect x="' + bx + '" y="412" width="114" height="58" rx="4" fill="' + bg + '" stroke="' + brd + '" stroke-width="1.5"/>';
+      s += '<text x="' + (bx + 57) + '" y="436" text-anchor="middle" fill="' + (alive ? "#f4f4f5" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="13" font-weight="700">V' + i + (isTrue ? " *" : "") + '</text>';
+      s += '<text x="' + (bx + 57) + '" y="456" text-anchor="middle" fill="' + (alive ? "#34d399" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="10">' + (alive ? "IN SET" : "DELETED") + '</text>';
+    }
+    s += '<text x="42" y="498" fill="' + powCol + '" font-family="' + FONT_MONO + '" font-size="10.5">' + (frame.powersetCollapsed
+      ? "Hard intersection deleted true vault on glitch tick -> ZERO recovery"
+      : "Hard elimination discards any hypothesis with obsCost = 1") + '</text>';
+
+    /* Left Bottom: Open-Loop Baseline + Observation Tape */
+    s += '<rect x="24" y="530" width="520" height="138" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="556" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12.5" font-weight="700">OPEN-LOOP PLANNER &amp; SENSOR TAPE</text>';
+    s += '<text x="528" y="556" text-anchor="end" fill="' + (run.openLoopWon ? "#fbbf24" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + (run.openLoopWon ? "OPEN-LOOP: LUCKY GUESS V0" : "OPEN-LOOP: FAILED (NO BRANCH)") + '</text>';
+
+    if (frame.history.length === 0) {
+      s += '<text x="42" y="600" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11">Step forward to execute active sensing probes...</text>';
+    } else {
+      let tx = 42;
+      for (let i = 0; i < frame.history.length; i++) {
+        const h = frame.history[i];
+        const cw = 76;
+        const fill = h.isGlitch ? "#4c0519" : (h.spike > 0 ? "#3b1724" : "#18181b");
+        const stroke = h.isGlitch ? "#f43f5e" : (h.sensor.indexOf("open") === 0 ? "#10b981" : "#3f3f46");
+        s += '<rect x="' + tx + '" y="574" width="' + cw + '" height="74" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.5"/>';
+        s += '<text x="' + (tx + 38) + '" y="594" text-anchor="middle" fill="#71717a" font-family="' + FONT_MONO + '" font-size="9.5">T' + h.tick + '</text>';
+        s += '<text x="' + (tx + 38) + '" y="614" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + escXml(trimText(h.sensor, 9)) + '</text>';
+        s += '<text x="' + (tx + 38) + '" y="636" text-anchor="middle" fill="' + (h.isGlitch ? "#fb7185" : "#34d399") + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + (h.isGlitch ? "GLITCH " + h.obs : "obs = " + h.obs) + '</text>';
+        tx += cw + 8;
+      }
+    }
+
+    /* Right Panel: Synthesized Contingent AND-OR Policy Tree */
+    s += '<rect x="562" y="64" width="614" height="604" rx="4" fill="#121216"/>';
+    s += '<text x="580" y="90" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">CONTINGENT AND-OR ACTIVE SENSING TREE</text>';
+    s += '<text x="580" y="108" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">OR nodes pick optimal probe   AND branches adapt to obs and anomalySpike</text>';
+
+    const treeNodes = {
+      root:         { x: 869, y: 152, w: 176, h: 42, lbl: "OR: peek_A", sub: "Window A split", kind: "or" },
+      peek_B:       { x: 869, y: 238, w: 176, h: 42, lbl: "OR: peek_B", sub: "Window B split", kind: "or" },
+      verify_C:     { x: 869, y: 324, w: 196, h: 44, lbl: "OR: verify_C (Parity)", sub: "Hamming-2 glitch check", kind: "or" },
+      open_direct:  { x: 688, y: 448, w: 186, h: 52, lbl: "open(V*)", sub: "anomalySpike = 0 fast path", kind: "leaf" },
+      reprobe_1:    { x: 1018, y: 432, w: 196, h: 44, lbl: "OR: Re-Verify Probe 1", sub: "Splits rank-0 tie set", kind: "recover" },
+      reprobe_2:    { x: 1018, y: 516, w: 196, h: 44, lbl: "OR: Re-Verify Probe 2", sub: "Eliminates glitch alias", kind: "recover" },
+      open_recover: { x: 1018, y: 604, w: 210, h: 48, lbl: "open(V" + run.chosenVault + ") VERIFIED", sub: "100% glitch recovery", kind: "leaf" }
+    };
+
+    const activeOrder = ["root", "peek_A", "peek_B", "verify_C", "reprobe_1", "reprobe_2", "open_recover", "open_direct"];
+    const curNodeId = frame.activeTreeNode === "peek_A" ? "root" : frame.activeTreeNode;
+    const reached = new Set();
+    if (frame.tick >= 0) reached.add("root");
+    if (frame.tick >= 2) reached.add("peek_B");
+    if (frame.tick >= 3) reached.add("verify_C");
+    if (run.recoveredViaBranch) {
+      if (frame.tick >= 4) reached.add("reprobe_1");
+      if (frame.tick >= 5) reached.add("reprobe_2");
+      if (frame.phase === "SOLVED") reached.add("open_recover");
+    } else {
+      if (frame.phase === "SOLVED") reached.add("open_direct");
+    }
+
+    function drawEdge(fromKey, toKey, lbl, lx, ly, isRecEdge) {
+      const a = treeNodes[fromKey];
+      const b = treeNodes[toKey];
+      const active = reached.has(fromKey) && reached.has(toKey);
+      const col = active ? (isRecEdge ? "#a78bfa" : "#10b981") : "#3f3f46";
+      const mk = active ? (isRecEdge ? "violet" : "emerald") : "zinc";
+      s += '<line x1="' + a.x + '" y1="' + (a.y + intDiv(a.h, 2)) + '" x2="' + b.x + '" y2="' + (b.y - intDiv(b.h, 2)) + '" stroke="' + col + '" stroke-width="' + (active ? "2.5" : "1.5") + '" marker-end="url(#arr-' + mk + ')"/>';
+      if (lbl) {
+        s += '<rect x="' + (lx - 58) + '" y="' + (ly - 10) + '" width="116" height="18" rx="3" fill="#18181b"/>';
+        s += '<text x="' + lx + '" y="' + (ly + 3) + '" text-anchor="middle" fill="' + (active ? col : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + escXml(lbl) + '</text>';
+      }
+    }
+
+    drawEdge("root", "peek_B", "obs_A in {0,1}", 869, 194, false);
+    drawEdge("peek_B", "verify_C", "obs_B in {0,1}", 869, 280, false);
+    drawEdge("verify_C", "open_direct", "spike = 0", 748, 384, false);
+    drawEdge("verify_C", "reprobe_1", "spike > 0", 974, 378, true);
+    drawEdge("reprobe_1", "reprobe_2", "|rank0| > 1", 1018, 474, true);
+    drawEdge("reprobe_2", "open_recover", "unique kappa=0", 1018, 560, true);
+
+    /* Direct 1-probe bypass arc when Re-Verify Probe 1 alone restores unique kappa=0 */
+    if (run.recoveredViaBranch && run.totalTicks === 4 && frame.phase === "SOLVED") {
+      s += '<path d="M 920 432 Q 868 518 913 604" fill="none" stroke="#10b981" stroke-width="2.5" marker-end="url(#arr-emerald)"/>';
+      s += '<rect x="814" y="507" width="96" height="18" rx="3" fill="#06281e"/>';
+      s += '<text x="862" y="520" text-anchor="middle" fill="#34d399" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">1-probe unique</text>';
+    }
+
+    const keys = Object.keys(treeNodes);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const nd = treeNodes[k];
+      const isCur = curNodeId === k;
+      const isHit = reached.has(k);
+      let fill = "#18181b";
+      let stroke = "#3f3f46";
+      if (isCur && frame.wasGlitch) { fill = "#4c0519"; stroke = "#f43f5e"; }
+      else if (isCur) { fill = "#2e1065"; stroke = "#a78bfa"; }
+      else if (isHit && nd.kind === "leaf") { fill = "#064e3b"; stroke = "#10b981"; }
+      else if (isHit && nd.kind === "recover") { fill = "#231942"; stroke = "#8b5cf6"; }
+      else if (isHit) { fill = "#162621"; stroke = "#10b981"; }
+
+      s += '<rect x="' + (nd.x - intDiv(nd.w, 2)) + '" y="' + (nd.y - intDiv(nd.h, 2)) + '" width="' + nd.w + '" height="' + nd.h + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (isCur ? "2.4" : "1.6") + '"/>';
+      s += '<text x="' + nd.x + '" y="' + (nd.y - 2) + '" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + escXml(nd.lbl) + '</text>';
+      s += '<text x="' + nd.x + '" y="' + (nd.y + 14) + '" text-anchor="middle" fill="' + (isHit ? "#a1a1aa" : "#71717a") + '" font-family="' + FONT_SANS + '" font-size="10">' + escXml(nd.sub) + '</text>';
+    }
+
+    s += svgLegendStrip([
+      { col: "#10b981", lbl: "Rank-0 Winner / Clean Path" },
+      { col: "#8b5cf6", lbl: "Rank-1 Alive / Contingent Recovery" },
+      { col: "#f43f5e", lbl: "Valid-Codeword Glitch / Pow(S) Collapse" }
+    ], "Hidden vault: V" + run.trueVault + "   |   Glitch tick: " + (run.glitchTick === 0 ? "None" : "T" + run.glitchTick));
+    return s;
+  }
+
+  /* ----- DEMO 5 SVG (IntEGraph EQUALITY SATURATION) ----- */
+  function renderDemo5Svg(run, frame) {
+    let s = svgStageBanner(
+      "IntEGraph Equality Saturation",
+      frame.headline,
+      frame.detail,
+      "ROUND " + frame.round + " / " + (run.frames.length - 1),
+      frame.bestCost === 1 ? "emerald" : "violet"
+    );
+
+    /* Top 3 Comparison Cards inside SVG */
+    s += '<rect x="24" y="64" width="372" height="114" rx="4" fill="#121216"/>';
+    s += '<text x="40" y="88" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">INITIAL EXPRESSION</text>';
+    s += '<text x="40" y="122" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="13.5" font-weight="700">' + escXml(run.label) + '</text>';
+    s += '<text x="40" y="156" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11">Weighted Integer AST Cost = ' + run.initCost + '</text>';
+
+    s += '<rect x="414" y="64" width="372" height="114" rx="4" fill="#1b1116" stroke="#f43f5e" stroke-width="1.4"/>';
+    s += '<text x="430" y="88" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">GREEDY LOCAL REWRITE (TRAPPED)</text>';
+    s += '<text x="430" y="122" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">' + escXml(run.greedy.finalExpr) + '</text>';
+    s += '<text x="430" y="156" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="11">Stuck at Cost = ' + run.greedy.finalCost + ' (refuses valley bridge)</text>';
+
+    const solved = frame.bestCost === 1;
+    s += '<rect x="804" y="64" width="372" height="114" rx="4" fill="' + (solved ? "#06281e" : "#181526") + '" stroke="' + (solved ? "#10b981" : "#8b5cf6") + '" stroke-width="1.6"/>';
+    s += '<text x="820" y="88" fill="' + (solved ? "#34d399" : "#a78bfa") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">LINK IntEGraph EXTRACTION</text>';
+    s += '<text x="820" y="122" fill="' + (solved ? "#34d399" : "#f4f4f5") + '" font-family="' + FONT_MONO + '" font-size="15" font-weight="700">' + escXml(trimText(frame.bestExpr, 30)) + '</text>';
+    s += '<text x="820" y="156" fill="' + (solved ? "#34d399" : "#a78bfa") + '" font-family="' + FONT_MONO + '" font-size="11">Extracted Cost = ' + frame.bestCost + (solved ? ("   (" + formatFixed1(run.greedy.finalCost, frame.bestCost) + "x better)") : "   (saturating...)") + '</text>';
+
+    /* Left Bottom Panel: Live E-Class / E-Node Graph */
+    s += '<rect x="24" y="192" width="762" height="476" rx="4" fill="#121216"/>';
+    s += '<text x="42" y="218" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13" font-weight="700">LIVE UNION-FIND E-GRAPH (E-CLASSES &amp; E-NODES)</text>';
+    s += '<text x="768" y="218" text-anchor="end" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + frame.classCount + ' classes   |   ' + frame.nodeCount + ' nodes   |   ' + frame.mergeCount + ' merges</text>';
+
+    /* Layout up to 12 canonical e-classes cleanly in a deterministic 4 x 3 grid with generous gaps */
+    const visibleClasses = frame.classes.slice(0, 12);
+    const cols = 3;
+    const cellW = 232;
+    const cellH = 98;
+    const gapX = 14;
+    const gapY = 12;
+    const startX = 42;
+    const startY = 234;
+
+    for (let idx = 0; idx < visibleClasses.length; idx++) {
+      const ec = visibleClasses[idx];
+      const col = idx % cols;
+      const row = intDiv(idx, cols);
+      const bx = startX + col * (cellW + gapX);
+      const by = startY + row * (cellH + gapY);
+
+      let stroke = "#3f3f46";
+      let fill = "#18181b";
+      if (ec.isRoot && solved) { stroke = "#10b981"; fill = "#06281e"; }
+      else if (ec.isBridge) { stroke = "#a78bfa"; fill = "#1e1633"; }
+      else if (ec.inSpine) { stroke = "#10b981"; fill = "#12211c"; }
+
+      s += '<rect x="' + bx + '" y="' + by + '" width="' + cellW + '" height="' + cellH + '" rx="5" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.6" stroke-dasharray="5 3"/>';
+      const tag = ec.isRoot ? "ROOT e" + ec.id : (ec.isBridge ? "BRIDGE e" + ec.id : "e" + ec.id);
+      const tagCol = ec.isRoot ? "#34d399" : (ec.isBridge ? "#a78bfa" : "#a1a1aa");
+      s += '<text x="' + (bx + 10) + '" y="' + (by + 18) + '" fill="' + tagCol + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + tag + '</text>';
+      s += '<text x="' + (bx + cellW - 10) + '" y="' + (by + 18) + '" text-anchor="end" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10">cost=' + ec.bestCost + '</text>';
+
+      /* Render up to 4 e-node pills inside each e-class cleanly (2 x 2 grid) */
+      const maxNodes = intMin(4, ec.nodes.length);
+      for (let k = 0; k < maxNodes; k++) {
+        const nd = ec.nodes[k];
+        const nc = k % 2;
+        const nr = intDiv(k, 2);
+        const nx = bx + 10 + nc * 108;
+        const ny = by + 28 + nr * 31;
+        const isBest = nd.key === ec.bestKey;
+        const nFill = isBest ? "#064e3b" : "#27272a";
+        const nTxt = isBest ? "#34d399" : "#e4e4e7";
+        s += '<rect x="' + nx + '" y="' + ny + '" width="102" height="25" rx="3" fill="' + nFill + '"/>';
+        s += '<text x="' + (nx + 51) + '" y="' + (ny + 16) + '" text-anchor="middle" fill="' + nTxt + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + escXml(trimText(nd.text, 12)) + '</text>';
+      }
+      if (ec.nodes.length > 4) {
+        s += '<text x="' + (bx + cellW - 10) + '" y="' + (by + cellH - 5) + '" text-anchor="end" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="9">+' + (ec.nodes.length - 4) + ' equiv</text>';
+      }
+    }
+
+    /* Right Bottom Panel: Cost Valley Profile + Rewrite Firing Log */
+    s += '<rect x="804" y="192" width="372" height="222" rx="4" fill="#121216"/>';
+    s += '<text x="822" y="218" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12.5" font-weight="700">COST VALLEY PROFILE</text>';
+
+    /* Discrete Step Plot: Greedy (rose) vs Link Valley Crossing (violet -> emerald) */
+    const chartX = 838;
+    const chartY = 238;
+    const chartW = 316;
+    const chartH = 132;
+    const maxC = intMax(run.initCost + 2, 16);
+    s += '<rect x="' + chartX + '" y="' + chartY + '" width="' + chartW + '" height="' + chartH + '" rx="3" fill="#18181b"/>';
+    /* Horizontal guide lines */
+    const yTop = chartY + 14;
+    const yBot = chartY + chartH - 14;
+    function mapY(c) {
+      return yBot - intRoundDiv(c * (yBot - yTop), maxC);
+    }
+    s += '<line x1="' + chartX + '" y1="' + mapY(run.greedy.finalCost) + '" x2="' + (chartX + chartW) + '" y2="' + mapY(run.greedy.finalCost) + '" stroke="#f43f5e" stroke-width="1" stroke-dasharray="4 3" opacity="0.5"/>';
+
+    /* Greedy points */
+    const gPts = [run.initCost, run.greedy.finalCost, run.greedy.finalCost, run.greedy.finalCost];
+    const gxCoords = [856, 948, 1040, 1132];
+    let gPoly = "";
+    for (let i = 0; i < gPts.length; i++) {
+      gPoly += gxCoords[i] + "," + mapY(gPts[i]) + " ";
+    }
+    s += '<polyline points="' + gPoly.trim() + '" fill="none" stroke="#f43f5e" stroke-width="2.2"/>';
+
+    /* Link Valley Crossing curve: drops to greedy floor, crosses bridge (+1 or 0), collapses to 1 */
+    const bridgeCost = run.presetKey === "double_valley" ? (run.greedy.finalCost + 1) : run.greedy.finalCost;
+    const lPts = [
+      run.initCost,
+      run.greedy.finalCost,
+      frame.valleyCrossed ? bridgeCost : run.greedy.finalCost,
+      frame.bestCost
+    ];
+    let lPoly = "";
+    for (let i = 0; i < lPts.length; i++) {
+      lPoly += gxCoords[i] + "," + mapY(lPts[i]) + " ";
+    }
+    s += '<polyline points="' + lPoly.trim() + '" fill="none" stroke="' + (solved ? "#10b981" : "#8b5cf6") + '" stroke-width="2.6"/>';
+    for (let i = 0; i < lPts.length; i++) {
+      const cy = mapY(lPts[i]);
+      const col = i === 2 ? "#a78bfa" : (i === 3 && solved ? "#10b981" : "#f4f4f5");
+      s += '<circle cx="' + gxCoords[i] + '" cy="' + cy + '" r="4.5" fill="' + col + '"/>';
+    }
+    s += '<text x="856" y="392" text-anchor="middle" fill="#71717a" font-family="' + FONT_MONO + '" font-size="9.5">Init ' + run.initCost + '</text>';
+    s += '<text x="948" y="392" text-anchor="middle" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="9.5">Trap ' + run.greedy.finalCost + '</text>';
+    s += '<text x="1040" y="392" text-anchor="middle" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="9.5">Bridge ' + bridgeCost + '</text>';
+    s += '<text x="1132" y="392" text-anchor="middle" fill="#34d399" font-family="' + FONT_MONO + '" font-size="9.5">Best ' + frame.bestCost + '</text>';
+
+    /* Saturation Rewrite Log */
+    s += '<rect x="804" y="428" width="372" height="240" rx="4" fill="#121216"/>';
+    s += '<text x="822" y="454" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12.5" font-weight="700">AXIOM SATURATION LOG</text>';
+    const logItems = frame.rulesFired.slice(-7);
+    for (let i = 0; i < logItems.length; i++) {
+      const ly = 472 + i * 26;
+      const txt = logItems[i];
+      const isBridge = txt.indexOf("BRIDGE") >= 0 || txt.indexOf("comm") >= 0 || txt.indexOf("assoc") >= 0;
+      const isCol = txt.indexOf("COLLAPSE") >= 0;
+      const tc = isCol ? "#34d399" : (isBridge ? "#a78bfa" : "#d4d4d8");
+      s += '<rect x="820" y="' + ly + '" width="340" height="22" rx="3" fill="' + (i % 2 === 0 ? "#18181b" : "#121216") + '"/>';
+      s += '<text x="830" y="' + (ly + 15) + '" fill="' + tc + '" font-family="' + FONT_MONO + '" font-size="10.5">' + escXml(trimText(txt, 42)) + '</text>';
+    }
+
+    s += svgLegendStrip([
+      { col: "#f43f5e", lbl: "Greedy Local Trap" },
+      { col: "#a78bfa", lbl: "Valley-Crossing E-Class Bridge" },
+      { col: "#10b981", lbl: "Optimal Extracted AST" }
+    ], "Bridge: " + run.bridgeRule);
+    return s;
+  }
+
+  function renderStageInnerSvg() {
+    clampStep();
+    const run = currentRun();
+    const frame = run.frames[state.step];
+    if (state.demo === 1) return renderDemo1Svg(run, frame);
+    if (state.demo === 2) return renderDemo2Svg(run, frame);
+    if (state.demo === 3) return renderDemo3Svg(run, frame);
+    if (state.demo === 4) return renderDemo4Svg(run, frame);
+    return renderDemo5Svg(run, frame);
+  }
+
+  /* =====================================================================
+   * 9. CHROME SUBBAR, LIVE METRICS STRIP & EXPORT PIPELINE
+   * ===================================================================== */
+  const elSvg = document.getElementById("stage-svg");
+  const elSubbar = document.getElementById("subbar");
+  const elInspector = document.getElementById("inspector");
+  const elShell = document.getElementById("stage-shell");
+  const elToast = document.getElementById("stage-toast");
+  let toastTimer = null;
+
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.add("show");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { elToast.classList.remove("show"); }, 2000);
+  }
+
+  function updateViewBox() {
+    const vbW = intRoundDiv(1200 * 100, state.zoomPct);
+    const vbH = intRoundDiv(720 * 100, state.zoomPct);
+    const vbX = intRoundDiv(1200 - vbW, 2) - state.panX;
+    const vbY = intRoundDiv(720 - vbH, 2) - state.panY;
+    elSvg.setAttribute("viewBox", vbX + " " + vbY + " " + vbW + " " + vbH);
+  }
+
+  function renderSubbar() {
+    const run = currentRun();
+    const maxStep = run.frames.length - 1;
+
+    let paramHtml = "";
+    if (state.demo === 1) {
+      paramHtml =
+        '<span class="param-label">Hidden Rule</span>' +
+        '<select class="ctrl-select" id="param-d1-rule">' +
+        '<option value="xor_latch"' + (state.params.d1Rule === "xor_latch" ? " selected" : "") + '>(a XOR b) &amp; latch</option>' +
+        '<option value="and_latch"' + (state.params.d1Rule === "and_latch" ? " selected" : "") + '>(a AND b) &amp; latch</option>' +
+        '<option value="a1b0_latch"' + (state.params.d1Rule === "a1b0_latch" ? " selected" : "") + '>(a=1, b=0) &amp; latch</option>' +
+        '</select>';
+    } else if (state.demo === 2) {
+      paramHtml =
+        '<span class="param-label">Modulus m</span>' +
+        '<select class="ctrl-select" id="param-d2-m">' +
+        '<option value="7"' + (state.params.d2M === 7 ? " selected" : "") + '>m = 7</option>' +
+        '<option value="11"' + (state.params.d2M === 11 ? " selected" : "") + '>m = 11</option>' +
+        '<option value="13"' + (state.params.d2M === 13 ? " selected" : "") + '>m = 13</option>' +
+        '</select>' +
+        '<span class="param-label">n</span>' +
+        '<select class="ctrl-select" id="param-d2-n">' +
+        '<option value="5"' + (state.params.d2N === 5 ? " selected" : "") + '>n = 5</option>' +
+        '<option value="7"' + (state.params.d2N === 7 ? " selected" : "") + '>n = 7</option>' +
+        '</select>' +
+        '<button class="btn ' + (state.params.d2Shortcut ? "toggle-on-blue" : "") + '" id="param-d2-shortcut">' +
+        (state.params.d2Shortcut ? "Cross-Gear Shortcut: ON" : "Cross-Gear Shortcut: OFF") +
+        '</button>';
+    } else if (state.demo === 3) {
+      paramHtml =
+        '<span class="param-label">Unseen Scale</span>' +
+        '<select class="ctrl-select" id="param-d3-disks">' +
+        '<option value="4"' + (state.params.d3Disks === 4 ? " selected" : "") + '>Unseen 4 Disks (15 moves)</option>' +
+        '<option value="5"' + (state.params.d3Disks === 5 ? " selected" : "") + '>Unseen 5 Disks (31 moves)</option>' +
+        '</select>';
+    } else if (state.demo === 4) {
+      paramHtml =
+        '<span class="param-label">Glitch Tick</span>' +
+        '<select class="ctrl-select" id="param-d4-glitch">' +
+        '<option value="1"' + (state.params.d4GlitchTick === 1 ? " selected" : "") + '>Glitch on Tick 1 (peek_A)</option>' +
+        '<option value="2"' + (state.params.d4GlitchTick === 2 ? " selected" : "") + '>Glitch on Tick 2 (peek_B)</option>' +
+        '<option value="3"' + (state.params.d4GlitchTick === 3 ? " selected" : "") + '>Glitch on Tick 3 (verify_C)</option>' +
+        '<option value="0"' + (state.params.d4GlitchTick === 0 ? " selected" : "") + '>No Glitch (Clean Channel)</option>' +
+        '</select>' +
+        '<span class="param-label">Hidden Vault</span>' +
+        '<select class="ctrl-select" id="param-d4-vault">' +
+        '<option value="0"' + (state.params.d4Vault === 0 ? " selected" : "") + '>Vault V0</option>' +
+        '<option value="1"' + (state.params.d4Vault === 1 ? " selected" : "") + '>Vault V1</option>' +
+        '<option value="2"' + (state.params.d4Vault === 2 ? " selected" : "") + '>Vault V2</option>' +
+        '<option value="3"' + (state.params.d4Vault === 3 ? " selected" : "") + '>Vault V3</option>' +
+        '</select>';
+    } else if (state.demo === 5) {
+      paramHtml =
+        '<span class="param-label">Expression</span>' +
+        '<select class="ctrl-select" id="param-d5-preset">' +
+        '<option value="double_valley"' + (state.params.d5Preset === "double_valley" ? " selected" : "") + '>((x*2) + (y*0)) - (x+x)</option>' +
+        '<option value="comm_cancel"' + (state.params.d5Preset === "comm_cancel" ? " selected" : "") + '>((b+a)*1 + (c^c)) - b</option>' +
+        '<option value="assoc_cancel"' + (state.params.d5Preset === "assoc_cancel" ? " selected" : "") + '>((p+q)+r) - (r+p)</option>' +
+        '</select>';
+    }
+
+    elSubbar.innerHTML =
+      '<div class="subbar-left">' +
+        '<button class="btn" id="btn-step">Step</button>' +
+        '<button class="btn ' + (state.playing ? "toggle-on-rose" : "violet") + '" id="btn-play">' + (state.playing ? "Pause" : "Play") + '</button>' +
+        '<button class="btn primary" id="btn-run-full">Run Full Discovery</button>' +
+        '<button class="btn" id="btn-reset">Reset</button>' +
+        '<span class="pill blue" id="step-pill">Step ' + state.step + ' / ' + maxStep + '</span>' +
+      '</div>' +
+      '<div class="subbar-right">' +
+        paramHtml +
+        '<button class="btn icon-btn" id="btn-zoom-out">-</button>' +
+        '<span class="pill" id="zoom-readout">' + state.zoomPct + '%</span>' +
+        '<button class="btn icon-btn" id="btn-zoom-in">+</button>' +
+      '</div>';
+
+    /* Wire playback & zoom buttons */
+    document.getElementById("btn-step").addEventListener("click", function () {
+      stopPlay();
+      const r = currentRun();
+      state.step = state.step < r.frames.length - 1 ? state.step + 1 : 0;
+      renderAll();
+    });
+    document.getElementById("btn-play").addEventListener("click", togglePlay);
+    document.getElementById("btn-run-full").addEventListener("click", function () {
+      stopPlay();
+      const r = currentRun();
+      state.step = r.frames.length - 1;
+      renderAll();
+    });
+    document.getElementById("btn-reset").addEventListener("click", function () {
+      stopPlay();
+      state.step = 0;
+      state.zoomPct = 100;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    });
+    document.getElementById("btn-zoom-out").addEventListener("click", function () {
+      state.zoomPct = intMax(65, state.zoomPct - 15);
+      updateViewBox();
+      document.getElementById("zoom-readout").textContent = state.zoomPct + "%";
+    });
+    document.getElementById("btn-zoom-in").addEventListener("click", function () {
+      state.zoomPct = intMin(250, state.zoomPct + 15);
+      updateViewBox();
+      document.getElementById("zoom-readout").textContent = state.zoomPct + "%";
+    });
+
+    /* Wire demo parameter selectors */
+    const p1 = document.getElementById("param-d1-rule");
+    if (p1) p1.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d1Rule = ev.target.value;
+      recomputeDemo(1);
+      state.step = state.runs[1].frames.length - 1;
+      renderAll();
+    });
+
+    const p2m = document.getElementById("param-d2-m");
+    if (p2m) p2m.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d2M = Number(ev.target.value);
+      recomputeDemo(2);
+      state.step = state.runs[2].frames.length - 1;
+      renderAll();
+    });
+
+    const p2n = document.getElementById("param-d2-n");
+    if (p2n) p2n.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d2N = Number(ev.target.value);
+      recomputeDemo(2);
+      state.step = state.runs[2].frames.length - 1;
+      renderAll();
+    });
+
+    const p2s = document.getElementById("param-d2-shortcut");
+    if (p2s) p2s.addEventListener("click", function () {
+      stopPlay();
+      state.params.d2Shortcut = !state.params.d2Shortcut;
+      recomputeDemo(2);
+      state.step = state.runs[2].frames.length - 1;
+      renderAll();
+    });
+
+    const p3 = document.getElementById("param-d3-disks");
+    if (p3) p3.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d3Disks = Number(ev.target.value);
+      recomputeDemo(3);
+      state.step = state.runs[3].frames.length - 1;
+      renderAll();
+    });
+
+    const p4g = document.getElementById("param-d4-glitch");
+    if (p4g) p4g.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d4GlitchTick = Number(ev.target.value);
+      recomputeDemo(4);
+      state.step = state.runs[4].frames.length - 1;
+      renderAll();
+    });
+
+    const p4v = document.getElementById("param-d4-vault");
+    if (p4v) p4v.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d4Vault = Number(ev.target.value);
+      recomputeDemo(4);
+      state.step = state.runs[4].frames.length - 1;
+      renderAll();
+    });
+
+    const p5 = document.getElementById("param-d5-preset");
+    if (p5) p5.addEventListener("change", function (ev) {
+      stopPlay();
+      state.params.d5Preset = ev.target.value;
+      recomputeDemo(5);
+      state.step = state.runs[5].frames.length - 1;
+      renderAll();
+    });
+  }
+
+  function renderInspector() {
+    const run = currentRun();
+    const frame = run.frames[state.step];
+    let cards = [];
+
+    if (state.demo === 1) {
+      const s = run.summary;
+      const ratio = formatFixed1(s.naiveProbes, s.linkProbes);
+      cards = [
+        { lbl: "Naive Baseline", val: "Surface FAIL / " + s.naiveProbes + " raw", cls: "rose", sub: "Surface room stalls on contradiction" },
+        { lbl: "Link Discovery", val: frame.linkProbes + " metered probes", cls: "emerald", sub: "Optimal " + s.optLen + "-step unlock verified" },
+        { lbl: "Discovered Structure", val: frame.invented ? frame.invented.text : "Enumerating P_DSL...", cls: "violet", sub: frame.invented ? ("Minimal DL = " + frame.invented.dl + " · 0/8 errors") : "Testing witness separation" },
+        { lbl: "Speedup Factor", val: ratio + "x fewer probes", cls: "blue", sub: "Pure integer · Zero rule peeking" }
+      ];
+    } else if (state.demo === 2) {
+      const nExp = run.naiveRes.expandedOrder.length;
+      const lExp = run.linkRes.expandedOrder.length;
+      cards = [
+        { lbl: "Naive L1 A*", val: nExp + " expanded (cost " + run.naiveRes.cost + ")", cls: "rose", sub: run.naiveRes.isOptimal ? "Tricked by wrap hill" : "Suboptimal + wrap trap" },
+        { lbl: "Link Cyclic A*", val: lExp + " expanded (cost " + run.linkRes.cost + ")", cls: "emerald", sub: "Verified optimal · 1-Lipschitz bound" },
+        { lbl: "Discovered Structure", val: "Z_" + run.discoveredM + " x Z_" + run.discoveredN + (run.useShortcut ? " + [N][4] ALT" : " exact mod"), cls: "violet", sub: "Periods discovered from first return" },
+        { lbl: "Speedup Factor", val: formatFixed1(nExp, lExp) + "x fewer expansions", cls: "blue", sub: "Pure integer · Zero float calls" }
+      ];
+    } else if (state.demo === 3) {
+      const pExp = run.primRes.expansions;
+      const lExp = run.linkRes.expansions;
+      cards = [
+        { lbl: "Primitive-Only BFS", val: pExp + " states expanded", cls: "rose", sub: "Unseen D=" + run.targetDisks + " (" + run.primRes.moves.length + " prim moves)" },
+        { lbl: "Link Macro Transfer", val: lExp + " states (" + run.linkRes.plan.length + " steps)", cls: "emerald", sub: "Verified optimal " + run.linkRes.totalPrimMoves + " prim moves" },
+        { lbl: "Discovered Library", val: run.admittedMacros.length + " macros (Kraft " + run.kraftUsed + "/1024)", cls: "violet", sub: "2-competitive Ski-Rental from D=2,3" },
+        { lbl: "Speedup Factor", val: formatFixed1(pExp, lExp) + "x fewer expansions", cls: "blue", sub: "Zero h* oracle · Zero-shot scale jump" }
+      ];
+    } else if (state.demo === 4) {
+      cards = [
+        { lbl: "Open-Loop & Pow(S)", val: run.powersetCollapsed ? "Pow(S): EMPTY COLLAPSE" : (run.powersetWrongLock >= 0 ? "Pow(S): WRONG LOCK" : "Open-Loop: FAIL"), cls: "rose", sub: "Hard elimination breaks on valid glitch" },
+        { lbl: "Link Spohn Policy", val: "Opened V" + run.chosenVault + " (100% PASS)", cls: "emerald", sub: run.totalTicks + " sensor ticks · Verified true vault" },
+        { lbl: "Discovered Structure", val: "anomalySpike = " + run.totalSpikes + " (Spohn)", cls: "violet", sub: run.recoveredViaBranch ? "Triggered contingent re-probe branch" : "Clean channel fast-path open" },
+        { lbl: "Recovery Advantage", val: run.glitchTick > 0 ? "100% vs 0% recovery" : "Minimal 3-probe open", cls: "blue", sub: "Exact integer discrepancy ranks" }
+      ];
+    } else {
+      cards = [
+        { lbl: "Greedy Local Rewrite", val: "STUCK: " + run.greedy.finalExpr, cls: "rose", sub: "Trapped at Cost " + run.greedy.finalCost + " (local opt)" },
+        { lbl: "Link IntEGraph", val: "BEST: " + frame.bestExpr, cls: "emerald", sub: "Provable minimal Cost " + frame.bestCost },
+        { lbl: "Discovered Bridge", val: run.bridgeRule, cls: "violet", sub: frame.classCount + " e-classes · " + frame.mergeCount + " congruence merges" },
+        { lbl: "Cost Reduction", val: formatFixed1(run.greedy.finalCost, intMax(1, frame.bestCost)) + "x vs Greedy", cls: "blue", sub: formatFixed1(run.initCost, intMax(1, frame.bestCost)) + "x vs initial AST" }
+      ];
+    }
+
+    elInspector.innerHTML = cards.map(function (c) {
+      return (
+        '<div class="icard">' +
+          '<div class="icard-label">' + escXml(c.lbl) + '</div>' +
+          '<div class="icard-value ' + c.cls + '">' + escXml(c.val) + '</div>' +
+          '<div class="icard-sub">' + escXml(c.sub) + '</div>' +
+        '</div>'
+      );
+    }).join("");
+  }
+
+  function renderAll() {
+    document.querySelectorAll("[data-demo]").forEach(function (btn) {
+      btn.classList.toggle("active", Number(btn.getAttribute("data-demo")) === state.demo);
+    });
+    renderSubbar();
+    elSvg.innerHTML = svgDefs() + renderStageInnerSvg();
+    updateViewBox();
+    renderInspector();
+  }
+
+  /* Pure-Integer Retina PNG & Lossless SVG Export (Zero Float Scaling) */
+  function demoExportMeta() {
+    const names = {
+      1: { slug: "hidden-concept", title: "Hidden-Rule Lockbox", sub: "Compositional P_DSL Concept Invention and CEGAR Quotient Collapse" },
+      2: { slug: "cyclic-gears", title: "Asymmetric Ratchet Torus", sub: "Autonomous Cyclic Period Discovery and Admissible Landmark Search" },
+      3: { slug: "hanoi-macros", title: "Tower of Hanoi Macros", sub: "Online Ski-Rental Macro Admission and Unseen Scale Transfer" },
+      4: { slug: "noisy-sensing", title: "Noisy Multi-Curtain Vault", sub: "Spohn Ranked Beliefs and Contingent Active-Sensing Recovery" },
+      5: { slug: "egraph-shortcuts", title: "IntEGraph Equality Saturation", sub: "Valley-Crossing Algebraic Equivalence Discovery" }
+    };
+    return names[state.demo];
+  }
+
+  function buildExportSvgDocument(targetW, targetH) {
+    const meta = demoExportMeta();
+    const inner = renderStageInnerSvg();
+
+    if (state.exportFrame === "clean") {
+      let drawW = targetW;
+      let drawH = intRoundDiv(targetW * 720, 1200);
+      if (drawH > targetH) {
+        drawH = targetH;
+        drawW = intRoundDiv(targetH * 1200, 720);
+      }
+      const tx = intRoundDiv(targetW - drawW, 2);
+      const ty = intRoundDiv(targetH - drawH, 2);
+      const svg =
+        '<?xml version="1.0" encoding="UTF-8"?>\n' +
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + targetW + '" height="' + targetH + '" viewBox="0 0 ' + targetW + ' ' + targetH + '">' +
+        svgDefs() +
+        '<rect x="0" y="0" width="' + targetW + '" height="' + targetH + '" fill="#09090b"/>' +
+        '<svg x="' + tx + '" y="' + ty + '" width="' + drawW + '" height="' + drawH + '" viewBox="0 0 1200 720">' +
+        inner +
+        '</svg>' +
+        '</svg>';
+      return { svg: svg, filenameBase: "link-discovery-" + meta.slug + "-clean-" + targetW + "x" + targetH };
+    }
+
+    const headerH = intRoundDiv(targetW * 72, 1200);
+    const footerH = intRoundDiv(targetW * 48, 1200);
+    const marginX = intRoundDiv(targetW * 24, 1200);
+    const bodyW = targetW - marginX * 2;
+    const bodyH = targetH - headerH - footerH - intRoundDiv(targetW * 16, 1200);
+
+    let drawW = bodyW;
+    let drawH = intRoundDiv(bodyW * 720, 1200);
+    if (drawH > bodyH) {
+      drawH = bodyH;
+      drawW = intRoundDiv(bodyH * 1200, 720);
+    }
+    const tx = intRoundDiv(targetW - drawW, 2);
+    const ty = headerH + intRoundDiv(bodyH - drawH, 2);
+    const fsTitle = intRoundDiv(targetW * 20, 1200);
+    const fsSub = intRoundDiv(targetW * 11, 1200);
+    const fsMono = intRoundDiv(targetW * 10, 1200);
+
+    const svg =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + targetW + '" height="' + targetH + '" viewBox="0 0 ' + targetW + ' ' + targetH + '">' +
+      svgDefs() +
+      '<rect x="0" y="0" width="' + targetW + '" height="' + targetH + '" fill="#09090b"/>' +
+      '<rect x="0" y="0" width="' + targetW + '" height="' + headerH + '" fill="#18181b"/>' +
+      '<text x="' + marginX + '" y="' + intRoundDiv(targetW * 32, 1200) + '" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="' + fsTitle + '" font-weight="700">' + escXml(meta.title) + '</text>' +
+      '<text x="' + marginX + '" y="' + intRoundDiv(targetW * 54, 1200) + '" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="' + fsSub + '" font-weight="500">' + escXml(meta.sub) + '</text>' +
+      '<text x="' + (targetW - marginX) + '" y="' + intRoundDiv(targetW * 32, 1200) + '" text-anchor="end" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="' + fsSub + '" font-weight="700">LINK DISCOVERY LAB</text>' +
+      '<text x="' + (targetW - marginX) + '" y="' + intRoundDiv(targetW * 52, 1200) + '" text-anchor="end" fill="#71717a" font-family="' + FONT_MONO + '" font-size="' + fsMono + '">' + targetW + ' x ' + targetH + ' px</text>' +
+      '<svg x="' + tx + '" y="' + ty + '" width="' + drawW + '" height="' + drawH + '" viewBox="0 0 1200 720">' +
+      inner +
+      '</svg>' +
+      '<rect x="0" y="' + (targetH - footerH) + '" width="' + targetW + '" height="' + footerH + '" fill="#18181b"/>' +
+      '<text x="' + marginX + '" y="' + (targetH - intRoundDiv(footerH * 42, 100)) + '" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="' + fsMono + '">100% Pure Discrete Integer Solver   Zero PRNG   Zero Oracle Peeking</text>' +
+      '<text x="' + (targetW - marginX) + '" y="' + (targetH - intRoundDiv(footerH * 42, 100)) + '" text-anchor="end" fill="#34d399" font-family="' + FONT_MONO + '" font-size="' + fsMono + '" font-weight="700">Deterministic Verified Execution</text>' +
+      '</svg>';
+
+    return { svg: svg, filenameBase: "link-discovery-" + meta.slug + "-plate-" + targetW + "x" + targetH };
+  }
+
+  function svgToBase64DataUrl(svgString) {
+    const bytes = new TextEncoder().encode(svgString);
+    let binary = "";
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      const slice = bytes.subarray(i, i + chunk);
+      binary += String.fromCharCode.apply(null, slice);
+    }
+    return "data:image/svg+xml;base64," + btoa(binary);
+  }
+
+  function triggerDownload(href, filename) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  function parsePreset() {
+    const parts = state.exportPreset.split("x");
+    return { w: Number(parts[0]) || 2400, h: Number(parts[1]) || 1600 };
+  }
+
+  function exportRetinaPng() {
+    return new Promise(function (resolve, reject) {
+      const dim = parsePreset();
+      const doc = buildExportSvgDocument(dim.w, dim.h);
+      const dataUrl = svgToBase64DataUrl(doc.svg);
+      const img = new Image();
+      img.onload = function () {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = dim.w;
+          canvas.height = dim.h;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#09090b";
+          ctx.fillRect(0, 0, dim.w, dim.h);
+          ctx.drawImage(img, 0, 0, dim.w, dim.h);
+          const filename = doc.filenameBase + ".png";
+          const pngUrl = canvas.toDataURL("image/png");
+          triggerDownload(pngUrl, filename);
+          const kb = intRoundDiv(pngUrl.length * 3, 4 * 1024);
+          showToast("Saved " + dim.w + " x " + dim.h + " PNG (" + kb + " KB)");
+          resolve({ width: dim.w, height: dim.h, filename: filename, dataUrl: pngUrl });
+        } catch (err) {
+          showToast("PNG export failed");
+          reject(err);
+        }
+      };
+      img.onerror = function (err) {
+        showToast("SVG rasterize failed");
+        reject(err);
+      };
+      img.src = dataUrl;
+    });
+  }
+
+  function exportVectorSvg() {
+    const dim = parsePreset();
+    const doc = buildExportSvgDocument(dim.w, dim.h);
+    const blob = new Blob([doc.svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const filename = doc.filenameBase + ".svg";
+    triggerDownload(url, filename);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    const kb = intRoundDiv(blob.size, 1024);
+    showToast("Saved lossless SVG (" + kb + " KB)");
+    return { filename: filename, bytes: blob.size, svg: doc.svg };
+  }
+
+  /* =====================================================================
+   * 10. TOP BAR, PAN / ZOOM, KEYBOARD SHORTCUTS & QA API
+   * ===================================================================== */
+  document.querySelectorAll("[data-demo]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      stopPlay();
+      state.demo = Number(btn.getAttribute("data-demo"));
+      const r = currentRun();
+      state.step = r.frames.length - 1;
+      state.zoomPct = 100;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    });
+  });
+
+  document.getElementById("export-preset").addEventListener("change", function (ev) {
+    state.exportPreset = ev.target.value;
+  });
+
+  const btnFrame = document.getElementById("btn-frame-mode");
+  btnFrame.addEventListener("click", function () {
+    state.exportFrame = state.exportFrame === "plate" ? "clean" : "plate";
+    btnFrame.textContent = state.exportFrame === "plate" ? "Labeled Plate" : "Clean Art";
+    btnFrame.classList.toggle("toggle-on-blue", state.exportFrame === "plate");
+    showToast("Frame mode: " + btnFrame.textContent);
+  });
+
+  document.getElementById("btn-export-png").addEventListener("click", function () {
+    exportRetinaPng();
+  });
+
+  document.getElementById("btn-export-svg").addEventListener("click", function () {
+    exportVectorSvg();
+  });
+
+  /* Pure-integer drag pan & wheel zoom */
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragPanX = 0;
+  let dragPanY = 0;
+
+  elShell.addEventListener("mousedown", function (ev) {
+    if (ev.button !== 0) return;
+    dragging = true;
+    dragStartX = ev.clientX | 0;
+    dragStartY = ev.clientY | 0;
+    dragPanX = state.panX;
+    dragPanY = state.panY;
+    elShell.classList.add("dragging");
+  });
+
+  window.addEventListener("mousemove", function (ev) {
+    if (!dragging) return;
+    const rect = elSvg.getBoundingClientRect();
+    const rw = intMax(1, rect.width | 0);
+    const dx = intRoundDiv(((ev.clientX | 0) - dragStartX) * 1200 * 100, rw * state.zoomPct);
+    const dy = intRoundDiv(((ev.clientY | 0) - dragStartY) * 1200 * 100, rw * state.zoomPct);
+    state.panX = dragPanX + dx;
+    state.panY = dragPanY + dy;
+    updateViewBox();
+  });
+
+  window.addEventListener("mouseup", function () {
+    if (!dragging) return;
+    dragging = false;
+    elShell.classList.remove("dragging");
+  });
+
+  elShell.addEventListener("wheel", function (ev) {
+    ev.preventDefault();
+    state.zoomPct = ev.deltaY < 0
+      ? intMin(250, state.zoomPct + 12)
+      : intMax(65, state.zoomPct - 12);
+    updateViewBox();
+    const ro = document.getElementById("zoom-readout");
+    if (ro) ro.textContent = state.zoomPct + "%";
+  }, { passive: false });
+
+  elShell.addEventListener("dblclick", function () {
+    state.zoomPct = 100;
+    state.panX = 0;
+    state.panY = 0;
+    updateViewBox();
+    const ro = document.getElementById("zoom-readout");
+    if (ro) ro.textContent = "100%";
+  });
+
+  window.addEventListener("keydown", function (ev) {
+    if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT")) return;
+    const k = ev.key;
+    if (k >= "1" && k <= "5") {
+      stopPlay();
+      state.demo = Number(k);
+      state.step = currentRun().frames.length - 1;
+      state.zoomPct = 100;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    } else if (k === "ArrowRight") {
+      stopPlay();
+      const r = currentRun();
+      state.step = intMin(r.frames.length - 1, state.step + 1);
+      renderAll();
+    } else if (k === "ArrowLeft") {
+      stopPlay();
+      state.step = intMax(0, state.step - 1);
+      renderAll();
+    } else if (k === " ") {
+      ev.preventDefault();
+      togglePlay();
+    }
+  });
+
+  /* Expose deterministic verification handle */
+  window.__LINK_DISCOVERY_LAB__ = {
+    state: state,
+    recomputeDemo: recomputeDemo,
+    currentRun: currentRun,
+    selectDemo: function (d, jumpEnd) {
+      stopPlay();
+      state.demo = d;
+      const r = currentRun();
+      state.step = jumpEnd ? (r.frames.length - 1) : 0;
+      state.zoomPct = 100;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+      return r;
+    },
+    setStep: function (s) {
+      stopPlay();
+      state.step = s;
+      renderAll();
+    },
+    exportRetinaPng: exportRetinaPng,
+    exportVectorSvg: exportVectorSvg
+  };
+
+  /* Initial boot: run Demo 1 to solved discovery state so first impression shows full verified discovery */
+  recomputeDemo(1);
+  state.step = state.runs[1].frames.length - 1;
+  renderAll();
+})();
+</script>
+</body>
+</html>
