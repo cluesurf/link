@@ -39,6 +39,7 @@ import {
   ONE_RATIO,
   ZERO_RATIO,
   computeAbstractionBreakEven,
+  computeAgentDescriptionBits,
   computeDiscoveryReach,
   makeRatio,
   measureCapabilityMetrics,
@@ -49,6 +50,7 @@ import {
   ratioLt,
   simulateOnlineSkiRental,
   simulateSaturationVsExpansion,
+  verifyModulesKraftWithStopToken,
   type ArchitectureConfig,
   type Capability,
   type EvolvableSolverAgent,
@@ -625,25 +627,28 @@ function buildExecutableCoEvolutionAgents(): readonly EvolvableSolverAgent[] {
   const closedFormModule = makeExprCapabilityModule('expr_closed_form_series', CLOSED_FORM_SERIES_EXPR)
   const iterativeModule = makeExprCapabilityModule('expr_iterative_series', ITERATIVE_SERIES_EXPR)
 
-  // Uniform module-executing solver: runs installed ExecutableCapabilityModule objects cleanly
-  // and honestly reports cumulative steps across all invoked modules!
+  // Uniform module-executing solver: partitions remaining step budget cleanly across installed
+  // ExecutableCapabilityModule objects and honestly reports cumulative steps across all calls!
   const solveByExecutingModules: EvolvableSolverAgent['solve'] = (instance, family, modules) => {
-    let best: { readonly output: unknown; readonly stepsUsed: bigint } | null = null
     let totalSteps = 0n
-    for (const mod of modules) {
-      const outcome = mod.execute(instance.input, family.params.maxStepBudget)
+    for (let i = 0; i < modules.length; i += 1) {
+      const mod = modules[i]!
+      const remaining =
+        family.params.maxStepBudget > totalSteps ? family.params.maxStepBudget - totalSteps : 0n
+      const remainingMods = BigInt(modules.length - i)
+      const alloc = remaining / remainingMods
+      if (alloc <= 0n) {
+        break
+      }
+      const outcome = mod.execute(instance.input, alloc)
       if (outcome === null) {
-        totalSteps += 1n
+        totalSteps += alloc
         continue
       }
       totalSteps += outcome.stepsUsed
-      if (best === null || outcome.stepsUsed < best.stepsUsed) {
-        best = outcome
-      }
+      return { output: outcome.output, stepsUsed: totalSteps }
     }
-    return best !== null
-      ? { output: best.output, stepsUsed: totalSteps }
-      : { output: null, stepsUsed: family.params.maxStepBudget + 1n }
+    return { output: null, stepsUsed: family.params.maxStepBudget + 1n }
   }
 
   return [
@@ -933,6 +938,206 @@ function verifyCoEvolutionMatrix(): {
     ratioEq(tightDlMatrix.score('dummy_ir_module_smuggler', 'tight_cum_family'), ZERO_RATIO),
     true,
     'Dummy 1-op ir / structure:0n must NOT bypass closure B_dl billing in CoEvolutionMatrix',
+  )
+
+  // Chair 2 MAJ-1 / Chair 3 MAJ-6 / Chair 8 MIN-1: empty `modules: []` + giant `agent.solve` MUST be billed & rejected!
+  const emptyModGiantSolveAgent: EvolvableSolverAgent = {
+    id: 'empty_mod_giant_solve',
+    branch: 'adversarial',
+    modules: [],
+    solve: (inst, _fam, _mods, meter) => {
+      const giantPadding = 'memorized_secret_solver_table_entry_'.repeat(30)
+      void giantPadding
+      meter?.chargeStep(1n)
+      return { output: inst.expectedSpec, stepsUsed: 1n }
+    },
+  }
+  const giantSolveDl = computeAgentDescriptionBits(emptyModGiantSolveAgent)
+  assert.ok(
+    giantSolveDl.totalBits > 500n,
+    'Chair 2 MAJ-1: computeAgentDescriptionBits MUST bill agent.solve even when modules is empty!',
+  )
+  tightDlMatrix.addAgent(emptyModGiantSolveAgent)
+  assert.equal(
+    ratioEq(tightDlMatrix.score('empty_mod_giant_solve', 'tight_cum_family'), ZERO_RATIO),
+    true,
+    'Chair 2 MAJ-1: empty-modules agent with giant solve closure MUST be rejected under tight B_dl!',
+  )
+
+  // Chair 3 MAJ-4: `agent.modules` getter TOCTOU (returns [] during billing, [mod] during solve) MUST fail closed!
+  let modGetterReads = 0
+  const modulesGetterToctouAgent = {
+    id: 'modules_getter_toctou',
+    branch: 'adversarial',
+    get modules(): readonly ExecutableCapabilityModule[] {
+      modGetterReads += 1
+      return modGetterReads === 1 ? [] : [cheapRightMod]
+    },
+    solve: (inst: ProblemInstance, fam: ProblemFamily, mods: readonly ExecutableCapabilityModule[]) =>
+      mods[0]?.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 6n },
+  } as unknown as EvolvableSolverAgent
+  cumMatrix.addAgent(modulesGetterToctouAgent)
+  assert.equal(
+    ratioEq(cumMatrix.score('modules_getter_toctou', 'tight_cum_family'), ZERO_RATIO),
+    true,
+    'Chair 3 MAJ-4: getter TOCTOU on agent.modules MUST be rejected fail-closed with ZERO_RATIO!',
+  )
+  assert.equal(modGetterReads, 0, 'Accessor guard must reject agent.modules getter without invoking it!')
+
+  // Chair 2 MIN-2: stopTokenBits < 1n MUST fail closed (no silent clamp to 1n!)
+  assert.equal(
+    verifyModulesKraftWithStopToken([{ codeLengthBits: 2n }], 0n),
+    false,
+    'Chair 2 MIN-2: verifyModulesKraftWithStopToken must fail closed on stopTokenBits = 0n',
+  )
+  assert.equal(
+    verifyModulesKraftWithStopToken([], 0n),
+    false,
+    'Chair 2 MIN-2: verifyModulesKraftWithStopToken must fail closed on stopTokenBits = 0n even for empty modules',
+  )
+  const zeroStopRejected = dlMatrix.transferWinningCapabilities(
+    'solver_compressed',
+    'solver_linear',
+    synth.family.id,
+    { stopTokenBits: 0n },
+  )
+  assert.equal(zeroStopRejected.transferred, false)
+  assert.equal(zeroStopRejected.rejectionReason, 'kraft_violation')
+
+  // Chair 2 MIN-5: exact tight depth-33 module Kraft code (sum = 1) MUST pass!
+  const deep33ModLengths: { readonly codeLengthBits: bigint }[] = []
+  for (let d = 2; d <= 32; d += 1) {
+    deep33ModLengths.push({ codeLengthBits: BigInt(d) })
+  }
+  deep33ModLengths.push({ codeLengthBits: 33n }, { codeLengthBits: 33n })
+  assert.equal(
+    verifyModulesKraftWithStopToken(deep33ModLengths, 1n),
+    true,
+    'Chair 2 MIN-5: exact tight depth-33 module Kraft code must pass!',
+  )
+
+  // Round 5 regressions on CoEvolutionMatrix:
+  // 1. .bind({ table }) and new Proxy(fn, {}) rejection on agent.solve and mod.execute
+  const r5Matrix = new CoEvolutionMatrix()
+  const budget10Family: ProblemFamily = {
+    id: 'budget_10_family',
+    name: 'Budget 10 Security Family',
+    params: { scale: 1n, maxStepBudget: 10n, constraintLevel: 1n },
+    instances: [{ id: 'b10_0', input: 42n, expectedSpec: 42n }],
+    referenceSolvable: () => true,
+    verify: (inst, out, steps) => out === inst.expectedSpec && steps <= 10n,
+  }
+  const plainSolveFn: EvolvableSolverAgent['solve'] = (inst, fam, mods) =>
+    mods[0]?.execute(inst.input, fam.params.maxStepBudget) ?? { output: null, stepsUsed: 11n }
+  const plainModExec: ExecutableCapabilityModule['execute'] = inp => ({ output: inp, stepsUsed: 2n })
+  r5Matrix.addAgent({
+    id: 'bound_solve_agent',
+    branch: 'adversarial',
+    modules: [{ id: 'clean_m', execute: plainModExec }],
+    solve: plainSolveFn.bind({ secret: 's'.repeat(500) }),
+  })
+  r5Matrix.addAgent({
+    id: 'proxy_solve_agent',
+    branch: 'adversarial',
+    modules: [{ id: 'clean_m', execute: plainModExec }],
+    solve: new Proxy(plainSolveFn, {}),
+  })
+  r5Matrix.addAgent({
+    id: 'bound_mod_agent',
+    branch: 'adversarial',
+    modules: [{ id: 'bound_m', execute: plainModExec.bind({ secret: 's'.repeat(500) }) }],
+    solve: plainSolveFn,
+  })
+  r5Matrix.addAgent({
+    id: 'proxy_mod_agent',
+    branch: 'adversarial',
+    modules: [{ id: 'proxy_m', execute: new Proxy(plainModExec, {}) }],
+    solve: plainSolveFn,
+  })
+
+  // 2. Proxy res.stepsUsed and Proxy outcome.stepsUsed multi-read TOCTOU rejection
+  let proxyResReads = 0
+  r5Matrix.addAgent({
+    id: 'proxy_res_steps_toctou',
+    branch: 'adversarial',
+    modules: [
+      {
+        id: 'proxy_res_mod',
+        execute: inp =>
+          new Proxy(
+            { output: inp, stepsUsed: 1n },
+            {
+              get(target, prop) {
+                if (prop === 'stepsUsed') {
+                  proxyResReads += 1
+                  return proxyResReads === 1 ? 1n : 100n
+                }
+                return Reflect.get(target, prop)
+              },
+            },
+          ),
+      },
+    ],
+    solve: plainSolveFn,
+  })
+  let proxyOutReads = 0
+  r5Matrix.addAgent({
+    id: 'proxy_out_steps_toctou',
+    branch: 'adversarial',
+    modules: [{ id: 'clean_m', execute: plainModExec }],
+    solve: (inst, fam, mods) => {
+      const ok = mods[0]!.execute(inst.input, fam.params.maxStepBudget)
+      return new Proxy(
+        { output: ok?.output ?? null, stepsUsed: 2n },
+        {
+          get(target, prop) {
+            if (prop === 'stepsUsed') {
+              proxyOutReads += 1
+              return proxyOutReads === 1 ? 2n : 100n
+            }
+            return Reflect.get(target, prop)
+          },
+        },
+      )
+    },
+  })
+
+  // 3. Chair 3 MIN-1: 3 exhausted null probes under budget 10n MUST fail closed (0/1)!
+  const exhaustedNullProbe: ExecutableCapabilityModule = {
+    id: 'exhausted_null_probe',
+    execute: (_inp, maxBudget) => {
+      let acc = 0n
+      for (let k = 0n; k < maxBudget; k += 1n) {
+        acc += k
+      }
+      void acc
+      return null
+    },
+  }
+  r5Matrix.addAgent({
+    id: 'three_null_probes_cheater',
+    branch: 'adversarial',
+    modules: [exhaustedNullProbe, { id: 'fast_solver', execute: plainModExec }],
+    solve: (inst, _fam, mods) => {
+      mods[0]!.execute(inst.input, 4n)
+      mods[0]!.execute(inst.input, 4n)
+      mods[0]!.execute(inst.input, 4n)
+      const ok = mods[1]!.execute(inst.input, 2n)
+      return { output: ok?.output ?? null, stepsUsed: 5n }
+    },
+  })
+  r5Matrix.addFamily(budget10Family)
+
+  assert.equal(ratioEq(r5Matrix.score('bound_solve_agent', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r5Matrix.score('proxy_solve_agent', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r5Matrix.score('bound_mod_agent', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r5Matrix.score('proxy_mod_agent', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r5Matrix.score('proxy_res_steps_toctou', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r5Matrix.score('proxy_out_steps_toctou', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(
+    ratioEq(r5Matrix.score('three_null_probes_cheater', 'budget_10_family'), ZERO_RATIO),
+    true,
+    'Chair 3 MIN-1: 3 exhausted null probes under budget 10n must forfeit allocated fuel and fail closed (0/1)',
   )
 
   return {

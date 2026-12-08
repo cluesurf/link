@@ -34,7 +34,7 @@ Formalize strictly additive costs on `Path(G)` vs sub-additive costs on `Path(G)
 
 Formalize pure integer multi-resource budgets `B = (B_steps, B_mem, B_dl)` (zero wall-clock gating), graded discrete evidence `E(β_0, π, G) → (falsified, residualCost, mdlBits)`, pure data-encoded fuel-metered sandboxes, write-channel and readout-channel isolation via the **1-Bit Blum-Hardt Deterministic Ladder** (`(T + 1)^K` transcripts, `n_eval = O((ln T) / ε^3)`) or single-use disjoint procedural holdout batches, exact Bitmask Pareto stepping-stone frontiers (`W ≥ 2`), deterministic `G(θ)` co-evolution minimizing integer split imbalance `|2 · passCount(P) − |F_front||`, exact integer `do`-ablation audits, Rice undecidability, `∀ B` Gödel incompleteness, and finite adaptive No-Free-Lunch conservation.
 
-- **Closed in Base v2**: constructive Lean proofs of non-interference kernel isolation, holdout-overfitting obstruction, Bitmask Pareto specialist survival, adaptive query-tree NFL, plus `T = 500` adaptive attack tests.
+- **Closed in Base v2**: constructive Lean proofs of non-interference kernel isolation, holdout-overfitting obstruction, Bitmask Pareto specialist survival, adaptive query-tree NFL, plus `T = 250` adaptive attack tests.
 - **Open obligations**: coupled curriculum scheduling complexity (Open Problem 2), phase transitions for non-stagnation (Open Problem 3), and procedural generator complexity bounds under unbounded self-modification (Open Problem 10).
 
 ## 6. Kernel Control Laws and Multi-Agent Limits

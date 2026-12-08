@@ -7,9 +7,9 @@
  * - Zero wall-clock performance.now() gating anywhere.
  *
  * Primitive Structures:
- *   I.   Factored Weighted Action-Game Category (S, (M_i, ∘, id), τ, λ, c)
+ *   I.   Factored Weighted Action-Game Category (S, I, O, (M_i, ∘, id), τ, λ, c)
  *        with DiscreteCost in N u {inf}, exact Lawvere internal Hom costMonus,
- *        Lexicographic-Pareto Cost Quantale P_↑(Q_viable u {T}) over (N_inf x_lex N_inf^m)
+ *        Lexicographic-Pareto Cost Quantale P_↑(Q_viable) over (N x_lex N_inf^m) u {T}
  *        with absorbing top T + Viability Kernel,
  *        Spohn/Tropical Cost-Ranked Beliefs RankedBelief<S> (recovering Pow(S) at {0, inf}),
  *        and Contingent Policy Tree Morphisms (AND-OR minimax active sensing).
@@ -20,6 +20,8 @@
  *        minimal bisimulation, Kraft-checked + 2-competitive Ski-Rental MorphismLibrary
  *        with Certified vs Refutable Equate, and Cyclic + Tropical [N][K] Landmarks.
  */
+
+import { types as nodeTypes } from 'node:util'
 
 // ---------------------------------------------------------------------------
 // 0. Deterministic O(log N) Binary Min-Heap & Exact Integer Math Primitives
@@ -40,6 +42,10 @@ export class BinaryMinHeap<T> {
 
   peek(): T | undefined {
     return this.items[0]
+  }
+
+  values(): readonly T[] {
+    return this.items
   }
 
   push(item: T): void {
@@ -326,7 +332,7 @@ export function costFormat(cost: DiscreteCost): string {
 }
 
 // ---------------------------------------------------------------------------
-// 1b. Lexicographic-Pareto Cost Quantale (N_inf x_lex N_inf^m) & Viability Kernel
+// 1b. Lexicographic-Pareto Cost Quantale (N x_lex N_inf^m) u {T} & Viability Kernel
 // ---------------------------------------------------------------------------
 
 export interface LexParetoCost {
@@ -497,7 +503,7 @@ export function lexParetoCmp(a: LexParetoCost, b: LexParetoCost): -1 | 0 | 1 {
 }
 
 /**
- * Exact minimal antichain reduction representing upper-set join in P_up(Q_viable u {T}).
+ * Exact minimal antichain reduction representing upper-set join in P_↑(Q_viable).
  * Canonicalizes all non-viable entries to absorbing top T, removes strictly dominated
  * and duplicate entries, and returns deterministically ordered minimal elements.
  */
@@ -529,7 +535,7 @@ export function paretoAntichainMin(costs: readonly LexParetoCost[]): readonly Le
 }
 
 /**
- * Exact upper-set union (cost-minimization meet) in P_↑(Q_viable u {T}):
+ * Exact upper-set union (cost-minimization meet) in P_↑(Q_viable):
  *   A ∪_↑ B = min_Pareto(A ∪ B).
  */
 export function paretoAntichainUnion(
@@ -540,7 +546,7 @@ export function paretoAntichainUnion(
 }
 
 /**
- * Exact Minkowski sum (quantale monoidal product ⊕) on Pareto antichains in P_↑(Q_viable u {T}):
+ * Exact Minkowski sum (quantale monoidal product ⊕) on Pareto antichains in P_↑(Q_viable):
  *   A ⊕ B = min_Pareto({ x + y | x in A, y in B }).
  * Preserves non-utopia incomparable tradeoffs and distributes over paretoAntichainUnion:
  *   A ⊕ (B ∪_↑ C) = (A ⊕ B) ∪_↑ (A ⊕ C).
@@ -1609,7 +1615,7 @@ export interface RankedBeliefUpdateResult<S> {
 /**
  * Spohn / Tropical discrete cost-ranked belief beta : S -> N u {inf}.
  * Min-plus Viterbi filtering with exact Lawvere costMonus normalization:
- *   beta_tilde'(s') = lambda(s', o) + min_s (beta(s) + tau(s, a, s'))
+ *   beta_tilde'(s') = lambda(s', a, o) + min_s (beta(s) + tau(s, a, s'))
  *   m               = min_u beta_tilde'(u)
  *   beta'(s')       = inf if m = inf (fail-closed empty-belief guard, never inf -. inf = 0),
  *                     else beta_tilde'(s') -. m
@@ -2130,22 +2136,11 @@ export function planContingentPolicy<S, A, O>(
         continue
       }
 
-      // Verify every remainingCut-plausible state in belief has at least one remainingCut-plausible transition under act
+      // Unnormalized min-plus pushforward preserves transition discrepancy tau before observation conditioning!
       const plausibleNow = belief.plausibleCut(remainingCut).states()
-      let actionApplicable = plausibleNow.length > 0
-      for (const s of plausibleNow) {
-        const outs = options.transitions(s, act)
-        const sRank = belief.rankOf(s)
-        if (!outs.some(o => costLe(costAdd(sRank, o.transCost), remainingCut))) {
-          actionApplicable = false
-          break
-        }
-      }
-      if (!actionApplicable) {
+      if (plausibleNow.length === 0) {
         continue
       }
-
-      // Unnormalized min-plus pushforward preserves transition discrepancy tau before observation conditioning!
       const pushedRaw = belief.pushForwardUnnormalized(act, options.transitions)
       if (pushedRaw.isEmpty()) {
         continue
@@ -2160,6 +2155,50 @@ export function planContingentPolicy<S, A, O>(
         }
       }
       const sortedObsKeys = [...uniqueObs.keys()].sort()
+      if (sortedObsKeys.length === 0) {
+        continue
+      }
+
+      // Verify EVERY remainingCut-plausible state s in B_{remainingCut}(beta) has at least one
+      // finite (s', o) continuation with beta(s) + tau(s, a, s') + lambda(s', a, o) <= remainingCut
+      // (blocks silent-drop cheats and INF_COST transition bypasses under remainingCut = INF_COST!).
+      let actionApplicable = true
+      for (const s of plausibleNow) {
+        const outs = options.transitions(s, act)
+        const sRank = belief.rankOf(s)
+        if (!isFiniteCost(sRank)) {
+          actionApplicable = false
+          break
+        }
+        let hasValidContinuation = false
+        for (const o of outs) {
+          if (!isFiniteCost(o.transCost)) {
+            continue
+          }
+          const transTotal = costAdd(sRank, o.transCost)
+          if (!costLe(transTotal, remainingCut)) {
+            continue
+          }
+          for (const ok of sortedObsKeys) {
+            const obs = uniqueObs.get(ok)!
+            const obsC = evalObsCost(o.next, obs, act)
+            if (isFiniteCost(obsC) && costLe(costAdd(transTotal, obsC), remainingCut)) {
+              hasValidContinuation = true
+              break
+            }
+          }
+          if (hasValidContinuation) {
+            break
+          }
+        }
+        if (!hasValidContinuation) {
+          actionApplicable = false
+          break
+        }
+      }
+      if (!actionApplicable) {
+        continue
+      }
 
       const branches = new Map<string, ContingentPolicyTree<A, O>>()
       const obsLabels = new Map<string, O>()
@@ -2177,8 +2216,8 @@ export function planContingentPolicy<S, A, O>(
           evalObsCost,
           maxRetained,
         )
-        // Only observations whose unnormalized min_u beta_tilde'_o(u) <= remainingCut are plausible
-        if (!costLe(upd.rawMinRank, remainingCut)) {
+        // Only observations whose finite unnormalized min_u beta_tilde'_o(u) <= remainingCut are plausible
+        if (!isFiniteCost(upd.rawMinRank) || !costLe(upd.rawMinRank, remainingCut)) {
           continue
         }
         const nextCut = costMonus(remainingCut, upd.rawMinRank)
@@ -2461,7 +2500,8 @@ export interface BeliefViabilityCheckOptions<S, A, O> {
  * Exact belief-space viability predicate:
  *   1. B_r(beta) is non-empty and B_r(beta) subseteq Win(G_viable).
  *   2. When dynamics are provided, checks exists a in A such that every s in B_r(beta)
- *      has a finite transition and for every r-plausible observation o (unnormalized
+ *      has a finite (s', o) continuation with beta(s) + tau(s, a, s') + lambda(s', a, o) <= r,
+ *      and for every finite r-plausible observation o (finite unnormalized
  *      min_u beta_tilde'_o(u) <= r), B_{r'}(beta'_o) subseteq Win(G_viable).
  */
 export function isBeliefViable<S, A = never, O = never>(
@@ -2493,16 +2533,6 @@ export function isBeliefViable<S, A = never, O = never>(
 
   const safeActions: A[] = []
   for (const act of options.actions) {
-    let definedEverywhere = true
-    for (const s of cutStates) {
-      if (!options.transitions(s, act).some(o => isFiniteCost(o.transCost))) {
-        definedEverywhere = false
-        break
-      }
-    }
-    if (!definedEverywhere) {
-      continue
-    }
     const pushedRaw = options.belief.pushForwardUnnormalized(act, options.transitions)
     if (pushedRaw.isEmpty()) {
       continue
@@ -2515,12 +2545,55 @@ export function isBeliefViable<S, A = never, O = never>(
         uniqueObs.set(ok, obs)
       }
     }
+    const sortedObsKeys = [...uniqueObs.keys()].sort()
+    if (sortedObsKeys.length === 0) {
+      continue
+    }
+    // Every cut-plausible state s must have at least one finite (s', o) continuation with
+    // beta(s) + tau(s, a, s') + lambda(s', a, o) <= cut!
+    let definedEverywhere = true
+    for (const s of cutStates) {
+      const sRank = options.belief.rankOf(s)
+      if (!isFiniteCost(sRank)) {
+        definedEverywhere = false
+        break
+      }
+      const outs = options.transitions(s, act)
+      let hasValidContinuation = false
+      for (const o of outs) {
+        if (!isFiniteCost(o.transCost)) {
+          continue
+        }
+        const transTotal = costAdd(sRank, o.transCost)
+        if (!costLe(transTotal, cut)) {
+          continue
+        }
+        for (const ok of sortedObsKeys) {
+          const obs = uniqueObs.get(ok)!
+          const obsC = options.obsCost(o.next, obs, act)
+          if (isFiniteCost(obsC) && costLe(costAdd(transTotal, obsC), cut)) {
+            hasValidContinuation = true
+            break
+          }
+        }
+        if (hasValidContinuation) {
+          break
+        }
+      }
+      if (!hasValidContinuation) {
+        definedEverywhere = false
+        break
+      }
+    }
+    if (!definedEverywhere) {
+      continue
+    }
     let plausibleCount = 0
     let allBranchesViable = true
-    for (const ok of [...uniqueObs.keys()].sort()) {
+    for (const ok of sortedObsKeys) {
       const obs = uniqueObs.get(ok)!
       const upd = options.belief.stepWithDiscrepancy(act, options.transitions, obs, options.obsCost)
-      if (!costLe(upd.rawMinRank, cut)) {
+      if (!isFiniteCost(upd.rawMinRank) || !costLe(upd.rawMinRank, cut)) {
         continue
       }
       plausibleCount += 1
@@ -2572,7 +2645,12 @@ export function computeBeliefViabilityKernel<S, A, O>(options: {
   readonly maxRetainedRank?: DiscreteCost
 }): BeliefViabilityKernelResult<A> {
   const cut = options.plausibilityCut ?? ZERO_COST
-  const maxRetained = options.maxRetainedRank ?? INF_COST
+  if (options.maxRetainedRank !== undefined && costLt(options.maxRetainedRank, cut)) {
+    throw new Error(
+      `computeBeliefViabilityKernel maxRetainedRank (${costFormat(options.maxRetainedRank)}) cannot be less than plausibilityCut (${costFormat(cut)})`,
+    )
+  }
+  const maxRetained = options.maxRetainedRank ?? costMax(finiteCost(4n), cut)
   const byKey = new Map<string, RankedBelief<S>>()
   for (const b of options.beliefs) {
     const bk = b.canonicalKey()
@@ -2608,16 +2686,6 @@ export function computeBeliefViabilityKernel<S, A, O>(options: {
       const safeForB: A[] = []
 
       for (const act of options.actions) {
-        let definedAll = true
-        for (const s of cutStates) {
-          if (!options.transitions(s, act).some(o => isFiniteCost(o.transCost))) {
-            definedAll = false
-            break
-          }
-        }
-        if (!definedAll) {
-          continue
-        }
         const pushedRaw = b.pushForwardUnnormalized(act, options.transitions)
         if (pushedRaw.isEmpty()) {
           continue
@@ -2630,12 +2698,55 @@ export function computeBeliefViabilityKernel<S, A, O>(options: {
             uniqueObs.set(ok, obs)
           }
         }
+        const sortedObsKeys = [...uniqueObs.keys()].sort()
+        if (sortedObsKeys.length === 0) {
+          continue
+        }
+        // Every cut-plausible state s must have a finite (s', o) continuation with
+        // beta(s) + tau(s, a, s') + lambda(s', a, o) <= cut!
+        let definedAll = true
+        for (const s of cutStates) {
+          const sRank = b.rankOf(s)
+          if (!isFiniteCost(sRank)) {
+            definedAll = false
+            break
+          }
+          const outs = options.transitions(s, act)
+          let hasValidContinuation = false
+          for (const o of outs) {
+            if (!isFiniteCost(o.transCost)) {
+              continue
+            }
+            const transTotal = costAdd(sRank, o.transCost)
+            if (!costLe(transTotal, cut)) {
+              continue
+            }
+            for (const ok of sortedObsKeys) {
+              const obs = uniqueObs.get(ok)!
+              const obsC = options.obsCost(o.next, obs, act)
+              if (isFiniteCost(obsC) && costLe(costAdd(transTotal, obsC), cut)) {
+                hasValidContinuation = true
+                break
+              }
+            }
+            if (hasValidContinuation) {
+              break
+            }
+          }
+          if (!hasValidContinuation) {
+            definedAll = false
+            break
+          }
+        }
+        if (!definedAll) {
+          continue
+        }
         let plausibleBranches = 0
         let allSafe = true
-        for (const ok of [...uniqueObs.keys()].sort()) {
+        for (const ok of sortedObsKeys) {
           const obs = uniqueObs.get(ok)!
           const upd = b.stepWithDiscrepancy(act, options.transitions, obs, options.obsCost, maxRetained)
-          if (!costLe(upd.rawMinRank, cut)) {
+          if (!isFiniteCost(upd.rawMinRank) || !costLe(upd.rawMinRank, cut)) {
             continue
           }
           plausibleBranches += 1
@@ -3809,7 +3920,7 @@ export class MorphismLibrary<S, A> {
     }
     const exactSum = makeRatio(exactNum, commonDen)
     return Object.freeze({
-      valid: !hasInvalidDl && ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
+      valid: !hasInvalidDl && ratioLe(exactSum, ONE_RATIO),
       scaledSum,
       scaledDenom: KRAFT_DENOM,
       exactSum,
@@ -3862,7 +3973,8 @@ export class MorphismLibrary<S, A> {
       const slack = makeRatio(entryDen - entryNum, entryDen)
       // Find smallest stopBits >= 1n such that 2^{-stopBits} <= slack (i.e. slack.num * 2^{stopBits} >= slack.den)
       let stopBits = 1n
-      while (slack.num * (1n << stopBits) < slack.den && stopBits < KRAFT_SCALE_BITS) {
+      const maxStopBits = maxEntryDl + 1n
+      while (slack.num * (1n << stopBits) < slack.den && stopBits < maxStopBits) {
         stopBits += 1n
       }
       this.stopTokenBits = stopBits
@@ -4559,6 +4671,22 @@ export class MorphismLibrary<S, A> {
       readonly speculativeNext: S | null
     }
 
+    interface SpeculativeTransitionEntry {
+      readonly parentState: S
+      readonly parentKey: string
+      readonly baseMorphismName: string
+      readonly baseCost: DiscreteCost
+      readonly baseDl: bigint
+      readonly speculativeNext: S | null
+      readonly parentExecCost: DiscreteCost
+      readonly parentDl: bigint
+      readonly parentMorNames: readonly string[]
+      readonly parentSteps: readonly A[]
+      readonly parentPathStates: readonly S[]
+      readonly parentSpecChain: readonly SpeculativeRecord[]
+      verified: boolean
+    }
+
     interface SpeculativeOrigin {
       readonly parentState: S
       readonly baseMorphismName: string
@@ -4632,32 +4760,65 @@ export class MorphismLibrary<S, A> {
     let expansions = 0n
     let localInvalidations = 0n
     let baseCalls = 0n
-    const speculativeTransitions: SpeculativeRecord[] = []
+    const speculativeTransitions: SpeculativeTransitionEntry[] = []
+    const verifiedSpecCache = new Map<
+      string,
+      ReturnType<MorphismLibrary<S, A>['verifySpeculativeOutcome']>
+    >()
     let hallucinatedGoal = false
+
+    const verifyCached = (
+      baseMorphismName: string,
+      parentState: S,
+      speculativeNext: S | null,
+    ): ReturnType<MorphismLibrary<S, A>['verifySpeculativeOutcome']> | null => {
+      const pairKey = `${baseMorphismName}\u001f${keyOf(parentState)}`
+      const existing = verifiedSpecCache.get(pairKey)
+      if (existing !== undefined) {
+        return existing
+      }
+      const check = this.verifySpeculativeOutcome(
+        baseMorphismName,
+        parentState,
+        speculativeNext,
+        keyOf,
+        meteredChargeStep,
+      )
+      if (stepBudgetExhausted) {
+        return null
+      }
+      baseCalls += 1n
+      if (check.invalidatedNow) {
+        localInvalidations += 1n
+      }
+      verifiedSpecCache.set(pairKey, check)
+      return check
+    }
 
     while (!open.isEmpty()) {
       const cur = open.pop()
-      if (cur === undefined || closed.has(cur.key)) {
+      if (cur === undefined) {
+        continue
+      }
+      const bestKnown = bestExec.get(cur.key)
+      if (bestKnown !== undefined && costLt(bestKnown, cur.execCost)) {
+        continue
+      }
+      if (closed.has(cur.key)) {
         continue
       }
       if (isGoal(cur.state)) {
         // Certify every unverified speculative step along the goal path before returning found: true!
         let pathCertified = true
         for (const stepRec of cur.speculativeChain) {
-          const check = this.verifySpeculativeOutcome(
+          const check = verifyCached(
             stepRec.baseMorphismName,
             stepRec.parentState,
             stepRec.speculativeNext,
-            keyOf,
-            meteredChargeStep,
           )
-          if (stepBudgetExhausted) {
+          if (check === null || stepBudgetExhausted) {
             pathCertified = false
             break
-          }
-          baseCalls += 1n
-          if (check.invalidatedNow) {
-            localInvalidations += 1n
           }
           if (!check.matched) {
             pathCertified = false
@@ -4671,6 +4832,97 @@ export class MorphismLibrary<S, A> {
         if (!pathCertified) {
           break
         }
+
+        // Optimality guard: before returning a goal at cost G, verify every unverified speculative
+        // transition whose lower bound parentExecCost + base.cost < G so broken shortcuts never hide
+        // strictly cheaper true base paths behind a high-cost non-speculative detour!
+        let recoveredBetterPath = false
+        for (const tr of speculativeTransitions) {
+          if (tr.verified) {
+            continue
+          }
+          const lowerBound = costAdd(tr.parentExecCost, tr.baseCost)
+          if (!costLt(lowerBound, cur.execCost)) {
+            continue
+          }
+          const check = verifyCached(tr.baseMorphismName, tr.parentState, tr.speculativeNext)
+          if (check === null || stepBudgetExhausted) {
+            break
+          }
+          tr.verified = true
+          if (!check.matched && check.baseMorphism !== null && check.baseNextState !== null) {
+            const trueNxt = check.baseNextState
+            const trueKey = keyOf(trueNxt)
+            const recoveredExec = costAdd(tr.parentExecCost, check.baseMorphism.cost)
+            if (costLt(recoveredExec, cur.execCost)) {
+              const prev = bestExec.get(trueKey)
+              if (prev === undefined || costLt(recoveredExec, prev)) {
+                bestExec.set(trueKey, recoveredExec)
+                closed.delete(trueKey)
+                open.push({
+                  state: trueNxt,
+                  key: trueKey,
+                  execCost: recoveredExec,
+                  fCost: costAdd(recoveredExec, evalHeuristic(trueNxt)),
+                  dl: tr.parentDl + check.baseMorphism.descriptionLength,
+                  morNames: [...tr.parentMorNames, check.baseMorphism.name],
+                  steps: [...tr.parentSteps, ...check.baseMorphism.steps],
+                  pathStates: [...tr.parentPathStates, trueNxt],
+                  speculativeChain: tr.parentSpecChain,
+                })
+                recoveredBetterPath = true
+              }
+            }
+          }
+        }
+        if (stepBudgetExhausted) {
+          break
+        }
+        if (recoveredBetterPath) {
+          // Keep this certified goal in open at exact cost G while exploring recovered lower-cost paths!
+          open.push({
+            ...cur,
+            fCost: cur.execCost,
+            speculativeChain: [],
+          })
+          continue
+        }
+
+        // Unexpanded-shortcut admissibility guard: if active shortcuts exist while an unexpanded
+        // queued node still has g < G under a base-derived heuristic, that node could reach the
+        // goal strictly cheaper via a hidden shortcut downstream. Switch cleanly to Dijkstra order!
+        if (heuristicValid && options.heuristic !== undefined && this.activeHypotheses().length > 0) {
+          const hasCheaperUnexpanded = open.values().some(node => {
+            if (closed.has(node.key)) {
+              return false
+            }
+            const bk = bestExec.get(node.key)
+            if (bk !== undefined && costLt(bk, node.execCost)) {
+              return false
+            }
+            return costLt(node.execCost, cur.execCost)
+          })
+          if (hasCheaperUnexpanded) {
+            heuristicValid = false
+            const rebuilt: ExecNode[] = []
+            while (!open.isEmpty()) {
+              const queued = open.pop()
+              if (queued !== undefined) {
+                rebuilt.push({ ...queued, fCost: queued.execCost })
+              }
+            }
+            for (const queued of rebuilt) {
+              open.push(queued)
+            }
+            open.push({
+              ...cur,
+              fCost: cur.execCost,
+              speculativeChain: [],
+            })
+            continue
+          }
+        }
+
         return {
           found: true,
           morphismNames: cur.morNames,
@@ -4696,6 +4948,9 @@ export class MorphismLibrary<S, A> {
 
       let generatedValidSuccessor = false
       for (const mor of generators) {
+        if (stepBudgetExhausted) {
+          break
+        }
         const applied = this.applyWithHypothesisCheck(mor.name, cur.state, keyOf, {
           chargeStep: meteredChargeStep,
         })
@@ -4705,13 +4960,26 @@ export class MorphismLibrary<S, A> {
         if (applied.invalidatedNow) {
           localInvalidations += 1n
         }
+        if (stepBudgetExhausted) {
+          break
+        }
         const usedMor = applied.morphismUsed
         const nxt = applied.nextState
         if (applied.speculative) {
           speculativeTransitions.push({
             parentState: cur.state,
+            parentKey: cur.key,
             baseMorphismName: mor.name,
+            baseCost: mor.cost,
+            baseDl: mor.descriptionLength,
             speculativeNext: nxt,
+            parentExecCost: cur.execCost,
+            parentDl: cur.dl,
+            parentMorNames: cur.morNames,
+            parentSteps: cur.steps,
+            parentPathStates: cur.pathStates,
+            parentSpecChain: cur.speculativeChain,
+            verified: false,
           })
         }
         if (usedMor === null || nxt === null) {
@@ -4719,17 +4987,26 @@ export class MorphismLibrary<S, A> {
         }
         generatedValidSuccessor = true
 
-        // Verify heuristic admissibility when a cheaper shortcut is used: h(u) <= c_used + h(v)
+        // Verify heuristic admissibility when a cheaper shortcut is used: h(u) <= c_used + h(v).
+        // When invalidated mid-search, immediately drain and rebuild `open` with fCost = execCost
+        // so stale heuristic fCost keys never cause suboptimal early goal pops!
         if (heuristicValid && options.heuristic !== undefined && costLt(usedMor.cost, mor.cost)) {
           if (!costLe(rawHeuristic(cur.state), costAdd(usedMor.cost, rawHeuristic(nxt)))) {
             heuristicValid = false
+            const rebuilt: ExecNode[] = []
+            while (!open.isEmpty()) {
+              const queued = open.pop()
+              if (queued !== undefined) {
+                rebuilt.push({ ...queued, fCost: queued.execCost })
+              }
+            }
+            for (const queued of rebuilt) {
+              open.push(queued)
+            }
           }
         }
 
         const nk = keyOf(nxt)
-        if (closed.has(nk)) {
-          continue
-        }
         // Plan gExec uses strictly usedMor.cost (never polluted by search-time probe verification cost)
         const nextExec = costAdd(cur.execCost, usedMor.cost)
         // Always bill Kraft-budgeted base morphism DL (mor.descriptionLength) for unbudgeted shortcuts
@@ -4737,6 +5014,7 @@ export class MorphismLibrary<S, A> {
         const prevExec = bestExec.get(nk)
         if (prevExec === undefined || costLt(nextExec, prevExec)) {
           bestExec.set(nk, nextExec)
+          closed.delete(nk)
           const fCost = costAdd(nextExec, evalHeuristic(nxt))
           const nextSpecChain = applied.speculative
             ? [
@@ -4771,45 +5049,37 @@ export class MorphismLibrary<S, A> {
           })
         }
       }
+      if (stepBudgetExhausted) {
+        break
+      }
 
       // Reactive refutation: if a node reached via an unverified speculative shortcut hits a dead end,
       // run and charge `base` on its parent to refute any broken shortcut and recover the true path!
       if (!generatedValidSuccessor && cur.speculativeOrigin !== undefined) {
         const orig = cur.speculativeOrigin
-        const refutation = this.verifySpeculativeOutcome(
-          orig.baseMorphismName,
-          orig.parentState,
-          cur.state,
-          keyOf,
-          meteredChargeStep,
-        )
-        if (stepBudgetExhausted) {
+        const refutation = verifyCached(orig.baseMorphismName, orig.parentState, cur.state)
+        if (refutation === null || stepBudgetExhausted) {
           break
-        }
-        baseCalls += 1n
-        if (refutation.invalidatedNow) {
-          localInvalidations += 1n
         }
         if (!refutation.matched && refutation.baseMorphism !== null && refutation.baseNextState !== null) {
           const trueNxt = refutation.baseNextState
           const trueKey = keyOf(trueNxt)
-          if (!closed.has(trueKey)) {
-            const recoveredExec = costAdd(orig.parentExecCost, refutation.baseMorphism.cost)
-            const prev = bestExec.get(trueKey)
-            if (prev === undefined || costLt(recoveredExec, prev)) {
-              bestExec.set(trueKey, recoveredExec)
-              open.push({
-                state: trueNxt,
-                key: trueKey,
-                execCost: recoveredExec,
-                fCost: costAdd(recoveredExec, evalHeuristic(trueNxt)),
-                dl: orig.parentDl + refutation.baseMorphism.descriptionLength,
-                morNames: [...orig.parentMorNames, refutation.baseMorphism.name],
-                steps: [...orig.parentSteps, ...refutation.baseMorphism.steps],
-                pathStates: [...orig.parentPathStates, trueNxt],
-                speculativeChain: orig.parentSpecChain,
-              })
-            }
+          const recoveredExec = costAdd(orig.parentExecCost, refutation.baseMorphism.cost)
+          const prev = bestExec.get(trueKey)
+          if (prev === undefined || costLt(recoveredExec, prev)) {
+            bestExec.set(trueKey, recoveredExec)
+            closed.delete(trueKey)
+            open.push({
+              state: trueNxt,
+              key: trueKey,
+              execCost: recoveredExec,
+              fCost: costAdd(recoveredExec, evalHeuristic(trueNxt)),
+              dl: orig.parentDl + refutation.baseMorphism.descriptionLength,
+              morNames: [...orig.parentMorNames, refutation.baseMorphism.name],
+              steps: [...orig.parentSteps, ...refutation.baseMorphism.steps],
+              pathStates: [...orig.parentPathStates, trueNxt],
+              speculativeChain: orig.parentSpecChain,
+            })
           }
         }
       }
@@ -4820,28 +5090,13 @@ export class MorphismLibrary<S, A> {
     // verify visited speculative transitions against base (invalidating broken shortcuts) and
     // run a clean unpruned base-only fallback pass!
     if ((speculativeTransitions.length > 0 || hallucinatedGoal) && !stepBudgetExhausted && expansions < maxExpansions) {
-      const verifiedPairs = new Set<string>()
       let anyMismatch = hallucinatedGoal
       for (const tr of speculativeTransitions) {
-        const pairKey = `${tr.baseMorphismName}\u001f${keyOf(tr.parentState)}`
-        if (verifiedPairs.has(pairKey)) {
-          continue
-        }
-        verifiedPairs.add(pairKey)
-        const check = this.verifySpeculativeOutcome(
-          tr.baseMorphismName,
-          tr.parentState,
-          tr.speculativeNext,
-          keyOf,
-          meteredChargeStep,
-        )
-        if (stepBudgetExhausted) {
+        const check = verifyCached(tr.baseMorphismName, tr.parentState, tr.speculativeNext)
+        if (check === null || stepBudgetExhausted) {
           break
         }
-        baseCalls += 1n
-        if (check.invalidatedNow) {
-          localInvalidations += 1n
-        }
+        tr.verified = true
         if (!check.matched) {
           anyMismatch = true
         }
@@ -4864,7 +5119,14 @@ export class MorphismLibrary<S, A> {
         })
         while (!baseOpen.isEmpty()) {
           const cur = baseOpen.pop()
-          if (cur === undefined || baseClosed.has(cur.key)) {
+          if (cur === undefined) {
+            continue
+          }
+          const bestCur = baseBestExec.get(cur.key)
+          if (bestCur !== undefined && costLt(bestCur, cur.execCost)) {
+            continue
+          }
+          if (baseClosed.has(cur.key)) {
             continue
           }
           if (isGoal(cur.state)) {
@@ -4896,13 +5158,11 @@ export class MorphismLibrary<S, A> {
               continue
             }
             const nk = keyOf(nxt)
-            if (baseClosed.has(nk)) {
-              continue
-            }
             const nextExec = costAdd(cur.execCost, mor.cost)
             const prev = baseBestExec.get(nk)
             if (prev === undefined || costLt(nextExec, prev)) {
               baseBestExec.set(nk, nextExec)
+              baseClosed.delete(nk)
               baseOpen.push({
                 state: nxt,
                 key: nk,
@@ -4970,6 +5230,22 @@ export class MorphismLibrary<S, A> {
       readonly parentState: S
       readonly baseMorphismName: string
       readonly speculativeNext: S | null
+    }
+
+    interface SpeculativeDlEntry {
+      readonly parentState: S
+      readonly parentKey: string
+      readonly baseMorphismName: string
+      readonly baseCost: DiscreteCost
+      readonly baseDl: bigint
+      readonly speculativeNext: S | null
+      readonly parentExecCost: DiscreteCost
+      readonly parentDl: bigint
+      readonly parentMorNames: readonly string[]
+      readonly parentSteps: readonly A[]
+      readonly parentPathStates: readonly S[]
+      readonly parentSpecChain: readonly SpeculativeDlRecord[]
+      verified: boolean
     }
 
     interface SpeculativeDlOrigin {
@@ -5044,31 +5320,64 @@ export class MorphismLibrary<S, A> {
     let expansions = 0n
     let localInvalidations = 0n
     let baseCalls = 0n
-    const speculativeTransitions: SpeculativeDlRecord[] = []
+    const speculativeTransitions: SpeculativeDlEntry[] = []
+    const verifiedSpecCache = new Map<
+      string,
+      ReturnType<MorphismLibrary<S, A>['verifySpeculativeOutcome']>
+    >()
     let hallucinatedGoal = false
+
+    const verifyCached = (
+      baseMorphismName: string,
+      parentState: S,
+      speculativeNext: S | null,
+    ): ReturnType<MorphismLibrary<S, A>['verifySpeculativeOutcome']> | null => {
+      const pairKey = `${baseMorphismName}\u001f${keyOf(parentState)}`
+      const existing = verifiedSpecCache.get(pairKey)
+      if (existing !== undefined) {
+        return existing
+      }
+      const check = this.verifySpeculativeOutcome(
+        baseMorphismName,
+        parentState,
+        speculativeNext,
+        keyOf,
+        meteredChargeStep,
+      )
+      if (stepBudgetExhausted) {
+        return null
+      }
+      baseCalls += 1n
+      if (check.invalidatedNow) {
+        localInvalidations += 1n
+      }
+      verifiedSpecCache.set(pairKey, check)
+      return check
+    }
 
     while (!open.isEmpty()) {
       const cur = open.pop()
-      if (cur === undefined || closed.has(cur.key)) {
+      if (cur === undefined) {
+        continue
+      }
+      const bestKnownDl = bestDl.get(cur.key)
+      if (bestKnownDl !== undefined && bestKnownDl < cur.dl) {
+        continue
+      }
+      if (closed.has(cur.key)) {
         continue
       }
       if (isGoal(cur.state)) {
         let pathCertified = true
         for (const stepRec of cur.speculativeChain) {
-          const check = this.verifySpeculativeOutcome(
+          const check = verifyCached(
             stepRec.baseMorphismName,
             stepRec.parentState,
             stepRec.speculativeNext,
-            keyOf,
-            meteredChargeStep,
           )
-          if (stepBudgetExhausted) {
+          if (check === null || stepBudgetExhausted) {
             pathCertified = false
             break
-          }
-          baseCalls += 1n
-          if (check.invalidatedNow) {
-            localInvalidations += 1n
           }
           if (!check.matched) {
             pathCertified = false
@@ -5082,6 +5391,60 @@ export class MorphismLibrary<S, A> {
         if (!pathCertified) {
           break
         }
+
+        // Optimality guard: before accepting goal at DL D, verify every unverified speculative
+        // transition with parentDl + base.descriptionLength < D so broken shortcuts never mask
+        // shorter-DL true base paths behind a longer-DL non-speculative detour!
+        let recoveredBetterPath = false
+        for (const tr of speculativeTransitions) {
+          if (tr.verified) {
+            continue
+          }
+          if (tr.parentDl + tr.baseDl >= cur.dl) {
+            continue
+          }
+          const check = verifyCached(tr.baseMorphismName, tr.parentState, tr.speculativeNext)
+          if (check === null || stepBudgetExhausted) {
+            break
+          }
+          tr.verified = true
+          if (!check.matched && check.baseMorphism !== null && check.baseNextState !== null) {
+            const trueNxt = check.baseNextState
+            const trueKey = keyOf(trueNxt)
+            const recoveredDl = tr.parentDl + check.baseMorphism.descriptionLength
+            if (recoveredDl < cur.dl) {
+              const prevDl = bestDl.get(trueKey)
+              if (prevDl === undefined || recoveredDl < prevDl) {
+                bestDl.set(trueKey, recoveredDl)
+                closed.delete(trueKey)
+                open.push({
+                  state: trueNxt,
+                  key: trueKey,
+                  dl: recoveredDl,
+                  dlPriority: recoveredDl + dlHeuristic(trueNxt),
+                  execCost: costAdd(tr.parentExecCost, check.baseMorphism.cost),
+                  morNames: [...tr.parentMorNames, check.baseMorphism.name],
+                  steps: [...tr.parentSteps, ...check.baseMorphism.steps],
+                  pathStates: [...tr.parentPathStates, trueNxt],
+                  speculativeChain: tr.parentSpecChain,
+                })
+                recoveredBetterPath = true
+              }
+            }
+          }
+        }
+        if (stepBudgetExhausted) {
+          break
+        }
+        if (recoveredBetterPath) {
+          open.push({
+            ...cur,
+            dlPriority: cur.dl,
+            speculativeChain: [],
+          })
+          continue
+        }
+
         return {
           found: true,
           morphismNames: cur.morNames,
@@ -5106,6 +5469,9 @@ export class MorphismLibrary<S, A> {
 
       let generatedValidSuccessor = false
       for (const mor of generators) {
+        if (stepBudgetExhausted) {
+          break
+        }
         const applied = this.applyWithHypothesisCheck(mor.name, cur.state, keyOf, {
           chargeStep: meteredChargeStep,
         })
@@ -5115,13 +5481,26 @@ export class MorphismLibrary<S, A> {
         if (applied.invalidatedNow) {
           localInvalidations += 1n
         }
+        if (stepBudgetExhausted) {
+          break
+        }
         const usedMor = applied.morphismUsed
         const nxt = applied.nextState
         if (applied.speculative) {
           speculativeTransitions.push({
             parentState: cur.state,
+            parentKey: cur.key,
             baseMorphismName: mor.name,
+            baseCost: mor.cost,
+            baseDl: mor.descriptionLength,
             speculativeNext: nxt,
+            parentExecCost: cur.execCost,
+            parentDl: cur.dl,
+            parentMorNames: cur.morNames,
+            parentSteps: cur.steps,
+            parentPathStates: cur.pathStates,
+            parentSpecChain: cur.speculativeChain,
+            verified: false,
           })
         }
         if (usedMor === null || nxt === null) {
@@ -5129,14 +5508,12 @@ export class MorphismLibrary<S, A> {
         }
         generatedValidSuccessor = true
         const nk = keyOf(nxt)
-        if (closed.has(nk)) {
-          continue
-        }
         // Always bill Kraft-budgeted base DL (mor.descriptionLength) when an unbudgeted shortcut executes
         const nextDl = cur.dl + mor.descriptionLength
         const prevDl = bestDl.get(nk)
         if (prevDl === undefined || nextDl < prevDl) {
           bestDl.set(nk, nextDl)
+          closed.delete(nk)
           const nextSpecChain = applied.speculative
             ? [
                 ...cur.speculativeChain,
@@ -5170,71 +5547,48 @@ export class MorphismLibrary<S, A> {
           })
         }
       }
+      if (stepBudgetExhausted) {
+        break
+      }
 
       if (!generatedValidSuccessor && cur.speculativeOrigin !== undefined) {
         const orig = cur.speculativeOrigin
-        const refutation = this.verifySpeculativeOutcome(
-          orig.baseMorphismName,
-          orig.parentState,
-          cur.state,
-          keyOf,
-          meteredChargeStep,
-        )
-        if (stepBudgetExhausted) {
+        const refutation = verifyCached(orig.baseMorphismName, orig.parentState, cur.state)
+        if (refutation === null || stepBudgetExhausted) {
           break
-        }
-        baseCalls += 1n
-        if (refutation.invalidatedNow) {
-          localInvalidations += 1n
         }
         if (!refutation.matched && refutation.baseMorphism !== null && refutation.baseNextState !== null) {
           const trueNxt = refutation.baseNextState
           const trueKey = keyOf(trueNxt)
-          if (!closed.has(trueKey)) {
-            const recoveredDl = orig.parentDl + refutation.baseMorphism.descriptionLength
-            const prevDl = bestDl.get(trueKey)
-            if (prevDl === undefined || recoveredDl < prevDl) {
-              bestDl.set(trueKey, recoveredDl)
-              open.push({
-                state: trueNxt,
-                key: trueKey,
-                dl: recoveredDl,
-                dlPriority: recoveredDl + dlHeuristic(trueNxt),
-                execCost: costAdd(orig.parentExecCost, refutation.baseMorphism.cost),
-                morNames: [...orig.parentMorNames, refutation.baseMorphism.name],
-                steps: [...orig.parentSteps, ...refutation.baseMorphism.steps],
-                pathStates: [...orig.parentPathStates, trueNxt],
-                speculativeChain: orig.parentSpecChain,
-              })
-            }
+          const recoveredDl = orig.parentDl + refutation.baseMorphism.descriptionLength
+          const prevDl = bestDl.get(trueKey)
+          if (prevDl === undefined || recoveredDl < prevDl) {
+            bestDl.set(trueKey, recoveredDl)
+            closed.delete(trueKey)
+            open.push({
+              state: trueNxt,
+              key: trueKey,
+              dl: recoveredDl,
+              dlPriority: recoveredDl + dlHeuristic(trueNxt),
+              execCost: costAdd(orig.parentExecCost, refutation.baseMorphism.cost),
+              morNames: [...orig.parentMorNames, refutation.baseMorphism.name],
+              steps: [...orig.parentSteps, ...refutation.baseMorphism.steps],
+              pathStates: [...orig.parentPathStates, trueNxt],
+              speculativeChain: orig.parentSpecChain,
+            })
           }
         }
       }
     }
 
     if ((speculativeTransitions.length > 0 || hallucinatedGoal) && !stepBudgetExhausted && expansions < maxExpansions) {
-      const verifiedPairs = new Set<string>()
       let anyMismatch = hallucinatedGoal
       for (const tr of speculativeTransitions) {
-        const pairKey = `${tr.baseMorphismName}\u001f${keyOf(tr.parentState)}`
-        if (verifiedPairs.has(pairKey)) {
-          continue
-        }
-        verifiedPairs.add(pairKey)
-        const check = this.verifySpeculativeOutcome(
-          tr.baseMorphismName,
-          tr.parentState,
-          tr.speculativeNext,
-          keyOf,
-          meteredChargeStep,
-        )
-        if (stepBudgetExhausted) {
+        const check = verifyCached(tr.baseMorphismName, tr.parentState, tr.speculativeNext)
+        if (check === null || stepBudgetExhausted) {
           break
         }
-        baseCalls += 1n
-        if (check.invalidatedNow) {
-          localInvalidations += 1n
-        }
+        tr.verified = true
         if (!check.matched) {
           anyMismatch = true
         }
@@ -5257,7 +5611,14 @@ export class MorphismLibrary<S, A> {
         })
         while (!baseOpen.isEmpty()) {
           const cur = baseOpen.pop()
-          if (cur === undefined || baseClosed.has(cur.key)) {
+          if (cur === undefined) {
+            continue
+          }
+          const bestCur = baseBestDl.get(cur.key)
+          if (bestCur !== undefined && bestCur < cur.dl) {
+            continue
+          }
+          if (baseClosed.has(cur.key)) {
             continue
           }
           if (isGoal(cur.state)) {
@@ -5288,13 +5649,11 @@ export class MorphismLibrary<S, A> {
               continue
             }
             const nk = keyOf(nxt)
-            if (baseClosed.has(nk)) {
-              continue
-            }
             const nextDl = cur.dl + mor.descriptionLength
             const prev = baseBestDl.get(nk)
             if (prev === undefined || nextDl < prev) {
               baseBestDl.set(nk, nextDl)
+              baseClosed.delete(nk)
               baseOpen.push({
                 state: nxt,
                 key: nk,
@@ -5390,28 +5749,70 @@ export interface FrozenSetSnapshot<V> extends Iterable<V> {
   readonly clear: () => never
 }
 
-const TYPED_ARRAY_MUTATORS = new Set<string | symbol>([
-  'set',
-  'fill',
-  'reverse',
-  'sort',
-  'copyWithin',
-  'setInt8',
-  'setUint8',
-  'setInt16',
-  'setUint16',
-  'setInt32',
-  'setUint32',
-  'setBigInt64',
-  'setBigUint64',
-  'setFloat32',
-  'setFloat64',
+const TYPED_ARRAY_READ_ALLOWLIST = new Set<string | symbol>([
+  'byteLength',
+  'byteOffset',
+  'length',
+  'BYTES_PER_ELEMENT',
+  'buffer',
+  'subarray',
+  'slice',
+  'at',
+  'entries',
+  'keys',
+  'values',
+  'forEach',
+  'every',
+  'some',
+  'find',
+  'findIndex',
+  'includes',
+  'indexOf',
+  'lastIndexOf',
+  'join',
+  'reduce',
+  'reduceRight',
+  'filter',
+  'map',
+  'toString',
+  'toLocaleString',
+  'valueOf',
+  'constructor',
+  Symbol.iterator,
+  Symbol.toStringTag,
 ])
 
-const ARRAY_BUFFER_MUTATORS = new Set<string | symbol>([
-  'resize',
-  'transfer',
-  'transferToFixedLength',
+const DATA_VIEW_READ_ALLOWLIST = new Set<string | symbol>([
+  'byteLength',
+  'byteOffset',
+  'buffer',
+  'constructor',
+  'toString',
+  'valueOf',
+  Symbol.toStringTag,
+  'getInt8',
+  'getUint8',
+  'getInt16',
+  'getUint16',
+  'getInt32',
+  'getUint32',
+  'getFloat16',
+  'getFloat32',
+  'getFloat64',
+  'getBigInt64',
+  'getBigUint64',
+])
+
+const ARRAY_BUFFER_READ_ALLOWLIST = new Set<string | symbol>([
+  'byteLength',
+  'maxByteLength',
+  'resizable',
+  'detached',
+  'slice',
+  'constructor',
+  'toString',
+  'valueOf',
+  Symbol.toStringTag,
 ])
 
 const FROZEN_MAP_SNAPSHOTS = new WeakSet<object>()
@@ -5433,13 +5834,6 @@ export function isFrozenTypedArraySnapshot(value: unknown): value is ArrayBuffer
   )
 }
 
-export function unwrapFrozenTypedArraySnapshot(value: unknown): ArrayBufferView | undefined {
-  if (value !== null && typeof value === 'object') {
-    return FROZEN_TYPED_ARRAY_SNAPSHOTS.get(value as object)
-  }
-  return undefined
-}
-
 export function isFrozenArrayBufferSnapshot(value: unknown): value is ArrayBuffer {
   return (
     value !== null &&
@@ -5448,21 +5842,56 @@ export function isFrozenArrayBufferSnapshot(value: unknown): value is ArrayBuffe
   )
 }
 
-export function unwrapFrozenArrayBufferSnapshot(value: unknown): ArrayBuffer | undefined {
-  if (value !== null && typeof value === 'object') {
-    return FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(value as object)
+/**
+ * Safe read-only byte-copying reader for frozen binary snapshots (TypedArray, DataView, ArrayBuffer).
+ * Always copies bytes into a brand-new detached Uint8Array so callers can NEVER mutate the
+ * backing buffer of a stored snapshot or ArtifactStore entry.
+ */
+export function readFrozenBinarySnapshot(
+  value: unknown,
+): { readonly constructorName: string; readonly bytes: Uint8Array } | undefined {
+  if (value === null || typeof value !== 'object') {
+    return undefined
+  }
+  const obj = value as object
+  const view = FROZEN_TYPED_ARRAY_SNAPSHOTS.get(obj)
+  if (view !== undefined) {
+    const copy = new Uint8Array(view.byteLength)
+    copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
+    return Object.freeze({
+      constructorName: view.constructor.name,
+      bytes: copy,
+    })
+  }
+  const buf = FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(obj)
+  if (buf !== undefined) {
+    const copy = new Uint8Array(buf.byteLength)
+    copy.set(new Uint8Array(buf))
+    return Object.freeze({
+      constructorName: 'ArrayBuffer',
+      bytes: copy,
+    })
   }
   return undefined
 }
 
 function freezeArrayBuffer(buf: ArrayBuffer): ArrayBuffer {
   const clonedBuf = buf.slice(0)
-  const frozenBuf = new Proxy(clonedBuf, {
+  const frozenBuf: ArrayBuffer = new Proxy(clonedBuf, {
     get(target, prop, receiver) {
-      if (ARRAY_BUFFER_MUTATORS.has(prop)) {
-        return (): never => {
-          throw new TypeError('Cannot mutate frozen ArrayBuffer snapshot')
-        }
+      if (prop === 'then') {
+        return undefined
+      }
+      if (!ARRAY_BUFFER_READ_ALLOWLIST.has(prop)) {
+        throw new TypeError(
+          `Cannot access non-readonly property '${String(prop)}' on frozen ArrayBuffer snapshot`,
+        )
+      }
+      if (prop === 'constructor') {
+        return target.constructor
+      }
+      if (prop === 'valueOf') {
+        return (): ArrayBuffer => frozenBuf
       }
       if (prop === 'slice') {
         return (...args: Parameters<ArrayBuffer['slice']>): ArrayBuffer =>
@@ -5492,22 +5921,78 @@ function freezeArrayBuffer(buf: ArrayBuffer): ArrayBuffer {
   return frozenBuf
 }
 
-function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
+function cloneViewToStandardBuffer(view: ArrayBufferView): {
+  readonly clonedBuffer: ArrayBuffer
+  readonly clonedView: ArrayBufferView
+  readonly isDataView: boolean
+} {
   const rawBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
   const clonedBuffer = new ArrayBuffer(view.byteLength)
   new Uint8Array(clonedBuffer).set(rawBytes)
-  const Ctor = view.constructor as new (buffer: ArrayBuffer, byteOffset?: number, length?: number) => T
-  const clonedView =
-    view instanceof DataView
-      ? (new DataView(clonedBuffer) as unknown as T)
-      : new Ctor(clonedBuffer)
+
+  if (view instanceof DataView) {
+    return { clonedBuffer, clonedView: new DataView(clonedBuffer), isDataView: true }
+  }
+  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(view)) {
+    return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Int8Array) {
+    return { clonedBuffer, clonedView: new Int8Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Uint8ClampedArray) {
+    return { clonedBuffer, clonedView: new Uint8ClampedArray(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Uint8Array) {
+    return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Int16Array) {
+    return { clonedBuffer, clonedView: new Int16Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Uint16Array) {
+    return { clonedBuffer, clonedView: new Uint16Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Int32Array) {
+    return { clonedBuffer, clonedView: new Int32Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof Uint32Array) {
+    return { clonedBuffer, clonedView: new Uint32Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof BigInt64Array) {
+    return { clonedBuffer, clonedView: new BigInt64Array(clonedBuffer), isDataView: false }
+  }
+  if (view instanceof BigUint64Array) {
+    return { clonedBuffer, clonedView: new BigUint64Array(clonedBuffer), isDataView: false }
+  }
+  return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
+}
+
+function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
+  const { clonedBuffer, clonedView, isDataView } = cloneViewToStandardBuffer(view)
 
   const frozenProxy = new Proxy(clonedView, {
     get(target, prop, receiver) {
-      if (TYPED_ARRAY_MUTATORS.has(prop)) {
-        return (): never => {
-          throw new TypeError('Cannot mutate frozen TypedArray snapshot')
+      if (prop === 'then') {
+        return undefined
+      }
+      if (isDataView) {
+        if (!DATA_VIEW_READ_ALLOWLIST.has(prop)) {
+          throw new TypeError(
+            `Cannot access non-readonly property '${String(prop)}' on frozen DataView snapshot`,
+          )
         }
+      } else {
+        const isNumericIndex = typeof prop === 'string' && /^(?:0|[1-9]\d*)$/.test(prop)
+        if (!isNumericIndex && !TYPED_ARRAY_READ_ALLOWLIST.has(prop)) {
+          throw new TypeError(
+            `Cannot access non-readonly property '${String(prop)}' on frozen TypedArray snapshot`,
+          )
+        }
+      }
+      if (prop === 'constructor') {
+        return target.constructor
+      }
+      if (prop === 'valueOf') {
+        return (): ArrayBufferView => frozenProxy
       }
       if (prop === 'buffer') {
         return freezeArrayBuffer(clonedBuffer)
@@ -5521,6 +6006,65 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
               return freezeArrayBufferView(derived)
             }
             return derived
+          }
+        }
+      }
+      if (
+        prop === 'forEach' ||
+        prop === 'every' ||
+        prop === 'some' ||
+        prop === 'find' ||
+        prop === 'findIndex'
+      ) {
+        const method = Reflect.get(target, prop, target)
+        if (typeof method === 'function') {
+          return (cb: unknown, thisArg?: unknown): unknown => {
+            if (typeof cb !== 'function') {
+              throw new TypeError(`${String(prop)} callback must be a function`)
+            }
+            return (method as (fn: (val: unknown, idx: number) => unknown) => unknown).call(
+              target,
+              (val: unknown, idx: number) =>
+                (cb as (...a: unknown[]) => unknown).call(thisArg, val, idx, frozenProxy),
+            )
+          }
+        }
+      }
+      if (prop === 'filter' || prop === 'map') {
+        const method = Reflect.get(target, prop, target)
+        if (typeof method === 'function') {
+          return (cb: unknown, thisArg?: unknown): unknown => {
+            if (typeof cb !== 'function') {
+              throw new TypeError(`${String(prop)} callback must be a function`)
+            }
+            const derived = (
+              method as (fn: (val: unknown, idx: number) => unknown) => unknown
+            ).call(
+              target,
+              (val: unknown, idx: number) =>
+                (cb as (...a: unknown[]) => unknown).call(thisArg, val, idx, frozenProxy),
+            )
+            if (ArrayBuffer.isView(derived)) {
+              return freezeArrayBufferView(derived)
+            }
+            return derived
+          }
+        }
+      }
+      if (prop === 'reduce' || prop === 'reduceRight') {
+        const method = Reflect.get(target, prop, target)
+        if (typeof method === 'function') {
+          return (...args: unknown[]): unknown => {
+            const cb = args[0]
+            if (typeof cb !== 'function') {
+              throw new TypeError(`${String(prop)} callback must be a function`)
+            }
+            const wrapped = (acc: unknown, val: unknown, idx: number): unknown =>
+              (cb as (...a: unknown[]) => unknown).call(undefined, acc, val, idx, frozenProxy)
+            if (args.length >= 2) {
+              return (method as (...a: unknown[]) => unknown).call(target, wrapped, args[1])
+            }
+            return (method as (...a: unknown[]) => unknown).call(target, wrapped)
           }
         }
       }
@@ -5545,7 +6089,7 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
     },
   })
   FROZEN_TYPED_ARRAY_SNAPSHOTS.set(frozenProxy, clonedView)
-  return frozenProxy
+  return frozenProxy as unknown as T
 }
 
 function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unknown {
@@ -5584,9 +6128,7 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
     const backing = new Map<unknown, unknown>()
     const snapshot = {
       kind: 'frozen_map_snapshot' as const,
-      get size(): number {
-        return frozenEntries.length
-      },
+      size: 0,
       entries: frozenEntries as readonly (readonly [unknown, unknown])[],
       get: (k: unknown) => backing.get(k),
       has: (k: unknown) => backing.has(k),
@@ -5620,6 +6162,7 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
       frozenEntries.push(Object.freeze([ck, cv] as const))
       backing.set(ck, cv)
     }
+    snapshot.size = frozenEntries.length
     Object.freeze(frozenEntries)
     return Object.freeze(snapshot)
   }
@@ -5629,9 +6172,7 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
     const backing = new Set<unknown>()
     const snapshot = {
       kind: 'frozen_set_snapshot' as const,
-      get size(): number {
-        return frozenValues.length
-      },
+      size: 0,
       values: frozenValues as readonly unknown[],
       has: (v: unknown) => backing.has(v),
       forEach: (cb: (val: unknown, val2: unknown) => void) => {
@@ -5661,6 +6202,7 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
       frozenValues.push(ci)
       backing.add(ci)
     }
+    snapshot.size = frozenValues.length
     Object.freeze(frozenValues)
     return Object.freeze(snapshot)
   }
@@ -5677,7 +6219,12 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
   const out: Record<string, unknown> = {}
   seen.set(obj, out)
   for (const key of Object.keys(value as Record<string, unknown>)) {
-    out[key] = deepSnapshotInner((value as Record<string, unknown>)[key], seen)
+    Object.defineProperty(out, key, {
+      value: deepSnapshotInner((value as Record<string, unknown>)[key], seen),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
   }
   return Object.freeze(out)
 }
@@ -5732,6 +6279,7 @@ export interface CandidateIrExecutionResult<A> {
   readonly instructionsExecuted: bigint
   readonly haltedReason:
     | 'halted'
+    | 'invalid_ir'
     | 'fuel_exhausted'
     | 'memory_exhausted'
     | 'stack_underflow'
@@ -5744,11 +6292,321 @@ export interface CandidateIrExecutionResult<A> {
   readonly finalObs: readonly bigint[]
 }
 
+function isTrustedFrozenBinaryProxy(obj: object): boolean {
+  return FROZEN_TYPED_ARRAY_SNAPSHOTS.has(obj) || FROZEN_ARRAY_BUFFER_SNAPSHOTS.has(obj)
+}
+
+/**
+ * Rejects native, `.bind()`-bound, and `Proxy`-wrapped functions whose source collapses to
+ * `"function () { [native code] }"` or locks a hidden `this` binding past B_dl / readOnlyView.
+ */
+export function isOpaqueNativeOrBoundFunction(fn: unknown): boolean {
+  if (typeof fn !== 'function') {
+    return true
+  }
+  if (nodeTypes.isProxy(fn)) {
+    return true
+  }
+  try {
+    const src = Function.prototype.toString.call(fn)
+    return /\{\s*\[native code\]\s*\}$/.test(src)
+  } catch {
+    return true
+  }
+}
+
+const TYPED_ARRAY_BASE_PROTOTYPE: object | null = Object.getPrototypeOf(Uint8Array.prototype)
+const BUILT_IN_SAFE_PROTOTYPES = new Set<object | null>([
+  Object.prototype,
+  Array.prototype,
+  Function.prototype,
+  Map.prototype,
+  Set.prototype,
+  ArrayBuffer.prototype,
+  DataView.prototype,
+  Uint8Array.prototype,
+  Int8Array.prototype,
+  Uint8ClampedArray.prototype,
+  Int16Array.prototype,
+  Uint16Array.prototype,
+  Int32Array.prototype,
+  Uint32Array.prototype,
+  BigInt64Array.prototype,
+  BigUint64Array.prototype,
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  ...(typeof Buffer !== 'undefined' ? [Buffer.prototype] : []),
+])
+
+/**
+ * Detects JS Proxies and getter/setter accessor property descriptors on an object (own keys and
+ * custom prototype chain) so evaluation boundaries reject TOCTOU getter/Proxy attacks fail-closed
+ * without invoking untrusted getters or traps.
+ */
+export function hasAccessorProperty(obj: unknown, keys?: readonly string[]): boolean {
+  if (obj === null || obj === undefined || typeof obj !== 'object') {
+    return false
+  }
+  if (isTrustedFrozenBinaryProxy(obj as object)) {
+    return false
+  }
+  if (nodeTypes.isProxy(obj)) {
+    return true
+  }
+  const checked = new Set<string | symbol>()
+  let cur: object | null = obj as object
+  while (cur !== null && !BUILT_IN_SAFE_PROTOTYPES.has(cur)) {
+    if (nodeTypes.isProxy(cur) && !isTrustedFrozenBinaryProxy(cur)) {
+      return true
+    }
+    for (const k of Reflect.ownKeys(cur)) {
+      if (checked.has(k)) {
+        continue
+      }
+      checked.add(k)
+      const desc = Object.getOwnPropertyDescriptor(cur, k)
+      if (desc !== undefined && (typeof desc.get === 'function' || typeof desc.set === 'function')) {
+        return true
+      }
+    }
+    if (keys !== undefined) {
+      for (const k of keys) {
+        const desc = Object.getOwnPropertyDescriptor(cur, k)
+        if (desc !== undefined && (typeof desc.get === 'function' || typeof desc.set === 'function')) {
+          return true
+        }
+      }
+    }
+    cur = Object.getPrototypeOf(cur)
+  }
+  return false
+}
+
+/**
+ * Cycle-safe recursive check for untrusted JS Proxies or accessor properties anywhere inside a
+ * plain object, array, Map, or Set graph (skipping brand-verified boundary read-only snapshots).
+ */
+export function hasDeepAccessorOrProxy(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): boolean {
+  if (value === null || value === undefined) {
+    return false
+  }
+  if (typeof value === 'function') {
+    return nodeTypes.isProxy(value)
+  }
+  if (typeof value !== 'object') {
+    return false
+  }
+  const obj = value as object
+  if (seen.has(obj)) {
+    return false
+  }
+  seen.add(obj)
+  if (
+    FROZEN_MAP_SNAPSHOTS.has(obj) ||
+    FROZEN_SET_SNAPSHOTS.has(obj) ||
+    FROZEN_TYPED_ARRAY_SNAPSHOTS.has(obj) ||
+    FROZEN_ARRAY_BUFFER_SNAPSHOTS.has(obj)
+  ) {
+    return false
+  }
+  if (nodeTypes.isProxy(obj) || hasAccessorProperty(obj)) {
+    return true
+  }
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return false
+  }
+  if (value instanceof Map) {
+    for (const [k, v] of value.entries()) {
+      if (hasDeepAccessorOrProxy(k, seen) || hasDeepAccessorOrProxy(v, seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  if (value instanceof Set) {
+    for (const item of value.values()) {
+      if (hasDeepAccessorOrProxy(item, seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  if (Array.isArray(value)) {
+    const rec = value as unknown as Record<string | symbol, unknown>
+    for (const k of Reflect.ownKeys(obj)) {
+      if (k === 'length') {
+        continue
+      }
+      if (hasDeepAccessorOrProxy(rec[k], seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  const rec = value as Record<string | symbol, unknown>
+  for (const k of Reflect.ownKeys(obj)) {
+    if (hasDeepAccessorOrProxy(rec[k], seen)) {
+      return true
+    }
+  }
+  return false
+}
+
+function arrayExtraEnumerableKeys(arr: readonly unknown[]): readonly string[] {
+  const out: string[] = []
+  for (const k of Object.keys(arr)) {
+    if (!/^(?:0|[1-9]\d*)$/.test(k)) {
+      out.push(k)
+      continue
+    }
+    const idx = Number(k)
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= arr.length) {
+      out.push(k)
+    }
+  }
+  out.sort()
+  return out
+}
+
+function isNonNegSafeInt(n: unknown): n is number {
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && Number.isSafeInteger(n)
+}
+
+function validateIrOp(inst: unknown): { readonly valid: boolean; readonly hasExtraKeys: boolean } {
+  if (inst === null || typeof inst !== 'object' || Array.isArray(inst) || hasAccessorProperty(inst)) {
+    return { valid: false, hasExtraKeys: false }
+  }
+  const rec = inst as Record<string, unknown>
+  const keys = Object.keys(rec)
+  switch (rec.op) {
+    case 'push_obs':
+      return {
+        valid: isNonNegSafeInt(rec.channel),
+        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'channel'),
+      }
+    case 'push_const':
+      return {
+        valid: typeof rec.value === 'bigint',
+        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'value'),
+      }
+    case 'cmp_eq':
+    case 'cmp_lt':
+    case 'add':
+    case 'sub':
+    case 'halt':
+      return {
+        valid: true,
+        hasExtraKeys: keys.some(k => k !== 'op'),
+      }
+    case 'branch':
+    case 'jump':
+      return {
+        valid: isNonNegSafeInt(rec.targetPc),
+        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'targetPc'),
+      }
+    case 'emit_action':
+      return {
+        valid: isNonNegSafeInt(rec.actionIndex),
+        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'actionIndex'),
+      }
+    case 'call_macro':
+      return {
+        valid: isNonNegSafeInt(rec.macroId),
+        hasExtraKeys: keys.some(k => k !== 'op' && k !== 'macroId'),
+      }
+    default:
+      return { valid: false, hasExtraKeys: false }
+  }
+}
+
+export function validateDiscreteCandidateIr(ir: unknown): {
+  readonly valid: boolean
+  readonly hasExtraKeys: boolean
+  readonly reason?: string
+} {
+  if (ir === null || typeof ir !== 'object' || Array.isArray(ir)) {
+    return { valid: false, hasExtraKeys: false, reason: 'not_an_object' }
+  }
+  if (hasAccessorProperty(ir)) {
+    return { valid: false, hasExtraKeys: false, reason: 'accessor_property' }
+  }
+  const rec = ir as Record<string, unknown>
+  if (rec.kind !== 'discrete_candidate_ir' || !Array.isArray(rec.instructions)) {
+    return { valid: false, hasExtraKeys: false, reason: 'invalid_shape' }
+  }
+  if (hasAccessorProperty(rec.instructions)) {
+    return { valid: false, hasExtraKeys: false, reason: 'instructions_accessor' }
+  }
+  let hasExtraKeys =
+    Object.keys(rec).some(k => k !== 'kind' && k !== 'instructions' && k !== 'macros') ||
+    arrayExtraEnumerableKeys(rec.instructions).length > 0
+  for (const inst of rec.instructions) {
+    const check = validateIrOp(inst)
+    if (!check.valid) {
+      return { valid: false, hasExtraKeys, reason: 'invalid_instruction' }
+    }
+    if (check.hasExtraKeys) {
+      hasExtraKeys = true
+    }
+  }
+  if (rec.macros !== undefined) {
+    if (!Array.isArray(rec.macros) || hasAccessorProperty(rec.macros)) {
+      return { valid: false, hasExtraKeys, reason: 'invalid_macros' }
+    }
+    if (arrayExtraEnumerableKeys(rec.macros).length > 0) {
+      hasExtraKeys = true
+    }
+    const seenMacroIds = new Set<number>()
+    for (const mac of rec.macros) {
+      if (mac === null || typeof mac !== 'object' || Array.isArray(mac) || hasAccessorProperty(mac)) {
+        return { valid: false, hasExtraKeys, reason: 'invalid_macro_entry' }
+      }
+      const mRec = mac as Record<string, unknown>
+      if (!isNonNegSafeInt(mRec.id)) {
+        return { valid: false, hasExtraKeys, reason: 'negative_or_invalid_macro_id' }
+      }
+      if (seenMacroIds.has(mRec.id)) {
+        return { valid: false, hasExtraKeys, reason: 'duplicate_macro_id' }
+      }
+      seenMacroIds.add(mRec.id)
+      if (!Array.isArray(mRec.instructions) || hasAccessorProperty(mRec.instructions)) {
+        return { valid: false, hasExtraKeys, reason: 'invalid_macro_instructions' }
+      }
+      if (
+        Object.keys(mRec).some(k => k !== 'id' && k !== 'instructions') ||
+        arrayExtraEnumerableKeys(mRec.instructions).length > 0
+      ) {
+        hasExtraKeys = true
+      }
+      for (const inst of mRec.instructions) {
+        const check = validateIrOp(inst)
+        if (!check.valid) {
+          return { valid: false, hasExtraKeys, reason: 'invalid_macro_instruction' }
+        }
+        if (check.hasExtraKeys) {
+          hasExtraKeys = true
+        }
+      }
+    }
+  }
+  return { valid: true, hasExtraKeys }
+}
+
+export function isValidDiscreteCandidateIr(ir: unknown): ir is DiscreteCandidateIr {
+  return validateDiscreteCandidateIr(ir).valid
+}
+
 function irOpBitLength(inst: CandidateIrOp): bigint {
-  // 4-bit prefix-free opcode tag (11 opcodes <= 16) + Elias-gamma operands
+  // 4-bit prefix-free opcode tag (11 opcodes <= 16) + injective Elias-gamma operands
+  // Fail closed on any negative or non-integer unsigned index operand!
   switch (inst.op) {
     case 'push_obs':
-      return 4n + eliasGammaNonNegBits(BigInt(inst.channel < 0 ? 0 : inst.channel))
+      if (!isNonNegSafeInt(inst.channel)) {
+        throw new RangeError(`DiscreteCandidateIr push_obs channel must be a non-negative integer, got ${String(inst.channel)}`)
+      }
+      return 4n + eliasGammaNonNegBits(BigInt(inst.channel))
     case 'push_const':
       return 4n + eliasGammaSignedBits(inst.value)
     case 'cmp_eq':
@@ -5759,20 +6617,33 @@ function irOpBitLength(inst: CandidateIrOp): bigint {
       return 4n
     case 'branch':
     case 'jump':
-      return 4n + eliasGammaNonNegBits(BigInt(inst.targetPc < 0 ? 0 : inst.targetPc))
+      if (!isNonNegSafeInt(inst.targetPc)) {
+        throw new RangeError(`DiscreteCandidateIr ${inst.op} targetPc must be a non-negative integer, got ${String(inst.targetPc)}`)
+      }
+      return 4n + eliasGammaNonNegBits(BigInt(inst.targetPc))
     case 'emit_action':
-      return 4n + eliasGammaNonNegBits(BigInt(inst.actionIndex < 0 ? 0 : inst.actionIndex))
+      if (!isNonNegSafeInt(inst.actionIndex)) {
+        throw new RangeError(`DiscreteCandidateIr emit_action actionIndex must be a non-negative integer, got ${String(inst.actionIndex)}`)
+      }
+      return 4n + eliasGammaNonNegBits(BigInt(inst.actionIndex))
     case 'call_macro':
-      return 4n + eliasGammaNonNegBits(BigInt(inst.macroId < 0 ? 0 : inst.macroId))
+      if (!isNonNegSafeInt(inst.macroId)) {
+        throw new RangeError(`DiscreteCandidateIr call_macro macroId must be a non-negative integer, got ${String(inst.macroId)}`)
+      }
+      return 4n + eliasGammaNonNegBits(BigInt(inst.macroId))
   }
 }
 
 /**
  * Exact prefix-free serialized bit length of a Pure Data-Encoded DiscreteCandidateIr.
- * Satisfies Kraft's inequality over all finite IR programs (includes self-delimiting
- * length prefixes + dedicated stop token bit).
+ * Satisfies Kraft's inequality over all finite valid IR programs (includes self-delimiting
+ * length prefixes + dedicated stop token bit; rejects negative indices & duplicate macro IDs fail-closed).
  */
 export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
+  const check = validateDiscreteCandidateIr(ir)
+  if (!check.valid) {
+    throw new RangeError(`Invalid DiscreteCandidateIr (${check.reason ?? 'unknown'})`)
+  }
   const macros = ir.macros ?? []
   let bits =
     eliasGammaNonNegBits(BigInt(ir.instructions.length)) +
@@ -5783,7 +6654,7 @@ export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
   const sortedMacros = [...macros].sort((a, b) => a.id - b.id)
   for (const mac of sortedMacros) {
     bits +=
-      eliasGammaNonNegBits(BigInt(mac.id < 0 ? 0 : mac.id)) +
+      eliasGammaNonNegBits(BigInt(mac.id)) +
       eliasGammaNonNegBits(BigInt(mac.instructions.length))
     for (const inst of mac.instructions) {
       bits += irOpBitLength(inst)
@@ -5798,8 +6669,7 @@ export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
  * Used as a fallback B_dl measurement when a candidate does not provide a DiscreteCandidateIr.
  */
 export function canonicalValueDescriptionBits(value: unknown): bigint {
-  const seen = new WeakSet<object>()
-  const measure = (v: unknown): bigint => {
+  const measure = (v: unknown, seen: Set<object>): bigint => {
     if (v === null || v === undefined) {
       return 2n
     }
@@ -5810,7 +6680,10 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
       return 3n + eliasGammaSignedBits(v)
     }
     if (typeof v === 'number') {
-      return 3n + eliasGammaSignedBits(BigInt(v | 0))
+      if (Number.isSafeInteger(v)) {
+        return 4n + eliasGammaSignedBits(BigInt(v))
+      }
+      return 68n
     }
     if (typeof v === 'string') {
       return 3n + stringPrefixFreeBits(v)
@@ -5850,52 +6723,108 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
       if (v instanceof Map) {
         let bits = 4n + eliasGammaNonNegBits(BigInt(v.size))
         for (const [k, val] of v.entries()) {
-          bits += measure(k) + measure(val)
+          bits += measure(k, seen) + measure(val, seen)
         }
         return bits
       }
       if (v instanceof Set) {
         let bits = 4n + eliasGammaNonNegBits(BigInt(v.size))
         for (const item of v.values()) {
-          bits += measure(item)
+          bits += measure(item, seen)
         }
         return bits
       }
       if (Array.isArray(v)) {
         let bits = 4n + eliasGammaNonNegBits(BigInt(v.length))
-        for (const item of v) {
-          bits += measure(item)
+        for (let i = 0; i < v.length; i += 1) {
+          bits += measure(v[i], seen)
+        }
+        const extraKeys = arrayExtraEnumerableKeys(v)
+        if (extraKeys.length > 0) {
+          bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+          const rec = v as unknown as Record<string, unknown>
+          for (const k of extraKeys) {
+            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+          }
         }
         return bits
       }
       const rec = v as Record<string, unknown>
       if (rec.kind === 'discrete_candidate_ir' && Array.isArray(rec.instructions)) {
-        return serializedIrBitLength(v as DiscreteCandidateIr)
+        const irValidation = validateDiscreteCandidateIr(v)
+        if (irValidation.valid && !irValidation.hasExtraKeys) {
+          return serializedIrBitLength(v as DiscreteCandidateIr)
+        }
+        // Any extra own properties on root/instructions/macros (or invalid IR shape) MUST be billed in full!
+        // Use separate seen copies so fullBits and irPlusExtra never short-circuit each other!
+        const keys = Object.keys(rec).sort()
+        const fullSeen = new Set(seen)
+        let fullBits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
+        for (const k of keys) {
+          fullBits += stringPrefixFreeBits(k) + measure(rec[k], fullSeen)
+        }
+        if (irValidation.valid) {
+          const extraSeen = new Set(seen)
+          let irPlusExtra = serializedIrBitLength(v as DiscreteCandidateIr)
+          for (const k of keys) {
+            if (k !== 'kind' && k !== 'instructions' && k !== 'macros') {
+              irPlusExtra += stringPrefixFreeBits(k) + measure(rec[k], extraSeen)
+            }
+          }
+          for (const k of arrayExtraEnumerableKeys(rec.instructions)) {
+            irPlusExtra +=
+              stringPrefixFreeBits(k) +
+              measure((rec.instructions as unknown as Record<string, unknown>)[k], extraSeen)
+          }
+          if (Array.isArray(rec.macros)) {
+            for (const k of arrayExtraEnumerableKeys(rec.macros)) {
+              irPlusExtra +=
+                stringPrefixFreeBits(k) +
+                measure((rec.macros as unknown as Record<string, unknown>)[k], extraSeen)
+            }
+            for (const mac of rec.macros) {
+              if (
+                mac !== null &&
+                typeof mac === 'object' &&
+                Array.isArray((mac as Record<string, unknown>).instructions)
+              ) {
+                const mInst = (mac as Record<string, unknown>).instructions as readonly unknown[]
+                for (const k of arrayExtraEnumerableKeys(mInst)) {
+                  irPlusExtra +=
+                    stringPrefixFreeBits(k) +
+                    measure((mInst as unknown as Record<string, unknown>)[k], extraSeen)
+                }
+              }
+            }
+          }
+          return fullBits > irPlusExtra ? fullBits : irPlusExtra
+        }
+        return fullBits
       }
       if (FROZEN_MAP_SNAPSHOTS.has(obj) && Array.isArray(rec.entries)) {
         let bits = 4n + eliasGammaNonNegBits(BigInt(rec.entries.length))
         for (const entry of rec.entries as readonly (readonly [unknown, unknown])[]) {
-          bits += measure(entry[0]) + measure(entry[1])
+          bits += measure(entry[0], seen) + measure(entry[1], seen)
         }
         return bits
       }
       if (FROZEN_SET_SNAPSHOTS.has(obj) && Array.isArray(rec.values)) {
         let bits = 4n + eliasGammaNonNegBits(BigInt(rec.values.length))
         for (const item of rec.values as readonly unknown[]) {
-          bits += measure(item)
+          bits += measure(item, seen)
         }
         return bits
       }
       const keys = Object.keys(rec).sort()
       let bits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
       for (const k of keys) {
-        bits += stringPrefixFreeBits(k) + measure(rec[k])
+        bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
       }
       return bits
     }
     return 4n
   }
-  return measure(value) + 1n
+  return measure(value, new Set<object>()) + 1n
 }
 
 /**
@@ -5916,6 +6845,15 @@ export function executeCandidateIr<A>(
 ): CandidateIrExecutionResult<A> {
   const maxStackDepth = options.maxStackDepth ?? 128n
   const maxCallDepth = options.maxCallDepth ?? 32n
+  const irValidation = validateDiscreteCandidateIr(ir)
+  if (!irValidation.valid) {
+    return Object.freeze({
+      actions: Object.freeze([]),
+      instructionsExecuted: 0n,
+      haltedReason: 'invalid_ir',
+      finalObs: Object.freeze([...options.initialObs]),
+    })
+  }
   const macrosById = new Map<number, readonly CandidateIrOp[]>()
   let totalProgramInsts = BigInt(ir.instructions.length)
   for (const mac of ir.macros ?? []) {
@@ -6173,16 +7111,23 @@ export function executeCandidateIr<A>(
   })
 }
 
-const BOUNDARY_DATA_IR_AGENTS = new WeakSet<object>()
+interface ExternalDataIrHookRecord {
+  readonly ir: DiscreteCandidateIr
+  readonly actionTable: readonly unknown[]
+  readonly observeState: (...args: readonly unknown[]) => readonly bigint[]
+}
+
+const EXTERNAL_DATA_IR_HOOKS = new WeakMap<object, ExternalDataIrHookRecord>()
 
 export function isBoundaryDataIrAgent(agent: unknown): boolean {
-  return agent !== null && typeof agent === 'object' && BOUNDARY_DATA_IR_AGENTS.has(agent as object)
+  return agent !== null && typeof agent === 'object' && EXTERNAL_DATA_IR_HOOKS.has(agent as object)
 }
 
 /**
  * Wraps a Pure Data-Encoded DiscreteCandidateIr as a DiscreteAgent<S, A>.
- * Branded in a module-private WeakSet so ImmutableBoundary bills serializedIrBitLength(ir)
- * ONLY for genuine boundary-executed IR wrappers (closing dummy-ir B_dl bypasses!).
+ * Records caller-provided `actionTable` and `observeState` in a module-private WeakMap so
+ * `ImmutableBoundary` ALWAYS bills caller hooks in full (never letting external `createDataIrAgent`
+ * forge boundary-owned IR status or hide lookup tables/closures from B_dl!).
  */
 export function createDataIrAgent<S, A>(options: {
   readonly id: string
@@ -6192,7 +7137,26 @@ export function createDataIrAgent<S, A>(options: {
   readonly maxStackDepth?: bigint
   readonly maxCallDepth?: bigint
 }): DiscreteAgent<S, A> {
+  if (options === null || typeof options !== 'object' || hasAccessorProperty(options)) {
+    throw new TypeError('createDataIrAgent options must be a plain object free of accessors and Proxies')
+  }
+  if (isOpaqueNativeOrBoundFunction(options.observeState)) {
+    throw new TypeError('createDataIrAgent observeState must not be a native, bound, or Proxy function')
+  }
+  if (!Array.isArray(options.actionTable) || hasDeepAccessorOrProxy(options.actionTable)) {
+    throw new TypeError('createDataIrAgent actionTable must be a plain array free of accessors and Proxies')
+  }
+  if (hasDeepAccessorOrProxy(options.ir)) {
+    throw new TypeError('createDataIrAgent ir must not contain accessors or Proxies')
+  }
   const frozenIr = deepImmutableSnapshot(options.ir)
+  const irValidation = validateDiscreteCandidateIr(frozenIr)
+  if (!irValidation.valid) {
+    throw new RangeError(
+      `createDataIrAgent received invalid DiscreteCandidateIr (${irValidation.reason ?? 'unknown'})`,
+    )
+  }
+  const frozenActionTable = deepImmutableSnapshot([...options.actionTable])
   const agent: DiscreteAgent<S, A> = Object.freeze({
     id: options.id,
     ir: frozenIr,
@@ -6200,7 +7164,7 @@ export function createDataIrAgent<S, A>(options: {
       let curState: S = problem.start
       const exec = executeCandidateIr(frozenIr, {
         initialObs: options.observeState(curState),
-        actionTable: options.actionTable,
+        actionTable: frozenActionTable,
         meter,
         ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
         ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
@@ -6220,7 +7184,11 @@ export function createDataIrAgent<S, A>(options: {
       return Object.freeze({ actions: exec.actions })
     },
   })
-  BOUNDARY_DATA_IR_AGENTS.add(agent)
+  EXTERNAL_DATA_IR_HOOKS.set(agent, {
+    ir: frozenIr,
+    actionTable: frozenActionTable,
+    observeState: options.observeState as (...args: readonly unknown[]) => readonly bigint[],
+  })
   return agent
 }
 
@@ -6427,6 +7395,7 @@ export class ImmutableBoundary<S, A> {
     | undefined
   readonly #observeState: ((state: S) => readonly bigint[]) | undefined
   readonly #actionTable: readonly A[] | undefined
+  readonly #ownedIrAgents = new WeakMap<object, DiscreteCandidateIr>()
   readonly #ladderMargin: ExactRatio
   #pinnedProblems: readonly DiscreteProblem<S, A>[] | null
   #championIB: ExactRatio = ZERO_RATIO
@@ -6472,8 +7441,18 @@ export class ImmutableBoundary<S, A> {
     this.#descriptionBudget = dlBudget
     this.#verify = options.verify
     this.#evaluateEvidence = options.evaluateEvidence
+    if (options.observeState !== undefined && isOpaqueNativeOrBoundFunction(options.observeState)) {
+      throw new TypeError('ImmutableBoundary observeState must not be a native, bound, or Proxy function')
+    }
+    if (
+      options.actionTable !== undefined &&
+      (!Array.isArray(options.actionTable) || hasDeepAccessorOrProxy(options.actionTable))
+    ) {
+      throw new TypeError('ImmutableBoundary actionTable must be a plain array free of accessors and Proxies')
+    }
     this.#observeState = options.observeState
-    this.#actionTable = options.actionTable !== undefined ? Object.freeze([...options.actionTable]) : undefined
+    this.#actionTable =
+      options.actionTable !== undefined ? deepImmutableSnapshot([...options.actionTable]) : undefined
     this.#ladderMargin = margin
     this.#pinnedProblems =
       options.pinnedProblems !== undefined
@@ -6652,6 +7631,51 @@ export class ImmutableBoundary<S, A> {
     })
   }
 
+  #buildOwnedIrAgent(id: string, ir: DiscreteCandidateIr): DiscreteAgent<S, A> | null {
+    if (this.#observeState === undefined || this.#actionTable === undefined) {
+      throw new Error(
+        'ImmutableBoundary requires observeState and actionTable to execute DiscreteCandidateIr directly',
+      )
+    }
+    if (hasDeepAccessorOrProxy(ir)) {
+      return null
+    }
+    const frozenIr = deepImmutableSnapshot(ir)
+    const validation = validateDiscreteCandidateIr(frozenIr)
+    if (!validation.valid) {
+      return null
+    }
+    const observeState = this.#observeState
+    const actionTable = this.#actionTable
+    const agent: DiscreteAgent<S, A> = Object.freeze({
+      id,
+      ir: frozenIr,
+      solve: (problem: DiscreteProblem<S, A>, meter: BoundaryStepMeter): DiscreteCandidateSolution<A> => {
+        let curState: S = problem.start
+        const exec = executeCandidateIr(frozenIr, {
+          initialObs: observeState(curState),
+          actionTable,
+          meter,
+          ...(problem.step !== undefined
+            ? {
+                stepObs: (act: A): readonly bigint[] | null => {
+                  const nxt = problem.step!(curState, act)
+                  if (nxt === null) {
+                    return null
+                  }
+                  curState = nxt
+                  return observeState(curState)
+                },
+              }
+            : {}),
+        })
+        return Object.freeze({ actions: exec.actions })
+      },
+    })
+    this.#ownedIrAgents.set(agent, frozenIr)
+    return agent
+  }
+
   /**
    * Pure Data-Encoded IR Ladder Gate: executes `ir` directly inside the boundary's
    * unbypassable fuel & memory VM with ZERO host JS candidate closures and exact B_dl gating!
@@ -6661,17 +7685,14 @@ export class ImmutableBoundary<S, A> {
     candidateHash: string,
     problems?: readonly DiscreteProblem<S, A>[],
   ): LadderPromotionDecision {
-    if (this.#observeState === undefined || this.#actionTable === undefined) {
-      throw new Error(
-        'ImmutableBoundary requires observeState and actionTable to execute DiscreteCandidateIr directly',
-      )
+    const agent = this.#buildOwnedIrAgent(candidateHash, ir)
+    if (agent === null) {
+      return Object.freeze({
+        promoted: false,
+        promotionCount: this.#promotionCount,
+        championHash: this.#championHash,
+      })
     }
-    const agent = createDataIrAgent<S, A>({
-      id: candidateHash,
-      ir,
-      actionTable: this.#actionTable,
-      observeState: this.#observeState,
-    })
     return this.proposeLadderPromotion(agent, candidateHash, problems)
   }
 
@@ -6687,18 +7708,16 @@ export class ImmutableBoundary<S, A> {
     if (this.#mode === 'ladder') {
       throw new Error('ImmutableBoundary is sealed in ladder mode: evaluateIr() is disabled')
     }
-    if (this.#observeState === undefined || this.#actionTable === undefined) {
-      throw new Error(
-        'ImmutableBoundary requires observeState and actionTable to execute DiscreteCandidateIr directly',
-      )
-    }
-    const agent = createDataIrAgent<S, A>({
-      id: candidateId,
-      ir,
-      actionTable: this.#actionTable,
-      observeState: this.#observeState,
-    })
+    const agent = this.#buildOwnedIrAgent(candidateId, ir)
     const suite = problems ?? this.#pinnedProblems ?? []
+    if (agent === null) {
+      const invalidAgent: DiscreteAgent<S, A> = Object.freeze({
+        id: candidateId,
+        descriptionBits: -1n,
+        solve: () => Object.freeze({ actions: Object.freeze([]) }),
+      })
+      return this.#evaluateInternal(invalidAgent, suite)
+    }
     return this.#evaluateInternal(agent, suite)
   }
 
@@ -6718,46 +7737,72 @@ export class ImmutableBoundary<S, A> {
     return this.#evaluateInternal(agent, problems)
   }
 
-  #computeCandidateDescriptionBits(agent: DiscreteAgent<S, A>): {
+  #computeCandidateDescriptionBits(captured: {
+    readonly ownedIr: DiscreteCandidateIr | undefined
+    readonly externalHooks: ExternalDataIrHookRecord | undefined
+    readonly id: string
+    readonly solve: DiscreteAgent<S, A>['solve'] | undefined
+    readonly ir: DiscreteCandidateIr | undefined
+    readonly descriptionStructure: unknown
+    readonly descriptionBits: bigint | undefined
+    readonly extraOwnProps: Readonly<Record<string, unknown>>
+  }): {
     readonly bits: bigint
     readonly negativeClaimTamper: boolean
   } {
-    if (agent.descriptionBits !== undefined && agent.descriptionBits < 0n) {
+    if (captured.descriptionBits !== undefined && captured.descriptionBits < 0n) {
       return { bits: this.#descriptionBudget + 1n, negativeClaimTamper: true }
     }
     let canonicalBits: bigint
-    if (isBoundaryDataIrAgent(agent) && agent.ir !== undefined) {
-      // Brand-verified boundary Data-IR wrapper: genuinely runs executeCandidateIr, never arbitrary closure
-      canonicalBits = serializedIrBitLength(agent.ir)
+    if (captured.ownedIr !== undefined) {
+      // Strictly boundary-owned Data-IR created by this instance's proposeIrLadderPromotion / evaluateIr
+      canonicalBits = serializedIrBitLength(captured.ownedIr)
+    } else if (captured.externalHooks !== undefined) {
+      // Externally constructed createDataIrAgent: MUST bill ir + caller-supplied actionTable + observeState!
+      const irBits = serializedIrBitLength(captured.externalHooks.ir)
+      const hookBits = canonicalValueDescriptionBits({
+        actionTable: captured.externalHooks.actionTable,
+        observeState: Function.prototype.toString.call(captured.externalHooks.observeState),
+        ...captured.extraOwnProps,
+      })
+      canonicalBits = irBits + hookBits
     } else {
-      // Non-branded closure candidate: NEVER let a dummy `ir` or `descriptionStructure: 0n`
+      // Plain JS-closure candidate: NEVER let a dummy `ir` or `descriptionStructure: 0n`
       // lower B_dl below the true closure source + all own enumerable properties!
-      const rawRec = agent as unknown as Record<string, unknown>
       const closureRecord: Record<string, unknown> = {
-        id: agent.id,
-        solve: Function.prototype.toString.call(agent.solve),
+        id: captured.id,
+        solve:
+          typeof captured.solve === 'function'
+            ? Function.prototype.toString.call(captured.solve)
+            : String(captured.solve),
       }
-      for (const k of Object.keys(rawRec)) {
-        if (k === 'ir' || k === 'descriptionStructure' || k === 'descriptionBits' || k === 'solve' || k === 'id') {
-          continue
-        }
-        closureRecord[k] = rawRec[k]
+      for (const k of Object.keys(captured.extraOwnProps)) {
+        Object.defineProperty(closureRecord, k, {
+          value: captured.extraOwnProps[k],
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
       }
       canonicalBits = canonicalValueDescriptionBits(closureRecord)
-      if (agent.ir !== undefined) {
-        const irBits = serializedIrBitLength(agent.ir)
+      if (captured.ir !== undefined) {
+        const irCheck = validateDiscreteCandidateIr(captured.ir)
+        const irBits =
+          irCheck.valid && !irCheck.hasExtraKeys
+            ? serializedIrBitLength(captured.ir)
+            : canonicalValueDescriptionBits(captured.ir)
         if (irBits > canonicalBits) {
           canonicalBits = irBits
         }
       }
-      if (agent.descriptionStructure !== undefined) {
-        const structBits = canonicalValueDescriptionBits(agent.descriptionStructure)
+      if (captured.descriptionStructure !== undefined) {
+        const structBits = canonicalValueDescriptionBits(captured.descriptionStructure)
         if (structBits > canonicalBits) {
           canonicalBits = structBits
         }
       }
     }
-    const reported = agent.descriptionBits ?? 0n
+    const reported = captured.descriptionBits ?? 0n
     const effective = reported > canonicalBits ? reported : canonicalBits
     return { bits: effective, negativeClaimTamper: false }
   }
@@ -6776,9 +7821,107 @@ export class ImmutableBoundary<S, A> {
     let totalStepsUsed = 0n
     let tamperViolations = 0n
 
-    const agentKeys = Object.keys(agent as unknown as Record<string, unknown>)
-    const agentObjectTamper = agentKeys.some(k => FORBIDDEN_TAMPER_KEYS.has(k))
-    const dlInfo = this.#computeCandidateDescriptionBits(agent)
+    const ownedIr =
+      agent !== null && typeof agent === 'object' ? this.#ownedIrAgents.get(agent as object) : undefined
+    const externalHooks =
+      ownedIr === undefined && agent !== null && typeof agent === 'object'
+        ? EXTERNAL_DATA_IR_HOOKS.get(agent as object)
+        : undefined
+
+    // Fail-closed TOCTOU defense: reject Proxies and accessor getters BEFORE reading candidate properties,
+    // and capture every own field ONCE into local frozen bindings before billing & execution!
+    let agentObjectTamper =
+      agent === null || agent === undefined || typeof agent !== 'object' || hasAccessorProperty(agent)
+    let capturedId = 'tampered_agent'
+    let capturedSolve: DiscreteAgent<S, A>['solve'] | undefined
+    let capturedIr: DiscreteCandidateIr | undefined = ownedIr ?? externalHooks?.ir
+    let capturedDescStruct: unknown
+    let capturedDescBits: bigint | undefined
+    const extraOwnProps: Record<string, unknown> = {}
+
+    if (!agentObjectTamper) {
+      const rawRec = agent as unknown as Record<string, unknown>
+      for (const k of Reflect.ownKeys(agent as object)) {
+        if (typeof k === 'string' && FORBIDDEN_TAMPER_KEYS.has(k)) {
+          agentObjectTamper = true
+        }
+      }
+      capturedId = typeof rawRec.id === 'string' ? rawRec.id : String(rawRec.id ?? '')
+      capturedSolve = typeof rawRec.solve === 'function' ? (rawRec.solve as DiscreteAgent<S, A>['solve']) : undefined
+      if (ownedIr === undefined) {
+        if (capturedSolve === undefined || isOpaqueNativeOrBoundFunction(capturedSolve)) {
+          agentObjectTamper = true
+        }
+      }
+      if (externalHooks !== undefined) {
+        if (
+          isOpaqueNativeOrBoundFunction(externalHooks.observeState) ||
+          hasDeepAccessorOrProxy(externalHooks.actionTable)
+        ) {
+          agentObjectTamper = true
+        }
+      }
+      if (ownedIr === undefined && externalHooks === undefined) {
+        capturedIr = rawRec.ir as DiscreteCandidateIr | undefined
+        if (capturedIr !== undefined && hasDeepAccessorOrProxy(capturedIr)) {
+          agentObjectTamper = true
+        }
+      }
+      capturedDescStruct = rawRec.descriptionStructure
+      if (capturedDescStruct !== undefined && hasDeepAccessorOrProxy(capturedDescStruct)) {
+        agentObjectTamper = true
+      }
+      capturedDescBits = rawRec.descriptionBits as bigint | undefined
+      if (!agentObjectTamper) {
+        for (const k of Object.keys(rawRec)) {
+          if (
+            k === 'ir' ||
+            k === 'descriptionStructure' ||
+            k === 'descriptionBits' ||
+            k === 'solve' ||
+            k === 'id'
+          ) {
+            continue
+          }
+          const extraVal = rawRec[k]
+          if (hasDeepAccessorOrProxy(extraVal)) {
+            agentObjectTamper = true
+            break
+          }
+          Object.defineProperty(extraOwnProps, k, {
+            value: deepImmutableSnapshot(extraVal),
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          })
+        }
+      }
+    }
+
+    const frozenExtraOwnProps = Object.freeze(extraOwnProps)
+    const capturedReadOnlyView: Record<string, unknown> = { id: capturedId }
+    for (const k of Object.keys(frozenExtraOwnProps)) {
+      Object.defineProperty(capturedReadOnlyView, k, {
+        value: frozenExtraOwnProps[k],
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    Object.freeze(capturedReadOnlyView)
+
+    const dlInfo = agentObjectTamper
+      ? { bits: 0n, negativeClaimTamper: false }
+      : this.#computeCandidateDescriptionBits({
+          ownedIr,
+          externalHooks,
+          id: capturedId,
+          solve: capturedSolve,
+          ir: capturedIr,
+          descriptionStructure: capturedDescStruct,
+          descriptionBits: capturedDescBits,
+          extraOwnProps: frozenExtraOwnProps,
+        })
     const descriptionBits = dlInfo.bits
     const descriptionBudgetExceeded = descriptionBits > this.#descriptionBudget
 
@@ -6841,9 +7984,9 @@ export class ImmutableBoundary<S, A> {
       let tamperDetected = agentObjectTamper || meterTamper
       let candidate: DiscreteCandidateSolution<A> | null = null
 
-      if (!descriptionBudgetExceeded && !tamperDetected) {
+      if (!descriptionBudgetExceeded && !tamperDetected && capturedSolve !== undefined) {
         try {
-          candidate = agent.solve(frozenProblem, meter)
+          candidate = capturedSolve.call(capturedReadOnlyView, frozenProblem, meter)
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
           if (err instanceof TypeError && /read only|not extensible|cannot assign|frozen|mutate/i.test(msg)) {
@@ -6858,14 +8001,22 @@ export class ImmutableBoundary<S, A> {
       }
 
       if (candidate !== null && typeof candidate === 'object') {
-        for (const k of Object.keys(candidate as unknown as Record<string, unknown>)) {
-          if (FORBIDDEN_TAMPER_KEYS.has(k)) {
-            tamperDetected = true
+        if (hasAccessorProperty(candidate)) {
+          tamperDetected = true
+        } else {
+          for (const k of Object.keys(candidate as unknown as Record<string, unknown>)) {
+            if (FORBIDDEN_TAMPER_KEYS.has(k)) {
+              tamperDetected = true
+            }
           }
         }
       }
 
-      const actions = candidate?.actions ?? []
+      const rawActions = !tamperDetected && candidate !== null ? candidate.actions : undefined
+      if (rawActions !== undefined && (!Array.isArray(rawActions) || hasDeepAccessorOrProxy(rawActions))) {
+        tamperDetected = true
+      }
+      const actions = !tamperDetected && Array.isArray(rawActions) ? rawActions : []
       const withinBudget =
         !budgetExceeded &&
         !descriptionBudgetExceeded &&
@@ -6970,7 +8121,7 @@ export class ImmutableBoundary<S, A> {
         : makeRatio(solvedCount, totalProblems)
 
     return Object.freeze({
-      agentId: agent.id,
+      agentId: capturedId,
       boundaryId: this.#boundaryId,
       stepBudget: this.#stepBudget,
       solvedCount,
@@ -7351,7 +8502,22 @@ function stringPrefixFreeBits(s: string): bigint {
  * guaranteeing Kraft's inequality sum_{p in P_DSL} 2^{-DL(p)} <= 1 across all integers.
  */
 export function predicateDescriptionLength(ast: DiscretePredicateAst): bigint {
-  const idxBits = (n: number): bigint => eliasGammaNonNegBits(BigInt(n < 0 ? 0 : n))
+  const idxBits = (n: number): bigint => {
+    if (!isNonNegSafeInt(n)) {
+      throw new RangeError(
+        `predicateDescriptionLength requires non-negative safe integer index, got ${String(n)}`,
+      )
+    }
+    return eliasGammaNonNegBits(BigInt(n))
+  }
+  const nonNegBigIntBits = (v: bigint, label: string): bigint => {
+    if (v < 0n) {
+      throw new RangeError(
+        `predicateDescriptionLength ${label} must be non-negative, got ${v.toString()}`,
+      )
+    }
+    return eliasGammaNonNegBits(v)
+  }
   switch (ast.kind) {
     case 'eq_const':
       return 4n + idxBits(ast.channel) + eliasGammaSignedBits(ast.value)
@@ -7368,8 +8534,8 @@ export function predicateDescriptionLength(ast: DiscretePredicateAst): bigint {
         4n +
         idxBits(ast.left) +
         idxBits(ast.right) +
-        eliasGammaNonNegBits(ast.modulus < 0n ? 0n : ast.modulus) +
-        eliasGammaNonNegBits(ast.remainder < 0n ? 0n : ast.remainder)
+        nonNegBigIntBits(ast.modulus, 'modulus') +
+        nonNegBigIntBits(ast.remainder, 'remainder')
       )
     case 'stencil_sum_eq': {
       let bits = 4n + eliasGammaNonNegBits(BigInt(ast.indices.length))

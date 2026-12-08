@@ -12,8 +12,9 @@
  *    ZERO performance.now / Date.now / new Date / process.hrtime!
  * 5. Strict discrete purity across ALL code/rust/src/*.rs AND WGSL raw strings in code/rust/src/shaders.rs:
  *    ZERO f16/f32/f64/float literals and ZERO rand/PRNG identifiers!
- * 6. Strict discrete purity across <script> solver JS & WGSL in view/link-webgpu-sim.html:
- *    ZERO Math.*, Float32Array/Float64Array, float literals, or wall-clock calls!
+ * 6. Strict discrete purity across <script> solver JS & WGSL in view/link-webgpu-sim.html
+ *    and view/discovery-lab.html: ZERO Math.*, Float16/32/64Array, parseFloat, float literals,
+ *    or wall-clock calls!
  * 7. Zero `.js` import extensions or `/index` import suffixes in TypeScript sources.
  * 8. 100% of test/verify/*.ts files on disk are registered in task/check-verify.ts.
  */
@@ -107,10 +108,116 @@ function stripComments(source: string): string {
   return out
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set<string>([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'instanceof',
+  'typeof',
+  'void',
+  'delete',
+  'of',
+  'yield',
+  'await',
+  'else',
+  'do',
+  'new',
+])
+
+const REGEX_PRECEDING_CHARS = new Set<string>([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '?',
+  '=',
+  '!',
+  '&',
+  '|',
+  '^',
+  '~',
+  '+',
+  '-',
+  '*',
+  '%',
+  '<',
+  '>',
+])
+
+function canStartRegexLiteral(outputSoFar: string): boolean {
+  let j = outputSoFar.length - 1
+  while (j >= 0 && /\s/.test(outputSoFar[j]!)) {
+    j -= 1
+  }
+  if (j < 0) {
+    return true
+  }
+  const ch = outputSoFar[j]!
+  if (REGEX_PRECEDING_CHARS.has(ch)) {
+    // Distinguish ++ / -- (postfix before division) from unary/binary + / -
+    if ((ch === '+' || ch === '-') && j > 0 && outputSoFar[j - 1] === ch) {
+      return false
+    }
+    return true
+  }
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = j
+    while (start > 0 && /[A-Za-z0-9_$]/.test(outputSoFar[start - 1]!)) {
+      start -= 1
+    }
+    const word = outputSoFar.slice(start, j + 1)
+    return REGEX_PRECEDING_KEYWORDS.has(word)
+  }
+  return false
+}
+
 /**
- * Strips JS/TS comments AND string literal bodies (including static template text) while
- * PRESERVING executable expressions inside `${ ... }` template interpolations so float literals,
- * `Math.*`, and clock calls inside code or `${...}` are caught without string false positives.
+ * Attempts to scan a JS regex literal starting at `startIdx` (`source[startIdx] === '/'`).
+ * Returns the index immediately after the closing `/flags`, or `-1` if not a valid single-line regex.
+ */
+function tryScanRegexLiteral(source: string, startIdx: number): number {
+  const n = source.length
+  let j = startIdx + 1
+  let inClass = false
+  while (j < n) {
+    const c = source[j]!
+    if (c === '\n' || c === '\r') {
+      return -1
+    }
+    if (c === '\\') {
+      j += 2
+      continue
+    }
+    if (c === '[' && !inClass) {
+      inClass = true
+      j += 1
+      continue
+    }
+    if (c === ']' && inClass) {
+      inClass = false
+      j += 1
+      continue
+    }
+    if (c === '/' && !inClass) {
+      j += 1
+      while (j < n && /[A-Za-z]/.test(source[j]!)) {
+        j += 1
+      }
+      return j
+    }
+    j += 1
+  }
+  return -1
+}
+
+/**
+ * Strips JS/TS comments, regex literal bodies, AND string literal bodies (including static
+ * template text) while PRESERVING executable expressions inside `${ ... }` template interpolations
+ * so float literals, `Math.*`, and clock calls inside code or `${...}` are caught without string
+ * or regex quote-parity false positives.
  */
 function stripJsCommentsAndStrings(source: string): string {
   let out = ''
@@ -156,6 +263,14 @@ function stripJsCommentsAndStrings(source: string): string {
             i += 2
             continue
           }
+          if (ic === '/' && canStartRegexLiteral(out)) {
+            const reEnd = tryScanRegexLiteral(source, i)
+            if (reEnd !== -1) {
+              i = reEnd
+              out += ' _re_ '
+              continue
+            }
+          }
           if (ic === "'" || ic === '"') {
             const q = ic
             i += 1
@@ -170,7 +285,7 @@ function stripJsCommentsAndStrings(source: string): string {
                 break
               }
             }
-            out += ' '
+            out += ' _str_ '
             continue
           }
           if (ic === '`') {
@@ -229,6 +344,14 @@ function stripJsCommentsAndStrings(source: string): string {
       i += 2
       continue
     }
+    if (ch === '/' && canStartRegexLiteral(out)) {
+      const reEnd = tryScanRegexLiteral(source, i)
+      if (reEnd !== -1) {
+        i = reEnd
+        out += ' _re_ '
+        continue
+      }
+    }
     if (ch === "'" || ch === '"') {
       const q = ch
       i += 1
@@ -243,7 +366,7 @@ function stripJsCommentsAndStrings(source: string): string {
           break
         }
       }
-      out += ' '
+      out += ' _str_ '
       continue
     }
     if (ch === '`') {
@@ -366,9 +489,10 @@ const FORBIDDEN_TS_DISCRETE_AND_CLOCK_RULES: readonly ForbiddenRule[] = [
   { label: 'Float64Array', pattern: /\bFloat64Array\b/ },
   { label: 'parseFloat', pattern: /\bparseFloat\b/ },
   { label: 'Math.*', pattern: /\bMath\.[A-Za-z_][A-Za-z0-9_]*/ },
-  { label: 'decimal float literal', pattern: /\b\d+(?:_\d+)*\.\d+(?:_\d+)*\b/ },
+  { label: 'decimal float literal', pattern: /(?<![A-Za-z0-9_.])\d+(?:_\d+)*\.\d+(?:_\d+)*\b/ },
   { label: 'leading-dot float literal', pattern: /(?<![A-Za-z0-9_.])\.\d+(?:_\d+)*(?:[eE][+-]?\d+(?:_\d+)*)?\b/ },
-  { label: 'scientific float literal', pattern: /\b\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?[eE][+-]?\d+(?:_\d+)*\b/ },
+  { label: 'scientific float literal', pattern: /(?<![A-Za-z0-9_.])\d+(?:_\d+)*(?:\.(?:\d+(?:_\d+)*)?)?[eE][+-]?\d+(?:_\d+)*\b/ },
+  { label: 'trailing-dot float literal', pattern: /(?<![A-Za-z0-9_.])\d+(?:_\d+)*\.(?![.\dA-Za-z_])/ },
   { label: 'NaN', pattern: /\bNaN\b/ },
   { label: 'Infinity', pattern: /\b(?:Infinity|POSITIVE_INFINITY|NEGATIVE_INFINITY)\b/ },
   { label: 'performance.now', pattern: /\bperformance\.now\s*\(/ },
@@ -381,10 +505,10 @@ const FORBIDDEN_RUST_RULES: readonly ForbiddenRule[] = [
   { label: 'Rust f16', pattern: /\bf16\b/ },
   { label: 'Rust f32', pattern: /\bf32\b/ },
   { label: 'Rust f64', pattern: /\bf64\b/ },
-  { label: 'Rust suffixed float literal', pattern: /\b\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+(?:_\d+)*)?_?f(?:32|64)\b/ },
-  { label: 'Rust decimal float literal', pattern: /\b\d+(?:_\d+)*\.\d+(?:_\d+)*(?:[eE][+-]?\d+(?:_\d+)*)?\b/ },
-  { label: 'Rust trailing-dot float literal', pattern: /(?<![A-Za-z0-9_.])\d+(?:_\d+)*\.(?![.\dA-Za-z_])/ },
-  { label: 'Rust scientific float literal', pattern: /\b\d+(?:_\d+)*[eE][+-]?\d+(?:_\d+)*\b/ },
+  { label: 'Rust suffixed float literal', pattern: /(?<![A-Za-z0-9_.])\d[0-9_]*(?:\.\d[0-9_]*)?(?:[eE][+-]?_*\d[0-9_]*)?f(?:16|32|64)\b/ },
+  { label: 'Rust decimal float literal', pattern: /(?<![A-Za-z0-9_.])\d[0-9_]*\.\d[0-9_]*(?:[eE][+-]?_*\d[0-9_]*)?\b/ },
+  { label: 'Rust trailing-dot float literal', pattern: /(?<![A-Za-z0-9_.])\d[0-9_]*\.(?![.\dA-Za-z_])/ },
+  { label: 'Rust scientific float literal', pattern: /(?<![A-Za-z0-9_.])\d[0-9_]*(?:\.(?:\d[0-9_]*)?)?[eE][+-]?_*\d[0-9_]*\b/ },
   { label: 'Rust rand crate', pattern: /\brand::/ },
   { label: 'Rust rng', pattern: /\b(?:thread_rng|SmallRng|StdRng)\b/ },
   { label: 'Rust prng', pattern: /\b[a-z0-9_]*(?:xorshift|mulberry32|splitmix|prng)[a-z0-9_]*\b/i },
@@ -395,9 +519,10 @@ const FORBIDDEN_WGSL_RULES: readonly ForbiddenRule[] = [
   { label: 'WGSL f32', pattern: /\bf32\b/ },
   { label: 'WGSL f64', pattern: /\bf64\b/ },
   { label: 'WGSL hex float literal', pattern: /\b0[xX](?:[0-9a-fA-F]+\.[0-9a-fA-F]*|\.[0-9a-fA-F]+|[0-9a-fA-F]+)[pP][+-]?\d+[fh]?\b/ },
-  { label: 'WGSL decimal float literal', pattern: /\b\d+\.\d+(?:[eE][+-]?\d+)?[fh]?\b/ },
+  { label: 'WGSL decimal float literal', pattern: /(?<![A-Za-z0-9_.])\d+\.\d+(?:[eE][+-]?\d+)?[fh]?\b/ },
   { label: 'WGSL leading-dot float literal', pattern: /(?<![A-Za-z0-9_.])\.\d+(?:[eE][+-]?\d+)?[fh]?\b/ },
-  { label: 'WGSL scientific float literal', pattern: /\b\d+[eE][+-]?\d+[fh]?\b/ },
+  { label: 'WGSL trailing-dot float literal', pattern: /(?<![A-Za-z0-9_.])\d+\.(?:[eE][+-]?\d+)?[fh]?(?![.\dA-Za-z_])/ },
+  { label: 'WGSL scientific float literal', pattern: /(?<![A-Za-z0-9_.])\d+[eE][+-]?\d+[fh]?\b/ },
   { label: 'WGSL suffixed float literal', pattern: /(?<![A-Za-z0-9_.])\d+[fh]\b/ },
   { label: 'WGSL randomness', pattern: /\b(?:random|prng|rand)\b/i },
 ]

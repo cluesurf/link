@@ -209,9 +209,9 @@ Self-application lifts the identical discrete machinery onto `S_meta` with zero 
 
 ## 6. Equal-Budget Baselines and Formal Invariants
 
-Every experimental evaluation compares `LinkAgent` against domain-agnostic, equal-budget baselines given identical training budgets and identical step meters:
+Every experimental evaluation compares `LinkAgent` against domain-agnostic baselines given matched per-task fuel budgets, matched `F_train` access, and identical step meters:
 
-- **`GreedySurfaceBaseline`**: searches using raw surface discrepancy `d_S` with equal training and step budget.
+- **`GreedySurfaceBaseline`**: searches using raw surface discrepancy `d_S` with matched per-task fuel budget and `F_train` access.
 - **`SymmetricL1Baseline`**: searches using symmetric/additive `L_1` potential heuristics (exposing the Zero-Curl Obstruction on cyclic domains cleanly without strawman caricatures).
 - **Ablation Mutants**: identical `LinkAgent` with individual Base v2 components surgically disabled (`do(P_DSL_split = off)`, `do(moore_merge = off)`, `do(spohn_belief = off)`, `do(contingent_tree = off)`, `do(ski_rental = off)`, `do(ladder_isolation = off)`).
 

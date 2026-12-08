@@ -2361,8 +2361,7 @@ export function verifySymbolKraftInequality(
     !hasInvalidLength &&
     hasStopToken &&
     !missingActivePrimitive &&
-    ratioLe(exactSum, ONE_RATIO) &&
-    scaledSum <= KRAFT_DENOM
+    ratioLe(exactSum, ONE_RATIO)
 
   return Object.freeze({
     valid,

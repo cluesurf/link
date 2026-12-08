@@ -17,8 +17,6 @@
  */
 
 import {
-  KRAFT_DENOM,
-  KRAFT_SCALE_BITS,
   KRAFT_STOP_TOKEN,
   ONE_RATIO,
   OnlineSkiRentalAmortizer,
@@ -26,6 +24,10 @@ import {
   bigintAbs,
   canonicalValueDescriptionBits,
   checkExactBreakEven,
+  deepImmutableSnapshot,
+  hasAccessorProperty,
+  hasDeepAccessorOrProxy,
+  isOpaqueNativeOrBoundFunction,
   makeRatio,
   ratioAdd,
   ratioCmp,
@@ -41,6 +43,7 @@ import {
   ratioMul,
   ratioSub,
   serializedIrBitLength,
+  validateDiscreteCandidateIr,
   type BoundaryStepMeter,
   type DiscreteCandidateIr,
   type ExactBreakEvenResult,
@@ -891,15 +894,60 @@ export interface CrossBranchTransferResult {
   readonly rejectionReason?: 'disabled' | 'no_new_modules' | 'description_budget_exceeded' | 'kraft_violation' | 'no_improvement_or_regression'
 }
 
-function computeModuleDescriptionBits(mod: ExecutableCapabilityModule): bigint {
-  // Always bill at least the JS closure source so a dummy `ir` or `structure: 0n`
-  // can never lower B_dl below the executed function!
-  let canonical = canonicalValueDescriptionBits({
+interface CapturedCapabilityModule {
+  readonly id: string
+  readonly execute: ExecutableCapabilityModule['execute']
+  readonly ir?: DiscreteCandidateIr
+  readonly descriptionBits?: bigint
+  readonly codeLengthBits?: bigint
+  readonly structure?: unknown
+  readonly extraProps: Readonly<Record<string, unknown>>
+}
+
+interface CapturedCoEvoAgent {
+  readonly tamper: boolean
+  readonly negativeTamper: boolean
+  readonly totalBits: bigint
+  readonly id: string
+  readonly branch: string
+  readonly solve?: EvolvableSolverAgent['solve']
+  readonly modules: readonly CapturedCapabilityModule[]
+  readonly readOnlyView: Readonly<Record<string, unknown>>
+}
+
+const MODULE_STANDARD_KEYS = new Set<string>([
+  'id',
+  'execute',
+  'ir',
+  'descriptionBits',
+  'codeLengthBits',
+  'structure',
+])
+
+const AGENT_STANDARD_KEYS = new Set<string>(['id', 'branch', 'modules', 'solve'])
+
+function computeCapturedModuleDescriptionBits(mod: CapturedCapabilityModule): bigint {
+  // Always bill at least the JS closure source + all extra own enumerable keys so a dummy `ir`
+  // or `structure: 0n` can never lower B_dl below the executed function or attached payload!
+  const modBilling: Record<string, unknown> = {
     id: mod.id,
     execute: Function.prototype.toString.call(mod.execute),
-  })
+  }
+  for (const k of Object.keys(mod.extraProps)) {
+    Object.defineProperty(modBilling, k, {
+      value: mod.extraProps[k],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  let canonical = canonicalValueDescriptionBits(modBilling)
   if (mod.ir !== undefined) {
-    const irBits = serializedIrBitLength(mod.ir)
+    const irCheck = validateDiscreteCandidateIr(mod.ir)
+    const irBits =
+      irCheck.valid && !irCheck.hasExtraKeys
+        ? serializedIrBitLength(mod.ir)
+        : canonicalValueDescriptionBits(mod.ir)
     if (irBits > canonical) {
       canonical = irBits
     }
@@ -914,35 +962,231 @@ function computeModuleDescriptionBits(mod: ExecutableCapabilityModule): bigint {
   return declared > canonical ? declared : canonical
 }
 
-function computeAgentDescriptionBits(modules: readonly ExecutableCapabilityModule[]): {
+function captureCoEvoAgentOnce(
+  agent: EvolvableSolverAgent,
+  modulesOverride?: readonly ExecutableCapabilityModule[],
+): CapturedCoEvoAgent {
+  if (agent === null || agent === undefined || typeof agent !== 'object' || hasAccessorProperty(agent)) {
+    return {
+      tamper: true,
+      negativeTamper: false,
+      totalBits: 0n,
+      id: 'tampered_agent',
+      branch: 'tampered',
+      modules: Object.freeze([]),
+      readOnlyView: Object.freeze({}),
+    }
+  }
+
+  const rawRec = agent as unknown as Record<string, unknown>
+  const id = typeof rawRec.id === 'string' ? rawRec.id : String(rawRec.id ?? '')
+  const branch = typeof rawRec.branch === 'string' ? rawRec.branch : String(rawRec.branch ?? '')
+  const solve = rawRec.solve
+  const rawModules = modulesOverride ?? rawRec.modules
+
+  if (
+    isOpaqueNativeOrBoundFunction(solve) ||
+    !Array.isArray(rawModules) ||
+    hasAccessorProperty(rawModules)
+  ) {
+    return {
+      tamper: true,
+      negativeTamper: false,
+      totalBits: 0n,
+      id,
+      branch,
+      modules: Object.freeze([]),
+      readOnlyView: Object.freeze({}),
+    }
+  }
+
+  const agentExtraProps: Record<string, unknown> = {}
+  for (const k of Object.keys(rawRec)) {
+    if (AGENT_STANDARD_KEYS.has(k)) {
+      continue
+    }
+    const val = rawRec[k]
+    if (hasDeepAccessorOrProxy(val)) {
+      return {
+        tamper: true,
+        negativeTamper: false,
+        totalBits: 0n,
+        id,
+        branch,
+        modules: Object.freeze([]),
+        readOnlyView: Object.freeze({}),
+      }
+    }
+    Object.defineProperty(agentExtraProps, k, {
+      value: deepImmutableSnapshot(val),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  Object.freeze(agentExtraProps)
+
+  const capturedModules: CapturedCapabilityModule[] = []
+  for (let i = 0; i < rawModules.length; i += 1) {
+    const mod = rawModules[i] as unknown
+    if (mod === null || mod === undefined || typeof mod !== 'object' || hasAccessorProperty(mod)) {
+      return {
+        tamper: true,
+        negativeTamper: false,
+        totalBits: 0n,
+        id,
+        branch,
+        modules: Object.freeze([]),
+        readOnlyView: Object.freeze({}),
+      }
+    }
+    const mRec = mod as Record<string, unknown>
+    const modId = typeof mRec.id === 'string' ? mRec.id : String(mRec.id ?? '')
+    const modExec = mRec.execute
+    const modIr = mRec.ir as DiscreteCandidateIr | undefined
+    const modDescBits = mRec.descriptionBits as bigint | undefined
+    const modCodeLen = mRec.codeLengthBits as bigint | undefined
+    const modStruct = mRec.structure
+
+    if (
+      isOpaqueNativeOrBoundFunction(modExec) ||
+      (modIr !== undefined && hasDeepAccessorOrProxy(modIr)) ||
+      (modStruct !== undefined && hasDeepAccessorOrProxy(modStruct))
+    ) {
+      return {
+        tamper: true,
+        negativeTamper: false,
+        totalBits: 0n,
+        id,
+        branch,
+        modules: Object.freeze([]),
+        readOnlyView: Object.freeze({}),
+      }
+    }
+    if (modDescBits !== undefined && modDescBits < 0n) {
+      return {
+        tamper: false,
+        negativeTamper: true,
+        totalBits: 0n,
+        id,
+        branch,
+        modules: Object.freeze([]),
+        readOnlyView: Object.freeze({}),
+      }
+    }
+
+    const modExtraProps: Record<string, unknown> = {}
+    for (const mk of Object.keys(mRec)) {
+      if (MODULE_STANDARD_KEYS.has(mk)) {
+        continue
+      }
+      const mVal = mRec[mk]
+      if (hasDeepAccessorOrProxy(mVal)) {
+        return {
+          tamper: true,
+          negativeTamper: false,
+          totalBits: 0n,
+          id,
+          branch,
+          modules: Object.freeze([]),
+          readOnlyView: Object.freeze({}),
+        }
+      }
+      Object.defineProperty(modExtraProps, mk, {
+        value: deepImmutableSnapshot(mVal),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    Object.freeze(modExtraProps)
+
+    capturedModules.push(
+      Object.freeze({
+        id: modId,
+        execute: modExec as ExecutableCapabilityModule['execute'],
+        ...(modIr !== undefined ? { ir: modIr } : {}),
+        ...(modDescBits !== undefined ? { descriptionBits: modDescBits } : {}),
+        ...(modCodeLen !== undefined ? { codeLengthBits: modCodeLen } : {}),
+        ...(modStruct !== undefined ? { structure: deepImmutableSnapshot(modStruct) } : {}),
+        extraProps: modExtraProps,
+      }),
+    )
+  }
+
+  // Bill agent.solve + all extra own enumerable keys on agent + every module!
+  const agentBillingRecord: Record<string, unknown> = {
+    id,
+    branch,
+    solve: Function.prototype.toString.call(solve),
+  }
+  for (const k of Object.keys(agentExtraProps)) {
+    Object.defineProperty(agentBillingRecord, k, {
+      value: agentExtraProps[k],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  let totalBits = canonicalValueDescriptionBits(agentBillingRecord)
+  for (const mod of capturedModules) {
+    totalBits += computeCapturedModuleDescriptionBits(mod)
+  }
+
+  const readOnlyView: Record<string, unknown> = { id, branch }
+  for (const k of Object.keys(agentExtraProps)) {
+    Object.defineProperty(readOnlyView, k, {
+      value: agentExtraProps[k],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  Object.freeze(readOnlyView)
+
+  return {
+    tamper: false,
+    negativeTamper: false,
+    totalBits,
+    id,
+    branch,
+    solve: solve as EvolvableSolverAgent['solve'],
+    modules: Object.freeze(capturedModules),
+    readOnlyView,
+  }
+}
+
+export function computeAgentDescriptionBits(agent: EvolvableSolverAgent): {
   readonly totalBits: bigint
   readonly negativeTamper: boolean
+  readonly accessorTamper: boolean
 } {
-  let total = 0n
-  for (const mod of modules) {
-    if (mod.descriptionBits !== undefined && mod.descriptionBits < 0n) {
-      return { totalBits: 0n, negativeTamper: true }
-    }
-    total += computeModuleDescriptionBits(mod)
+  const captured = captureCoEvoAgentOnce(agent)
+  return {
+    totalBits: captured.totalBits,
+    negativeTamper: captured.negativeTamper,
+    accessorTamper: captured.tamper,
   }
-  return { totalBits: total, negativeTamper: false }
 }
 
 /**
  * Verifies prefix-free Kraft inequality WITH dedicated stop token `⊥` (dl(⊥) >= 1)
  * across all modules that declare explicit `codeLengthBits`.
+ * Fails closed on `stopTokenBits < 1n` or any `codeLengthBits < 1n`, and gates validity
+ * strictly on exact rational Kraft sum <= 1 (never truncating tight depth >= 33 codes).
  */
-function verifyModulesKraftWithStopToken(
-  modules: readonly ExecutableCapabilityModule[],
+export function verifyModulesKraftWithStopToken(
+  modules: readonly Pick<ExecutableCapabilityModule, 'codeLengthBits'>[],
   stopTokenBits: bigint = 1n,
 ): boolean {
+  if (stopTokenBits < 1n) {
+    return false
+  }
   const explicit = modules.filter(m => m.codeLengthBits !== undefined)
   if (explicit.length === 0) {
     return true
   }
-  const stopDl = stopTokenBits < 1n ? 1n : stopTokenBits
-  let maxDl = stopDl
-  let scaledSum = stopDl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> stopDl
+  let maxDl = stopTokenBits
   for (const m of explicit) {
     const dl = m.codeLengthBits!
     if (dl < 1n) {
@@ -951,15 +1195,14 @@ function verifyModulesKraftWithStopToken(
     if (dl > maxDl) {
       maxDl = dl
     }
-    scaledSum += dl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> dl
   }
   const commonDen = 1n << maxDl
-  let exactNum = 1n << (maxDl - stopDl)
+  let exactNum = 1n << (maxDl - stopTokenBits)
   for (const m of explicit) {
     exactNum += 1n << (maxDl - m.codeLengthBits!)
   }
   void KRAFT_STOP_TOKEN
-  return exactNum <= commonDen && scaledSum <= KRAFT_DENOM
+  return ratioLe(makeRatio(exactNum, commonDen), ONE_RATIO)
 }
 
 export class CoEvolutionMatrix {
@@ -983,12 +1226,17 @@ export class CoEvolutionMatrix {
     if (family.instances.length === 0) {
       return ZERO_RATIO
     }
-    // Enforce B_dl and Kraft-with-stop-token on the agent's module library
-    const dlCheck = computeAgentDescriptionBits(agent.modules)
-    if (dlCheck.negativeTamper || dlCheck.totalBits > this.maxDescriptionBits) {
+    // Single-read capture & accessor-tamper defense: bill agent.solve + extra own props + all modules ONCE!
+    const captured = captureCoEvoAgentOnce(agent)
+    if (
+      captured.tamper ||
+      captured.negativeTamper ||
+      captured.solve === undefined ||
+      captured.totalBits > this.maxDescriptionBits
+    ) {
       return ZERO_RATIO
     }
-    if (!verifyModulesKraftWithStopToken(agent.modules)) {
+    if (!verifyModulesKraftWithStopToken(captured.modules)) {
       return ZERO_RATIO
     }
 
@@ -1017,14 +1265,18 @@ export class CoEvolutionMatrix {
 
       const recordedOutputs: { readonly output: unknown; readonly stepsUsed: bigint }[] = []
       let totalModuleSteps = 0n
-      let failedProbeCount = 0n
+      let failedProbeSteps = 0n
       let moduleTamper = false
 
-      // Wrap every module in an unbypassable cumulative metered proxy so agents cannot
-      // under-report stepsUsed or hide expensive wrong-module invocations!
-      const meteredModules: ExecutableCapabilityModule[] = agent.modules.map(mod =>
-        Object.freeze({
-          ...mod,
+      // Wrap every captured module in an unbypassable cumulative metered proxy so agents cannot
+      // under-report stepsUsed, swap modules via getter/Proxy TOCTOU, or hide exhausted null probes!
+      const meteredModules: ExecutableCapabilityModule[] = captured.modules.map(mod => {
+        const modObj: Record<string, unknown> = {
+          id: mod.id,
+          ...(mod.ir !== undefined ? { ir: mod.ir } : {}),
+          ...(mod.descriptionBits !== undefined ? { descriptionBits: mod.descriptionBits } : {}),
+          ...(mod.codeLengthBits !== undefined ? { codeLengthBits: mod.codeLengthBits } : {}),
+          ...(mod.structure !== undefined ? { structure: mod.structure } : {}),
           execute: (inp: unknown, requestedBudget: bigint): SolverExecutionOutcome | null => {
             if (typeof requestedBudget !== 'bigint' || requestedBudget < 0n) {
               moduleTamper = true
@@ -1034,55 +1286,88 @@ export class CoEvolutionMatrix {
             const cappedBudget = requestedBudget < remaining ? requestedBudget : remaining
             const res = mod.execute(inp, cappedBudget)
             if (res === null) {
-              failedProbeCount += 1n
-              meter.chargeStep(1n)
+              // Opaque null probe forfeits its full allocated cappedBudget (min 1n) so exhausted
+              // probes cannot hide full-budget search work as a 1n charge!
+              const failedCharge = cappedBudget > 0n ? cappedBudget : 1n
+              failedProbeSteps += failedCharge
+              meter.chargeStep(failedCharge)
               return null
             }
-            if (typeof res.stepsUsed !== 'bigint' || res.stepsUsed < 0n) {
+            if (res === undefined || typeof res !== 'object' || hasAccessorProperty(res)) {
               moduleTamper = true
               return null
             }
-            const safeSteps = res.stepsUsed > 0n ? res.stepsUsed : 1n
+            const rawSteps = res.stepsUsed
+            const rawOutput = res.output
+            if (typeof rawSteps !== 'bigint' || rawSteps < 0n) {
+              moduleTamper = true
+              return null
+            }
+            const safeSteps = rawSteps > 0n ? rawSteps : 1n
             totalModuleSteps += safeSteps
             meter.chargeStep(safeSteps)
-            recordedOutputs.push({ output: res.output, stepsUsed: safeSteps })
-            return Object.freeze({ output: res.output, stepsUsed: safeSteps })
+            recordedOutputs.push({ output: rawOutput, stepsUsed: safeSteps })
+            return Object.freeze({ output: rawOutput, stepsUsed: safeSteps })
           },
-        }),
-      )
+        }
+        for (const k of Object.keys(mod.extraProps)) {
+          Object.defineProperty(modObj, k, {
+            value: mod.extraProps[k],
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          })
+        }
+        return Object.freeze(modObj) as unknown as ExecutableCapabilityModule
+      })
 
-      const outcome = agent.solve(instance, family, Object.freeze(meteredModules), meter)
+      let outcome: SolverExecutionOutcome | null = null
+      try {
+        outcome = captured.solve.call(
+          captured.readOnlyView,
+          instance,
+          family,
+          Object.freeze(meteredModules),
+          meter,
+        )
+      } catch {
+        continue
+      }
       if (
         meterTamper ||
         moduleTamper ||
         meterExceeded ||
         outcome === null ||
+        outcome === undefined ||
         typeof outcome !== 'object' ||
-        typeof outcome.stepsUsed !== 'bigint' ||
-        outcome.stepsUsed < 0n
+        hasAccessorProperty(outcome)
       ) {
+        continue
+      }
+      const outSteps = outcome.stepsUsed
+      const outValue = outcome.output
+      if (typeof outSteps !== 'bigint' || outSteps < 0n) {
         continue
       }
 
       // Verify output came from an executed metered module or direct manual meter charges
-      const matchingModuleExists = recordedOutputs.some(rec => Object.is(rec.output, outcome.output))
-      const totalTrackedModuleWork = totalModuleSteps + failedProbeCount
+      const matchingModuleExists = recordedOutputs.some(rec => Object.is(rec.output, outValue))
+      const totalTrackedModuleWork = totalModuleSteps + failedProbeSteps
       const manualMeterSteps = meterSteps > totalTrackedModuleWork ? meterSteps - totalTrackedModuleWork : 0n
 
       if (!matchingModuleExists && manualMeterSteps === 0n) {
         continue
       }
 
-      // Cumulative multi-module step accounting: every module invocation + failed probe counts!
+      // Cumulative multi-module step accounting: every module invocation + failed probe fuel counts!
       const baseMeteredSteps =
         meterSteps >= totalTrackedModuleWork ? meterSteps : totalTrackedModuleWork
-      if (outcome.stepsUsed < baseMeteredSteps) {
+      if (outSteps < baseMeteredSteps) {
         continue
       }
 
-      const trustedSteps =
-        outcome.stepsUsed > baseMeteredSteps ? outcome.stepsUsed : baseMeteredSteps
-      if (trustedSteps <= budget && family.verify(instance, outcome.output, trustedSteps)) {
+      const trustedSteps = outSteps > baseMeteredSteps ? outSteps : baseMeteredSteps
+      if (trustedSteps <= budget && family.verify(instance, outValue, trustedSteps)) {
         passed += 1n
       }
     }
@@ -1377,8 +1662,8 @@ export class CoEvolutionMatrix {
 
     const combinedModules = Object.freeze([...target.modules, ...missingModules])
     const effectiveMaxDl = options.maxDescriptionBits ?? this.maxDescriptionBits
-    const dlCheck = computeAgentDescriptionBits(combinedModules)
-    if (dlCheck.negativeTamper || dlCheck.totalBits > effectiveMaxDl) {
+    const dlCheck = captureCoEvoAgentOnce(target, combinedModules)
+    if (dlCheck.tamper || dlCheck.negativeTamper || dlCheck.totalBits > effectiveMaxDl) {
       return {
         transferred: false,
         sourceAgentId,

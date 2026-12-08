@@ -569,6 +569,7 @@ export class TropicalPotentialQuasimetric {
   private readonly reversePotentials: DiscreteCost[][]
   private readonly cyclicCoords: readonly CyclicCoordQuasimetric[]
   private cyclicCoordsCertified: boolean
+  private bellmanCertified: boolean
 
   constructor(options: {
     readonly states: readonly string[]
@@ -623,6 +624,7 @@ export class TropicalPotentialQuasimetric {
     this.reversePotentials = rev
     this.cyclicCoords = Object.freeze([...(options.cyclicCoords ?? [])])
     this.cyclicCoordsCertified = this.cyclicCoords.length === 0
+    this.bellmanCertified = false
   }
 
   get landmarkCount(): bigint {
@@ -766,6 +768,7 @@ export class TropicalPotentialQuasimetric {
     }
 
     this.cyclicCoordsCertified = allCyclicValid && edgeViolations === 0n
+    this.bellmanCertified = converged && allCyclicValid && edgeViolations === 0n
 
     return {
       sweepsRun,
@@ -824,6 +827,11 @@ export class TropicalPotentialQuasimetric {
         'TropicalPotentialQuasimetric cannot export uncertified CyclicCoordQuasimetric (must pass relaxBellmanFixedPoint with 0 edgeViolations)',
       )
     }
+    if (!this.bellmanCertified) {
+      throw new Error(
+        'TropicalPotentialQuasimetric cannot export uncertified potentials (must converge in relaxBellmanFixedPoint with 0 edgeViolations)',
+      )
+    }
     return new TropicalLandmarkQuasimetric({
       keys: this.states,
       anchorKeys: this.anchorKeys,
@@ -842,6 +850,7 @@ export class TropicalPotentialQuasimetric {
       cyclicCoords: this.cyclicCoords,
     })
     copy.cyclicCoordsCertified = this.cyclicCoordsCertified
+    copy.bellmanCertified = this.bellmanCertified
     return copy
   }
 

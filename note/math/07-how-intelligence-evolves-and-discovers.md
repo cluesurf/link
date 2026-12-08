@@ -73,7 +73,7 @@ Rather than claiming open-ended evolution solves itself in one leap, Link tests 
 | `E4` | Hand-crafted active-sensing policies removed | Spohn ranked beliefs `β` and contingent policy trees `π` solve noisy occluded multi-object worlds and Two-Curtain active sensing |
 | `E5` | Hand-crafted curriculum removed | Deterministic `G(θ)` co-evolution + Bitmask Pareto frontier drive rising held-out `I_B` without stagnation |
 | `E6` | Single-domain training removed | Plotkin anti-unification transfers verified predicates and parameterized combinators zero-shot to withheld domains |
-| `E7` | Fixed solver configuration removed | Fuel-metered 1-bit Blum-Hardt `ProtectedKernel` promotes strict `I_B(A') > I_B(A) + Δ` (`Δ > 0`) upgrades (with integer-count Rust and browser harnesses using `>=` at `ladder_margin = 1` to enforce strict `+1` solved-task gains) while blocking `100%` of tamper mutants and adaptive overfitting across `T = 500` rounds |
+| `E7` | Fixed solver configuration removed | Fuel-metered 1-bit Blum-Hardt `ProtectedKernel` promotes strict `I_B(A') > I_B(A) + Δ` (`Δ > 0`) upgrades (with integer-count Rust and browser harnesses using `>=` at `ladder_margin = 1` to enforce strict `+1` solved-task gains) while blocking `100%` of tamper mutants and adaptive overfitting across `T = 250` rounds |
 | `E8` | External algorithmic priors minimized | Middle-out discrete program synthesis rediscovers search, memory, and control primitives from minimal IR inside the Incremental Conditional-Complexity Bridge |
 | `E9` | High-level runtime replaced | Clean-ancilla `U_f` compilation (`U_f^3 = I`) with Bennett pebbling metered inside `B` verifies reversible ternary realizability |
 

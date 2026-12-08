@@ -1094,10 +1094,10 @@ function main(): void {
   assert.ok(kraft.programCount > 50n)
 
   // Test A: Long 28-step periodic branching corridor (pattern [2], NOT op 0!)
-  // Blind BFS blows past the 4,000-op budget on decoy branches while Levin finds loop(op(2))
-  // cleanly within the exact strict bound DL(p*) <= floor(log2(B / t(p*))) - 1!
+  // Blind BFS blows past the 8,000-op budget on decoy branches while Levin finds loop(op(2))
+  // cleanly within the exact strict bound DL(p*) <= floor(log2(B / t_ops(p*))) - 1!
   const corridorBudget: ResourceBudget = {
-    operations: 4000n,
+    operations: 8000n,
     memoryUnits: 100_000n,
     interactions: 10_000n,
   }
@@ -1107,7 +1107,7 @@ function main(): void {
   assert.equal(
     bfsPeriodic1.status,
     'unresolved',
-    'Blind flat BFS must exhaust 4,000-op budget on 28-step branching decoy corridor',
+    'Blind flat BFS must exhaust 8,000-op budget on 28-step branching decoy corridor',
   )
   assert.equal(bfsPeriodic1.unresolvedReason, 'budget_exhausted')
   assert.equal(
@@ -1119,8 +1119,18 @@ function main(): void {
   assert.ok(levinPeriodic1.levinTrace !== undefined)
   assert.equal(levinPeriodic1.levinTrace.programSummary, 'loop(op(2))')
   assert.equal(levinPeriodic1.levinTrace.descriptionLength, 6n)
-  assert.equal(levinPeriodic1.levinTrace.phase, 11n)
-  assert.equal(levinPeriodic1.levinTrace.stepQuota, 32n)
+  assert.equal(levinPeriodic1.levinTrace.phase, 12n)
+  assert.equal(levinPeriodic1.levinTrace.stepQuota, 64n)
+  assert.equal(levinPeriodic1.levinTrace.stepsExecuted, 28n)
+  assert.equal(levinPeriodic1.levinTrace.opsExecuted, 56n)
+  assert.ok(
+    levinPeriodic1.levinTrace.opsExecuted <= levinPeriodic1.levinTrace.stepQuota,
+    'Winning Levin VM opsExecuted must stay strictly within its AST operation stepQuota',
+  )
+  assert.ok(
+    levinPeriodic1.levinTrace.opsExecuted <= levinPeriodic1.usage.operations,
+    'Winning Levin VM opsExecuted must not exceed total tracker operations',
+  )
   assert.ok(
     levinPeriodic1.usage.operations > levinPeriodic1.levinTrace.stepsExecuted,
     'Metered Levin VM must bill AST frame pops (loop/seq/repeat/macro) beyond primitive step count',
@@ -1129,13 +1139,43 @@ function main(): void {
     levinPeriodic1.usage.operations < bfsPeriodic1.usage.operations,
     `Levin (${levinPeriodic1.usage.operations.toString()} ops) must drastically beat blind BFS (${bfsPeriodic1.usage.operations.toString()} ops)`,
   )
+  assert.equal(
+    levinPeriodic1.levinTrace.maxBudgetDlAtRuntime,
+    levinMaxDescriptionLength(corridorBudget.operations, levinPeriodic1.levinTrace.opsExecuted),
+    'maxBudgetDlAtRuntime must be computed in consistent AST operation units (vm.opsExecuted)',
+  )
   assert.ok(
-    levinPeriodic1.levinTrace.descriptionLength <=
-      levinMaxDescriptionLength(corridorBudget.operations, levinPeriodic1.levinTrace.stepsExecuted),
-    'Solved Levin program must satisfy strict DL(p*) <= floor(log2(B / t(p*))) - 1',
+    levinPeriodic1.levinTrace.descriptionLength <= levinPeriodic1.levinTrace.maxBudgetDlAtRuntime,
+    'Solved Levin program must satisfy strict DL(p*) <= floor(log2(B / t_ops(p*))) - 1',
   )
   assert.equal(levinMaxDescriptionLength(100n, 50n), 0n)
   assert.equal(levinMaxDescriptionLength(99n, 50n), -1n)
+
+  // Unit consistency check: single-symbol 1-step primitive matches tracker operations 1-to-1
+  const singleStepGraph: DirectedWeightedGraph = {
+    states: ['S0', 'S1'],
+    edges: [{ from: 'S0', to: 'S1', action: 'step', cost: c(1n) }],
+  }
+  const singleStepBudget: ResourceBudget = {
+    operations: 16n,
+    memoryUnits: 1000n,
+    interactions: 16n,
+  }
+  const singleStepProblem = buildGraphUniversalProblem(singleStepGraph, 'S0', 'S1', singleStepBudget)
+  const levinSingleStep = solveLevinEnumeration(singleStepProblem)
+  assert.equal(levinSingleStep.status, 'solved')
+  assert.ok(levinSingleStep.levinTrace !== undefined)
+  assert.equal(levinSingleStep.levinTrace.stepsExecuted, 1n)
+  assert.equal(levinSingleStep.levinTrace.opsExecuted, 1n)
+  assert.equal(
+    levinSingleStep.usage.operations,
+    levinSingleStep.levinTrace.opsExecuted,
+    'Single-VM Levin execution must match tracker.usage.operations 1-to-1 with vm.opsExecuted',
+  )
+  assert.equal(
+    levinSingleStep.levinTrace.maxBudgetDlAtRuntime,
+    levinMaxDescriptionLength(singleStepBudget.operations, levinSingleStep.levinTrace.opsExecuted),
+  )
 
   // Verify cyclic Levin library macros are rejected fail-closed (direct & mutual cycles)
   assert.throws(
@@ -1268,6 +1308,33 @@ function main(): void {
     /uncertified CyclicCoordQuasimetric/i,
     'toLandmarkQuasimetric must reject non-1-Lipschitz uncertified CyclicCoordQuasimetric',
   )
+  // Chair 1 MIN-4: unrelaxed OR truncated-sweep TropicalPotentialQuasimetric with cyclicCoords=[] MUST throw!
+  const unrelaxedNoCyclicPot = new TropicalPotentialQuasimetric({
+    states: ['p0', 'p1', 'p2', 'p3'],
+    anchorKeys: ['p0'],
+  })
+  assert.throws(
+    () => unrelaxedNoCyclicPot.toLandmarkQuasimetric(),
+    /uncertified potentials/i,
+    'Chair 1 MIN-4: toLandmarkQuasimetric must reject unrelaxed TropicalPotentialQuasimetric even when cyclicCoords=[]',
+  )
+  const chainEdges = [
+    { from: 'p0', to: 'p1', cost: c(1n) },
+    { from: 'p1', to: 'p2', cost: c(1n) },
+    { from: 'p2', to: 'p3', cost: c(1n) },
+  ]
+  const truncRelax = unrelaxedNoCyclicPot.relaxBellmanFixedPoint(chainEdges, 1n)
+  assert.equal(truncRelax.converged, false)
+  assert.throws(
+    () => unrelaxedNoCyclicPot.toLandmarkQuasimetric(),
+    /uncertified potentials/i,
+    'Chair 1 MIN-4: toLandmarkQuasimetric must reject non-convergent truncated Bellman relaxation',
+  )
+  const fullChainRelax = unrelaxedNoCyclicPot.relaxBellmanFixedPoint(chainEdges)
+  assert.equal(fullChainRelax.converged, true)
+  assert.equal(fullChainRelax.edgeViolations, 0n)
+  const certifiedChainLm = unrelaxedNoCyclicPot.toLandmarkQuasimetric()
+  assert.equal(costEq(certifiedChainLm.lowerBound('p0', 'p3'), c(3n)), true)
   // 3. Unseen out-of-table keys on certified cyclic TropicalPotentialQuasimetric & TropicalLandmarkQuasimetric
   //    MUST return safe admissible ZERO_COST (NEVER inadmissible INF_COST)!
   const validCycleStates = ['c0', 'c1', 'c2'] as const
@@ -1326,17 +1393,36 @@ function main(): void {
   assert.equal(levinPeriodic2.stepCount, 20n)
   assert.equal(levinPeriodic2.levinTrace?.programSummary, 'loop(seq(op(1), op(2)))')
   assert.equal(levinPeriodic2.levinTrace?.descriptionLength, 11n)
+  assert.ok(levinPeriodic2.levinTrace !== undefined)
+  assert.equal(levinPeriodic2.levinTrace.stepsExecuted, 20n)
+  assert.equal(levinPeriodic2.levinTrace.opsExecuted, 40n)
+  assert.ok(levinPeriodic2.levinTrace.opsExecuted <= levinPeriodic2.levinTrace.stepQuota)
+  assert.ok(levinPeriodic2.levinTrace.opsExecuted <= levinPeriodic2.usage.operations)
+  assert.equal(
+    levinPeriodic2.levinTrace.maxBudgetDlAtRuntime,
+    levinMaxDescriptionLength(periodic2Budget.operations, levinPeriodic2.levinTrace.opsExecuted),
+  )
 
   // Test C: Bounded repeat(4, op(1)) followed by turn op(2) where loop(op(1)) overshoots
-  const repeatAlcove = buildRepeatThenTurnCorridor(4, {
+  const repeatAlcoveBudget: ResourceBudget = {
     operations: 30_000n,
     memoryUnits: 200_000n,
     interactions: 60_000n,
-  })
+  }
+  const repeatAlcove = buildRepeatThenTurnCorridor(4, repeatAlcoveBudget)
   const levinRepeat = solveLevinEnumeration(repeatAlcove, { maxPhase: 18n })
   assert.equal(levinRepeat.status, 'solved', 'Levin must synthesize bounded repeat(4, op(1)) + turn op(2)')
   assert.equal(levinRepeat.stepCount, 5n)
   assert.equal(levinRepeat.levinTrace?.programSummary, 'seq(repeat(4, op(1)), op(2))')
+  assert.ok(levinRepeat.levinTrace !== undefined)
+  assert.equal(levinRepeat.levinTrace.stepsExecuted, 5n)
+  assert.ok(levinRepeat.levinTrace.opsExecuted > levinRepeat.levinTrace.stepsExecuted)
+  assert.ok(levinRepeat.levinTrace.opsExecuted <= levinRepeat.levinTrace.stepQuota)
+  assert.ok(levinRepeat.levinTrace.opsExecuted <= levinRepeat.usage.operations)
+  assert.equal(
+    levinRepeat.levinTrace.maxBudgetDlAtRuntime,
+    levinMaxDescriptionLength(repeatAlcoveBudget.operations, levinRepeat.levinTrace.opsExecuted),
+  )
 
   // Test D: Honest DL(p*) <= floor(log2(B / t(p*))) Wall + Library Macro Conditional-Complexity Bridge
   // On 3-disk Hanoi (7-step irregular sequence [1,0,2,0,0,2,1], M=3) under B=600 ops:
@@ -1392,6 +1478,15 @@ function main(): void {
   )
   assert.equal(bridgedLevinHanoi3.stepCount, 7n)
   assert.equal(costEq(bridgedLevinHanoi3.totalCost, c(7n)), true)
+  assert.ok(bridgedLevinHanoi3.levinTrace !== undefined)
+  assert.equal(bridgedLevinHanoi3.levinTrace.stepsExecuted, 7n)
+  assert.ok(bridgedLevinHanoi3.levinTrace.opsExecuted > bridgedLevinHanoi3.levinTrace.stepsExecuted)
+  assert.ok(bridgedLevinHanoi3.levinTrace.opsExecuted <= bridgedLevinHanoi3.levinTrace.stepQuota)
+  assert.ok(bridgedLevinHanoi3.levinTrace.opsExecuted <= bridgedLevinHanoi3.usage.operations)
+  assert.equal(
+    bridgedLevinHanoi3.levinTrace.maxBudgetDlAtRuntime,
+    levinMaxDescriptionLength(hanoiLevinTight.budget.operations, bridgedLevinHanoi3.levinTrace.opsExecuted),
+  )
 
   // =========================================================================
   // 6. Pure ExactRatio SolverScheduler Learning q(solver | featureKey)

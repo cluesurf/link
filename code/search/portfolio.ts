@@ -146,6 +146,7 @@ export interface LevinProgramTrace {
   readonly descriptionLength: bigint
   readonly stepQuota: bigint
   readonly stepsExecuted: bigint
+  readonly opsExecuted: bigint
   readonly programsEnumerated: bigint
   readonly programSummary: string
   readonly maxBudgetDlAtRuntime: bigint
@@ -2045,6 +2046,7 @@ interface LevinVmState<S, A> {
   readonly stack: LevinVmFrame[]
   peakStackDepth: number
   stepsExecuted: bigint
+  opsExecuted: bigint
   halted: boolean
 }
 
@@ -2052,8 +2054,9 @@ interface LevinVmState<S, A> {
  * Genuine time-sliced, phase-resumed Discrete Levin Universal Search:
  * In phase P = 1, 2, ..., enumerates prefix-free programs p with DL(p) <= P in
  * deterministic ascending DL order and runs each non-halted program up to cumulative
- * step quota 2^(P - DL(p)) (strictly metered against ResourceBudget, zero re-execution
- * waste across phases). Enforces the exact DL(p*) <= floor(log2(B / t(p*))) regime.
+ * AST operation quota 2^(P - DL(p)) (strictly metered against ResourceBudget, zero
+ * re-execution waste across phases). Enforces the exact DL(p*) <= floor(log2(B / t(p*))) - 1
+ * regime in consistent AST operation units while tracking primitive transitions separately.
  */
 export function solveLevinEnumeration<S, A>(
   problem: UniversalProblem<S, A>,
@@ -2084,6 +2087,7 @@ export function solveLevinEnumeration<S, A>(
           descriptionLength: 0n,
           stepQuota: 1n,
           stepsExecuted: 0n,
+          opsExecuted: 0n,
           programsEnumerated: 0n,
           programSummary: 'id',
           maxBudgetDlAtRuntime: 0n,
@@ -2129,120 +2133,140 @@ export function solveLevinEnumeration<S, A>(
   }
 
   const executeOneVmStep = (vm: LevinVmState<S, A>): StepOutcome => {
-    while (vm.stack.length > 0) {
-      const frame = vm.stack.pop()
-      if (frame === undefined) {
-        break
+    if (vm.stack.length === 0) {
+      vm.halted = true
+      return 'halted'
+    }
+    const frame = vm.stack.pop()
+    if (frame === undefined) {
+      vm.halted = true
+      return 'halted'
+    }
+    // Unbypassable operation metering on EVERY AST frame pop (seq/loop/repeat/macro/prim)
+    if (!tracker.consumeOperation()) {
+      return 'budget_exhausted'
+    }
+    vm.opsExecuted += 1n
+
+    if (frame.kind === 'repeat_rem') {
+      if (frame.remaining > 1n) {
+        vm.stack.push({ kind: 'repeat_rem', remaining: frame.remaining - 1n, body: frame.body })
       }
-      // Unbypassable operation metering on EVERY AST frame pop (seq/loop/repeat/macro/prim)
-      if (!tracker.consumeOperation()) {
-        return 'budget_exhausted'
-      }
-      if (frame.kind === 'repeat_rem') {
-        if (frame.remaining > 0n) {
-          vm.stack.push({ kind: 'repeat_rem', remaining: frame.remaining - 1n, body: frame.body })
-          vm.stack.push({ kind: 'ast', node: frame.body })
-          if (!chargeVmStackGrowth(vm)) {
-            return 'budget_exhausted'
-          }
-        }
-        continue
-      }
-      if (frame.kind === 'loop_body') {
-        vm.stack.push({ kind: 'loop_body', body: frame.body })
+      if (frame.remaining > 0n) {
         vm.stack.push({ kind: 'ast', node: frame.body })
         if (!chargeVmStackGrowth(vm)) {
           return 'budget_exhausted'
         }
-        continue
       }
-
-      const node = frame.node
-      if (node.kind === 'seq') {
-        vm.stack.push({ kind: 'ast', node: node.second })
-        vm.stack.push({ kind: 'ast', node: node.first })
-        if (!chargeVmStackGrowth(vm)) {
-          return 'budget_exhausted'
-        }
-        continue
-      }
-      if (node.kind === 'repeat') {
-        vm.stack.push({ kind: 'repeat_rem', remaining: node.count - 1n, body: node.body })
-        vm.stack.push({ kind: 'ast', node: node.body })
-        if (!chargeVmStackGrowth(vm)) {
-          return 'budget_exhausted'
-        }
-        continue
-      }
-      if (node.kind === 'loop') {
-        vm.stack.push({ kind: 'loop_body', body: node.body })
-        vm.stack.push({ kind: 'ast', node: node.body })
-        if (!chargeVmStackGrowth(vm)) {
-          return 'budget_exhausted'
-        }
-        continue
-      }
-
-      // node.kind === 'prim'
-      if (node.opIndex >= baseOpCount) {
-        const macro = libraryMacros[node.opIndex - baseOpCount]
-        if (macro === undefined) {
-          vm.halted = true
-          return 'halted'
-        }
-        vm.stack.push({ kind: 'ast', node: macro.program })
-        if (!chargeVmStackGrowth(vm)) {
-          return 'budget_exhausted'
-        }
-        continue
-      }
-
-      const action =
-        options.actionAlphabet !== undefined
-          ? options.actionAlphabet[node.opIndex]
-          : problem.operators(vm.state)[node.opIndex]
-      if (action === undefined) {
+      if (vm.stack.length === 0) {
         vm.halted = true
         return 'halted'
       }
-
-      if (!tracker.consumeInteraction()) {
+      return 'stepped'
+    }
+    if (frame.kind === 'loop_body') {
+      vm.stack.push({ kind: 'loop_body', body: frame.body })
+      vm.stack.push({ kind: 'ast', node: frame.body })
+      if (!chargeVmStackGrowth(vm)) {
         return 'budget_exhausted'
       }
-
-      const next = problem.transition(vm.state, action)
-      if (next === null || !satisfiesConstraints(problem, next)) {
-        vm.halted = true
-        return 'halted'
-      }
-
-      const nextKey = problem.states.keyOf(next)
-      if (!tracker.allocateMemory(estimateStateMemoryUnits(problem, next, nextKey))) {
-        return 'budget_exhausted'
-      }
-      const stepCost = validateStepCost(problem.cost(vm.state, action, next))
-      vm.stepsExecuted += 1n
-      vm.state = next
-      vm.key = nextKey
-      vm.states.push(next)
-      vm.actions.push(action)
-      vm.totalCost = costAdd(vm.totalCost, stepCost)
-
-      if (problem.isGoal(next)) {
-        return 'goal'
-      }
-
-      if (haltOnCycle && vm.visitedKeys.has(nextKey)) {
-        cyclesSkipped += 1n
-        vm.halted = true
-        return 'halted'
-      }
-      vm.visitedKeys.add(nextKey)
       return 'stepped'
     }
 
-    vm.halted = true
-    return 'halted'
+    const node = frame.node
+    if (node.kind === 'seq') {
+      vm.stack.push({ kind: 'ast', node: node.second })
+      vm.stack.push({ kind: 'ast', node: node.first })
+      if (!chargeVmStackGrowth(vm)) {
+        return 'budget_exhausted'
+      }
+      return 'stepped'
+    }
+    if (node.kind === 'repeat') {
+      if (node.count > 1n) {
+        vm.stack.push({ kind: 'repeat_rem', remaining: node.count - 1n, body: node.body })
+      }
+      if (node.count > 0n) {
+        vm.stack.push({ kind: 'ast', node: node.body })
+        if (!chargeVmStackGrowth(vm)) {
+          return 'budget_exhausted'
+        }
+      }
+      if (vm.stack.length === 0) {
+        vm.halted = true
+        return 'halted'
+      }
+      return 'stepped'
+    }
+    if (node.kind === 'loop') {
+      vm.stack.push({ kind: 'loop_body', body: node.body })
+      vm.stack.push({ kind: 'ast', node: node.body })
+      if (!chargeVmStackGrowth(vm)) {
+        return 'budget_exhausted'
+      }
+      return 'stepped'
+    }
+
+    // node.kind === 'prim'
+    if (node.opIndex >= baseOpCount) {
+      const macro = libraryMacros[node.opIndex - baseOpCount]
+      if (macro === undefined) {
+        vm.halted = true
+        return 'halted'
+      }
+      vm.stack.push({ kind: 'ast', node: macro.program })
+      if (!chargeVmStackGrowth(vm)) {
+        return 'budget_exhausted'
+      }
+      return 'stepped'
+    }
+
+    const action =
+      options.actionAlphabet !== undefined
+        ? options.actionAlphabet[node.opIndex]
+        : problem.operators(vm.state)[node.opIndex]
+    if (action === undefined) {
+      vm.halted = true
+      return 'halted'
+    }
+
+    if (!tracker.consumeInteraction()) {
+      return 'budget_exhausted'
+    }
+
+    const next = problem.transition(vm.state, action)
+    if (next === null || !satisfiesConstraints(problem, next)) {
+      vm.halted = true
+      return 'halted'
+    }
+
+    const nextKey = problem.states.keyOf(next)
+    if (!tracker.allocateMemory(estimateStateMemoryUnits(problem, next, nextKey))) {
+      return 'budget_exhausted'
+    }
+    const stepCost = validateStepCost(problem.cost(vm.state, action, next))
+    vm.stepsExecuted += 1n
+    vm.state = next
+    vm.key = nextKey
+    vm.states.push(next)
+    vm.actions.push(action)
+    vm.totalCost = costAdd(vm.totalCost, stepCost)
+
+    if (problem.isGoal(next)) {
+      return 'goal'
+    }
+
+    if (haltOnCycle && vm.visitedKeys.has(nextKey)) {
+      cyclesSkipped += 1n
+      vm.halted = true
+      return 'halted'
+    }
+    vm.visitedKeys.add(nextKey)
+    if (vm.stack.length === 0) {
+      vm.halted = true
+      return 'halted'
+    }
+    return 'stepped'
   }
 
   for (let phase = 1n; phase <= maxPhase; phase += 1n) {
@@ -2267,12 +2291,13 @@ export function solveLevinEnumeration<S, A>(
           stack: [{ kind: 'ast', node: prog }],
           peakStackDepth: 1,
           stepsExecuted: 0n,
+          opsExecuted: 0n,
           halted: false,
         })
       }
     }
 
-    // 2. Resume every non-halted program up to cumulative quota 2^(phase - DL(p))
+    // 2. Resume every non-halted program up to cumulative AST operation quota 2^(phase - DL(p))
     let anyActive = false
     for (const vm of activeVms) {
       if (vm.halted) {
@@ -2282,7 +2307,7 @@ export function solveLevinEnumeration<S, A>(
       const shift = phase - vm.dl
       const stepQuota = 1n << shift
 
-      while (!vm.halted && vm.stepsExecuted < stepQuota) {
+      while (!vm.halted && vm.opsExecuted < stepQuota) {
         const outcome = executeOneVmStep(vm)
         if (outcome === 'budget_exhausted') {
           return unresolvedResult('levin_enumeration', 'budget_exhausted', tracker, cyclesSkipped)
@@ -2298,11 +2323,12 @@ export function solveLevinEnumeration<S, A>(
             descriptionLength: vm.dl,
             stepQuota,
             stepsExecuted: vm.stepsExecuted,
+            opsExecuted: vm.opsExecuted,
             programsEnumerated,
             programSummary: formatLevinProgram(vm.program),
             maxBudgetDlAtRuntime: levinMaxDescriptionLength(
               problem.budget.operations,
-              vm.stepsExecuted,
+              vm.opsExecuted,
             ),
           }
           return finalizeVerifiedSolution(

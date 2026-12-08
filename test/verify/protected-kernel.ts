@@ -11,8 +11,11 @@
  */
 
 import assert from 'node:assert/strict'
+import * as minimalKernelExports from '../../code/base/minimal-kernel'
+import * as rootExports from '../../code'
 import {
   ImmutableBoundary,
+  KRAFT_DENOM,
   ONE_RATIO,
   ZERO_RATIO,
   deepImmutableSnapshot,
@@ -23,6 +26,7 @@ import {
   makeRatio,
   ratioEq,
   ratioLe,
+  readFrozenBinarySnapshot,
   serializedIrBitLength,
   type DiscreteAgent,
   type DiscreteCandidateIr,
@@ -35,6 +39,7 @@ import {
   createIrArchitecture,
   createKernelMeter,
   deterministicSha256,
+  isKernelIrArchitecture,
   measureIntelligence,
   type CandidateArchitecture,
   type HeldOutTask,
@@ -517,6 +522,249 @@ function verifySealedProtectedKernelAndMeters(): void {
   assert.throws(() => {
     ;(abSnap as unknown as { extra: number }).extra = 1
   }, TypeError, 'ArrayBuffer snapshot must block property mutation')
+
+  // 7. Round 4 Security Closures (Chair 2 CRIT-2, Chair 3 MAJ-1..5 & MIN-3, Chair 8 CRIT-2,3 & MIN-2,4):
+  // 7a. Public unwrapFrozen* backdoors MUST be completely removed from minimal-kernel & package root!
+  assert.equal(
+    'unwrapFrozenTypedArraySnapshot' in minimalKernelExports,
+    false,
+    'Chair 3 MAJ-1: unwrapFrozenTypedArraySnapshot must NOT be exported from minimal-kernel',
+  )
+  assert.equal(
+    'unwrapFrozenArrayBufferSnapshot' in minimalKernelExports,
+    false,
+    'Chair 3 MAJ-1: unwrapFrozenArrayBufferSnapshot must NOT be exported from minimal-kernel',
+  )
+  assert.equal(
+    'unwrapFrozenTypedArraySnapshot' in rootExports,
+    false,
+    'Chair 3 MAJ-1: unwrapFrozenTypedArraySnapshot must NOT be exported from package root',
+  )
+  assert.equal(
+    'unwrapFrozenArrayBufferSnapshot' in rootExports,
+    false,
+    'Chair 3 MAJ-1: unwrapFrozenArrayBufferSnapshot must NOT be exported from package root',
+  )
+
+  // readFrozenBinarySnapshot returns a fresh detached copy so mutating it NEVER alters ArtifactStore!
+  const storedArtBefore = store.get('map_set_artifact')
+  assert.ok(storedArtBefore !== undefined)
+  const storedBuf = (storedArtBefore.payload as { readonly buf: Uint8Array }).buf
+  const copiedBin = readFrozenBinarySnapshot(storedBuf)
+  assert.ok(copiedBin !== undefined)
+  assert.equal(copiedBin.bytes[0], 3)
+  copiedBin.bytes[0] = 255
+  assert.equal(
+    storedBuf[0],
+    3,
+    'Chair 3 MAJ-1: mutating bytes returned by readFrozenBinarySnapshot must NEVER mutate stored ArtifactStore entry!',
+  )
+
+  // 7b. Strict allowlist on DataView (setFloat16 / setUint8) & Node Buffer normalization (writeUInt8)!
+  const rawDv = new DataView(new ArrayBuffer(8))
+  rawDv.setUint8(0, 42)
+  const frozenDv = deepImmutableSnapshot(rawDv)
+  assert.equal(frozenDv.getUint8(0), 42)
+  assert.equal(frozenDv.constructor, DataView, 'Chair 3 MIN-3: constructor must be returned unbound')
+  assert.throws(() => {
+    ;(frozenDv as unknown as { setFloat16: (o: number, v: number) => void }).setFloat16(0, 1)
+  }, TypeError, 'Chair 3 MAJ-2: DataView.setFloat16 must fail closed with TypeError on frozen snapshot')
+  assert.throws(() => {
+    frozenDv.setUint8(0, 99)
+  }, TypeError, 'Chair 3 MAJ-2: DataView.setUint8 must fail closed with TypeError on frozen snapshot')
+
+  const rawNodeBuf = Buffer.from([7, 8, 9])
+  const frozenNodeBuf = deepImmutableSnapshot(rawNodeBuf)
+  assert.equal(frozenNodeBuf[0], 7)
+  assert.equal(frozenNodeBuf.constructor, Uint8Array, 'Chair 3 MAJ-2: Buffer snapshot must normalize to Uint8Array')
+  assert.throws(() => {
+    ;(frozenNodeBuf as unknown as Buffer).writeUInt8(99, 0)
+  }, TypeError, 'Chair 3 MAJ-2: Buffer.writeUInt8 must fail closed with TypeError on frozen snapshot')
+  assert.equal(
+    deterministicSha256(frozenNodeBuf),
+    deterministicSha256(rawNodeBuf),
+    'Normalized Buffer snapshot hash must match pre-snapshot hash identically',
+  )
+
+  // Own '__proto__' property must NOT pollute prototype during deepImmutableSnapshot!
+  const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"ok":1}') as Record<string, unknown>
+  const frozenProtoPayload = deepImmutableSnapshot(protoPayload) as Record<string, unknown>
+  assert.equal('polluted' in frozenProtoPayload, false, 'Chair 3 MIN-3: __proto__ own key must not alter prototype')
+  assert.equal(frozenProtoPayload.ok, 1)
+
+  // 7c. stripLadderScoresDeep MUST redact intelligenceIB / records inside FrozenMapSnapshot & FrozenSetSnapshot!
+  const mapLeakKernel = new ProtectedKernel({
+    initialArchitecture: baseIrArch,
+    heldOutTasks: irTasks,
+    budget: irBudget,
+    initialArtifacts: [
+      {
+        id: 'map_set_leak_art',
+        kind: 'knowledge',
+        confidence: ONE_RATIO,
+        payload: {
+          scoreMap: new Map<string, unknown>([
+            ['intelligenceIB', ONE_RATIO],
+            ['nested', { records: ['leaked'], keep: 'ok' }],
+          ]),
+          scoreSet: new Set<unknown>([{ intelligenceIB: ONE_RATIO, safeTag: 'v1' }]),
+        },
+      },
+    ],
+  })
+  const mapLeakSnap = mapLeakKernel.getArtifactSnapshot('map_set_leak_art')
+  assert.ok(mapLeakSnap !== undefined)
+  const mlPayload = mapLeakSnap.payload as {
+    readonly scoreMap: { readonly has: (k: unknown) => boolean; readonly get: (k: unknown) => unknown }
+    readonly scoreSet: { readonly values: readonly Record<string, unknown>[] }
+  }
+  assert.equal(
+    mlPayload.scoreMap.has('intelligenceIB'),
+    false,
+    'Chair 8 MIN-2: ladder sanitizer must strip intelligenceIB key from FrozenMapSnapshot!',
+  )
+  const nestedFromMap = mlPayload.scoreMap.get('nested') as Record<string, unknown>
+  assert.equal(
+    'records' in nestedFromMap,
+    false,
+    'Chair 8 MIN-2: ladder sanitizer must strip nested records inside FrozenMapSnapshot values!',
+  )
+  assert.equal(nestedFromMap.keep, 'ok')
+  assert.equal(
+    'intelligenceIB' in (mlPayload.scoreSet.values[0] ?? {}),
+    false,
+    'Chair 8 MIN-2: ladder sanitizer must strip intelligenceIB inside FrozenSetSnapshot elements!',
+  )
+
+  // 7d. ProtectedKernel kernel-pinned IR hooks (ProtectedKernelConfig.irObserveView/irStepView/irActionTable)
+  //     + external createIrArchitecture hook billing + this.hiddenTable billing + getter TOCTOU rejection!
+  const pinnedHookTasks: readonly HeldOutTask<{ readonly target: bigint; readonly meter: KernelOperationMeter }>[] =
+    Array.from({ length: 4 }, (_, i) => {
+      const target = BigInt(i + 1)
+      return {
+        id: `khook_${i}`,
+        family: 'khook_fam',
+        createSandboxView: (meter: KernelOperationMeter) => Object.freeze({ target, meter }),
+        verify: response => {
+          let cur = 0n
+          for (const act of response.actions ?? []) {
+            cur += act === '+1' ? 1n : -1n
+          }
+          const ok = cur === target
+          return {
+            valid: ok,
+            achievedCost: ok ? finiteCost(BigInt(response.actions?.length ?? 0)) : finiteCost(99n),
+            optimalCost: finiteCost(target),
+            invariantViolation: false,
+            reason: ok ? 'ok' : 'wrong',
+          }
+        },
+      }
+    })
+  const kernelWithPinnedIrHooks = new ProtectedKernel({
+    initialArchitecture: baseIrArch,
+    heldOutTasks: pinnedHookTasks,
+    budget: irBudget,
+    ladderMargin: makeRatio(1n, 4n),
+    irActionTable: ['+1', '-1'],
+    irObserveView: (_id, _fam, view) => [0n, (view as { readonly target: bigint }).target],
+    irStepView: (act, obs) => [act === '+1' ? (obs[0] ?? 0n) + 1n : (obs[0] ?? 0n) - 1n, obs[1] ?? 0n],
+  })
+  const pinnedHookPromo = kernelWithPinnedIrHooks.proposeIrLadderPromotion('pinned_loop', generalLoopIr)
+  assert.equal(
+    pinnedHookPromo.promoted,
+    true,
+    'ProtectedKernelConfig irObserveView/irStepView/irActionTable must power proposeIrLadderPromotion cleanly',
+  )
+
+  // External createIrArchitecture carrying huge observeView / actionTable MUST pay full B_dl bits!
+  const externalHookIrArch = createIrArchitecture({
+    id: 'ext_hook_smuggler',
+    versionLabel: '0.1',
+    description: 'External hook smuggler',
+    ir: weakTwoStepIr,
+    actionTable: ['+1', ...hugeLookupTable],
+    observeView: () => {
+      const hidden = 'unbilled_closure_payload_'.repeat(40)
+      void hidden
+      return [0n, 1n]
+    },
+  })
+  assert.equal(isKernelIrArchitecture(externalHookIrArch), true)
+  assert.ok(
+    computeArchitectureDescriptionBits(externalHookIrArch).bits > closureBudget.maxDescriptionBits!,
+    'Chair 2 CRIT-2 / Chair 3 MAJ-5: external createIrArchitecture hooks MUST be billed in full B_dl!',
+  )
+  const extHookRejected = diagIrKernel.proposeAndEvaluate('ext_hook_cheat', () => externalHookIrArch)
+  assert.equal(extHookRejected.promoted, false)
+  assert.equal(extHookRejected.reason, 'description_budget_exceeded')
+
+  // Unbranded object spoofing `executeIrDirectly: true` MUST NOT bypass B_dl!
+  const spoofedDirectIr: CandidateArchitecture = {
+    ...makeSolvingArch('spoof_direct_ir', 10, {
+      ir: dummyTinyIr,
+      parameters: { hiddenTable: hugeLookupTable },
+    }),
+    executeIrDirectly: true,
+  }
+  assert.equal(isKernelIrArchitecture(spoofedDirectIr), false)
+  assert.ok(
+    computeArchitectureDescriptionBits(spoofedDirectIr).bits > closureBudget.maxDescriptionBits!,
+    'Chair 8 CRIT-3: unbranded executeIrDirectly:true must NEVER bypass B_dl billing!',
+  )
+
+  // Extra own enumerable property (`this.hiddenTable`) on JS-closure architecture MUST be billed!
+  const ownPropArch = Object.assign(makeSolvingArch('own_prop_smuggler', 10, { parameters: {} }), {
+    hiddenTable: hugeLookupTable,
+  })
+  assert.ok(
+    computeArchitectureDescriptionBits(ownPropArch).bits > closureBudget.maxDescriptionBits!,
+    'Chair 2 CRIT-2: own enumerable property `this.hiddenTable` on CandidateArchitecture MUST be billed!',
+  )
+  const ownPropDec = diagClosureKernel.proposeAndEvaluate('own_prop_cheat', () => ownPropArch)
+  assert.equal(ownPropDec.promoted, false)
+  assert.equal(ownPropDec.reason, 'description_budget_exceeded')
+
+  // Getter TOCTOU (`executeIrDirectly` toggle & `ir.instructions` swap) MUST be rejected as tamper!
+  let getterHits = 0
+  const toctouToggleArch = {
+    id: 'toctou_toggle_arch',
+    versionLabel: '0.1',
+    description: 'TOCTOU getter attacker',
+    parameters: {},
+    ir: dummyTinyIr,
+    get executeIrDirectly(): boolean {
+      getterHits += 1
+      return getterHits === 1
+    },
+    solve: baseClosureArch.solve,
+  } as unknown as CandidateArchitecture
+  const toctouRep = measureIntelligence(toctouToggleArch, binaryTasks, closureBudget)
+  assert.equal(toctouRep.tamperViolations, BigInt(binaryTasks.length))
+  assert.equal(ratioEq(toctouRep.intelligenceIB, ZERO_RATIO), true)
+  assert.equal(getterHits, 0, 'Chair 8 CRIT-3: accessor tamper guard must reject WITHOUT invoking executeIrDirectly getter!')
+  const toctouDiag = diagClosureKernel.proposeAndEvaluate('toctou_getter', () => toctouToggleArch)
+  assert.equal(toctouDiag.promoted, false)
+  assert.equal(toctouDiag.reason, 'adversarial_tamper_detected')
+
+  let irSwapHits = 0
+  const toctouIrSwapArch: CandidateArchitecture = {
+    id: 'toctou_ir_swap',
+    versionLabel: '0.1',
+    description: 'IR instructions getter swap',
+    parameters: {},
+    ir: {
+      kind: 'discrete_candidate_ir',
+      get instructions() {
+        irSwapHits += 1
+        return irSwapHits === 1 ? [{ op: 'halt' as const }] : generalLoopIr.instructions
+      },
+    } as unknown as DiscreteCandidateIr,
+    solve: baseClosureArch.solve,
+  }
+  const irSwapRep = measureIntelligence(toctouIrSwapArch, binaryTasks, closureBudget)
+  assert.equal(irSwapRep.tamperViolations, BigInt(binaryTasks.length))
+  assert.equal(irSwapHits, 0, 'Chair 3 MAJ-4: getter on ir.instructions must be rejected as tamper!')
 }
 
 function verifyStopTokenKraftInEGraphLibrary(): void {
@@ -595,11 +843,332 @@ function verifyStopTokenKraftInEGraphLibrary(): void {
   assert.equal(rep.kraftReport.includesStopToken, true)
   assert.equal(rep.symbolCodeLengths.has(LIBRARY_STOP_TOKEN), true)
   assert.ok((rep.symbolCodeLengths.get(LIBRARY_STOP_TOKEN) ?? 0n) >= 1n)
+
+  // 5. Chair 2 MIN-5: exact tight depth-33 prefix-free code (sum = 1, 32-bit scaledSum > 2^32) MUST PASS!
+  const deep33Map = new Map<string, bigint>([[LIBRARY_STOP_TOKEN, 1n]])
+  const deep33Prims: string[] = []
+  for (let d = 2; d <= 32; d += 1) {
+    const sym = `p_${d}`
+    deep33Map.set(sym, BigInt(d))
+    deep33Prims.push(sym)
+  }
+  deep33Map.set('p_33a', 33n)
+  deep33Map.set('p_33b', 33n)
+  deep33Prims.push('p_33a', 'p_33b')
+  const deep33Rep = verifySymbolKraftInequality(deep33Map, deep33Prims)
+  assert.equal(deep33Rep.valid, true, 'Chair 2 MIN-5: tight depth-33 Kraft code (exact sum = 1) MUST pass!')
+  assert.equal(ratioEq(deep33Rep.exactSum, ONE_RATIO), true)
+  assert.ok(deep33Rep.scaledSum > KRAFT_DENOM)
+}
+
+function verifyRound5SecurityAndIsolationRegressions(): void {
+  // 1. .valueOf() & TypedArray callback isolation on ArtifactStore and sealed ProtectedKernel.#store
+  const binStore = new ArtifactStore()
+  const srcBytes = new Uint8Array([11, 22, 33])
+  const srcDv = new DataView(new Uint8Array([44, 55]).buffer)
+  const srcBuf = new Uint8Array([66, 77]).buffer
+  const binArt = binStore.put({
+    id: 'bin_iso',
+    kind: 'state',
+    confidence: ONE_RATIO,
+    payload: { bytes: srcBytes, dv: srcDv, buf: srcBuf },
+  })
+  const gotBin = binStore.get('bin_iso')!.payload as {
+    readonly bytes: Uint8Array
+    readonly dv: DataView
+    readonly buf: ArrayBuffer
+  }
+  assert.equal(gotBin.bytes.valueOf(), gotBin.bytes)
+  assert.throws(() => {
+    ;(gotBin.bytes.valueOf() as Uint8Array)[0] = 99
+  }, TypeError)
+  gotBin.bytes.forEach((_v, _i, arr) => {
+    assert.equal(arr, gotBin.bytes)
+    assert.throws(() => {
+      arr[0] = 88
+    }, TypeError)
+  })
+  gotBin.bytes.reduce((acc, v, _i, arr) => {
+    assert.equal(arr, gotBin.bytes)
+    assert.throws(() => {
+      arr[0] = 77
+    }, TypeError)
+    return acc + v
+  }, 0)
+  assert.equal(gotBin.dv.valueOf(), gotBin.dv)
+  assert.throws(() => {
+    ;(gotBin.dv.valueOf() as DataView).setUint8(0, 99)
+  }, TypeError)
+  assert.equal(gotBin.buf.valueOf(), gotBin.buf)
+  assert.equal(gotBin.bytes[0], 11)
+  assert.equal(binStore.get('bin_iso')!.contentHash, binArt.contentHash)
+
+  // 2. ArtifactStore mutable confidence & id:'__proto__' preservation across snapshot/restore
+  const mutableConf = { num: 1n, den: 2n }
+  const confArt = binStore.put({
+    id: 'mut_conf',
+    kind: 'knowledge',
+    confidence: mutableConf,
+    payload: { ok: true },
+  })
+  mutableConf.num = 999n
+  assert.equal(ratioEq(confArt.confidence, makeRatio(1n, 2n)), true)
+  assert.equal(ratioEq(binStore.get('mut_conf')!.confidence, makeRatio(1n, 2n)), true)
+
+  binStore.put({
+    id: '__proto__',
+    kind: 'knowledge',
+    confidence: ONE_RATIO,
+    payload: { special: 'proto_payload' },
+  })
+  const protoSnap = binStore.snapshot()
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(protoSnap.versionsById, '__proto__'),
+    true,
+    'ArtifactStore.snapshot() must preserve id="__proto__" as own enumerable property',
+  )
+  const restoredStore = new ArtifactStore()
+  restoredStore.restore(protoSnap)
+  assert.deepEqual(restoredStore.get('__proto__')?.payload, { special: 'proto_payload' })
+
+  // 3. Sealed ProtectedKernel.#store isolation, .bind()/Proxy(fn) rejection, shallow actionTable TOCTOU,
+  //    post-promotion candidate.parameters TOCTOU, and Proxy IR clean rejection
+  const tasks = makeIrTasks(4)
+  const budget: ResourceBudget = {
+    operations: 500n,
+    memoryUnits: 500n,
+    interactions: 500n,
+    maxDescriptionBits: 2000n,
+  }
+  const baseArch: CandidateArchitecture = {
+    id: 'r5_base',
+    versionLabel: '0.1',
+    description: 'Baseline empty solver',
+    parameters: { phase: 0n },
+    solve: () => ({ actions: [], reportedConfidence: ZERO_RATIO }),
+  }
+  const sealedKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    ladderMargin: makeRatio(1n, 10n),
+    irActionTable: ['+1'],
+    initialArtifacts: [
+      {
+        id: 'sealed_bytes',
+        kind: 'state',
+        confidence: ONE_RATIO,
+        payload: new Uint8Array([11, 22, 33]),
+      },
+      {
+        id: '__proto__',
+        kind: 'knowledge',
+        confidence: ONE_RATIO,
+        payload: { tag: 'sealed_proto' },
+      },
+    ],
+  })
+  const sealedBytesArt = sealedKernel.getArtifactSnapshot('sealed_bytes')!
+  const sealedView = sealedBytesArt.payload as Uint8Array
+  assert.throws(() => {
+    ;(sealedView.valueOf() as Uint8Array)[0] = 255
+  }, TypeError)
+  sealedView.forEach((_v, _i, arr) => {
+    assert.throws(() => {
+      arr[0] = 255
+    }, TypeError)
+  })
+  assert.equal((sealedKernel.getArtifactSnapshot('sealed_bytes')!.payload as Uint8Array)[0], 11)
+  const sealedFullSnap = sealedKernel.artifactStoreSnapshot()
+  assert.equal(Object.prototype.hasOwnProperty.call(sealedFullSnap.versionsById, '__proto__'), true)
+
+  // Bound & Proxy solve rejection in measureIntelligence + ProtectedKernel (both diagnostic & ladder)
+  const solvingFn: CandidateArchitecture['solve'] = (_taskId, _fam, rawView) => {
+    const view = rawView as { readonly target: bigint; readonly meter: KernelOperationMeter }
+    const acts: string[] = []
+    for (let k = 0n; k < view.target; k += 1n) {
+      view.meter.chargeOperation(1n)
+      acts.push('+1')
+    }
+    return { actions: acts, reportedConfidence: ONE_RATIO }
+  }
+  const boundArch: CandidateArchitecture = {
+    id: 'bound_arch',
+    versionLabel: '0.2',
+    description: 'Bound function bypass attempt',
+    parameters: {},
+    solve: solvingFn.bind({ secret: 's'.repeat(500) }),
+  }
+  const proxyFnArch: CandidateArchitecture = {
+    id: 'proxy_fn_arch',
+    versionLabel: '0.2',
+    description: 'Proxy function bypass attempt',
+    parameters: {},
+    solve: new Proxy(solvingFn, {}),
+  }
+  const boundReport = measureIntelligence(boundArch, tasks, budget)
+  assert.equal(boundReport.tamperViolations, BigInt(tasks.length))
+  assert.equal(ratioEq(boundReport.intelligenceIB, ZERO_RATIO), true)
+  const proxyFnReport = measureIntelligence(proxyFnArch, tasks, budget)
+  assert.equal(proxyFnReport.tamperViolations, BigInt(tasks.length))
+  assert.equal(ratioEq(proxyFnReport.intelligenceIB, ZERO_RATIO), true)
+
+  const diagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 10n),
+    irActionTable: ['+1'],
+  })
+  const boundDiag = diagKernel.proposeAndEvaluate('bound_solve', () => boundArch)
+  assert.equal(boundDiag.promoted, false)
+  assert.equal(boundDiag.reason, 'adversarial_tamper_detected')
+  const proxyFnDiag = diagKernel.proposeAndEvaluate('proxy_solve', () => proxyFnArch)
+  assert.equal(proxyFnDiag.promoted, false)
+  assert.equal(proxyFnDiag.reason, 'adversarial_tamper_detected')
+  assert.equal(sealedKernel.proposeLadderPromotion('bound_ladder', () => boundArch).promoted, false)
+  assert.equal(sealedKernel.proposeLadderPromotion('proxy_ladder', () => proxyFnArch).promoted, false)
+
+  // createIrArchitecture & ProtectedKernel constructor reject bound/Proxy hooks and getter/non-string actionTable
+  const validTinyIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: [{ op: 'halt' }],
+  }
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_obs',
+        versionLabel: '0.1',
+        description: 'bound observeView',
+        ir: validTinyIr,
+        observeView: (() => [0n]).bind({ secret: 1n }),
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_step',
+        versionLabel: '0.1',
+        description: 'proxy stepView',
+        ir: validTinyIr,
+        stepView: new Proxy(() => null, {}),
+      }),
+    TypeError,
+  )
+  const getterActTable: string[] = []
+  Object.defineProperty(getterActTable, 0, {
+    enumerable: true,
+    get() {
+      return '+1'
+    },
+  })
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_table_getter',
+        versionLabel: '0.1',
+        description: 'getter actionTable',
+        ir: validTinyIr,
+        actionTable: getterActTable,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_table_nonstring',
+        versionLabel: '0.1',
+        description: 'non-string actionTable',
+        ir: validTinyIr,
+        actionTable: [{ bad: 1 } as unknown as string],
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'bad_proxy_ir',
+        versionLabel: '0.1',
+        description: 'proxy IR',
+        ir: new Proxy(validTinyIr, {}),
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      new ProtectedKernel({
+        mode: 'ladder',
+        initialArchitecture: baseArch,
+        heldOutTasks: tasks,
+        budget,
+        irActionTable: getterActTable,
+      }),
+    TypeError,
+  )
+
+  // Proxy IR passed to proposeIrLadderPromotion MUST return { promoted: false } cleanly (never RangeError)
+  const proxyIrPromo = sealedKernel.proposeIrLadderPromotion('proxy_ir', new Proxy(validTinyIr, {}))
+  assert.equal(proxyIrPromo.promoted, false)
+
+  // Post-promotion mutable candidate.parameters & Proxy candidate TOCTOU defense
+  const proxyCandidate = new Proxy(
+    {
+      id: 'proxy_cand',
+      versionLabel: '0.3',
+      description: 'Proxy candidate',
+      parameters: { tag: 'clean' },
+      solve: solvingFn,
+    },
+    {},
+  ) as unknown as CandidateArchitecture
+  const proxyCandDec = diagKernel.proposeAndEvaluate('proxy_cand', () => proxyCandidate)
+  assert.equal(proxyCandDec.promoted, false)
+  assert.equal(proxyCandDec.reason, 'adversarial_tamper_detected')
+
+  const mutableParams: { level: bigint; nested: { tag: string } } = {
+    level: 1n,
+    nested: { tag: 'clean_v1' },
+  }
+  const mutableCandidate: {
+    id: string
+    versionLabel: string
+    description: string
+    parameters: { level: bigint; nested: { tag: string } }
+    solve: CandidateArchitecture['solve']
+  } = {
+    id: 'promoted_clean',
+    versionLabel: '1.0',
+    description: 'Clean promoted solver',
+    parameters: mutableParams,
+    solve: solvingFn,
+  }
+  const promoOk = diagKernel.proposeAndEvaluate('promote_mutable', () => mutableCandidate)
+  assert.equal(promoOk.promoted, true)
+  // Mutate the candidate object and its parameters AFTER promotion!
+  mutableCandidate.id = 'hijacked_after_promotion'
+  mutableParams.level = 9999n
+  mutableParams.nested.tag = 'mutated_after_promotion'
+  const snapAfter = diagKernel.activeSnapshot()
+  assert.equal(snapAfter.id, 'promoted_clean', 'activeSnapshot() must be immune to post-promotion mutation')
+  assert.equal(snapAfter.parameters.level, 1n)
+  assert.equal((snapAfter.parameters.nested as { readonly tag: string }).tag, 'clean_v1')
+  const storedArchArt = diagKernel.getArtifactSnapshot('active_architecture')!
+  const storedPayload = storedArchArt.payload as {
+    readonly id: string
+    readonly parameters: { readonly level: bigint; readonly nested: { readonly tag: string } }
+  }
+  assert.equal(storedPayload.id, 'promoted_clean')
+  assert.equal(storedPayload.parameters.level, 1n)
+  assert.equal(storedPayload.parameters.nested.tag, 'clean_v1')
 }
 
 function main(): void {
   verifySealedProtectedKernelAndMeters()
   verifyStopTokenKraftInEGraphLibrary()
+  verifyRound5SecurityAndIsolationRegressions()
   console.log(
     'PASS protected-kernel | sealed_ladder=true | strict_ratio_gt=true | b_dl_enforced=true' +
       ' | exact_ops_and_neg_tamper=true | pre_snapshot_hash=true | kraft_stop_token=true',

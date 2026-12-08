@@ -6,7 +6,7 @@ This blueprint maps the engineering path from `@cluesurf/link`'s strictly discre
 
 Modern LLMs amortize statistical patterns across vast text and code corpora into frozen floating-point weights, yet suffer structural bottlenecks: static post-training weights with no permanent online skill acquisition, symmetric token correlation instead of directed problem geometry `d*(s, G)`, no native independent evidence boundary `(E, B)` or contradiction splitting, repeated chain-of-thought re-derivation instead of combinator and E-Graph compression, and floating-point non-determinism.
 
-Link preserves Base v2's 100% discrete, zero-PRNG architecture (`((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`, `(E, B)`, `(q_G, T̂, L, Φ)`, two dual moves, two kernel control laws, and self-application) and scales it to `|S| = 2^{1,000,000}` factored domains across five concrete layers.
+Link preserves Base v2's 100% discrete, zero-PRNG architecture (`(S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)`, `(E, B)`, `(q_G, T̂, L, Φ)`, two dual moves, two kernel control laws, and self-application) and scales it to `|S| = 2^{1,000,000}` factored domains across five concrete layers.
 
 ## 2. Five-Layer Working AI Architecture
 
@@ -29,10 +29,10 @@ Link preserves Base v2's 100% discrete, zero-PRNG architecture (`((S, ⊗), I, (
                                      |
 +------------------------------------+------------------------------------+
 | LAYER 3: DUAL-MOVE REASONING & CONTROL LAWS (Rust Multi-Thread)         |
-|  - Law 1: Viability-Kernel Gate (Win(G_viable) in N_inf x_lex N_inf^m)  |
+|  - Law 1: Viability-Kernel Gate (Win(G_viable) in (N x_lex N_inf^m)U{T})|
 |  - Law 2: Budget-Normalized Marginal Return + immediate k = 1 Split     |
 |  - Contingent policy tree search + phase-resumed Levin enumeration      |
-|  - Move 1: P_DSL Split + coinductive Hopcroft Merge preserving (G,dom,w)|
+|  - Move 1: P_DSL Split + coinductive Moore Merge preserving (G, dom, w) |
 |  - Move 2: Plotkin Compose (2-comp Ski-Rental) + Stratified Equate      |
 +------------------------------------+------------------------------------+
                                      |
@@ -61,10 +61,10 @@ Flat state tables blow up exponentially (`|Z_obj|^K`) on codebases, `64 × 64` m
 
 ### Wall 2: Noisy Real-World Sensors and Active Sensing
 Unweighted `Pow(S)` collapses to `∅` on a single corrupted pixel, explodes to `S` on transition slips, and open-loop paths fail active sensing (`d* = ∞`).
-- **Base v2 Solution**: Spohn/Tropical cost-ranked beliefs `β ∈ [S, ℕ ∪ {∞}]` updated by sparse per-action CSR min-plus `atomicMin` relaxation + `Cost.monus` normalization, paired with **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` optimized over `r`-plausible minimax cost `c_r(π)`.
+- **Base v2 Solution**: Spohn/Tropical cost-ranked beliefs `β ∈ [S_disc, Cost]` updated by sparse per-action CSR min-plus `atomicMin` relaxation + `Cost.monus` normalization, paired with **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` optimized over `r`-plausible minimax cost `c_r(π, β)`.
 
 ### Wall 3: Flat Tropical `L_∞` Dimension and Memory Walls
-Full Yoneda tables (`K = N`) need `40 GB` at `N = 10^5`, and Theorem 1.3 proves any flat `L_∞` table on `C_n` requires `k · ⌊D⌋ ≥ n` (`k = n` for all `D < 2`), while expanders hit Matoušek's `Ω(n^{1/2})` wall.
+Full Yoneda tables (`K = N`) need `40 GB` at `N = 10^5`, and Theorem 1.3 proves any flat `L_∞` table on `C_n` requires `k · ⌊D⌋ ≥ n` (`k = n` for all `D < 2`), while sparse graphs hit Matoušek's `Ω(n^{1/2} / log n)` `C_4`-free (1996) and `n^{c(d, λ_2)/D}` expander (1997) `L_∞` walls.
 - **Base v2 Solution**: Structured Compositional Quasimetrics `Φ` combining `[N][K]` node-major forward + reverse landmarks (`K = 64..1,024`, contiguous cache lines), modular cyclic coordinates `(θ(y) − θ(x)) mod m` (compressing `C_n` to `k = 1` integer), and pure-integer `1`-Lipschitz tropical max-plus networks.
 
 ### Wall 4: Open-Ended Domains Without Binary Oracles
