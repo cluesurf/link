@@ -13,5 +13,6 @@ Mathematical specifications, architecture designs, formal closure ledgers, open 
 - [Building a Working General AI System From Link](working-ai-system.md) outlines the engineering progression from Base v2 to real-world code, formal proof, multimodal control, and grounded communication.
 - [Foundations of Link](research/foundations-of-link.md) summarizes the base discrete primitives, three distances, clean-ancilla reversible embedding, and conceptual separation.
 - [Master Closure Ledger](master-closure-ledger.md) tracks the Lean `4.35.0` formal proof modules, strictly discrete TypeScript engines, Rust and WGSL modules, and deterministic verification suites.
+- [Citations and References](citations.md) catalogs every external paper, monograph, algorithm, classic benchmark graph, synthetic evaluation suite, and formal tool referenced across `@cluesurf/link`.
 - [Complete Closure Roadmap](open/complete-closure-roadmap.md) defines the six formal research areas and remaining open obligations.
 - [Separation Decision](decision/0001-separation-from-vibe.md) documents the strict boundary separating Link from physical spacetime substrates and experiential metaphysics.

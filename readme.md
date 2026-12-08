@@ -151,6 +151,7 @@ live in [`note/`](note/):
   [Recursive Intelligence Architecture](note/recursive-intelligence-architecture.md)
 - [Master Closure Ledger](note/master-closure-ledger.md) and
   [Complete Closure Roadmap](note/open/complete-closure-roadmap.md)
+- [Citations and References](note/citations.md)
 - [Separation Decision](note/decision/0001-separation-from-vibe.md)
 
 ## Repository Layout
