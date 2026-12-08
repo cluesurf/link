@@ -605,7 +605,8 @@ export interface MergeResult {
 
 /**
  * Move 1 (Merge): Coinductive Hopcroft-style partition coarsening using `StateQuotient`
- * semantics over observed leaf classes. Collapses bisimilar sibling leaves.
+ * semantics over observed leaf classes. Preserves exact `edgeCost` and uses a dedicated
+ * `'unknown'` sentinel state so unobserved transitions NEVER conflate with `'blocked'`.
  */
 export function mergeBisimilarClasses(
   quotient: PredicateNode,
@@ -616,8 +617,10 @@ export function mergeBisimilarClasses(
     return { quotient, mergedCount: 0 }
   }
 
+  const UNKNOWN_SENTINEL = -2
   const goalFlags = new Map<number, Set<boolean>>()
   const transMap = new Map<number, Map<string, Set<string>>>()
+  const costMap = new Map<number, Map<string, Set<bigint>>>()
   const actionSet = new Set<string>()
 
   for (const w of witnesses) {
@@ -640,6 +643,20 @@ export function mergeBisimilarClasses(
       tm.set(w.actionId, targets)
     }
     targets.add(w.toClass === null ? 'blocked' : String(w.toClass))
+
+    let cm = costMap.get(w.fromClass)
+    if (cm === undefined) {
+      cm = new Map<string, Set<bigint>>()
+      costMap.set(w.fromClass, cm)
+    }
+    let costs = cm.get(w.actionId)
+    if (costs === undefined) {
+      costs = new Set<bigint>()
+      cm.set(w.actionId, costs)
+    }
+    if (w.toClass !== null) {
+      costs.add(w.cost ?? 1n)
+    }
   }
 
   const actions = [...actionSet].sort()
@@ -652,28 +669,66 @@ export function mergeBisimilarClasses(
     for (const targets of tm.values()) {
       if (targets.size > 1) return false
     }
+    const cm = costMap.get(c)
+    if (cm !== undefined) {
+      for (const costs of cm.values()) {
+        if (costs.size > 1) return false
+      }
+    }
     return true
   })
 
   const classEquiv = new Map<number, string>()
   if (deterministicLeaves.length >= 2) {
     const leafSet = new Set<number>(deterministicLeaves)
+    // Include UNKNOWN_SENTINEL as an explicit distinct state so unobserved ('unknown')
+    // transitions map to UNKNOWN_SENTINEL with INF_COST, never conflating with 'blocked' (null)!
+    const allBisimStates = [...deterministicLeaves, UNKNOWN_SENTINEL]
     const sq = StateQuotient.minimalBisimulation<number, string>(
-      deterministicLeaves,
-      c => String(c),
+      allBisimStates,
+      c => (c === UNKNOWN_SENTINEL ? 'unknown' : String(c)),
       actions,
       (c, act) => {
+        if (c === UNKNOWN_SENTINEL) {
+          return UNKNOWN_SENTINEL
+        }
         const targets = transMap.get(c)?.get(act)
-        if (targets === undefined || targets.size !== 1) return null
+        if (targets === undefined || targets.size === 0) {
+          return UNKNOWN_SENTINEL
+        }
+        if (targets.size !== 1) {
+          return UNKNOWN_SENTINEL
+        }
         const only = [...targets][0]
-        if (only === undefined || only === 'blocked') return null
+        if (only === undefined) return UNKNOWN_SENTINEL
+        if (only === 'blocked') return null
         const parsed = Number(only)
-        return leafSet.has(parsed) ? parsed : null
+        return leafSet.has(parsed) ? parsed : UNKNOWN_SENTINEL
       },
-      c => goalFlags.get(c)?.has(true) === true,
+      c => c !== UNKNOWN_SENTINEL && goalFlags.get(c)?.has(true) === true,
+      (c, act) => {
+        if (c === UNKNOWN_SENTINEL) {
+          return INF_COST
+        }
+        const targets = transMap.get(c)?.get(act)
+        if (targets === undefined || targets.size !== 1) {
+          return INF_COST
+        }
+        const only = [...targets][0]
+        if (only === undefined || only === 'blocked') {
+          return INF_COST
+        }
+        const costs = costMap.get(c)?.get(act)
+        const onlyCost = costs !== undefined && costs.size === 1 ? [...costs][0] : undefined
+        return finiteCost(onlyCost ?? 1n)
+      },
     )
+    const unknownClass = sq.classOf(UNKNOWN_SENTINEL)
     for (const c of deterministicLeaves) {
-      classEquiv.set(c, sq.classOf(c))
+      const cid = sq.classOf(c)
+      if (cid !== unknownClass) {
+        classEquiv.set(c, cid)
+      }
     }
   }
 
@@ -877,13 +932,40 @@ export interface MorphismEntry {
   readonly discoveryCost: bigint
 }
 
-export const PRIMITIVE_DL_COST = 3n
-export const MACRO_REUSE_DL_COST = 3n
 export const BRANCH_PENALTY_PER_MACRO = 2n
 
 /**
+ * Dynamic prefix-free code length for a vocabulary of `|A|` primitives + `|M_lib|` macros
+ * + `1` dedicated program stop token `⊥`: `ceil(log2(|A| + |M_lib| + 1))`.
+ * Never uses a hardcoded constant!
+ */
+export function computeVocabularyCodeLength(primitiveCount: bigint, macroCount: bigint): bigint {
+  const safePrims = primitiveCount < 1n ? 1n : primitiveCount
+  const safeMacros = macroCount < 0n ? 0n : macroCount
+  const totalSymbols = safePrims + safeMacros + 1n // +1 for dedicated stop token ⊥
+  return totalSymbols <= 1n ? 1n : bigintIntLog2Ceil(totalSymbols)
+}
+
+function inferPrimitiveAlphabetSize(
+  library: readonly MorphismEntry[],
+  explicitPrimitiveCount?: bigint,
+): bigint {
+  const uniquePrims = new Set<string>()
+  for (const m of library) {
+    for (const op of m.ops) {
+      uniquePrims.add(op)
+    }
+  }
+  const inferred = BigInt(uniquePrims.size)
+  const base = explicitPrimitiveCount !== undefined && explicitPrimitiveCount > inferred
+    ? explicitPrimitiveCount
+    : inferred
+  return base < 1n ? 1n : base
+}
+
+/**
  * Exact integer Kraft inequality verification over any list of bit-lengths `dl >= 1n`:
- *   sum_{i} 2^{-dl_i} <= 1
+ *   sum_{i} 2^{W - dl_i} <= 2^W  (equivalently sum_i 2^{-dl_i} <= 1)
  * Cross-verified against exact reduced `ExactRatio` AND `KRAFT_DENOM = 2^32`.
  */
 export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerificationReport {
@@ -905,7 +987,7 @@ export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerifica
   }
   const exactSum = makeRatio(exactNum, commonDen)
   return Object.freeze({
-    valid: ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
+    valid: exactNum <= commonDen && ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
     scaledSum,
     scaledDenom: KRAFT_DENOM,
     exactSum,
@@ -913,27 +995,60 @@ export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerifica
   })
 }
 
+/**
+ * Verifies the FULL prefix-free Kraft inequality over primitives A, macros M_lib, AND
+ * dedicated stop token ⊥:
+ *   sum_{e in A u M_lib} 2^{W - l(e)} + 2^{W - l(⊥)} <= 2^W.
+ */
 export function verifyLibraryKraftInequality(
   library: readonly MorphismEntry[],
+  primitiveAlphabetSize?: bigint,
 ): KraftVerificationReport {
-  return verifyBitLengthsKraft(library.map(m => m.dlCost))
+  const primCount = inferPrimitiveAlphabetSize(library, primitiveAlphabetSize)
+  const macroCount = BigInt(library.length)
+  const baseLen = computeVocabularyCodeLength(primCount, macroCount)
+
+  const allLengths: bigint[] = []
+  // Primitives A
+  for (let i = 0n; i < primCount; i += 1n) {
+    allLengths.push(baseLen)
+  }
+  // Macros M_lib
+  for (const m of library) {
+    allLengths.push(m.dlCost)
+  }
+  // Dedicated stop token ⊥
+  allLengths.push(baseLen)
+
+  return verifyBitLengthsKraft(allLengths)
+}
+
+export interface KraftCodebookAllocation {
+  readonly operatorLengths: readonly bigint[]
+  readonly stopLength: bigint
+  readonly kraftReport: KraftVerificationReport
 }
 
 /**
  * Deterministically assigns Kraft-valid prefix-free integer code lengths to all operators
- * (macros + primitives) so that `sum_{op} 2^{-dl(op)} <= 1` holds unconditionally while
- * prioritizing multi-step macros with strictly shorter codewords than their expanded length.
+ * (macros + primitives) PLUS the dedicated stop token `⊥` so that:
+ *   sum_{e in A u M_lib} 2^{W - l(e)} + 2^{W - l(⊥)} <= 2^W
+ * holds unconditionally while giving longest multi-step macros shorter codewords when valid.
  */
-export function allocateKraftOperatorLengths<T extends { readonly isMacro: boolean; readonly ops: readonly string[] }>(
-  operators: readonly T[],
-): readonly bigint[] {
+export function allocateKraftCodebook<
+  T extends { readonly isMacro: boolean; readonly ops: readonly string[] },
+>(operators: readonly T[]): KraftCodebookAllocation {
   const n = BigInt(operators.length)
+  const totalWithStop = n + 1n
+  const uniformMin = totalWithStop <= 1n ? 1n : bigintIntLog2Ceil(totalWithStop)
   if (n === 0n) {
-    return []
+    return {
+      operatorLengths: [],
+      stopLength: 1n,
+      kraftReport: verifyBitLengthsKraft([1n]),
+    }
   }
-  const uniformMin = n <= 1n ? 1n : bigintIntLog2Ceil(n)
 
-  // Give longest multi-step macros strictly shorter prefix-free codewords when Kraft-valid
   let maxMacroLen = 0
   for (const o of operators) {
     if (o.isMacro && o.ops.length > maxMacroLen) {
@@ -942,41 +1057,71 @@ export function allocateKraftOperatorLengths<T extends { readonly isMacro: boole
   }
   if (maxMacroLen >= 3) {
     const topCount = BigInt(operators.filter(o => o.isMacro && o.ops.length === maxMacroLen).length)
-    const restCount = n - topCount
-    if (topCount > 0n && restCount > 0n) {
+    const restCountWithStop = n - topCount + 1n
+    if (topCount > 0n && restCountWithStop > 0n) {
       const baseTop = topCount <= 1n ? 1n : bigintIntLog2Ceil(topCount)
       const isPowerOfTwo = (1n << baseTop) === topCount
       const topDl = isPowerOfTwo ? baseTop + 1n : baseTop
-      const restDl = topDl + (restCount <= 1n ? 1n : bigintIntLog2Ceil(restCount))
+      const restDl = topDl + (restCountWithStop <= 1n ? 1n : bigintIntLog2Ceil(restCountWithStop))
       const candidate = operators.map(o =>
         o.isMacro && o.ops.length === maxMacroLen ? topDl : restDl,
       )
-      if (verifyBitLengthsKraft(candidate).valid) {
-        return candidate
+      const report = verifyBitLengthsKraft([...candidate, restDl])
+      if (report.valid) {
+        return {
+          operatorLengths: candidate,
+          stopLength: restDl,
+          kraftReport: report,
+        }
       }
     }
   }
-  return operators.map(() => uniformMin)
+
+  const uniformLengths = operators.map(() => uniformMin)
+  return {
+    operatorLengths: uniformLengths,
+    stopLength: uniformMin,
+    kraftReport: verifyBitLengthsKraft([...uniformLengths, uniformMin]),
+  }
 }
 
-export function enforceLibraryKraft(library: readonly MorphismEntry[]): readonly MorphismEntry[] {
+export function allocateKraftOperatorLengths<
+  T extends { readonly isMacro: boolean; readonly ops: readonly string[] },
+>(operators: readonly T[]): readonly bigint[] {
+  return allocateKraftCodebook(operators).operatorLengths
+}
+
+export function enforceLibraryKraft(
+  library: readonly MorphismEntry[],
+  primitiveAlphabetSize?: bigint,
+): readonly MorphismEntry[] {
   if (library.length === 0) {
     return []
   }
-  if (verifyLibraryKraftInequality(library).valid) {
+  const primCount = inferPrimitiveAlphabetSize(library, primitiveAlphabetSize)
+  const minBits = computeVocabularyCodeLength(primCount, BigInt(library.length))
+  if (verifyLibraryKraftInequality(library, primCount).valid) {
     return library
   }
-  const minBits = library.length <= 1 ? 1n : bigintIntLog2Ceil(BigInt(library.length))
   return library.map(m => ({
     ...m,
     dlCost: m.dlCost < minBits ? minBits : m.dlCost,
   }))
 }
 
-export function computeLibraryDL(library: readonly MorphismEntry[]): bigint {
+export function computeLibraryDL(
+  library: readonly MorphismEntry[],
+  primitiveAlphabetSize?: bigint,
+): bigint {
+  if (library.length === 0) {
+    return 0n
+  }
+  const primCount = inferPrimitiveAlphabetSize(library, primitiveAlphabetSize)
+  const symLen = computeVocabularyCodeLength(primCount, BigInt(library.length))
   let total = 0n
   for (const entry of library) {
-    total += entry.dlCost + BigInt(entry.ops.length)
+    // Each library definition encodes its primitive expansion + stop terminator ⊥
+    total += BigInt(entry.ops.length) * symLen + symLen
   }
   return total
 }
@@ -1008,7 +1153,24 @@ function countNonOverlappingOccurrences(
   return count
 }
 
-function encodeTraceDL(trace: readonly string[], macros: readonly MorphismEntry[]): bigint {
+export function encodeTraceDL(
+  trace: readonly string[],
+  macros: readonly MorphismEntry[],
+  primitiveAlphabetSize?: bigint,
+): bigint {
+  const primSet = new Set<string>(trace)
+  for (const m of macros) {
+    for (const op of m.ops) primSet.add(op)
+  }
+  const primCount =
+    primitiveAlphabetSize !== undefined && primitiveAlphabetSize > BigInt(primSet.size)
+      ? primitiveAlphabetSize
+      : primSet.size > 0
+        ? BigInt(primSet.size)
+        : 1n
+  const primDl = computeVocabularyCodeLength(primCount, BigInt(macros.length))
+  const stopDl = primDl
+
   const sortedMacros = [...macros]
     .filter(m => m.ops.length >= 2)
     .sort((a, b) => {
@@ -1016,7 +1178,8 @@ function encodeTraceDL(trace: readonly string[], macros: readonly MorphismEntry[
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })
 
-  let dl = 0n
+  // Every self-delimiting program pays +l(⊥) for its stop token
+  let dl = stopDl
   let i = 0
   while (i < trace.length) {
     let matchedMacro: MorphismEntry | null = null
@@ -1038,7 +1201,7 @@ function encodeTraceDL(trace: readonly string[], macros: readonly MorphismEntry[
       dl += matchedMacro.dlCost
       i += matchedMacro.ops.length
     } else {
-      dl += PRIMITIVE_DL_COST
+      dl += primDl
       i += 1
     }
   }
@@ -1048,13 +1211,28 @@ function encodeTraceDL(trace: readonly string[], macros: readonly MorphismEntry[
 export function computeExtendedMDL(
   traces: readonly (readonly string[])[],
   library: readonly MorphismEntry[],
+  primitiveAlphabetSize?: bigint,
 ): bigint {
+  const primSet = new Set<string>()
+  for (const t of traces) {
+    for (const op of t) primSet.add(op)
+  }
+  for (const m of library) {
+    for (const op of m.ops) primSet.add(op)
+  }
+  const primCount =
+    primitiveAlphabetSize !== undefined && primitiveAlphabetSize > BigInt(primSet.size)
+      ? primitiveAlphabetSize
+      : primSet.size > 0
+        ? BigInt(primSet.size)
+        : 1n
+
   let corpus = 0n
   for (const t of traces) {
-    corpus += encodeTraceDL(t, library)
+    corpus += encodeTraceDL(t, library, primCount)
   }
   const macroCount = BigInt(library.filter(m => m.ops.length >= 2).length)
-  return computeLibraryDL(library) + corpus + macroCount * BRANCH_PENALTY_PER_MACRO
+  return computeLibraryDL(library, primCount) + corpus + macroCount * BRANCH_PENALTY_PER_MACRO
 }
 
 export interface ComposeResult {
@@ -1065,10 +1243,10 @@ export interface ComposeResult {
 
 /**
  * Move 2a (Compose): Genuine repeated-subsequence / trace n-gram macro miner gated by:
- *   1. 2-competitive `OnlineSkiRentalAmortizer` (with non-use corpus bloat tax)
+ *   1. Arrival-order streaming 2-competitive `OnlineSkiRentalAmortizer` (interleaved uses & non-uses)
  *   2. Exact BigInt break-even `checkExactBreakEven`
- *   3. Strict extended MDL reduction
- *   4. Strict prefix-free Kraft inequality (`sum 2^{-dl} <= 1`)
+ *   3. Strict extended MDL reduction with dynamic `|A| + |M_lib| + 1` code lengths + stop token `⊥`
+ *   4. Strict full-vocabulary prefix-free Kraft inequality over `A u M_lib u {⊥}`
  */
 export function composeBreakEvenMacros(
   existingLibrary: readonly MorphismEntry[],
@@ -1077,15 +1255,25 @@ export function composeBreakEvenMacros(
   maxMacroLength: bigint,
   breakEvenHorizon: bigint,
 ): ComposeResult {
+  const globalPrimSet = new Set<string>(actionCosts.keys())
+  for (const t of verifiedTraces) {
+    for (const op of t) globalPrimSet.add(op)
+  }
+  for (const m of existingLibrary) {
+    for (const op of m.ops) globalPrimSet.add(op)
+  }
+  const globalPrimCount = globalPrimSet.size > 0 ? BigInt(globalPrimSet.size) : 1n
+
   if (maxMacroLength < 2n || verifiedTraces.length === 0) {
+    const safeLib = enforceLibraryKraft(existingLibrary, globalPrimCount)
     return {
-      library: enforceLibraryKraft(existingLibrary),
+      library: safeLib,
       promoted: [],
-      kraftReport: verifyLibraryKraftInequality(enforceLibraryKraft(existingLibrary)),
+      kraftReport: verifyLibraryKraftInequality(safeLib, globalPrimCount),
     }
   }
 
-  let currentLib = [...enforceLibraryKraft(existingLibrary)]
+  let currentLib = [...enforceLibraryKraft(existingLibrary, globalPrimCount)]
   const promoted: MorphismEntry[] = []
   const existingKeys = new Set<string>(currentLib.map(m => m.ops.join(',')))
   const maxLenNum = Number(maxMacroLength > 16n ? 16n : maxMacroLength)
@@ -1129,33 +1317,51 @@ export function composeBreakEvenMacros(
   for (const [key, info] of candidates) {
     if (existingKeys.has(key)) continue
     const opLen = BigInt(info.ops.length)
-    const baseCost = opLen * PRIMITIVE_DL_COST
-    const reuseCost = MACRO_REUSE_DL_COST
-    const savingsPerUse = baseCost - reuseCost
-    if (savingsPerUse <= 0n) continue
 
     // Count compatible-alphabet traces honestly: macros only add branching tax on tasks
     // sharing their action alphabet (disjoint-domain tasks never load incompatible macros!)
     const compatibleTraces: (readonly string[])[] = []
+    const compatPrimSet = new Set<string>(info.ops)
     for (let ti = 0; ti < verifiedTraces.length; ti += 1) {
       const aset = traceActionSets[ti]!
       if (info.ops.some(op => aset.has(op))) {
         compatibleTraces.push(verifiedTraces[ti]!)
+        for (const op of aset) compatPrimSet.add(op)
       }
     }
-    const compatTotal = BigInt(compatibleTraces.length)
-    const discoveryCost = opLen * 2n
-    const nonUsePerPass = compatTotal > info.traceHits ? compatTotal - info.traceHits : 0n
-    const effUses = info.uses * BigInt(horizonReps)
-    const effNonUses = nonUsePerPass * BigInt(horizonReps)
+    const compatPrimCount = compatPrimSet.size > 0 ? BigInt(compatPrimSet.size) : 1n
+    const dynamicSymLen = computeVocabularyCodeLength(
+      compatPrimCount,
+      BigInt(currentLib.length + 1),
+    )
+    const baseCost = opLen * dynamicSymLen
+    const reuseCost = dynamicSymLen
+    const savingsPerUse = baseCost - reuseCost
+    if (savingsPerUse <= 0n) continue
 
-    // 1. 2-Competitive Online Ski-Rental Amortizer from minimal-kernel
-    const ski = new OnlineSkiRentalAmortizer(discoveryCost, savingsPerUse, 1n)
-    for (let u = 0n; u < effUses; u += 1n) {
-      ski.observeTask(true)
+    const discoveryCost = opLen * 2n
+    const amortizedTraces: (readonly string[])[] = []
+    for (let rep = 0; rep < horizonReps; rep += 1) {
+      for (const t of compatibleTraces) {
+        amortizedTraces.push(t)
+      }
     }
-    for (let nu = 0n; nu < effNonUses; nu += 1n) {
-      ski.observeTask(false)
+
+    // 1. Arrival-order interleaved 2-Competitive Online Ski-Rental Amortizer (NEVER all-uses-before-non-uses!)
+    const ski = new OnlineSkiRentalAmortizer(discoveryCost, savingsPerUse, 1n)
+    let effUses = 0n
+    let effNonUses = 0n
+    for (const trace of amortizedTraces) {
+      const occ = countNonOverlappingOccurrences(trace, info.ops)
+      if (occ > 0n) {
+        for (let k = 0n; k < occ; k += 1n) {
+          ski.observeTask(true)
+          effUses += 1n
+        }
+      } else {
+        ski.observeTask(false)
+        effNonUses += 1n
+      }
     }
     if (!ski.status().promoted) {
       continue
@@ -1167,13 +1373,6 @@ export function composeBreakEvenMacros(
       continue
     }
 
-    const amortizedTraces: (readonly string[])[] = []
-    for (let rep = 0; rep < horizonReps; rep += 1) {
-      for (const t of compatibleTraces) {
-        amortizedTraces.push(t)
-      }
-    }
-
     let execCost = 0n
     for (const op of info.ops) {
       execCost += actionCosts.get(op) ?? 1n
@@ -1183,7 +1382,7 @@ export function composeBreakEvenMacros(
       id: `macro_${info.ops.join('_')}`,
       ops: info.ops,
       execCost,
-      dlCost: reuseCost,
+      dlCost: computeVocabularyCodeLength(globalPrimCount, BigInt(currentLib.length + 1)),
       uses: info.uses,
       discoveryCost,
     }
@@ -1208,18 +1407,23 @@ export function composeBreakEvenMacros(
       e => !(e.ops.length === 2 && info.ops.length >= 3 && isSubseq(info.ops, e.ops)),
     )
 
-    const candAppend = enforceLibraryKraft([...currentLib, candEntry])
-    const candRefactor = enforceLibraryKraft([...withoutSubsumed, candEntry])
+    const candAppend = enforceLibraryKraft([...currentLib, candEntry], globalPrimCount)
+    const candRefactor = enforceLibraryKraft([...withoutSubsumed, candEntry], globalPrimCount)
 
-    // Verify candidate still compresses strictly under Kraft-allocated code lengths
+    // Verify candidate still compresses strictly under dynamic full-vocabulary Kraft lengths
     const checkStrictCompress = (lib: readonly MorphismEntry[]): boolean => {
       const installed = lib.find(e => e.id === candEntry.id)
-      return installed !== undefined && installed.dlCost < opLen * PRIMITIVE_DL_COST
+      const primDl = computeVocabularyCodeLength(compatPrimCount, BigInt(lib.length))
+      return (
+        installed !== undefined &&
+        installed.dlCost < opLen * primDl &&
+        verifyLibraryKraftInequality(lib, globalPrimCount).valid
+      )
     }
 
-    const mdlBefore = computeExtendedMDL(amortizedTraces, currentLib)
-    const mdlAfterAppend = computeExtendedMDL(amortizedTraces, candAppend)
-    const mdlAfterRefactor = computeExtendedMDL(amortizedTraces, candRefactor)
+    const mdlBefore = computeExtendedMDL(amortizedTraces, currentLib, compatPrimCount)
+    const mdlAfterAppend = computeExtendedMDL(amortizedTraces, candAppend, compatPrimCount)
+    const mdlAfterRefactor = computeExtendedMDL(amortizedTraces, candRefactor, compatPrimCount)
 
     if (
       checkStrictCompress(candRefactor) &&
@@ -1236,11 +1440,11 @@ export function composeBreakEvenMacros(
     }
   }
 
-  const finalLib = enforceLibraryKraft(currentLib)
+  const finalLib = enforceLibraryKraft(currentLib, globalPrimCount)
   return {
     library: finalLib,
     promoted,
-    kraftReport: verifyLibraryKraftInequality(finalLib),
+    kraftReport: verifyLibraryKraftInequality(finalLib, globalPrimCount),
   }
 }
 
@@ -1252,9 +1456,20 @@ export interface RefutableEquateDiscovery {
   readonly probesExecuted: bigint
 }
 
+function observableStateSignature(problem: DiscreteProblem, stateKey: string | null): string {
+  if (stateKey === null) {
+    return 'X'
+  }
+  const obs = problem.observe(stateKey)
+  const chSig = obs.channels.map(c => c.toString()).join(',')
+  return `${obs.key}|[${chSig}]|${problem.isGoal(stateKey) ? 'G' : 'N'}`
+}
+
 /**
  * Discovers strictly REFUTABLE singleton dominance hypotheses (`expensive ~> cheaper`)
- * and pairwise commutativity hypotheses (`a o b ~ b o a`) via bounded local probing.
+ * and pairwise commutativity hypotheses (`a o b ~ b o a`) via bounded local probing
+ * comparing STRICTLY OBSERVABLE channel signatures (`observe(s)` + `isGoal(s)`), never
+ * hidden raw state keys!
  *
  * CRITICAL INVARIANTS:
  *   1. Every single `problem.step` call runs through `problem`'s unbypassable fuel meter!
@@ -1273,12 +1488,14 @@ export function discoverRefutableShortcuts(
   })
 
   // Collect up to `maxProbeStates` reachable states (strictly metered via problem.step!)
+  // Deduplicate probe states by observable signature rather than hidden stateKey.
   const probeStates: string[] = [problem.startKey]
-  const seenStates = new Set<string>([problem.startKey])
+  const seenObsSigs = new Set<string>([observableStateSignature(problem, problem.startKey)])
   let probesExecuted = 0n
 
   // Step 1: Evaluate all singleton actions from startKey (and up to maxProbeStates)
   const sigByAction = new Map<string, string[]>()
+  const firstStepByAction = new Map<string, string | null>()
   for (const act of actions) {
     sigByAction.set(act.id, [])
   }
@@ -1288,15 +1505,19 @@ export function discoverRefutableShortcuts(
     for (const act of actions) {
       const nxt = problem.step(s, act.id)
       probesExecuted += 1n
-      sigByAction.get(act.id)!.push(nxt === null ? 'X' : nxt)
-      if (nxt !== null && !seenStates.has(nxt) && probeStates.length < maxProbeStates) {
-        seenStates.add(nxt)
+      const obsSig = observableStateSignature(problem, nxt)
+      sigByAction.get(act.id)!.push(obsSig)
+      if (pIdx === 0) {
+        firstStepByAction.set(act.id, nxt)
+      }
+      if (nxt !== null && !seenObsSigs.has(obsSig) && probeStates.length < maxProbeStates) {
+        seenObsSigs.add(obsSig)
         probeStates.push(nxt)
       }
     }
   }
 
-  // Group singletons by exact transition signature on probeStates
+  // Group singletons by exact OBSERVABLE transition signature on probeStates
   const sigToBest = new Map<string, PrimitiveAction>()
   const shortcuts: RefutableShortcutRule[] = []
   const dominatedIds = new Set<string>()
@@ -1306,7 +1527,7 @@ export function discoverRefutableShortcuts(
     if (parts.length === 0 || parts.every(x => x === 'X')) {
       continue
     }
-    const sig = parts.join('|')
+    const sig = parts.join('||')
     const best = sigToBest.get(sig)
     if (best === undefined) {
       sigToBest.set(sig, act)
@@ -1324,29 +1545,28 @@ export function discoverRefutableShortcuts(
     }
   }
 
-  // Step 2: Test pairwise commutativity (a o b == b o a on startKey) among the cheapest
+  // Step 2: Test pairwise commutativity (obs(a o b) == obs(b o a) on startKey) among the cheapest
   // non-dominated actions (bounded to <= maxCommutingCheckActions to keep fuel cost tight!)
   const nonDominated = actions.filter(a => !dominatedIds.has(a.id)).slice(0, maxCommutingCheckActions)
-  const firstStepFromStart = new Map<string, string | null>()
-  for (const act of nonDominated) {
-    const res = sigByAction.get(act.id)?.[0]
-    firstStepFromStart.set(act.id, res === undefined || res === 'X' ? null : res)
-  }
 
   const commutingPairs: CommutingPairRule[] = []
   for (let i = 0; i < nonDominated.length; i += 1) {
     const a = nonDominated[i]!
-    const sa = firstStepFromStart.get(a.id)
+    const sa = firstStepByAction.get(a.id)
     if (sa === null || sa === undefined) continue
     for (let j = i + 1; j < nonDominated.length; j += 1) {
       const b = nonDominated[j]!
-      const sb = firstStepFromStart.get(b.id)
+      const sb = firstStepByAction.get(b.id)
       if (sb === null || sb === undefined) continue
       const sab = problem.step(sa, b.id)
       probesExecuted += 1n
       const sba = problem.step(sb, a.id)
       probesExecuted += 1n
-      if (sab !== null && sba !== null && sab === sba) {
+      if (
+        sab !== null &&
+        sba !== null &&
+        observableStateSignature(problem, sab) === observableStateSignature(problem, sba)
+      ) {
         const left = a.id < b.id ? a.id : b.id
         const right = a.id < b.id ? b.id : a.id
         commutingPairs.push({
@@ -1364,8 +1584,8 @@ export function discoverRefutableShortcuts(
 
 /**
  * Validates a single-step refutable shortcut rule `fromOps=[a] ~> toOps=[b]` on concrete
- * state `stateKey` (metered through `problem.step`). Returns `true` if the rule holds on
- * `stateKey`, or `false` if a counterexample is detected!
+ * state `stateKey` strictly via observable signatures (metered through `problem.step`).
+ * Returns `true` if the rule holds on `stateKey`, or `false` if a counterexample is detected!
  */
 export function validateRefutableRuleOnState(
   rule: RefutableShortcutRule,
@@ -1382,7 +1602,23 @@ export function validateRefutableRuleOnState(
     if (curB === null) break
     curB = problem.step(curB, op)
   }
-  return curA === curB
+  return observableStateSignature(problem, curA) === observableStateSignature(problem, curB)
+}
+
+/**
+ * Validates a refutable commuting pair `(left, right)` on `stateKey` via observable
+ * signatures (metered through `problem.step`). Returns `false` if refuted!
+ */
+export function validateCommutingPairOnState(
+  pair: CommutingPairRule,
+  problem: DiscreteProblem,
+  stateKey: string,
+): boolean {
+  const sL = problem.step(stateKey, pair.left)
+  const sR = problem.step(stateKey, pair.right)
+  const sLR = sL !== null ? problem.step(sL, pair.right) : null
+  const sRL = sR !== null ? problem.step(sR, pair.left) : null
+  return observableStateSignature(problem, sLR) === observableStateSignature(problem, sRL)
 }
 
 // --- Genuine Plotkin LGG Structural Anti-Unification & Generic Partial-Groupoid CSP ---
@@ -1403,28 +1639,30 @@ function compKey(c: string, a: string, b: string): string {
 
 /**
  * Probes the immediate 1-step and 2-step transition neighborhood of `problem.startKey`
- * (100% fuel-metered via `problem.step`) and applies the 3 universal partial-groupoid
- * algebraic closure laws (right cancellation, triangle inversion, contravariant reversal).
+ * (100% fuel-metered via `problem.step`), comparing STRICTLY OBSERVABLE channel signatures
+ * (`observe(s)`), and applies the 3 universal partial-groupoid algebraic closure laws.
  *
- * ZERO domain knowledge, ZERO hardcoded action names, ZERO peg assumptions!
+ * ZERO domain knowledge, ZERO hardcoded action names, ZERO hidden-state comparison!
  */
 export function probePartialGroupoidAlgebra(
   problem: DiscreteProblem,
   maxNeighbors = 4,
 ): PartialGroupoidAlgebra {
   const s0 = problem.startKey
+  const s0Obs = observableStateSignature(problem, s0)
   const actionIds = problem.actions.map(a => a.id).sort()
   const inverses = new Set<string>()
   const compositions = new Set<string>()
 
-  const legalFromStart: { readonly id: string; readonly next: string }[] = []
-  const startMap = new Map<string, string>()
+  const legalFromStart: { readonly id: string; readonly next: string; readonly obsSig: string }[] = []
 
   for (const id of actionIds) {
     const nxt = problem.step(s0, id)
-    if (nxt !== null && nxt !== s0) {
-      startMap.set(id, nxt)
-      legalFromStart.push({ id, next: nxt })
+    if (nxt !== null) {
+      const nxtObs = observableStateSignature(problem, nxt)
+      if (nxtObs !== s0Obs) {
+        legalFromStart.push({ id, next: nxt, obsSig: nxtObs })
+      }
     }
   }
 
@@ -1438,12 +1676,13 @@ export function probePartialGroupoidAlgebra(
     for (const id of actionIds) {
       const nxt = problem.step(first.next, id)
       if (nxt === null) continue
-      if (nxt === s0) {
+      const nxtObs = observableStateSignature(problem, nxt)
+      if (nxtObs === s0Obs) {
         inverses.add(invKey(first.id, id))
         inverses.add(invKey(id, first.id))
       } else {
         for (const other of legalFromStart) {
-          if (other.id !== first.id && other.next === nxt && id !== other.id) {
+          if (other.id !== first.id && other.obsSig === nxtObs && id !== other.id) {
             compositions.add(compKey(id, first.id, other.id))
           }
         }
@@ -1629,7 +1868,7 @@ export function antiUnifyActionSequences(
     pattern,
     variables,
     constraints,
-    dlCost: MACRO_REUSE_DL_COST,
+    dlCost: computeVocabularyCodeLength(BigInt(algebra.actions.length), 1n),
   }
 }
 
@@ -1904,10 +2143,15 @@ export interface SolveResult {
   readonly stepsUsed: bigint
   readonly budgetExceeded: boolean
   readonly hypothesesInvalidated: bigint
+  readonly invalidatedShortcutIds: readonly string[]
+  readonly invalidatedCommutingKeys: readonly string[]
   readonly counterexamples: readonly ObservableContradictionPair[]
   readonly observedEdges: readonly QuotientEdge[]
   readonly observedWitnesses: readonly QuotientTransitionWitness[]
   readonly goalClasses: readonly number[]
+  readonly contingentPolicy?: ContingentPolicyTree<string, ObservableObservation> | null
+  readonly contingentWorstCaseCost?: DiscreteCost
+  readonly viabilityKernelSize?: bigint
 }
 
 interface SearchOperator {
@@ -1919,6 +2163,7 @@ interface SearchOperator {
 }
 
 interface SearchNode {
+  readonly rankedBelief: RankedBelief<string>
   readonly belief: FiniteBeliefSet<string>
   readonly trace: ObservableEventTrace
   readonly ops: readonly string[]
@@ -1931,13 +2176,73 @@ interface SearchNode {
 }
 
 /**
- * Executes a single unit-pure search pass over `meteredProblem`:
+ * Computes a bounded fuel-metered Base v2 Viability Kernel (`Win(G_viable)`) for any
+ * `DiscreteProblem` exposing an `isSafe` predicate. Caches all metered transitions so
+ * `computeViabilityKernel` executes zero unmetered `problem.step` calls.
+ */
+export function computeProblemViabilityKernel(
+  meteredProblem: DiscreteProblem,
+  meter: BoundaryStepMeter,
+  isBudgetExceeded: () => boolean,
+  maxStates = 64,
+): ViabilityKernelResult | null {
+  if (meteredProblem.isSafe === undefined) {
+    return null
+  }
+  const actionIds = meteredProblem.actions.map(a => a.id).sort()
+  const discovered: string[] = []
+  const seen = new Set<string>()
+  const transCache = new Map<string, Map<string, string | null>>()
+
+  for (const s of meteredProblem.initialBeliefKeys) {
+    if (!seen.has(s)) {
+      seen.add(s)
+      discovered.push(s)
+    }
+  }
+
+  let head = 0
+  while (
+    head < discovered.length &&
+    discovered.length < maxStates &&
+    meter.stepsUsed() < meter.maxSteps &&
+    !isBudgetExceeded()
+  ) {
+    const cur = discovered[head]!
+    head += 1
+    const row = new Map<string, string | null>()
+    transCache.set(cur, row)
+    for (const act of actionIds) {
+      if (meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
+        break
+      }
+      const nxt = meteredProblem.step(cur, act)
+      row.set(act, nxt)
+      if (nxt !== null && !seen.has(nxt) && discovered.length < maxStates) {
+        seen.add(nxt)
+        discovered.push(nxt)
+      }
+    }
+  }
+
+  return computeViabilityKernel<string, string>(
+    discovered,
+    IDENTITY_KEY,
+    actionIds,
+    (s, a) => transCache.get(s)?.get(a) ?? null,
+    meteredProblem.isSafe,
+  )
+}
+
+/**
+ * Executes a single unit-pure search pass over `meteredProblem` backed by Base v2
+ * `RankedBelief<string>` and optional `ViabilityKernelResult`:
  *   - When `execCostMode` is true (`maxExecCost !== undefined`), orders strictly by
- *     `(fExec = g_exec + h_q, g_exec, dlCost, lexKey)` — ZERO `DL_L + h_q` mixing!
- *   - Otherwise orders strictly by `(fDl = dlCost, g_exec, lexKey)` — ZERO `DL_L + h_q` mixing!
+ *     `(fExec = g_exec + h_q, g_exec, dlCost, lexKey)` and returns goals at HEAP-POP TIME!
+ *   - Otherwise orders strictly by `(fDl = dlCost, g_exec, lexKey)` including `+ stopLength`.
  *   - Every `step` call flows through `meteredProblem`'s unbypassable fuel meter!
- *   - Refutable equate shortcuts defer (NEVER delete!) dominated primitives to Phase 2 and
- *     invalidate immediately upon any counterexample!
+ *   - Validates refuted shortcuts & commuting pairs across the FULL visited trace (zero 32-state cap!)
+ *     and returns all invalidated IDs so callers persist `invalidated = true` across tasks.
  */
 function runSingleSearchPass(
   quotient: PredicateNode,
@@ -1945,7 +2250,10 @@ function runSingleSearchPass(
   operators: readonly SearchOperator[],
   deferredPrimitives: readonly SearchOperator[],
   activeShortcuts: readonly RefutableShortcutRule[],
+  activeCommuting: readonly CommutingPairRule[],
   commutingSet: ReadonlySet<string>,
+  stopLength: bigint,
+  viabilityKernel: ViabilityKernelResult | null,
   meteredProblem: DiscreteProblem,
   meter: BoundaryStepMeter,
   isBudgetExceeded: () => boolean,
@@ -1956,6 +2264,8 @@ function runSingleSearchPass(
   readonly ops: readonly string[]
   readonly execCost: bigint
   readonly hypothesesInvalidated: bigint
+  readonly invalidatedShortcutIds: readonly string[]
+  readonly invalidatedCommutingKeys: readonly string[]
   readonly counterexamples: readonly ObservableContradictionPair[]
   readonly observedEdges: readonly QuotientEdge[]
   readonly observedWitnesses: readonly QuotientTransitionWitness[]
@@ -1967,6 +2277,8 @@ function runSingleSearchPass(
   const discoveredGoalClasses = new Set<number>()
   const counterexamples: ObservableContradictionPair[] = []
   const seenCe = new Set<string>()
+  const invalidatedShortcutIds = new Set<string>()
+  const invalidatedCommutingKeys = new Set<string>()
   let hypothesesInvalidated = 0n
 
   const recordCe = (positive: ObservableEventTrace, negative: ObservableEventTrace): void => {
@@ -1978,7 +2290,8 @@ function runSingleSearchPass(
     }
   }
 
-  const startBelief = beliefFromKeys(meteredProblem.initialBeliefKeys)
+  const startRanked = RankedBelief.fromUniformStates(meteredProblem.initialBeliefKeys, IDENTITY_KEY)
+  const startBelief = startRanked.plausibleCut(ZERO_COST)
   const startTrace = buildAgentEventTrace(startBelief, meteredProblem, [])
   const startClass = classifyTrace(quotient, startTrace)
 
@@ -1989,6 +2302,8 @@ function runSingleSearchPass(
       ops: [],
       execCost: 0n,
       hypothesesInvalidated,
+      invalidatedShortcutIds: [],
+      invalidatedCommutingKeys: [],
       counterexamples,
       observedEdges,
       observedWitnesses,
@@ -2009,6 +2324,37 @@ function runSingleSearchPass(
     return `${obs.key}#z${cls}`
   }
 
+  const stepRankedBelief = (rb: RankedBelief<string>, prim: string): RankedBelief<string> | null => {
+    const states = rb.mostPlausibleStates()
+    if (states.length === 0) return null
+    const transCache = new Map<string, readonly WeightedTransitionOutcome<string>[]>()
+    for (const s of states) {
+      const nxt = meteredProblem.step(s, prim)
+      if (nxt === null) {
+        return null
+      }
+      transCache.set(s, [Object.freeze({ next: nxt, transCost: ZERO_COST })])
+    }
+    const upd = rb.stepWithDiscrepancy<string, null>(
+      prim,
+      s => transCache.get(s) ?? [],
+      null,
+      () => ZERO_COST,
+      ZERO_COST,
+    )
+    return upd.belief.isEmpty() ? null : upd.belief
+  }
+
+  const beliefIsViable = (b: FiniteBeliefSet<string>): boolean => {
+    if (viabilityKernel === null) return true
+    for (const s of b.states()) {
+      if (!viabilityKernel.isViable(s)) {
+        return false
+      }
+    }
+    return true
+  }
+
   // Two-phase stratified search: Phase 0 uses active operators + commuting canonical order;
   // Phase 1 (completeness fallback!) restores ALL deferred primitives and drops commuting
   // restriction if Phase 0 exhausts without reaching a goal (guaranteeing 100% soundness!).
@@ -2024,9 +2370,8 @@ function runSingleSearchPass(
       phase === 0 ? operators : [...operators, ...deferredPrimitives]
     const useCommutingFilter = phase === 0 && commutingSet.size > 0
 
-    // If entering Phase 1 fallback, validate active refutable shortcuts on reached states
-    // so any unsound shortcut is explicitly invalidated!
-    const visitedForValidation: string[] = [meteredProblem.startKey]
+    // Full unique replay trace visited states for complete refutable-rule validation (ZERO 32-state cap!)
+    const visitedForValidation = new Set<string>([meteredProblem.startKey])
 
     const open = new BinaryMinHeap<SearchNode>((a, b) => {
       if (execCostMode) {
@@ -2052,25 +2397,47 @@ function runSingleSearchPass(
     const startKey = perceiveKey(startBelief, startClass)
     visitedPerceived.set(startKey, {
       trace: startTrace,
-      bestMetric: 0n,
+      bestMetric: execCostMode ? 0n : stopLength,
       beliefSize: startBelief.size(),
     })
 
+    // Charge dedicated stop token +l(⊥) in every program's DL
     open.push({
+      rankedBelief: startRanked,
       belief: startBelief,
       trace: startTrace,
       ops: [],
       lastPrim: '',
       gExec: 0n,
-      dlCost: 0n,
+      dlCost: stopLength,
       fExec: computeExecHeuristic(startClass),
-      fDl: 0n,
+      fDl: stopLength,
       lexKey: '',
     })
+
+    let bestGoalNode: SearchNode | null = null
 
     while (!open.isEmpty() && meter.stepsUsed() < meter.maxSteps && !isBudgetExceeded()) {
       const cur = open.pop()
       if (cur === undefined) break
+
+      // Heap-pop time goal return in execCostMode guarantees optimal gExec!
+      if (cur.belief.allSatisfyGoal(meteredProblem.isGoal)) {
+        const goalCls = classifyTrace(quotient, cur.trace)
+        discoveredGoalClasses.add(goalCls)
+        return {
+          solved: true,
+          ops: cur.ops,
+          execCost: cur.gExec,
+          hypothesesInvalidated,
+          invalidatedShortcutIds: [...invalidatedShortcutIds].sort(),
+          invalidatedCommutingKeys: [...invalidatedCommutingKeys].sort(),
+          counterexamples,
+          observedEdges,
+          observedWitnesses,
+          goalClasses: [...discoveredGoalClasses].sort((a, b) => a - b),
+        }
+      }
 
       const curClass = classifyTrace(quotient, cur.trace)
       const curObs = beliefObservation(cur.belief, meteredProblem)
@@ -2106,24 +2473,21 @@ function runSingleSearchPass(
           continue
         }
 
-        // Execute operator sequence through meteredProblem.step (100% fuel metered!)
-        let curBelief: FiniteBeliefSet<string> | null = cur.belief
+        // Execute operator sequence through meteredProblem.step via Base v2 RankedBelief!
+        let curRanked: RankedBelief<string> | null = cur.rankedBelief
         let nextHistory: ObservableStepRecord[] = [...(cur.trace.history ?? [])]
         let applied = true
 
         for (const prim of op.ops) {
-          if (curBelief === null || meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
+          if (curRanked === null || meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
             applied = false
             break
           }
-          const preObs = beliefObservation(curBelief, meteredProblem)
-          const preSize = curBelief.size()
-          const stepped: FiniteBeliefSet<string> | null = curBelief.stepAction(
-            meteredProblem.step,
-            prim,
-            true,
-          )
-          if (stepped === null) {
+          const preBelief = curRanked.plausibleCut(ZERO_COST)
+          const preObs = beliefObservation(preBelief, meteredProblem)
+          const preSize = preBelief.size()
+          const steppedRanked = stepRankedBelief(curRanked, prim)
+          if (steppedRanked === null) {
             applied = false
             break
           }
@@ -2132,10 +2496,10 @@ function runSingleSearchPass(
             action: prim,
             channels: [preSize, ...preObs.channels],
           })
-          curBelief = stepped
+          curRanked = steppedRanked
         }
 
-        if (!applied || curBelief === null) {
+        if (!applied || curRanked === null) {
           if (!op.isMacro) {
             curOutMap.set(op.id, 'X')
             observedWitnesses.push({
@@ -2143,16 +2507,21 @@ function runSingleSearchPass(
               actionId: op.id,
               toClass: null,
               isGoalState: cur.belief.allSatisfyGoal(meteredProblem.isGoal),
+              cost: op.execCost,
             })
           }
           continue
         }
 
-        if (visitedForValidation.length < 32) {
-          const repState = curBelief.states()[0]
-          if (repState !== undefined) {
-            visitedForValidation.push(repState)
-          }
+        const curBelief = curRanked.plausibleCut(ZERO_COST)
+
+        // Base v2 Viability-Kernel Admissibility Gate (prune transitions leaving Win(G_viable))
+        if (!beliefIsViable(curBelief)) {
+          continue
+        }
+
+        for (const st of curBelief.states()) {
+          visitedForValidation.add(st)
         }
 
         const nextTrace = buildAgentEventTrace(curBelief, meteredProblem, nextHistory)
@@ -2173,21 +2542,44 @@ function runSingleSearchPass(
             actionId: op.id,
             toClass: nextClass,
             isGoalState: cur.belief.allSatisfyGoal(meteredProblem.isGoal),
+            cost: op.execCost,
           })
         }
 
         if (nextGoal) {
           discoveredGoalClasses.add(nextClass)
-          return {
-            solved: true,
+          const goalNode: SearchNode = {
+            rankedBelief: curRanked,
+            belief: curBelief,
+            trace: nextTrace,
             ops: nextOps,
-            execCost: nextGExec,
-            hypothesesInvalidated,
-            counterexamples,
-            observedEdges,
-            observedWitnesses,
-            goalClasses: [...discoveredGoalClasses].sort((a, b) => a - b),
+            lastPrim: op.ops[op.ops.length - 1] ?? '',
+            gExec: nextGExec,
+            dlCost: nextDL,
+            fExec: nextGExec,
+            fDl: nextDL,
+            lexKey: nextOps.join(','),
           }
+          if (!execCostMode) {
+            return {
+              solved: true,
+              ops: nextOps,
+              execCost: nextGExec,
+              hypothesesInvalidated,
+              invalidatedShortcutIds: [...invalidatedShortcutIds].sort(),
+              invalidatedCommutingKeys: [...invalidatedCommutingKeys].sort(),
+              counterexamples,
+              observedEdges,
+              observedWitnesses,
+              goalClasses: [...discoveredGoalClasses].sort((a, b) => a - b),
+            }
+          }
+          // In execCostMode, push goal onto min-heap so it is returned strictly at heap-pop time!
+          if (bestGoalNode === null || nextGExec < bestGoalNode.gExec) {
+            bestGoalNode = goalNode
+          }
+          open.push(goalNode)
+          continue
         }
 
         const nextObs = beliefObservation(curBelief, meteredProblem)
@@ -2225,7 +2617,6 @@ function runSingleSearchPass(
             }
           } else if (
             // Case 3: Pure observable bisimulation contradiction on confirmed self-observation toggles
-            // (e.g., prev at same perceived state blocked take_key while curBelief allows it)
             enableCegar &&
             observedSelfObsActions.size > 0 &&
             !checkedCollisionKeys.has(`${pKey}@${nextOps.join(',')}`) &&
@@ -2267,6 +2658,7 @@ function runSingleSearchPass(
 
         const hExec = computeExecHeuristic(nextClass)
         open.push({
+          rankedBelief: curRanked,
           belief: curBelief,
           trace: nextTrace,
           ops: nextOps,
@@ -2280,16 +2672,46 @@ function runSingleSearchPass(
       }
     }
 
-    // If Phase 0 exhausted without solving, check active refutable shortcuts against
-    // visited states so counterexamples invalidate bad hypotheses before Phase 1 fallback!
-    if (phase === 0 && maxPhases === 2 && activeShortcuts.length > 0) {
+    // If fuel expired while a verified goal node was already queued in open, return best queued goal
+    if (bestGoalNode !== null) {
+      return {
+        solved: true,
+        ops: bestGoalNode.ops,
+        execCost: bestGoalNode.gExec,
+        hypothesesInvalidated,
+        invalidatedShortcutIds: [...invalidatedShortcutIds].sort(),
+        invalidatedCommutingKeys: [...invalidatedCommutingKeys].sort(),
+        counterexamples,
+        observedEdges,
+        observedWitnesses,
+        goalClasses: [...discoveredGoalClasses].sort((a, b) => a - b),
+      }
+    }
+
+    // If Phase 0 exhausted without solving, validate ALL active refutable shortcuts AND
+    // commuting pairs across the FULL visited trace (zero 32-state cap!) and record invalidations!
+    if (phase === 0 && maxPhases === 2) {
       for (const rule of activeShortcuts) {
-        if (rule.invalidated) continue
+        if (rule.invalidated || invalidatedShortcutIds.has(rule.id)) continue
         for (const st of visitedForValidation) {
           if (meter.stepsUsed() + 2n >= meter.maxSteps || isBudgetExceeded()) break
           const ok = validateRefutableRuleOnState(rule, meteredProblem, st)
           if (!ok) {
             hypothesesInvalidated += 1n
+            invalidatedShortcutIds.add(rule.id)
+            break
+          }
+        }
+      }
+      for (const pair of activeCommuting) {
+        const pairKey = `${pair.left}|${pair.right}`
+        if (pair.invalidated || invalidatedCommutingKeys.has(pairKey)) continue
+        for (const st of visitedForValidation) {
+          if (meter.stepsUsed() + 4n >= meter.maxSteps || isBudgetExceeded()) break
+          const ok = validateCommutingPairOnState(pair, meteredProblem, st)
+          if (!ok) {
+            hypothesesInvalidated += 1n
+            invalidatedCommutingKeys.add(pairKey)
             break
           }
         }
@@ -2302,6 +2724,8 @@ function runSingleSearchPass(
     ops: [],
     execCost: 0n,
     hypothesesInvalidated,
+    invalidatedShortcutIds: [...invalidatedShortcutIds].sort(),
+    invalidatedCommutingKeys: [...invalidatedCommutingKeys].sort(),
     counterexamples,
     observedEdges,
     observedWitnesses,
@@ -2312,13 +2736,12 @@ function runSingleSearchPass(
 /**
  * Deterministic object-level solver for `LinkAgent`.
  *
- * Guarantees:
- *   - Wraps `problem` in an unbypassable BigInt fuel meter (`createFuelMeteredStep`) unless
- *     an external boundary handle is provided.
- *   - Every transition probe, belief update, schema probe, refutable equate check, and
- *     online CEGAR step is billed honestly against `budget`.
- *   - Enforces exact prefix-free Kraft inequality on the active operator set.
- *   - Unit-pure search: never mixes `DL_L` bits with `h_q` execution cost.
+ * Unified around Base v2 canonical primitives:
+ *   - `RankedBelief<string>` for belief-state tracking & active observation filtering
+ *   - `computeViabilityKernel` for hard viability-kernel admissibility filtering (`isSafe`)
+ *   - `planContingentPolicy` (`ContingentPolicyTree`) for closed-loop active-sensing tasks
+ *   - Full-vocabulary Kraft prefix codes over `A u M_lib u {⊥}` charging `+l(⊥)`
+ *   - Unbypassable BigInt fuel meter (`createFuelMeteredStep`) on every step and probe
  */
 export function solveProblem(
   agent: AgentState,
@@ -2340,6 +2763,88 @@ export function solveProblem(
   const actionCosts = new Map<string, bigint>()
   for (const a of meteredProblem.actions) {
     actionCosts.set(a.id, a.cost)
+  }
+
+  // 0. Base v2 Viability Kernel (`Win(G_viable)`) when problem specifies a safety invariant
+  const viabilityKernel = computeProblemViabilityKernel(
+    meteredProblem,
+    meter,
+    handle.isBudgetExceeded,
+    64,
+  )
+
+  // 0b. Base v2 Closed-Loop Active Sensing (`planContingentPolicy` over `RankedBelief<string>`)
+  if (meteredProblem.activeSensing && meteredProblem.initialBeliefKeys.length > 1) {
+    const initialRanked = RankedBelief.fromUniformStates(
+      meteredProblem.initialBeliefKeys,
+      IDENTITY_KEY,
+    )
+    const remainingBudget =
+      meter.maxSteps > meter.stepsUsed() ? meter.maxSteps - meter.stepsUsed() : 0n
+    const contingent = planContingentPolicy<string, string, ObservableObservation>({
+      initialBelief: initialRanked,
+      actions: meteredProblem.actions.map(a => a.id),
+      transitions: (s, a) => {
+        if (meter.stepsUsed() >= meter.maxSteps || handle.isBudgetExceeded()) {
+          return []
+        }
+        const nxt = meteredProblem.step(s, a)
+        if (nxt === null) return []
+        if (viabilityKernel !== null && !viabilityKernel.isViable(nxt)) {
+          return []
+        }
+        return [Object.freeze({ next: nxt, transCost: ZERO_COST })]
+      },
+      actionCost: a => finiteCost(actionCosts.get(a) ?? 1n),
+      candidateObservations: b => b.states().map(s => meteredProblem.observe(s)),
+      obsKey: o => o.key,
+      obsCost: (s, o) => (meteredProblem.observe(s).key === o.key ? ZERO_COST : INF_COST),
+      isGoal: meteredProblem.isGoal,
+      plausibilityCut: ZERO_COST,
+      maxDepth: 6n,
+      maxExpansions: remainingBudget > 200n ? 200n : remainingBudget,
+    })
+
+    if (contingent.found && contingent.policy !== null) {
+      let allVerified = !handle.isBudgetExceeded() && meter.stepsUsed() <= budget
+      if (allVerified && externalHandle === undefined) {
+        for (const initKey of problem.initialBeliefKeys) {
+          const exec = executeContingentPolicy(
+            contingent.policy,
+            initKey,
+            problem.step,
+            problem.observe,
+            o => o.key,
+            a => finiteCost(actionCosts.get(a) ?? 1n),
+            problem.isGoal,
+          )
+          if (!exec.solved) {
+            allVerified = false
+            break
+          }
+        }
+      }
+      return {
+        solved: true,
+        verified: allVerified,
+        ops: [],
+        execCost: isFiniteCost(contingent.worstCaseCost) ? contingent.worstCaseCost.value : 0n,
+        stepsUsed: meter.stepsUsed(),
+        budgetExceeded: handle.isBudgetExceeded(),
+        hypothesesInvalidated: 0n,
+        invalidatedShortcutIds: [],
+        invalidatedCommutingKeys: [],
+        counterexamples: [],
+        observedEdges: [],
+        observedWitnesses: [],
+        goalClasses: [],
+        contingentPolicy: contingent.policy,
+        contingentWorstCaseCost: contingent.worstCaseCost,
+        ...(viabilityKernel !== null
+          ? { viabilityKernelSize: BigInt(viabilityKernel.viableKeys.size) }
+          : {}),
+      }
+    }
   }
 
   // 1. Collect active Refutable Equate shortcuts & commuting pairs matching this alphabet
@@ -2393,7 +2898,6 @@ export function solveProblem(
   const seenOpSeq = new Set<string>()
 
   if (enableTransfer && agent.schemas.length > 0 && meter.stepsUsed() < meter.maxSteps) {
-    // Only instantiate Plotkin schemas if no library macro of equal/greater length already applies
     const instMacros = instantiatePlotkinSchemas(agent.schemas, meteredProblem)
     for (const m of instMacros) {
       const k = m.ops.join(',')
@@ -2461,16 +2965,17 @@ export function solveProblem(
     })
   }
 
-  // Assign exact Kraft-valid prefix-free code lengths across ALL operators (active + deferred)
+  // Assign exact full-vocabulary Kraft prefix-free code lengths across ALL operators + stop token ⊥
   const allRaw = [...rawActiveOps, ...rawDeferredOps]
-  const kraftLengths = allocateKraftOperatorLengths(allRaw)
+  const codebook = allocateKraftCodebook(allRaw)
+  const fallbackDl = codebook.stopLength
   const activeOperators: SearchOperator[] = rawActiveOps.map((o, idx) => ({
     ...o,
-    dlCost: kraftLengths[idx] ?? PRIMITIVE_DL_COST,
+    dlCost: codebook.operatorLengths[idx] ?? fallbackDl,
   }))
   const deferredOperators: SearchOperator[] = rawDeferredOps.map((o, idx) => ({
     ...o,
-    dlCost: kraftLengths[rawActiveOps.length + idx] ?? PRIMITIVE_DL_COST,
+    dlCost: codebook.operatorLengths[rawActiveOps.length + idx] ?? fallbackDl,
   }))
 
   // 3. Run unit-pure search with bounded online CEGAR refinement (if policy allows)
@@ -2478,6 +2983,8 @@ export function solveProblem(
   const maxOnlineSplits = enableCegar ? agent.policy.onlineCegarSplits : 0n
   let splitsUsed = 0n
   let totalInvalidations = 0n
+  const allInvalidatedShortcuts = new Set<string>()
+  const allInvalidatedCommuting = new Set<string>()
   const allEdges: QuotientEdge[] = []
   const allWitnesses: QuotientTransitionWitness[] = []
   const allGoals = new Set<number>()
@@ -2490,7 +2997,10 @@ export function solveProblem(
       activeOperators,
       deferredOperators,
       activeShortcuts,
+      activeCommuting,
       commutingSet,
+      codebook.stopLength,
+      viabilityKernel,
       meteredProblem,
       meter,
       handle.isBudgetExceeded,
@@ -2499,6 +3009,8 @@ export function solveProblem(
     )
 
     totalInvalidations += pass.hypothesesInvalidated
+    for (const sid of pass.invalidatedShortcutIds) allInvalidatedShortcuts.add(sid)
+    for (const ck of pass.invalidatedCommutingKeys) allInvalidatedCommuting.add(ck)
     for (const e of pass.observedEdges) allEdges.push(e)
     for (const w of pass.observedWitnesses) allWitnesses.push(w)
     for (const g of pass.goalClasses) allGoals.add(g)
@@ -2518,10 +3030,15 @@ export function solveProblem(
         stepsUsed: meter.stepsUsed(),
         budgetExceeded: handle.isBudgetExceeded(),
         hypothesesInvalidated: totalInvalidations,
+        invalidatedShortcutIds: [...allInvalidatedShortcuts].sort(),
+        invalidatedCommutingKeys: [...allInvalidatedCommuting].sort(),
         counterexamples: lastCounterexamples,
         observedEdges: allEdges,
         observedWitnesses: allWitnesses,
         goalClasses: [...allGoals].sort((a, b) => a - b),
+        ...(viabilityKernel !== null
+          ? { viabilityKernelSize: BigInt(viabilityKernel.viableKeys.size) }
+          : {}),
       }
     }
 
@@ -2564,10 +3081,15 @@ export function solveProblem(
     stepsUsed: meter.stepsUsed(),
     budgetExceeded: handle.isBudgetExceeded(),
     hypothesesInvalidated: totalInvalidations,
+    invalidatedShortcutIds: [...allInvalidatedShortcuts].sort(),
+    invalidatedCommutingKeys: [...allInvalidatedCommuting].sort(),
     counterexamples: lastCounterexamples,
     observedEdges: allEdges,
     observedWitnesses: allWitnesses,
     goalClasses: [...allGoals].sort((a, b) => a - b),
+    ...(viabilityKernel !== null
+      ? { viabilityKernelSize: BigInt(viabilityKernel.viableKeys.size) }
+      : {}),
   }
 }
 
@@ -2587,11 +3109,12 @@ export interface LearnBatchResult {
 /**
  * Object-level learning loop strictly over training problems (`F_train`):
  *   1. Refutable Equate discovery (100% fuel-metered) on exec-cost-constrained tasks
- *   2. Iterative observable CEGAR splitting (`synthesizeCompositionalPredicate`)
- *   3. Coinductive Hopcroft bisimulation merge (`StateQuotient.minimalBisimulation`)
- *   4. Exact `TropicalLandmarkQuasimetric` potential relaxation + 1-Lipschitz audit
- *   5. `OnlineSkiRentalAmortizer` + Kraft-checked macro Compose
- *   6. Genuine Plotkin LGG structural anti-unification over mined macros + probed algebra
+ *   2. Persistent invalidation of refuted shortcuts & commuting pairs across tasks
+ *   3. Iterative observable CEGAR splitting (`synthesizeCompositionalPredicate`)
+ *   4. Coinductive Hopcroft bisimulation merge (`StateQuotient.minimalBisimulation`)
+ *   5. Exact `TropicalLandmarkQuasimetric` potential relaxation + 1-Lipschitz audit
+ *   6. Arrival-order `OnlineSkiRentalAmortizer` + full-vocabulary Kraft macro Compose
+ *   7. Genuine Plotkin LGG structural anti-unification over mined macros + probed algebra
  */
 export function solveAndLearn(
   agent: AgentState,
@@ -2617,6 +3140,25 @@ export function solveAndLearn(
 
   let splitsApplied = 0n
   let equateRulesDiscovered = 0n
+
+  const persistInvalidations = (res: SolveResult, problemId: string): void => {
+    if (res.invalidatedShortcutIds.length === 0 && res.invalidatedCommutingKeys.length === 0) {
+      return
+    }
+    const badShortcuts = new Set(res.invalidatedShortcutIds)
+    const badCommuting = new Set(res.invalidatedCommutingKeys)
+    current = {
+      ...current,
+      refutableShortcuts: current.refutableShortcuts.map(r =>
+        badShortcuts.has(r.id)
+          ? { ...r, invalidated: true, counterexampleKey: r.counterexampleKey ?? problemId }
+          : r,
+      ),
+      commutingPairs: current.commutingPairs.map(c =>
+        badCommuting.has(`${c.left}|${c.right}`) ? { ...c, invalidated: true } : c,
+      ),
+    }
+  }
 
   for (const problem of trainProblems) {
     for (const a of problem.actions) {
@@ -2652,6 +3194,7 @@ export function solveAndLearn(
 
     // Solve with iterative offline CEGAR splitting on purely observable contradictions
     let res = solveProblem(current, problem, budget, options)
+    persistInvalidations(res, problem.id)
     let splitAttempts = 0
     while (!res.verified && enableSplit && res.counterexamples.length > 0 && splitAttempts < 4) {
       splitAttempts += 1
@@ -2675,6 +3218,7 @@ export function solveAndLearn(
       }
       if (!appliedSplit) break
       res = solveProblem(current, problem, budget, options)
+      persistInvalidations(res, problem.id)
     }
 
     for (const e of res.observedEdges) allEdges.push(e)
@@ -2879,6 +3423,7 @@ export class ProtectedEvaluationBoundary {
       readonly ladderMargin?: ExactRatio
       readonly evaluateImmediately?: boolean
       readonly solverFn?: MeteredSolverFn
+      readonly mode?: 'ladder' | 'diagnostic'
     } = {},
   ) {
     if (suite.length === 0) {
@@ -2911,6 +3456,7 @@ export class ProtectedEvaluationBoundary {
       boundaryId,
       stepBudget: budget,
       ladderMargin: options.ladderMargin ?? makeRatio(1n, 20n),
+      mode: options.mode ?? 'diagnostic',
       verify: (kp, actions) => {
         const raw = this.#problemById.get(kp.id)
         if (raw === undefined) return false
@@ -2925,7 +3471,11 @@ export class ProtectedEvaluationBoundary {
     }
   }
 
-  #toKernelAgent(agent: AgentState, solverFn: MeteredSolverFn): KernelDiscreteAgent<string, string> {
+  #toKernelAgent(
+    agent: AgentState,
+    solverFn: MeteredSolverFn,
+    capturedOps?: Map<string, readonly string[]>,
+  ): KernelDiscreteAgent<string, string> {
     return {
       id: agent.id,
       solve: (kp, meter) => {
@@ -2945,8 +3495,13 @@ export class ProtectedEvaluationBoundary {
           isGoal: raw.isGoal,
           surfaceHeuristic: raw.surfaceHeuristic,
           ...(raw.maxExecCost !== undefined ? { maxExecCost: raw.maxExecCost } : {}),
+          ...(raw.isSafe !== undefined ? { isSafe: raw.isSafe } : {}),
+          ...(raw.activeSensing !== undefined ? { activeSensing: raw.activeSensing } : {}),
         })
         const res = solverFn(agent, meteredProb, meter)
+        if (capturedOps !== undefined) {
+          capturedOps.set(kp.id, [...res.ops])
+        }
         return { actions: res.ops }
       },
     }
@@ -2990,7 +3545,8 @@ export class ProtectedEvaluationBoundary {
    */
   evaluateOnce(agent: AgentState, solverFn: MeteredSolverFn): EvaluationReport {
     this.#evaluationCalls += 1n
-    const kAgent = this.#toKernelAgent(agent, solverFn)
+    const capturedOps = new Map<string, readonly string[]>()
+    const kAgent = this.#toKernelAgent(agent, solverFn, capturedOps)
     const kernelRep = this.#kernelBoundary.evaluateAgent(kAgent, this.#kernelProblems)
 
     const outcomes: ProblemEvalOutcome[] = []
@@ -3006,7 +3562,9 @@ export class ProtectedEvaluationBoundary {
       const rec = kernelRep.records[i]
       const solved = rec !== undefined && rec.countedAsSolved
       const stepsUsed = rec !== undefined ? rec.stepsUsed : this.#budget
-      const planLen = rec !== undefined ? Number(rec.evidence.mdlBits) : 0
+      const emittedOps = capturedOps.get(problem.id) ?? []
+      const verifiedExec = solved ? groundTruthVerify(problem, emittedOps).execCost : 0n
+      const planLen = emittedOps.length > 0 ? emittedOps.length : rec !== undefined ? Number(rec.evidence.mdlBits) : 0
 
       if (solved) {
         solvedCount += 1n
@@ -3019,7 +3577,7 @@ export class ProtectedEvaluationBoundary {
         domain: problem.domain,
         solved,
         stepsUsed,
-        execCost: 0n,
+        execCost: verifiedExec,
         planLength: planLen,
       })
 
@@ -3240,6 +3798,7 @@ export function selectParetoFrontier(
   }
   const pool = [...uniqueByHash.values()]
 
+  // Strictly Pareto non-dominated frontier (zero raw-pool capacity heuristics!)
   const nonDominated = pool.filter((entry, idx) => {
     for (let j = 0; j < pool.length; j += 1) {
       if (j === idx) continue
@@ -3251,106 +3810,110 @@ export function selectParetoFrontier(
     return true
   })
 
-  const sortCanonical = (list: readonly FrontierEntry[]): FrontierEntry[] =>
-    [...list].sort((a, b) => {
-      if (a.profile.solvedCount !== b.profile.solvedCount) {
-        return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
-      }
-      if (a.profile.negTotalSteps !== b.profile.negTotalSteps) {
-        return a.profile.negTotalSteps > b.profile.negTotalSteps ? -1 : 1
-      }
-      if (a.profile.negLibraryDL !== b.profile.negLibraryDL) {
-        return a.profile.negLibraryDL > b.profile.negLibraryDL ? -1 : 1
-      }
-      const aPolicyStep = a.originMove === 'step_meta_policy' ? 1 : 0
-      const bPolicyStep = b.originMove === 'step_meta_policy' ? 1 : 0
-      if (aPolicyStep !== bPolicyStep) {
-        return aPolicyStep - bPolicyStep
-      }
-      if (a.agent.generation !== b.agent.generation) {
-        return a.agent.generation < b.agent.generation ? -1 : 1
-      }
-      return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
-    })
+  // Unbiased canonical ordering: (solvedCount desc, totalSteps asc, dlBits asc, id asc, hash asc)
+  const ranked = [...nonDominated].sort((a, b) => {
+    if (a.profile.solvedCount !== b.profile.solvedCount) {
+      return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
+    }
+    if (a.profile.negTotalSteps !== b.profile.negTotalSteps) {
+      return a.profile.negTotalSteps > b.profile.negTotalSteps ? -1 : 1
+    }
+    if (a.profile.negLibraryDL !== b.profile.negLibraryDL) {
+      return a.profile.negLibraryDL > b.profile.negLibraryDL ? -1 : 1
+    }
+    if (a.agent.id !== b.agent.id) {
+      return a.agent.id < b.agent.id ? -1 : 1
+    }
+    return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
+  })
 
-  const ranked = sortCanonical(nonDominated)
   if (maxWidth <= 1n) {
     return ranked.slice(0, 1)
   }
 
   const maxW = Number(maxWidth)
+  if (ranked.length <= maxW) {
+    return ranked
+  }
+
+  // Honest rarest-task coverage diversity strictly within the non-dominated Pareto frontier
+  let unionMask = 0n
+  for (const entry of ranked) {
+    unionMask |= entry.profile.solvedBitmask
+  }
+  const bitFreq = new Map<bigint, bigint>()
+  let scanMask = unionMask
+  let bitIdx = 0n
+  while (scanMask > 0n) {
+    if ((scanMask & 1n) === 1n) {
+      const bitVal = 1n << bitIdx
+      let freq = 0n
+      for (const entry of ranked) {
+        if ((entry.profile.solvedBitmask & bitVal) !== 0n) {
+          freq += 1n
+        }
+      }
+      bitFreq.set(bitVal, freq)
+    }
+    scanMask >>= 1n
+    bitIdx += 1n
+  }
+
+  const rarestBitFrequency = (mask: bigint): bigint | null => {
+    if (mask === 0n) return null
+    let minFreq: bigint | null = null
+    for (const [bitVal, freq] of bitFreq.entries()) {
+      if ((mask & bitVal) !== 0n) {
+        if (minFreq === null || freq < minFreq) {
+          minFreq = freq
+        }
+      }
+    }
+    return minFreq
+  }
+
   const selected: FrontierEntry[] = []
-  const seenMasks = new Set<bigint>()
-  const seenStructKeys = new Set<string>()
+  const selectedHashes = new Set<string>()
+  let coveredMask = 0n
 
-  const structKey = (e: FrontierEntry): string =>
-    `m${e.agent.policy.maxMacroLength.toString()}:c${e.agent.policy.onlineCegarSplits.toString()}:e${e.agent.policy.onlineEquateProbes.toString()}:s${e.agent.schemas.length}`
-
+  // Slot 0: canonical top non-dominated incumbent
   const firstRanked = ranked[0]
   if (firstRanked !== undefined) {
     selected.push(firstRanked)
-    seenMasks.add(firstRanked.profile.solvedBitmask)
-    seenStructKeys.add(structKey(firstRanked))
+    selectedHashes.add(firstRanked.hash)
+    coveredMask |= firstRanked.profile.solvedBitmask
   }
 
-  // Reserve diverse slots: true specialist bitmasks (solving a task the incumbent missed!) first
-  const incumbentMask = firstRanked !== undefined ? firstRanked.profile.solvedBitmask : 0n
+  // Subsequent slots: greedily cover rarest uncovered solved task bits strictly from `ranked`
+  while (selected.length < maxW) {
+    let bestIdx = -1
+    let bestMinFreq: bigint | null = null
+    for (let i = 0; i < ranked.length; i += 1) {
+      const cand = ranked[i]!
+      if (selectedHashes.has(cand.hash)) continue
+      const newBits = cand.profile.solvedBitmask & ~coveredMask
+      if (newBits === 0n) continue
+      const f = rarestBitFrequency(newBits)
+      if (f !== null && (bestMinFreq === null || f < bestMinFreq)) {
+        bestMinFreq = f
+        bestIdx = i
+      }
+    }
+    if (bestIdx === -1) {
+      break
+    }
+    const picked = ranked[bestIdx]!
+    selected.push(picked)
+    selectedHashes.add(picked.hash)
+    coveredMask |= picked.profile.solvedBitmask
+  }
+
+  // Fill any remaining slots in unbiased canonical order strictly from `ranked` (non-dominated)
   for (const entry of ranked) {
     if (selected.length >= maxW) break
-    if (selected.some(s => s.hash === entry.hash)) continue
-    const solvesNewTask = (entry.profile.solvedBitmask & ~incumbentMask) !== 0n
-    if (solvesNewTask && !seenMasks.has(entry.profile.solvedBitmask)) {
+    if (!selectedHashes.has(entry.hash)) {
       selected.push(entry)
-      seenMasks.add(entry.profile.solvedBitmask)
-      seenStructKeys.add(structKey(entry))
-    }
-  }
-
-  // Next reserve slots for distinct high-capacity structural stepping stones solving >= incumbent - 1
-  const minSolvedForStep =
-    firstRanked !== undefined && firstRanked.profile.solvedCount > 0n
-      ? firstRanked.profile.solvedCount - 1n
-      : 0n
-  const steppingPool = pool
-    .filter(e => e.profile.solvedCount >= minSolvedForStep)
-    .sort((a, b) => {
-      const capA =
-        a.agent.policy.maxMacroLength +
-        a.agent.policy.onlineCegarSplits * 3n +
-        a.agent.policy.onlineEquateProbes * 3n +
-        BigInt(a.agent.schemas.length) * 4n +
-        BigInt(a.agent.library.length)
-      const capB =
-        b.agent.policy.maxMacroLength +
-        b.agent.policy.onlineCegarSplits * 3n +
-        b.agent.policy.onlineEquateProbes * 3n +
-        BigInt(b.agent.schemas.length) * 4n +
-        BigInt(b.agent.library.length)
-      if (capA !== capB) return capA > capB ? -1 : 1
-      if (a.profile.solvedCount !== b.profile.solvedCount) {
-        return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
-      }
-      if (a.profile.negTotalSteps !== b.profile.negTotalSteps) {
-        return a.profile.negTotalSteps > b.profile.negTotalSteps ? -1 : 1
-      }
-      return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
-    })
-
-  for (const entry of steppingPool) {
-    if (selected.length >= maxW) break
-    if (selected.some(s => s.hash === entry.hash)) continue
-    const sk = structKey(entry)
-    if (!seenStructKeys.has(sk)) {
-      selected.push(entry)
-      seenStructKeys.add(sk)
-      seenMasks.add(entry.profile.solvedBitmask)
-    }
-  }
-
-  for (const entry of ranked) {
-    if (selected.length >= maxW) break
-    if (!selected.some(s => s.hash === entry.hash)) {
-      selected.push(entry)
+      selectedHashes.add(entry.hash)
     }
   }
 
@@ -3395,10 +3958,14 @@ export function transferMorphism(
   const missingSchemas = donor.schemas.filter(s => !recSchemaIds.has(s.id))
 
   const recShortcutIds = new Set(recipient.refutableShortcuts.map(r => r.id))
-  const missingShortcuts = donor.refutableShortcuts.filter(r => !recShortcutIds.has(r.id))
+  const missingShortcuts = donor.refutableShortcuts.filter(
+    r => !r.invalidated && !recShortcutIds.has(r.id),
+  )
 
   const recCommKeys = new Set(recipient.commutingPairs.map(c => `${c.left}|${c.right}`))
-  const missingComm = donor.commutingPairs.filter(c => !recCommKeys.has(`${c.left}|${c.right}`))
+  const missingComm = donor.commutingPairs.filter(
+    c => !c.invalidated && !recCommKeys.has(`${c.left}|${c.right}`),
+  )
 
   const maxMacro =
     donor.policy.maxMacroLength > recipient.policy.maxMacroLength
@@ -3522,11 +4089,23 @@ export function antiUnifyAgentSchemas(
 
   const shortcutById = new Map<string, RefutableShortcutRule>()
   for (const r of [...agentA.refutableShortcuts, ...agentB.refutableShortcuts]) {
-    shortcutById.set(r.id, r)
+    const prev = shortcutById.get(r.id)
+    if (prev === undefined) {
+      shortcutById.set(r.id, r)
+    } else if (r.invalidated && !prev.invalidated) {
+      // Never resurrect a refuted rule across horizontal transfer
+      shortcutById.set(r.id, r)
+    }
   }
   const commByKey = new Map<string, CommutingPairRule>()
   for (const c of [...agentA.commutingPairs, ...agentB.commutingPairs]) {
-    commByKey.set(`${c.left}|${c.right}`, c)
+    const k = `${c.left}|${c.right}`
+    const prev = commByKey.get(k)
+    if (prev === undefined) {
+      commByKey.set(k, c)
+    } else if (c.invalidated && !prev.invalidated) {
+      commByKey.set(k, c)
+    }
   }
 
   return {
@@ -3667,6 +4246,7 @@ export interface CoEvolutionEvent {
   readonly family: string
   readonly solvedByFrontierCount: bigint
   readonly frontierSize: bigint
+  readonly splitImbalance: bigint
   readonly reason: string
 }
 
@@ -3679,58 +4259,84 @@ export function expandCurriculum(
   generation: bigint,
 ): { readonly curriculum: readonly DiscreteProblem[]; readonly event: CoEvolutionEvent | null } {
   const existingIds = new Set(currentCurriculum.map(p => p.id))
-  const remaining = candidateChallengePool.filter(p => !existingIds.has(p.id))
+  const remaining = candidateChallengePool.filter(p => !existingIds.has(p.id)).slice(0, 16)
   if (remaining.length === 0 || frontier.length === 0) {
     return { curriculum: currentCurriculum, event: null }
   }
 
   const fSize = BigInt(frontier.length)
 
-  // First pass: strictly separating challenge (0 < solved < |frontier|)
+  // Score ALL candidates in the bounded batch by exact integer frontier split imbalance:
+  //   imbalance(P) = |2 * passCount(P) - |F_front||
+  interface ScoredChallenge {
+    readonly problem: DiscreteProblem
+    readonly passCount: bigint
+    readonly imbalance: bigint
+    readonly strictlySeparating: boolean
+  }
+
+  const scored: ScoredChallenge[] = []
   for (const cand of remaining) {
-    let solvedCount = 0n
+    let passCount = 0n
     for (const entry of frontier) {
       const res = solveProblem(entry.agent, cand, budget, options)
       if (res.verified && res.stepsUsed <= budget) {
-        solvedCount += 1n
+        passCount += 1n
       }
     }
-    if (solvedCount > 0n && solvedCount < fSize) {
-      return {
-        curriculum: [...currentCurriculum, cand],
-        event: {
-          generation,
-          addedProblemId: cand.id,
-          family: cand.family,
-          solvedByFrontierCount: solvedCount,
-          frontierSize: fSize,
-          reason: 'strict_frontier_separator',
-        },
-      }
+    const imbalance = bigintAbs(2n * passCount - fSize)
+    scored.push({
+      problem: cand,
+      passCount,
+      imbalance,
+      strictlySeparating: passCount > 0n && passCount < fSize,
+    })
+  }
+
+  const separators = scored
+    .filter(s => s.strictlySeparating)
+    .sort((a, b) => {
+      if (a.imbalance !== b.imbalance) return a.imbalance < b.imbalance ? -1 : 1
+      return a.problem.id < b.problem.id ? -1 : a.problem.id > b.problem.id ? 1 : 0
+    })
+
+  const bestSeparator = separators[0]
+  if (bestSeparator !== undefined) {
+    return {
+      curriculum: [...currentCurriculum, bestSeparator.problem],
+      event: {
+        generation,
+        addedProblemId: bestSeparator.problem.id,
+        family: bestSeparator.problem.family,
+        solvedByFrontierCount: bestSeparator.passCount,
+        frontierSize: fSize,
+        splitImbalance: bestSeparator.imbalance,
+        reason: 'min_imbalance_frontier_separator',
+      },
     }
   }
 
-  // Second pass: escalate with next unsolved challenge when frontier saturates
-  for (const cand of remaining) {
-    let solvedCount = 0n
-    for (const entry of frontier) {
-      const res = solveProblem(entry.agent, cand, budget, options)
-      if (res.verified && res.stepsUsed <= budget) {
-        solvedCount += 1n
-      }
-    }
-    if (solvedCount < fSize) {
-      return {
-        curriculum: [...currentCurriculum, cand],
-        event: {
-          generation,
-          addedProblemId: cand.id,
-          family: cand.family,
-          solvedByFrontierCount: solvedCount,
-          frontierSize: fSize,
-          reason: 'curriculum_frontier_escalation',
-        },
-      }
+  // Fallback escalation: pick minimum-imbalance unsolved challenge when frontier saturates
+  const unsolved = scored
+    .filter(s => s.passCount < fSize)
+    .sort((a, b) => {
+      if (a.imbalance !== b.imbalance) return a.imbalance < b.imbalance ? -1 : 1
+      return a.problem.id < b.problem.id ? -1 : a.problem.id > b.problem.id ? 1 : 0
+    })
+
+  const bestEscalation = unsolved[0]
+  if (bestEscalation !== undefined) {
+    return {
+      curriculum: [...currentCurriculum, bestEscalation.problem],
+      event: {
+        generation,
+        addedProblemId: bestEscalation.problem.id,
+        family: bestEscalation.problem.family,
+        solvedByFrontierCount: bestEscalation.passCount,
+        frontierSize: fSize,
+        splitImbalance: bestEscalation.imbalance,
+        reason: 'curriculum_frontier_escalation',
+      },
     }
   }
 

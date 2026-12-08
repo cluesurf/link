@@ -40,6 +40,7 @@ pub struct SearchOutcome {
 struct AStarNode {
     f_score: u64,
     g_score: u64,
+    hops: u32,
     state: usize,
 }
 
@@ -49,6 +50,7 @@ impl Ord for AStarNode {
             .f_score
             .cmp(&self.f_score)
             .then_with(|| other.g_score.cmp(&self.g_score))
+            .then_with(|| other.hops.cmp(&self.hops))
             .then_with(|| other.state.cmp(&self.state))
     }
 }
@@ -62,6 +64,7 @@ impl PartialOrd for AStarNode {
 #[derive(Clone, Eq, PartialEq)]
 struct BidirNode {
     dist: u64,
+    hops: u32,
     state: usize,
 }
 
@@ -70,6 +73,7 @@ impl Ord for BidirNode {
         other
             .dist
             .cmp(&self.dist)
+            .then_with(|| other.hops.cmp(&self.hops))
             .then_with(|| other.state.cmp(&self.state))
     }
 }
@@ -174,7 +178,9 @@ impl ProblemGraph {
     }
 
     /// Deterministic A* search sound for ANY admissible heuristic `h` (including inconsistent
-    /// heuristics) by re-opening nodes whenever a strictly lower `g_score` is discovered.
+    /// heuristics and zero-cost cycles) by re-opening nodes on strictly better `(g_score, hop_count)`
+    /// and breaking equal-cost ties strictly by `(next_hops, cur, &edge.action)` so parent-cycles
+    /// are mathematically impossible.
     pub fn astar_search<H>(&self, start: usize, goal: usize, heuristic: H) -> SearchOutcome
     where
         H: Fn(usize) -> u64,
@@ -185,20 +191,23 @@ impl ProblemGraph {
         );
         let mut heap = BinaryHeap::new();
         let mut g_score = vec![u64::MAX; self.num_states];
+        let mut hop_count = vec![u32::MAX; self.num_states];
         let mut parent: Vec<Option<(usize, String, u64)>> = vec![None; self.num_states];
 
         g_score[start] = 0;
+        hop_count[start] = 0;
         heap.push(AStarNode {
             f_score: heuristic(start),
             g_score: 0,
+            hops: 0,
             state: start,
         });
         let mut states_expanded = 0usize;
 
         while let Some(node) = heap.pop() {
             let cur = node.state;
-            // Skip stale heap entries after a strictly better g_score was found.
-            if node.g_score > g_score[cur] {
+            // Skip stale heap entries after a strictly better (g_score, hop_count) was found.
+            if (node.g_score, node.hops) > (g_score[cur], hop_count[cur]) {
                 continue;
             }
             if cur == goal {
@@ -222,6 +231,11 @@ impl ProblemGraph {
             }
             states_expanded += 1;
 
+            let next_hops = match hop_count[cur].checked_add(1) {
+                Some(h) if h < u32::MAX => h,
+                _ => continue,
+            };
+
             for edge in &self.forward[cur] {
                 let next_g = match g_score[cur].checked_add(edge.cost) {
                     Some(v) if v < u64::MAX => v,
@@ -231,7 +245,9 @@ impl ProblemGraph {
                     true
                 } else if next_g == g_score[edge.to] {
                     match &parent[edge.to] {
-                        Some((p_prev, p_act, _)) => (cur, &edge.action) < (*p_prev, p_act),
+                        Some((p_prev, p_act, _)) => {
+                            (next_hops, cur, &edge.action) < (hop_count[edge.to], *p_prev, p_act)
+                        }
                         None => false,
                     }
                 } else {
@@ -239,11 +255,13 @@ impl ProblemGraph {
                 };
                 if replace {
                     g_score[edge.to] = next_g;
+                    hop_count[edge.to] = next_hops;
                     parent[edge.to] = Some((cur, edge.action.clone(), edge.cost));
                     let f = next_g.saturating_add(heuristic(edge.to));
                     heap.push(AStarNode {
                         f_score: f,
                         g_score: next_g,
+                        hops: next_hops,
                         state: edge.to,
                     });
                 }
@@ -260,6 +278,8 @@ impl ProblemGraph {
     }
 
     /// Exact deterministic weighted bidirectional Dijkstra returning a minimum-cost path.
+    /// Tracks `fwd_hops` and `bwd_hops` alongside distances to prevent parent cycles on
+    /// zero-cost cycles.
     pub fn bidirectional_search(&self, start: usize, goal: usize) -> SearchOutcome {
         assert!(
             start < self.num_states && goal < self.num_states,
@@ -277,6 +297,8 @@ impl ProblemGraph {
 
         let mut fwd_dist = vec![u64::MAX; self.num_states];
         let mut bwd_dist = vec![u64::MAX; self.num_states];
+        let mut fwd_hops = vec![u32::MAX; self.num_states];
+        let mut bwd_hops = vec![u32::MAX; self.num_states];
         let mut fwd_parent: Vec<Option<(usize, String, u64)>> = vec![None; self.num_states];
         let mut bwd_child: Vec<Option<(usize, String, u64)>> = vec![None; self.num_states];
 
@@ -285,18 +307,40 @@ impl ProblemGraph {
 
         fwd_dist[start] = 0;
         bwd_dist[goal] = 0;
+        fwd_hops[start] = 0;
+        bwd_hops[goal] = 0;
         fwd_heap.push(BidirNode {
             dist: 0,
+            hops: 0,
             state: start,
         });
         bwd_heap.push(BidirNode {
             dist: 0,
+            hops: 0,
             state: goal,
         });
 
         let mut best_cost: u64 = u64::MAX;
+        let mut best_hops: u32 = u32::MAX;
         let mut best_meet: Option<usize> = None;
         let mut states_expanded = 0usize;
+
+        let mut consider_meet = |m: usize,
+                                 cand_total: u64,
+                                 cand_hops: u32,
+                                 best_cost: &mut u64,
+                                 best_hops: &mut u32,
+                                 best_meet: &mut Option<usize>| {
+            let better = cand_total < *best_cost
+                || (cand_total == *best_cost
+                    && (cand_hops < *best_hops
+                        || (cand_hops == *best_hops && best_meet.map_or(true, |bm| m < bm))));
+            if better {
+                *best_cost = cand_total;
+                *best_hops = cand_hops;
+                *best_meet = Some(m);
+            }
+        };
 
         while !fwd_heap.is_empty() && !bwd_heap.is_empty() {
             let top_f = fwd_heap.peek().map(|n| n.dist).unwrap_or(u64::MAX);
@@ -306,21 +350,33 @@ impl ProblemGraph {
             }
 
             if top_f <= top_b {
-                if let Some(BidirNode { dist: du, state: u }) = fwd_heap.pop() {
-                    if du > fwd_dist[u] {
+                if let Some(BidirNode {
+                    dist: du,
+                    hops: hu,
+                    state: u,
+                }) = fwd_heap.pop()
+                {
+                    if (du, hu) > (fwd_dist[u], fwd_hops[u]) {
                         continue;
                     }
                     states_expanded += 1;
                     if bwd_dist[u] < u64::MAX {
                         if let Some(cand_total) = du.checked_add(bwd_dist[u]) {
-                            if cand_total < best_cost
-                                || (cand_total == best_cost && best_meet.map_or(true, |m| u < m))
-                            {
-                                best_cost = cand_total;
-                                best_meet = Some(u);
-                            }
+                            let cand_hops = hu.saturating_add(bwd_hops[u]);
+                            consider_meet(
+                                u,
+                                cand_total,
+                                cand_hops,
+                                &mut best_cost,
+                                &mut best_hops,
+                                &mut best_meet,
+                            );
                         }
                     }
+                    let next_h = match hu.checked_add(1) {
+                        Some(h) if h < u32::MAX => h,
+                        _ => continue,
+                    };
                     for edge in &self.forward[u] {
                         let next_d = match du.checked_add(edge.cost) {
                             Some(v) if v < u64::MAX => v,
@@ -330,7 +386,10 @@ impl ProblemGraph {
                             true
                         } else if next_d == fwd_dist[edge.to] {
                             match &fwd_parent[edge.to] {
-                                Some((p_prev, p_act, _)) => (u, &edge.action) < (*p_prev, p_act),
+                                Some((p_prev, p_act, _)) => {
+                                    (next_h, u, &edge.action)
+                                        < (fwd_hops[edge.to], *p_prev, p_act)
+                                }
                                 None => false,
                             }
                         } else {
@@ -338,40 +397,56 @@ impl ProblemGraph {
                         };
                         if replace {
                             fwd_dist[edge.to] = next_d;
+                            fwd_hops[edge.to] = next_h;
                             fwd_parent[edge.to] = Some((u, edge.action.clone(), edge.cost));
                             fwd_heap.push(BidirNode {
                                 dist: next_d,
+                                hops: next_h,
                                 state: edge.to,
                             });
                             if bwd_dist[edge.to] < u64::MAX {
                                 if let Some(cand_total) = next_d.checked_add(bwd_dist[edge.to]) {
-                                    if cand_total < best_cost
-                                        || (cand_total == best_cost
-                                            && best_meet.map_or(true, |m| edge.to < m))
-                                    {
-                                        best_cost = cand_total;
-                                        best_meet = Some(edge.to);
-                                    }
+                                    let cand_hops = next_h.saturating_add(bwd_hops[edge.to]);
+                                    consider_meet(
+                                        edge.to,
+                                        cand_total,
+                                        cand_hops,
+                                        &mut best_cost,
+                                        &mut best_hops,
+                                        &mut best_meet,
+                                    );
                                 }
                             }
                         }
                     }
                 }
-            } else if let Some(BidirNode { dist: dv, state: v }) = bwd_heap.pop() {
-                if dv > bwd_dist[v] {
+            } else if let Some(BidirNode {
+                dist: dv,
+                hops: hv,
+                state: v,
+            }) = bwd_heap.pop()
+            {
+                if (dv, hv) > (bwd_dist[v], bwd_hops[v]) {
                     continue;
                 }
                 states_expanded += 1;
                 if fwd_dist[v] < u64::MAX {
                     if let Some(cand_total) = fwd_dist[v].checked_add(dv) {
-                        if cand_total < best_cost
-                            || (cand_total == best_cost && best_meet.map_or(true, |m| v < m))
-                        {
-                            best_cost = cand_total;
-                            best_meet = Some(v);
-                        }
+                        let cand_hops = fwd_hops[v].saturating_add(hv);
+                        consider_meet(
+                            v,
+                            cand_total,
+                            cand_hops,
+                            &mut best_cost,
+                            &mut best_hops,
+                            &mut best_meet,
+                        );
                     }
                 }
+                let next_h = match hv.checked_add(1) {
+                    Some(h) if h < u32::MAX => h,
+                    _ => continue,
+                };
                 for (prev, act, cost) in &self.backward[v] {
                     let next_d = match dv.checked_add(*cost) {
                         Some(val) if val < u64::MAX => val,
@@ -381,7 +456,9 @@ impl ProblemGraph {
                         true
                     } else if next_d == bwd_dist[*prev] {
                         match &bwd_child[*prev] {
-                            Some((c_next, c_act, _)) => (v, act) < (*c_next, c_act),
+                            Some((c_next, c_act, _)) => {
+                                (next_h, v, act) < (bwd_hops[*prev], *c_next, c_act)
+                            }
                             None => false,
                         }
                     } else {
@@ -389,20 +466,24 @@ impl ProblemGraph {
                     };
                     if replace {
                         bwd_dist[*prev] = next_d;
+                        bwd_hops[*prev] = next_h;
                         bwd_child[*prev] = Some((v, act.clone(), *cost));
                         bwd_heap.push(BidirNode {
                             dist: next_d,
+                            hops: next_h,
                             state: *prev,
                         });
                         if fwd_dist[*prev] < u64::MAX {
                             if let Some(cand_total) = fwd_dist[*prev].checked_add(next_d) {
-                                if cand_total < best_cost
-                                    || (cand_total == best_cost
-                                        && best_meet.map_or(true, |m| *prev < m))
-                                {
-                                    best_cost = cand_total;
-                                    best_meet = Some(*prev);
-                                }
+                                let cand_hops = fwd_hops[*prev].saturating_add(next_h);
+                                consider_meet(
+                                    *prev,
+                                    cand_total,
+                                    cand_hops,
+                                    &mut best_cost,
+                                    &mut best_hops,
+                                    &mut best_meet,
+                                );
                             }
                         }
                     }
@@ -579,12 +660,21 @@ impl QuotientNodeGpu {
     }
 }
 
+/// Maximum predicate depth compiled into a flat GPU `QuotientTree` (bounds tree size cleanly).
+pub const MAX_QUOTIENT_PREDS: usize = 10;
+
+/// Maximum packed 16-byte GPU nodes allowed in a single compiled `QuotientTree`.
+pub const MAX_QUOTIENT_NODES: usize = 65_536;
+
 /// Concrete compiled CEGAR quotient decision tree mirroring `QUOTIENT_TREE_EVAL_WGSL` bit-for-bit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuotientTree {
     pub base_channel: usize,
     pub predicates: Vec<(usize, i32)>,
     pub nodes: Vec<QuotientNodeGpu>,
+    /// Compact `2^(|predicates|+1) - 1` predicate-only GPU node table mapping any observation
+    /// to its learned predicate bitmask without duplicating over `base_values`.
+    pub pred_nodes: Vec<QuotientNodeGpu>,
 }
 
 impl QuotientTree {
@@ -594,13 +684,13 @@ impl QuotientTree {
             base_channel,
             predicates: Vec::new(),
             nodes: vec![QuotientNodeGpu::leaf(0)],
+            pred_nodes: vec![QuotientNodeGpu::leaf(0)],
         }
     }
 
-    /// Evaluate one integer observation vector through the packed `QuotientNodeGpu` array.
-    /// Mirrors `QUOTIENT_TREE_EVAL_WGSL` bit-for-bit.
-    pub fn eval_sample(&self, features: &[i32]) -> u32 {
-        let num_nodes = self.nodes.len() as u32;
+    /// Core packed `QuotientNodeGpu` evaluator mirroring `QUOTIENT_TREE_EVAL_WGSL` bit-for-bit.
+    pub fn eval_nodes(nodes: &[QuotientNodeGpu], features: &[i32]) -> u32 {
+        let num_nodes = nodes.len() as u32;
         if num_nodes == 0 {
             return INF_U32;
         }
@@ -611,7 +701,7 @@ impl QuotientTree {
             if node_idx >= num_nodes {
                 return INF_U32;
             }
-            let node = self.nodes[node_idx as usize];
+            let node = nodes[node_idx as usize];
             if (node.right_or_flag & QUOTIENT_LEAF_FLAG) != 0 {
                 return node.left_or_class;
             }
@@ -643,6 +733,19 @@ impl QuotientTree {
             };
         }
         INF_U32
+    }
+
+    /// Evaluate one integer observation vector through the packed `QuotientNodeGpu` array.
+    /// Returns `INF_U32` if `features[base_channel]` is outside the compiled base domain
+    /// (zero silent aliasing). Mirrors `QUOTIENT_TREE_EVAL_WGSL` bit-for-bit.
+    pub fn eval_sample(&self, features: &[i32]) -> u32 {
+        Self::eval_nodes(&self.nodes, features)
+    }
+
+    /// Evaluate only the learned CEGAR predicate splits through `pred_nodes` (returns bitmask
+    /// in `0..(1 << predicates.len())`, generalizing cleanly to unseen base channel values).
+    pub fn eval_predicates(&self, features: &[i32]) -> u32 {
+        Self::eval_nodes(&self.pred_nodes, features)
     }
 
     /// Number of internal split predicates learned by CEGAR.
@@ -717,29 +820,25 @@ impl CegarSplitter {
             .sum()
     }
 
-    /// Assign dense integer class ids `(before_ids, after_ids)` once per outer CEGAR round
-    /// so candidate evaluation runs with zero inner-loop heap allocations.
+    /// Assign canonical order-independent dense integer class ids `(before_ids, after_ids)`
+    /// once per outer CEGAR round by sorting unique class keys in `BTreeSet` order so candidate
+    /// evaluation and witness fallback are 100% invariant to input transition order.
     fn dense_class_ids(&self, transitions: &[FeatureTransition]) -> (Vec<u32>, Vec<u32>, usize) {
+        let mut unique_keys: BTreeSet<Vec<i32>> = BTreeSet::new();
+        for tr in transitions {
+            unique_keys.insert(self.abstract_class(&tr.before));
+            unique_keys.insert(self.abstract_class(&tr.after));
+        }
         let mut table: BTreeMap<Vec<i32>, u32> = BTreeMap::new();
+        for (idx, key) in unique_keys.into_iter().enumerate() {
+            table.insert(key, idx as u32);
+        }
+
         let mut before_ids = Vec::with_capacity(transitions.len());
         let mut after_ids = Vec::with_capacity(transitions.len());
-        let mut next_id: u32 = 0;
-
         for tr in transitions {
-            let b_key = self.abstract_class(&tr.before);
-            let b_id = *table.entry(b_key).or_insert_with(|| {
-                let id = next_id;
-                next_id += 1;
-                id
-            });
-            let a_key = self.abstract_class(&tr.after);
-            let a_id = *table.entry(a_key).or_insert_with(|| {
-                let id = next_id;
-                next_id += 1;
-                id
-            });
-            before_ids.push(b_id);
-            after_ids.push(a_id);
+            before_ids.push(table[&self.abstract_class(&tr.before)]);
+            after_ids.push(table[&self.abstract_class(&tr.after)]);
         }
 
         (before_ids, after_ids, table.len())
@@ -779,9 +878,9 @@ impl CegarSplitter {
         contradictions
     }
 
-    /// Locate a distinguishing feature predicate from the lexicographically first
-    /// contradicting witness pair `(tr_a, tr_b)` when 1-step contradiction reduction ties
-    /// (for example on XOR or coupled multi-channel predicates).
+    /// Locate the canonical, strictly order-independent distinguishing feature predicate
+    /// `(ch, val)` across all contradicting witness pairs when 1-step contradiction reduction
+    /// ties (for example on XOR or coupled multi-channel predicates).
     fn find_witness_pair_split(
         &self,
         transitions: &[FeatureTransition],
@@ -789,40 +888,48 @@ impl CegarSplitter {
         after_ids: &[u32],
         num_channels: usize,
     ) -> Option<(usize, i32)> {
-        let mut by_key: BTreeMap<(u32, usize), Vec<usize>> = BTreeMap::new();
+        // Group canonical deduplicated `(before_vec, after_id)` records by `(before_id, action)`
+        // in sorted `BTreeSet` order so results are 100% invariant to input permutation.
+        let mut by_key: BTreeMap<(u32, usize), BTreeSet<(Vec<i32>, u32)>> = BTreeMap::new();
         for i in 0..transitions.len() {
             by_key
                 .entry((before_ids[i], transitions[i].action))
                 .or_default()
-                .push(i);
+                .insert((transitions[i].before.clone(), after_ids[i]));
         }
-        for indices in by_key.values() {
-            if indices.len() < 2 {
+
+        let mut best_cand: Option<(usize, i32)> = None;
+        for records in by_key.values() {
+            if records.len() < 2 {
                 continue;
             }
-            for &i in indices {
-                for &j in indices {
-                    if i >= j || after_ids[i] == after_ids[j] {
+            let items: Vec<&(Vec<i32>, u32)> = records.iter().collect();
+            for i in 0..items.len() {
+                for j in (i + 1)..items.len() {
+                    if items[i].1 == items[j].1 {
                         continue;
                     }
                     for ch in 0..num_channels {
-                        let va = transitions[i].before[ch];
-                        let vb = transitions[j].before[ch];
+                        if ch == self.base_channel {
+                            continue;
+                        }
+                        let va = items[i].0[ch];
+                        let vb = items[j].0[ch];
                         if va != vb {
-                            let cand = (ch, va.min(vb));
-                            if !self.predicates.contains(&cand) {
-                                return Some(cand);
-                            }
-                            let alt = (ch, va.max(vb));
-                            if !self.predicates.contains(&alt) {
-                                return Some(alt);
+                            for v in [va.min(vb), va.max(vb)] {
+                                let cand = (ch, v);
+                                if !self.predicates.contains(&cand)
+                                    && best_cand.map_or(true, |cur| cand < cur)
+                                {
+                                    best_cand = Some(cand);
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        None
+        best_cand
     }
 
     /// Runs failure-driven splitting until 0 contradictions remain or budget expires.
@@ -915,17 +1022,21 @@ impl CegarSplitter {
 
     /// Compile this learned CEGAR splitter into a balanced 16-byte GPU `QuotientTree`
     /// covering sorted `base_values` on `self.base_channel` followed by all learned predicates.
-    pub fn to_quotient_tree(&self, base_values: &[i32]) -> QuotientTree {
+    /// Emits exact `Eq` checks at every base-value leaf routed to a shared `INF_U32` sentinel
+    /// so out-of-range or gap values NEVER alias onto compiled classes, and rejects tree sizes
+    /// exceeding `MAX_QUOTIENT_PREDS` / `MAX_QUOTIENT_NODES` cleanly.
+    pub fn try_to_quotient_tree(&self, base_values: &[i32]) -> Result<QuotientTree, String> {
         let mut sorted_vals: Vec<i32> = base_values.to_vec();
         sorted_vals.sort_unstable();
         sorted_vals.dedup();
-        if sorted_vals.is_empty() {
-            sorted_vals.push(0);
-        }
 
-        let mut nodes: Vec<QuotientNodeGpu> = Vec::new();
         let preds = &self.predicates;
-        let stride = 1u32 << (preds.len().min(16));
+        if preds.len() > MAX_QUOTIENT_PREDS {
+            return Err(format!(
+                "predicate count {} exceeds MAX_QUOTIENT_PREDS ({MAX_QUOTIENT_PREDS})",
+                preds.len()
+            ));
+        }
 
         fn build_pred_chain(
             nodes: &mut Vec<QuotientNodeGpu>,
@@ -941,10 +1052,8 @@ impl CegarSplitter {
             }
             let (ch, val) = preds[depth];
             let my_idx = nodes.len() as u32;
-            // Reserve slot before building children
             nodes.push(QuotientNodeGpu::leaf(0));
-            let false_child =
-                build_pred_chain(nodes, preds, depth + 1, base_offset, pred_bits);
+            let false_child = build_pred_chain(nodes, preds, depth + 1, base_offset, pred_bits);
             let true_child = build_pred_chain(
                 nodes,
                 preds,
@@ -962,6 +1071,51 @@ impl CegarSplitter {
             my_idx
         }
 
+        let mut pred_nodes: Vec<QuotientNodeGpu> = Vec::new();
+        build_pred_chain(&mut pred_nodes, preds, 0, 0, 0);
+
+        if sorted_vals.is_empty() {
+            return Ok(QuotientTree {
+                base_channel: self.base_channel,
+                predicates: self.predicates.clone(),
+                nodes: vec![QuotientNodeGpu::leaf(INF_U32)],
+                pred_nodes,
+            });
+        }
+
+        let pred_subtree_nodes = (1u64 << (preds.len() + 1)) - 1;
+        let est_nodes = (sorted_vals.len() as u64)
+            .checked_mul(pred_subtree_nodes + 2)
+            .ok_or_else(|| "QuotientTree node count overflow".to_string())?;
+        if est_nodes > MAX_QUOTIENT_NODES as u64 {
+            return Err(format!(
+                "QuotientTree requires {est_nodes} nodes, exceeding MAX_QUOTIENT_NODES ({MAX_QUOTIENT_NODES})"
+            ));
+        }
+
+        // Check max traversal depth fits strictly within WGSL 64-step loop bound.
+        let mut bst_depth = 0usize;
+        let mut span = sorted_vals.len();
+        while span > 1 {
+            span = span.div_ceil(2);
+            bst_depth += 1;
+        }
+        if bst_depth + 1 + preds.len() + 1 > 64 {
+            return Err(format!(
+                "QuotientTree depth {} exceeds 64-step WGSL evaluation bound",
+                bst_depth + 2 + preds.len()
+            ));
+        }
+
+        let mut nodes: Vec<QuotientNodeGpu> = Vec::with_capacity(est_nodes as usize);
+        let stride = 1u32 << preds.len();
+
+        // Index 0 = root slot (populated by build_base_bst), Index 1 = shared INF_U32 out-of-range leaf.
+        nodes.push(QuotientNodeGpu::leaf(INF_U32));
+        nodes.push(QuotientNodeGpu::leaf(INF_U32));
+        let invalid_idx: u32 = 1;
+
+        #[allow(clippy::too_many_arguments)]
         fn build_base_bst(
             nodes: &mut Vec<QuotientNodeGpu>,
             base_ch: usize,
@@ -969,17 +1123,49 @@ impl CegarSplitter {
             lo_idx: usize,
             preds: &[(usize, i32)],
             stride: u32,
+            invalid_idx: u32,
+            forced_slot: Option<u32>,
         ) -> u32 {
+            let my_idx = forced_slot.unwrap_or_else(|| {
+                let idx = nodes.len() as u32;
+                nodes.push(QuotientNodeGpu::leaf(INF_U32));
+                idx
+            });
             if vals.len() == 1 {
-                return build_pred_chain(nodes, preds, 0, (lo_idx as u32) * stride, 0);
+                let exact_val = vals[0];
+                let true_child =
+                    build_pred_chain(nodes, preds, 0, (lo_idx as u32) * stride, 0);
+                nodes[my_idx as usize] = QuotientNodeGpu::branch(
+                    base_ch as u32,
+                    QuotientOp::Eq,
+                    exact_val,
+                    invalid_idx,
+                    true_child,
+                );
+                return my_idx;
             }
             let mid = vals.len() / 2;
             let pivot = vals[mid];
-            let my_idx = nodes.len() as u32;
-            nodes.push(QuotientNodeGpu::leaf(0));
-            let left_child = build_base_bst(nodes, base_ch, &vals[..mid], lo_idx, preds, stride);
-            let right_child =
-                build_base_bst(nodes, base_ch, &vals[mid..], lo_idx + mid, preds, stride);
+            let left_child = build_base_bst(
+                nodes,
+                base_ch,
+                &vals[..mid],
+                lo_idx,
+                preds,
+                stride,
+                invalid_idx,
+                None,
+            );
+            let right_child = build_base_bst(
+                nodes,
+                base_ch,
+                &vals[mid..],
+                lo_idx + mid,
+                preds,
+                stride,
+                invalid_idx,
+                None,
+            );
             nodes[my_idx as usize] = QuotientNodeGpu::branch(
                 base_ch as u32,
                 QuotientOp::Ge,
@@ -990,12 +1176,28 @@ impl CegarSplitter {
             my_idx
         }
 
-        build_base_bst(&mut nodes, self.base_channel, &sorted_vals, 0, preds, stride);
-        QuotientTree {
+        build_base_bst(
+            &mut nodes,
+            self.base_channel,
+            &sorted_vals,
+            0,
+            preds,
+            stride,
+            invalid_idx,
+            Some(0),
+        );
+        Ok(QuotientTree {
             base_channel: self.base_channel,
             predicates: self.predicates.clone(),
             nodes,
-        }
+            pred_nodes,
+        })
+    }
+
+    /// Compile this learned CEGAR splitter into a balanced 16-byte GPU `QuotientTree`.
+    pub fn to_quotient_tree(&self, base_values: &[i32]) -> QuotientTree {
+        self.try_to_quotient_tree(base_values)
+            .expect("CegarSplitter::to_quotient_tree exceeded GPU tree bounds")
     }
 }
 
@@ -1027,10 +1229,6 @@ mod tests {
         // Edges: 0->1 (1), 0->2 (2), 1->3 (5), 2->3 (1), 3->4 (10).
         // True distances to goal 4: d(0)=13, d(1)=15, d(2)=11, d(3)=10, d(4)=0.
         // Admissible inconsistent h: h(0)=0, h(1)=10, h(2)=11, h(3)=0, h(4)=0.
-        // Note: h(1)=10 <= 15, h(2)=11 <= 11, h(3)=0 <= 10 (all admissible!).
-        // Node 3 is first reached via 0->1->3 with g=6, f=6 (before 2 is expanded since f(2)=13!).
-        // Then 2 is expanded (g=2), finding a CHEAPER path 0->2->3 with g=3!
-        // Without closed-node re-opening, A* returns cost 16 instead of optimal 13!
         let mut inc = ProblemGraph::new(5);
         inc.add_edge(0, 1, "a", 1);
         inc.add_edge(0, 2, "b", 2);
@@ -1053,6 +1251,58 @@ mod tests {
             "A* must re-open closed nodes to stay optimal on admissible inconsistent heuristics"
         );
         assert_eq!(res.states, vec![0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn test_zero_cost_cycles_terminate_cleanly_in_astar_and_bidirectional() {
+        // Adversarial zero-cost cycle where node-id order `1 < 3` previously caused parent-cycle
+        // infinite loop / OOM:
+        //   0 -> 3 (cost 0) -> 2 (cost 0) -> 1 (cost 0) -> 2 (cost 0)
+        //   1 -> 4 (cost 0), 3 -> 3 (self-loop cost 0), plus unreachable goal 5!
+        let mut g = ProblemGraph::new(6);
+        g.add_edge(0, 3, "a", 0);
+        g.add_edge(3, 3, "loop", 0);
+        g.add_edge(3, 2, "b", 0);
+        g.add_edge(2, 1, "c", 0);
+        g.add_edge(1, 2, "back_zero", 0);
+        g.add_edge(1, 0, "to_start_zero", 0);
+        g.add_edge(1, 4, "finish", 0);
+        g.add_edge(4, 1, "from_goal_zero", 0);
+        g.finalize();
+
+        let a_ok = g.astar_search(0, 4, |_| 0);
+        assert!(a_ok.found);
+        assert_eq!(a_ok.total_cost, 0);
+        assert_eq!(a_ok.states, vec![0, 3, 2, 1, 4]);
+
+        let b_ok = g.bidirectional_search(0, 4);
+        assert!(b_ok.found);
+        assert_eq!(b_ok.total_cost, 0);
+        assert_eq!(b_ok.states, vec![0, 3, 2, 1, 4]);
+
+        // Unreachable goal 5 MUST terminate cleanly without looping on the zero-cost cycle!
+        let a_miss = g.astar_search(0, 5, |_| 0);
+        assert!(!a_miss.found);
+        let b_miss = g.bidirectional_search(0, 5);
+        assert!(!b_miss.found);
+
+        // Zero-cost cycle attached to goal side (tests backward Dijkstra hop tie-breaking too)
+        let mut g2 = ProblemGraph::new(6);
+        g2.add_edge(0, 1, "step", 2);
+        g2.add_edge(1, 4, "enter", 0);
+        g2.add_edge(4, 3, "z1", 0);
+        g2.add_edge(3, 2, "z2", 0);
+        g2.add_edge(2, 3, "zback", 0);
+        g2.add_edge(2, 5, "exit", 0);
+        g2.finalize();
+
+        let a2 = g2.astar_search(0, 5, |_| 0);
+        let b2 = g2.bidirectional_search(0, 5);
+        assert!(a2.found && b2.found);
+        assert_eq!(a2.total_cost, 2);
+        assert_eq!(b2.total_cost, 2);
+        assert_eq!(a2.states, vec![0, 1, 4, 3, 2, 5]);
+        assert_eq!(b2.states, vec![0, 1, 4, 3, 2, 5]);
     }
 
     #[test]
@@ -1105,28 +1355,77 @@ mod tests {
             "contradiction_count must be invariant to transition ordering"
         );
 
-        // 2. XOR coupled predicate test: action 0 advances room 1 -> 2 iff (ch1 XOR ch2) == 1.
-        //    No single 1-step split lowers contradiction_count alone; witness-pair fallback must break the tie!
+        // 2. XOR coupled predicate test + permutation invariance of witness-pair fallback!
         let xor_transitions = vec![
             FeatureTransition { before: vec![1, 0, 0], action: 0, after: vec![1, 0, 0] },
             FeatureTransition { before: vec![1, 1, 1], action: 0, after: vec![1, 1, 1] },
             FeatureTransition { before: vec![1, 0, 1], action: 0, after: vec![2, 0, 1] },
             FeatureTransition { before: vec![1, 1, 0], action: 0, after: vec![2, 1, 0] },
         ];
+        let mut xor_rev = xor_transitions.clone();
+        xor_rev.reverse();
+        let xor_rot = vec![
+            xor_transitions[2].clone(),
+            xor_transitions[0].clone(),
+            xor_transitions[3].clone(),
+            xor_transitions[1].clone(),
+        ];
+
         let mut xor_splitter = CegarSplitter::new(0);
         let (splits, final_c, history) = xor_splitter.refine_until_consistent(&xor_transitions, 6);
         assert_eq!(splits, 2, "XOR coupled predicates must resolve in exactly 2 splits");
         assert_eq!(final_c, 0, "witness-pair fallback must eliminate all XOR contradictions");
         assert!(history.last().unwrap() > history.first().unwrap());
 
+        let mut xor_splitter_rev = CegarSplitter::new(0);
+        xor_splitter_rev.refine_until_consistent(&xor_rev, 6);
+        let mut xor_splitter_rot = CegarSplitter::new(0);
+        xor_splitter_rot.refine_until_consistent(&xor_rot, 6);
+        assert_eq!(
+            xor_splitter.predicates(),
+            xor_splitter_rev.predicates(),
+            "CEGAR witness-pair fallback must be 100% invariant to reversed transition order"
+        );
+        assert_eq!(
+            xor_splitter.predicates(),
+            xor_splitter_rot.predicates(),
+            "CEGAR witness-pair fallback must be 100% invariant to arbitrary transition permutations"
+        );
+
         // 3. Compile learned CEGAR splitter to 16-byte GPU QuotientTree and verify exact parity
+        //    AND zero out-of-range / gap base-value aliasing!
         assert_eq!(std::mem::size_of::<QuotientNodeGpu>(), 16);
-        let tree = xor_splitter.to_quotient_tree(&[1, 2]);
+        let tree = xor_splitter.to_quotient_tree(&[1, 3]);
         let c00 = tree.eval_sample(&[1, 0, 0]);
         let c01 = tree.eval_sample(&[1, 0, 1]);
         let c10 = tree.eval_sample(&[1, 1, 0]);
         let c11 = tree.eval_sample(&[1, 1, 1]);
         let distinct: BTreeSet<u32> = [c00, c01, c10, c11].into_iter().collect();
         assert_eq!(distinct.len(), 4, "compiled GPU QuotientTree must separate all 4 XOR quadrants");
+        assert!(!distinct.contains(&INF_U32));
+
+        // Out-of-range (<1, >3) and gap (2) MUST return INF_U32 (zero silent aliasing!)
+        assert_eq!(tree.eval_sample(&[0, 0, 0]), INF_U32);
+        assert_eq!(tree.eval_sample(&[-5, 1, 1]), INF_U32);
+        assert_eq!(tree.eval_sample(&[2, 0, 1]), INF_U32);
+        assert_eq!(tree.eval_sample(&[99, 1, 0]), INF_U32);
+
+        // Predicate-only tree generalizes to unseen base values cleanly
+        let p_distinct: BTreeSet<u32> = [
+            tree.eval_predicates(&[99, 0, 0]),
+            tree.eval_predicates(&[99, 0, 1]),
+            tree.eval_predicates(&[99, 1, 0]),
+            tree.eval_predicates(&[99, 1, 1]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(p_distinct.len(), 4);
+
+        // Bounded blow-up check: > MAX_QUOTIENT_PREDS predicates is cleanly rejected
+        let mut huge_splitter = CegarSplitter::new(0);
+        for p in 0..(MAX_QUOTIENT_PREDS + 1) {
+            huge_splitter.predicates.push((p + 1, 1));
+        }
+        assert!(huge_splitter.try_to_quotient_tree(&[0, 1]).is_err());
     }
 }

@@ -463,7 +463,7 @@ theorem tropical_linf_universality_and_goal_admissibility {S : Type}
   | inf => rfl
 
 /-!
-## 3. Cyclic `C_n` Tropical `L_∞` Dimension Lower Bound (`n ≤ k * D`)
+## 3. Cyclic `C_n` Tropical `L_∞` Rational-Distortion Dimension Lower Bound (`n ≤ k * ⌊β / α⌋`)
 -/
 
 /-- Extract finite numeric value of a `Cost` (defaulting to `0` at `∞`). -/
@@ -471,20 +471,21 @@ private def costToNat : Cost → Nat
   | .finite v => v
   | .inf => 0
 
-/-- A channel `f : Fin n → Cost` witnesses reverse cycle edge `(next i → i)` if `f(i) ∸ f(next i) ≥ n - 1`. -/
-private def channelWitnesses (n : Nat) (hn : 0 < n) (f : Fin n → Cost) (i : Fin n) : Bool :=
+/-- A channel `f : Fin n → Cost` witnesses reverse cycle edge `(next i → i)` at lower scale `α` if `f(i) ∸ f(next i) ≥ α * (n - 1)`. -/
+private def channelWitnesses (n α : Nat) (hn : 0 < n) (f : Fin n → Cost) (i : Fin n) : Bool :=
   match Cost.monus (f i) (f (nextMod n hn i)) with
-  | .finite v => decide (n - 1 ≤ v)
+  | .finite v => decide (α * (n - 1) ≤ v)
   | .inf => true
 
-/-- Count of reverse cycle edges on `C_n` witnessed by a single channel `f`. -/
-private def witnessCount (n : Nat) (hn : 0 < n) (f : Fin n → Cost) : Nat :=
-  ((List.finRange n).filter (channelWitnesses n hn f)).length
+/-- Count of reverse cycle edges on `C_n` witnessed by a single channel `f` at scale `α`. -/
+private def witnessCount (n α : Nat) (hn : 0 < n) (f : Fin n → Cost) : Nat :=
+  ((List.finRange n).filter (channelWitnesses n α hn f)).length
 
-private theorem single_channel_witness_bound (n D : Nat) (hn : 2 ≤ n) (hD : 1 ≤ D)
+private theorem single_channel_witness_bound (n α β : Nat)
+    (hn : 2 ≤ n) (hα : 0 < α) (hαβ : α ≤ β)
     (f : Fin n → Cost)
-    (hBound : ∀ x y : Fin n, Cost.le (Cost.monus (f y) (f x)) (Cost.finite (D * cycleDist n x y))) :
-    witnessCount n (Nat.lt_of_lt_of_le (by decide : 0 < 2) hn) f ≤ D := by
+    (hBound : ∀ x y : Fin n, Cost.le (Cost.monus (f y) (f x)) (Cost.finite (β * cycleDist n x y))) :
+    witnessCount n α (Nat.lt_of_lt_of_le (by decide : 0 < 2) hn) f ≤ β / α := by
   have hnPos : 0 < n := Nat.lt_of_lt_of_le (by decide : 0 < 2) hn
   let g : Fin n → Nat := fun i => costToNat (f i)
   cases hAllInf : f ⟨0, hnPos⟩ with
@@ -498,15 +499,16 @@ private theorem single_channel_witness_bound (n D : Nat) (hn : 2 ≤ n) (hD : 1 
         have hB := hBound i ⟨0, hnPos⟩
         rw [hAllInf, hfi] at hB
         exact False.elim hB
-    have hNone : ∀ i : Fin n, channelWitnesses n hnPos f i = false := by
+    have hNone : ∀ i : Fin n, channelWitnesses n α hnPos f i = false := by
       intro i
       unfold channelWitnesses
       rw [hEveryInf i, hEveryInf (nextMod n hnPos i)]
       dsimp only [Cost.monus]
-      have hNotLe : ¬ (n - 1 ≤ 0) := by omega
+      have hPos : 0 < α * (n - 1) := Nat.mul_pos hα (by omega)
+      have hNotLe : ¬ (α * (n - 1) ≤ 0) := by omega
       exact decide_eq_false hNotLe
-    have hZero : ((List.finRange n).filter (channelWitnesses n hnPos f)).length = 0 := by
-      have hFilt : ∀ l : List (Fin n), (l.filter (channelWitnesses n hnPos f)).length = 0 := by
+    have hZero : ((List.finRange n).filter (channelWitnesses n α hnPos f)).length = 0 := by
+      have hFilt : ∀ l : List (Fin n), (l.filter (channelWitnesses n α hnPos f)).length = 0 := by
         intro l
         induction l with
         | nil => rfl
@@ -516,7 +518,7 @@ private theorem single_channel_witness_bound (n D : Nat) (hn : 2 ≤ n) (hD : 1 
       exact hFilt (List.finRange n)
     unfold witnessCount
     rw [hZero]
-    exact Nat.zero_le D
+    exact Nat.zero_le (β / α)
   | finite v0 =>
     -- Every vertex must be finite, else `f i ∸ f 0 = inf ≤ finite _`, impossible!
     have hEveryFin : ∀ i : Fin n, f i = Cost.finite (g i) := by
@@ -530,13 +532,13 @@ private theorem single_channel_witness_bound (n D : Nat) (hn : 2 ≤ n) (hD : 1 
         have hB := hBound ⟨0, hnPos⟩ i
         rw [hAllInf, hfi] at hB
         exact False.elim hB
-    -- For every edge `i → next i`, `(g (next i) : Int) - (g i : Int) ≤ D`,
-    -- and if `channelWitnesses f i = true`, `(g (next i) : Int) - (g i : Int) ≤ -((n : Int) - 1)`.
+    -- For every edge `i → next i`, `(g (next i) : Int) - (g i : Int) ≤ β`,
+    -- and if `channelWitnesses f i = true`, `(g (next i) : Int) - (g i : Int) ≤ -(α * (n - 1))`.
     have hEdgeUpper : ∀ i : Fin n,
         (g (nextMod n hnPos i) : Int) - (g i : Int) ≤
-          if channelWitnesses n hnPos f i then -((n : Int) - 1) else (D : Int) := by
+          if channelWitnesses n α hnPos f i then -((α * (n - 1) : Nat) : Int) else (β : Int) := by
       intro i
-      cases hW : channelWitnesses n hnPos f i with
+      cases hW : channelWitnesses n α hnPos f i with
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         have hB := hBound i (nextMod n hnPos i)
@@ -548,85 +550,98 @@ private theorem single_channel_witness_bound (n D : Nat) (hn : 2 ≤ n) (hD : 1 
         unfold channelWitnesses at hW
         rw [hEveryFin i, hEveryFin (nextMod n hnPos i)] at hW
         simp only [Cost.monus] at hW
-        have hSub : n - 1 ≤ g i - g (nextMod n hnPos i) := of_decide_eq_true hW
+        have hSub : α * (n - 1) ≤ g i - g (nextMod n hnPos i) := of_decide_eq_true hW
+        have hPos : 0 < α * (n - 1) := Nat.mul_pos hα (by omega)
         omega
     have hSumZero : ((List.finRange n).map (fun i => (g (nextMod n hnPos i) : Int) - (g i : Int))).sum = 0 :=
       cycle_diff_sum_zero n hnPos (fun i => (g i : Int))
     have hSumBound := list_sum_int_le (List.finRange n)
       (fun i => (g (nextMod n hnPos i) : Int) - (g i : Int))
-      (fun i => if channelWitnesses n hnPos f i then -((n : Int) - 1) else (D : Int))
+      (fun i => if channelWitnesses n α hnPos f i then -((α * (n - 1) : Nat) : Int) else (β : Int))
       (fun i _ => hEdgeUpper i)
     rw [hSumZero] at hSumBound
     -- Compute the RHS sum in terms of `w = witnessCount` and `n`
     have hRhsSum : ∀ l : List (Fin n),
-        (l.map (fun i => if channelWitnesses n hnPos f i then -((n : Int) - 1) else (D : Int))).sum =
-          ((l.length - (l.filter (channelWitnesses n hnPos f)).length : Nat) : Int) * (D : Int) -
-          ((l.filter (channelWitnesses n hnPos f)).length : Int) * ((n : Int) - 1) := by
+        (l.map (fun i => if channelWitnesses n α hnPos f i then -((α * (n - 1) : Nat) : Int) else (β : Int))).sum =
+          ((l.length - (l.filter (channelWitnesses n α hnPos f)).length : Nat) : Int) * (β : Int) -
+          ((l.filter (channelWitnesses n α hnPos f)).length : Int) * ((α * (n - 1) : Nat) : Int) := by
       intro l
       induction l with
       | nil => simp
       | cons x xs ih =>
-        have hFiltLe : (xs.filter (channelWitnesses n hnPos f)).length ≤ xs.length :=
+        have hFiltLe : (xs.filter (channelWitnesses n α hnPos f)).length ≤ xs.length :=
           List.length_filter_le _ _
         simp only [List.map_cons, List.sum_cons, List.filter_cons, List.length_cons]
-        cases hcx : channelWitnesses n hnPos f x with
+        cases hcx : channelWitnesses n α hnPos f x with
         | true =>
           simp only [↓reduceIte, List.length_cons]
           rw [ih]
-          have hSubEq : xs.length + 1 - ((xs.filter (channelWitnesses n hnPos f)).length + 1) =
-              xs.length - (xs.filter (channelWitnesses n hnPos f)).length := Nat.succ_sub_succ _ _
+          have hSubEq : xs.length + 1 - ((xs.filter (channelWitnesses n α hnPos f)).length + 1) =
+              xs.length - (xs.filter (channelWitnesses n α hnPos f)).length := Nat.succ_sub_succ _ _
           rw [hSubEq]
-          have hCast : (((xs.filter (channelWitnesses n hnPos f)).length + 1 : Nat) : Int) =
-              ((xs.filter (channelWitnesses n hnPos f)).length : Int) + 1 := by omega
+          have hCast : (((xs.filter (channelWitnesses n α hnPos f)).length + 1 : Nat) : Int) =
+              ((xs.filter (channelWitnesses n α hnPos f)).length : Int) + 1 := by omega
           rw [hCast, Int.add_mul, Int.one_mul]
           omega
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte]
           rw [ih]
-          have hSubEq : xs.length + 1 - (xs.filter (channelWitnesses n hnPos f)).length =
-              (xs.length - (xs.filter (channelWitnesses n hnPos f)).length) + 1 := by omega
+          have hSubEq : xs.length + 1 - (xs.filter (channelWitnesses n α hnPos f)).length =
+              (xs.length - (xs.filter (channelWitnesses n α hnPos f)).length) + 1 := by omega
           rw [hSubEq]
-          have hCast : (((xs.length - (xs.filter (channelWitnesses n hnPos f)).length) + 1 : Nat) : Int) =
-              ((xs.length - (xs.filter (channelWitnesses n hnPos f)).length : Nat) : Int) + 1 := by omega
+          have hCast : (((xs.length - (xs.filter (channelWitnesses n α hnPos f)).length) + 1 : Nat) : Int) =
+              ((xs.length - (xs.filter (channelWitnesses n α hnPos f)).length : Nat) : Int) + 1 := by omega
           rw [hCast, Int.add_mul, Int.one_mul]
           omega
     rw [hRhsSum (List.finRange n), List.length_finRange] at hSumBound
-    have hwLeN : witnessCount n hnPos f ≤ n := by
+    have hwLeN : witnessCount n α hnPos f ≤ n := by
       unfold witnessCount
-      have hL := List.length_filter_le (channelWitnesses n hnPos f) (List.finRange n)
+      have hL := List.length_filter_le (channelWitnesses n α hnPos f) (List.finRange n)
       rw [List.length_finRange] at hL
       exact hL
-    -- From `0 ≤ (n - w) * D - w * (n - 1)`, prove `w ≤ D` directly!
-    by_cases hw : witnessCount n hnPos f ≤ D
+    -- From `0 ≤ (n - w) * β - w * (α * (n - 1))`, deduce `w * (α * (n - 1) + β) ≤ n * β` and hence `w ≤ β / α`!
+    by_cases hw : witnessCount n α hnPos f ≤ β / α
     · exact hw
-    · have hGe : D + 1 ≤ witnessCount n hnPos f := by omega
-      let w := witnessCount n hnPos f
-      have hIneq : (w : Int) * ((n : Int) - 1) ≤ (((n - w : Nat) : Int)) * (D : Int) := by
-        change 0 ≤ (((n - w : Nat) : Int)) * (D : Int) - (w : Int) * ((n : Int) - 1) at hSumBound
+    · let w := witnessCount n α hnPos f
+      have hGe : β / α + 1 ≤ w := by omega
+      have hQPos : 1 ≤ β / α := (Nat.le_div_iff_mul_le hα).mpr (by rw [Nat.one_mul]; exact hαβ)
+      have hWGe2 : 2 ≤ w := by omega
+      have hβPos : 0 < β := Nat.lt_of_lt_of_le hα hαβ
+      have hDivMod : α * (β / α) + β % α = β := Nat.div_add_mod β α
+      have hModLt : β % α < α := Nat.mod_lt β hα
+      have hWaGtβ : β + 1 ≤ w * α := by
+        have h1 : α * (β / α + 1) ≤ α * w := Nat.mul_le_mul_left α hGe
+        rw [Nat.mul_add, Nat.mul_one, Nat.mul_comm α w] at h1
         omega
-      have hSubCast : ((n - w : Nat) : Int) = (n : Int) - (w : Int) := by omega
-      rw [hSubCast, Int.sub_mul] at hIneq
-      have hProd : (w : Int) * ((n : Int) - 1 + (D : Int)) ≤ (n : Int) * (D : Int) := by
-        rw [Int.mul_add]
+      -- Convert the integer inequality cleanly into `Nat`
+      have hIneqInt : (w : Int) * ((α * (n - 1) : Nat) : Int) ≤ (((n - w : Nat) : Int)) * (β : Int) := by
+        change 0 ≤ (((n - w : Nat) : Int)) * (β : Int) - (w : Int) * ((α * (n - 1) : Nat) : Int) at hSumBound
         omega
-      have hStep1 : ((D : Int) + 1) * ((n : Int) - 1 + (D : Int)) ≤
-          (w : Int) * ((n : Int) - 1 + (D : Int)) := by
-        have hNonNeg : 0 ≤ (n : Int) - 1 + (D : Int) := by omega
-        have hWGe : (D : Int) + 1 ≤ (w : Int) := by omega
-        exact Int.mul_le_mul_of_nonneg_right hWGe hNonNeg
-      have hBad := Int.le_trans hStep1 hProd
-      have hExp : ((D : Int) + 1) * ((n : Int) - 1 + (D : Int)) =
-          (n : Int) * (D : Int) + (D : Int) * (D : Int) + ((n : Int) - 1) := by
-        rw [Int.add_mul, Int.one_mul, Int.mul_add, Int.mul_sub, Int.mul_one, Int.mul_comm (D : Int) (n : Int)]
+      have hIneqNat : w * (α * (n - 1)) ≤ (n - w) * β := by
+        have hCastL : ((w * (α * (n - 1)) : Nat) : Int) = (w : Int) * ((α * (n - 1) : Nat) : Int) :=
+          Int.natCast_mul w (α * (n - 1))
+        have hCastR : (((n - w) * β : Nat) : Int) = ((n - w : Nat) : Int) * (β : Int) :=
+          Int.natCast_mul (n - w) β
         omega
-      rw [hExp] at hBad
-      have hD2 : (1 : Int) ≤ (D : Int) * (D : Int) := by
-        have hD1 : (1 : Int) ≤ (D : Int) := by omega
-        have h0 : (0 : Int) ≤ (D : Int) := by omega
-        exact Int.le_trans hD1 (by
-          have hM := Int.mul_le_mul_of_nonneg_left hD1 h0
-          rw [Int.mul_one] at hM
-          exact hM)
+      have hProdNat : w * (α * (n - 1)) + w * β ≤ n * β := by
+        have hSubMul : (n - w) * β + w * β = n * β := by
+          rw [← Nat.add_mul, Nat.sub_add_cancel hwLeN]
+        omega
+      have hTerm1 : (β + 1) * (n - 1) ≤ w * (α * (n - 1)) := by
+        rw [← Nat.mul_assoc]
+        exact Nat.mul_le_mul_right (n - 1) hWaGtβ
+      have hTerm2 : 2 * β ≤ w * β := Nat.mul_le_mul_right β hWGe2
+      have hComb : (β + 1) * (n - 1) + 2 * β ≤ n * β :=
+        Nat.le_trans (Nat.add_le_add hTerm1 hTerm2) hProdNat
+      have hExpand : (β + 1) * (n - 1) + 2 * β = n * β + β + (n - 1) := by
+        have hN : n = (n - 1) + 1 := by omega
+        calc
+          (β + 1) * (n - 1) + 2 * β
+            = β * (n - 1) + 1 * (n - 1) + 2 * β := by rw [Nat.add_mul]
+          _ = β * (n - 1) + β + β + (n - 1) := by omega
+          _ = β * ((n - 1) + 1) + β + (n - 1) := by rw [Nat.mul_add, Nat.mul_one]
+          _ = n * β + β + (n - 1) := by rw [← hN, Nat.mul_comm]
+      rw [hExpand] at hComb
       omega
 
 private theorem covered_filter_le_sum {α β : Type} (dom : List α) (fs : List β) (p : β → α → Bool)
@@ -670,23 +685,24 @@ private theorem covered_filter_le_sum {α β : Type} (dom : List α) (fs : List 
     simp only [List.length_cons]
     exact Nat.le_trans (Nat.succ_le_succ hTail) hInc
 
-/-- Cyclic `C_n` Tropical `L_∞` Dimension Lower Bound: any `k`-channel Tropical `L_∞` embedding of the directed `n`-cycle `C_n` (`n ≥ 2`) with integer distortion `D ≥ 1` requires `n ≤ k * D` (and for `D = 1`, `n ≤ k`). -/
-theorem tropical_linf_cycle_dimension_lower_bound (n D : Nat) (hn : 2 ≤ n) (hD : 1 ≤ D)
+/-- Cyclic `C_n` Tropical `L_∞` Rational-Distortion Dimension Lower Bound: any `k`-channel Tropical `L_∞` embedding of the directed `n`-cycle `C_n` (`n ≥ 2`) with rational distortion `D = β / α` (`0 < α ≤ β`) requires `n ≤ k * (β / α)`, and in particular for ANY sub-2 distortion (`β < 2 * α`, i.e., `D < 2`), `β / α = 1` forces `n ≤ k`. -/
+theorem tropical_linf_cycle_dimension_lower_bound (n α β : Nat)
+    (hn : 2 ≤ n) (hα : 0 < α) (hαβ : α ≤ β)
     (fs : List (Fin n → Cost))
     (hEmbed : ∀ x y : Fin n,
-      Cost.le (Cost.finite (cycleDist n x y)) (tropicalDist fs x y) ∧
-      Cost.le (tropicalDist fs x y) (Cost.finite (D * cycleDist n x y))) :
-    n ≤ fs.length * D := by
+      Cost.le (Cost.finite (α * cycleDist n x y)) (tropicalDist fs x y) ∧
+      Cost.le (tropicalDist fs x y) (Cost.finite (β * cycleDist n x y))) :
+    n ≤ fs.length * (β / α) ∧ (β < 2 * α → n ≤ fs.length) := by
   have hnPos : 0 < n := Nat.lt_of_lt_of_le (by decide : 0 < 2) hn
   -- Every channel obeys the upper bound
   have hEachUpper : ∀ f, f ∈ fs → ∀ x y : Fin n,
-      Cost.le (Cost.monus (f y) (f x)) (Cost.finite (D * cycleDist n x y)) := by
+      Cost.le (Cost.monus (f y) (f x)) (Cost.finite (β * cycleDist n x y)) := by
     intro f hf x y
     exact Cost.le_trans (mem_le_foldl_max fs (fun g => Cost.monus (g y) (g x)) (.finite 0) hf)
       (hEmbed x y).2
-  -- Every vertex `i` has some channel witnessing reverse edge `(next i → i)`
+  -- Every vertex `i` has some channel witnessing reverse edge `(next i → i)` at lower scale `α`
   have hCover : ∀ i : Fin n, i ∈ List.finRange n →
-      ∃ f, f ∈ fs ∧ channelWitnesses n hnPos f i = true := by
+      ∃ f, f ∈ fs ∧ channelWitnesses n α hnPos f i = true := by
     intro i _
     have hLow := (hEmbed (nextMod n hnPos i) i).1
     rw [cycleDist_reverse n hn i] at hLow
@@ -695,6 +711,7 @@ theorem tropical_linf_cycle_dimension_lower_bound (n D : Nat) (hn : 2 ≤ n) (hD
       hInit | ⟨f, hfIn, hAtt⟩
     · rw [hInit] at hLow
       simp only [Cost.le] at hLow
+      have hPos : 0 < α * (n - 1) := Nat.mul_pos hα (by omega)
       omega
     · rw [hAtt] at hLow
       refine ⟨f, hfIn, ?_⟩
@@ -704,11 +721,11 @@ theorem tropical_linf_cycle_dimension_lower_bound (n D : Nat) (hn : 2 ≤ n) (hD
       | finite v =>
         rw [hm] at hLow
         exact decide_eq_true hLow
-  have hCovSum := covered_filter_le_sum (List.finRange n) fs (channelWitnesses n hnPos) hCover
+  have hCovSum := covered_filter_le_sum (List.finRange n) fs (channelWitnesses n α hnPos) hCover
   rw [List.length_finRange] at hCovSum
   have hSumLe : ∀ l : List (Fin n → Cost),
-      (∀ f, f ∈ l → witnessCount n hnPos f ≤ D) →
-      (l.map (fun f => ((List.finRange n).filter (channelWitnesses n hnPos f)).length)).sum ≤ l.length * D := by
+      (∀ f, f ∈ l → witnessCount n α hnPos f ≤ β / α) →
+      (l.map (fun f => ((List.finRange n).filter (channelWitnesses n α hnPos f)).length)).sum ≤ l.length * (β / α) := by
     intro l
     induction l with
     | nil =>
@@ -717,13 +734,21 @@ theorem tropical_linf_cycle_dimension_lower_bound (n D : Nat) (hn : 2 ≤ n) (hD
     | cons f rest ih =>
       intro hAll
       simp only [List.map_cons, List.sum_cons, List.length_cons]
-      have hf : ((List.finRange n).filter (channelWitnesses n hnPos f)).length ≤ D :=
+      have hf : ((List.finRange n).filter (channelWitnesses n α hnPos f)).length ≤ β / α :=
         hAll f (List.Mem.head rest)
       have hr := ih (fun g hg => hAll g (List.Mem.tail f hg))
-      rw [Nat.add_mul, Nat.one_mul, Nat.add_comm (rest.length * D) D]
+      rw [Nat.add_mul, Nat.one_mul, Nat.add_comm (rest.length * (β / α)) (β / α)]
       exact Nat.add_le_add hf hr
-  have hUpperSum := hSumLe fs (fun f hf => single_channel_witness_bound n D hn hD f (hEachUpper f hf))
-  exact Nat.le_trans hCovSum hUpperSum
+  have hUpperSum := hSumLe fs (fun f hf => single_channel_witness_bound n α β hn hα hαβ f (hEachUpper f hf))
+  have hMain : n ≤ fs.length * (β / α) := Nat.le_trans hCovSum hUpperSum
+  refine ⟨hMain, ?_⟩
+  intro hSub2
+  have hDivOne : β / α = 1 := by
+    have hGe1 : 1 ≤ β / α := (Nat.le_div_iff_mul_le hα).mpr (by rw [Nat.one_mul]; exact hαβ)
+    have hLt2 : β / α < 2 := (Nat.div_lt_iff_lt_mul hα).mpr hSub2
+    omega
+  rw [hDivOne, Nat.mul_one] at hMain
+  exact hMain
 
 /-!
 ## 4. Modular / Cyclic Coordinate Quasimetric (`k = 1` Exact Compression of `C_n`)

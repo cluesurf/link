@@ -1,3 +1,5 @@
+import Link.LawvereQuasimetric
+
 set_option autoImplicit false
 
 namespace Link
@@ -239,112 +241,781 @@ theorem three_distance_strict_separation :
   exact Nat.le_of_eq hEq.symm
 
 /-!
-## Verified Deterministic A* Frontier Optimality
+## Verified Deterministic A* Frontier Optimality, Step Preservation, and Finite Termination
 -/
 
-/-- Frontier state of deterministic A* search storing tentative path cost `gScore`, open frontier `openSet`, and expanded `closedSet`. -/
+/-- Frontier state of deterministic A* search storing extended tentative path cost `gScore : α → Cost`,
+    open frontier `openSet`, and expanded `closedSet`. -/
 structure AStarState (α : Type) where
-  gScore : α → Nat
+  gScore : α → Cost
   openSet : List α
   closedSet : List α
 
-/-- Inductive frontier invariant of deterministic A* search. -/
+/-- Path-realizability: every finite tentative cost `gScore u = Cost.finite c` is realized by an
+    actual admissible path `p : AdmissiblePath G start u` with exact weighted cost `p.cost w = c`. -/
+def PathRealizable {α : Type} (G : TransitionSystem α) (w : α → α → Nat)
+    (start : α) (gScore : α → Cost) : Prop :=
+  ∀ u : α, gScore u = Cost.inf ∨
+    ∃ c : Nat, gScore u = Cost.finite c ∧ Nonempty { p : AdmissiblePath G start u // p.cost w = c }
+
+/-- Full inductive frontier invariant of deterministic A* search with consistent heuristic `h`:
+    tracks start discovery, `gScore start = 0`, duplicate-free `closedSet`, open/closed disjointness,
+    finiteness of discovered costs, `PathRealizable`, closed-set global optimality, and closed-edge relaxation. -/
 def AStarInvariant {α : Type} (G : TransitionSystem α) (w : α → α → Nat)
     (start : α) (st : AStarState α) : Prop :=
   (start ∈ st.openSet ∨ start ∈ st.closedSet) ∧
-  st.gScore start = 0 ∧
+  st.gScore start = Cost.finite 0 ∧
+  st.closedSet.Nodup ∧
+  (∀ u : α, u ∈ st.openSet → u ∉ st.closedSet) ∧
+  (∀ u : α, (u ∈ st.openSet ∨ u ∈ st.closedSet) → st.gScore u ≠ Cost.inf) ∧
+  PathRealizable G w start st.gScore ∧
+  (∀ u : α, u ∈ st.closedSet →
+    ∀ p : AdmissiblePath G start u, Cost.le (st.gScore u) (Cost.finite (p.cost w))) ∧
   (∀ u v : α, G.edge u v → u ∈ st.closedSet →
-    (v ∈ st.openSet ∨ v ∈ st.closedSet) ∧ st.gScore v ≤ st.gScore u + w u v)
+    (v ∈ st.openSet ∨ v ∈ st.closedSet) ∧
+    Cost.le (st.gScore v) (Cost.add (st.gScore u) (Cost.finite (w u v))))
 
-/-- Initial A* state places `start` in `openSet` with `gScore start = 0` and empty `closedSet`. -/
+/-- Initial A* state sets `gScore start = Cost.finite 0` and `gScore u = Cost.inf` for all `u ≠ start`,
+    placing `start` in `openSet` with empty `closedSet`. -/
 def astarInit {α : Type} [DecidableEq α] (start : α) : AStarState α :=
-  { gScore := fun s => if s = start then 0 else 0
+  { gScore := fun s => if s = start then Cost.finite 0 else Cost.inf
     openSet := [start]
     closedSet := [] }
 
-/-- Deterministic A* relaxation of one closed node `u` over its outgoing neighbor list `nbrs`. -/
+/-- Deterministic A* relaxation of one closed node `u` over its outgoing neighbor list `nbrs`.
+    Under a consistent heuristic, already-closed neighbors never need re-opening. -/
 def astarRelaxList {α : Type} [DecidableEq α]
-    (w : α → α → Nat) (u : α) (gu : Nat) :
+    (w : α → α → Nat) (u : α) (gu : Cost) :
     List α → AStarState α → AStarState α
   | [], st => st
   | v :: vs, st =>
-    let cand := gu + w u v
-    let newG : α → Nat := fun x =>
-      if x = v then
-        if v ∈ st.openSet ∨ v ∈ st.closedSet then Nat.min (st.gScore v) cand else cand
-      else
-        st.gScore x
-    let newOpen := if v ∈ st.openSet ∨ v ∈ st.closedSet then st.openSet else v :: st.openSet
-    astarRelaxList w u gu vs { gScore := newG, openSet := newOpen, closedSet := st.closedSet }
+    if v ∈ st.closedSet then
+      astarRelaxList w u gu vs st
+    else
+      let cand := Cost.add gu (Cost.finite (w u v))
+      let newG : α → Cost := fun x =>
+        if x = v then Cost.min (st.gScore v) cand else st.gScore x
+      let newOpen := if v ∈ st.openSet then st.openSet else v :: st.openSet
+      astarRelaxList w u gu vs { gScore := newG, openSet := newOpen, closedSet := st.closedSet }
 
-/-- Frontier crossing lemma: any path from a discovered state to an unclosed goal crosses `openSet` at some node `v` whose `gScore v + suffixCost` does not exceed total path cost. -/
+/-- One deterministic A* pop-and-relax step: closes `sPop` (removing all occurrences from `openSet`)
+    and relaxes its outgoing neighbor list `nbrs sPop`. -/
+def astarStep {α : Type} [DecidableEq α]
+    (w : α → α → Nat) (nbrs : α → List α) (st : AStarState α) (sPop : α) : AStarState α :=
+  let popped : AStarState α :=
+    { gScore := st.gScore
+      openSet := st.openSet.filter (fun x => decide (x ≠ sPop))
+      closedSet := sPop :: st.closedSet }
+  astarRelaxList w sPop (st.gScore sPop) (nbrs sPop) popped
+
+/-- Computable extended cost comparison `a ≤ b`. -/
+def costLeBool : Cost → Cost → Bool
+  | .finite a, .finite b => decide (a ≤ b)
+  | .finite _, .inf => true
+  | .inf, .finite _ => false
+  | .inf, .inf => true
+
+private theorem costLeBool_iff (a b : Cost) : costLeBool a b = true ↔ Cost.le a b := by
+  cases a with
+  | finite m =>
+    cases b with
+    | finite k => exact decide_eq_true_iff
+    | inf => exact ⟨fun _ => trivial, fun _ => rfl⟩
+  | inf =>
+    cases b with
+    | finite _ => exact ⟨fun h => (by cases h), fun h => False.elim h⟩
+    | inf => exact ⟨fun _ => trivial, fun _ => rfl⟩
+
+/-- `f`-score `gScore u + h u` in `Cost`. -/
+def astarFScore {α : Type} (gScore : α → Cost) (h : α → Nat) (u : α) : Cost :=
+  Cost.add (gScore u) (Cost.finite (h u))
+
+/-- Computable minimum-`f` node selector on `openSet` (`none` iff `openSet = []`). -/
+def pickMinOpen {α : Type} (gScore : α → Cost) (h : α → Nat) : List α → Option α
+  | [] => none
+  | x :: xs =>
+    some (xs.foldl (fun best y =>
+      if costLeBool (astarFScore gScore h y) (astarFScore gScore h best) then y else best) x)
+
+/-- Result of fuel-bounded deterministic A* search. -/
+inductive AStarResult (α : Type) where
+  | found (goal : α) (cost : Nat) : AStarResult α
+  | unreachable : AStarResult α
+  | outOfFuel : AStarResult α
+  deriving DecidableEq, Repr
+
+/-- Deterministic A* search loop running up to `fuel` pop iterations. -/
+def astarLoop {α : Type} [DecidableEq α]
+    (w : α → α → Nat) (h : α → Nat) (isGoal : α → Bool) (nbrs : α → List α) :
+    Nat → AStarState α → AStarResult α
+  | 0, _ => .outOfFuel
+  | fuel + 1, st =>
+    match pickMinOpen st.gScore h st.openSet with
+    | none => .unreachable
+    | some sPop =>
+      if isGoal sPop then
+        match st.gScore sPop with
+        | .finite c => .found sPop c
+        | .inf => .outOfFuel
+      else
+        astarLoop w h isGoal nbrs fuel (astarStep w nbrs st sPop)
+
+private theorem path_append_cost {α : Type} {G : TransitionSystem α} (w : α → α → Nat)
+    {a b c : α} (p : AdmissiblePath G a b) (q : AdmissiblePath G b c) :
+    (p.append q).cost w = p.cost w + q.cost w := by
+  induction p with
+  | nil _ => exact (Nat.zero_add (q.cost w)).symm
+  | cons _ rest ih =>
+    show w _ _ + (rest.append q).cost w = (w _ _ + rest.cost w) + q.cost w
+    rw [ih, Nat.add_assoc]
+
+private theorem consistent_path_lower_bound {α : Type} (G : TransitionSystem α)
+    (w : α → α → Nat) (h : α → Nat)
+    (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v)
+    {s t : α} (p : AdmissiblePath G s t) :
+    h s ≤ p.cost w + h t := by
+  induction p with
+  | nil u =>
+    show h u ≤ 0 + h u
+    rw [Nat.zero_add]
+    exact Nat.le_refl _
+  | cons hEdge rest ih =>
+    show h _ ≤ (w _ _ + rest.cost w) + h t
+    rw [Nat.add_assoc]
+    exact Nat.le_trans (hConsistent _ _ hEdge) (Nat.add_le_add_left ih _)
+
+private theorem cost_le_of_add_finite_le {a b : Cost} {k : Nat}
+    (h : Cost.le (Cost.add a (Cost.finite k)) (Cost.add b (Cost.finite k))) :
+    Cost.le a b := by
+  cases a with
+  | inf =>
+    cases b with
+    | inf => trivial
+    | finite _ => exact False.elim h
+  | finite m =>
+    cases b with
+    | inf => trivial
+    | finite n =>
+      simp only [Cost.add, Cost.le] at h
+      exact Nat.le_of_add_le_add_right h
+
+private theorem pickMinOpen_spec {α : Type} (gScore : α → Cost) (h : α → Nat)
+    (l : List α) (sPop : α) (hPick : pickMinOpen gScore h l = some sPop) :
+    sPop ∈ l ∧ ∀ v, v ∈ l → Cost.le (astarFScore gScore h sPop) (astarFScore gScore h v) := by
+  have hFold : ∀ (xs : List α) (init : α),
+      let res := xs.foldl (fun best y =>
+        if costLeBool (astarFScore gScore h y) (astarFScore gScore h best) then y else best) init
+      (res = init ∨ res ∈ xs) ∧
+      Cost.le (astarFScore gScore h res) (astarFScore gScore h init) ∧
+      (∀ v, v ∈ xs → Cost.le (astarFScore gScore h res) (astarFScore gScore h v)) := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro init
+      exact ⟨Or.inl rfl, Cost.le_refl _, fun _ hv => by cases hv⟩
+    | cons y ys ih =>
+      intro init
+      dsimp only [List.foldl]
+      cases hCmp : costLeBool (astarFScore gScore h y) (astarFScore gScore h init) with
+      | true =>
+        simp only [↓reduceIte]
+        have hYLe : Cost.le (astarFScore gScore h y) (astarFScore gScore h init) :=
+          (costLeBool_iff _ _).mp hCmp
+        rcases ih y with ⟨hMem, hLeY, hAllYs⟩
+        refine ⟨?_, Cost.le_trans hLeY hYLe, ?_⟩
+        · rcases hMem with hEq | hIn
+          · exact Or.inr (hEq ▸ List.Mem.head ys)
+          · exact Or.inr (List.Mem.tail y hIn)
+        · intro v hv
+          cases hv with
+          | head => exact hLeY
+          | tail _ hIn => exact hAllYs v hIn
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        have hInitLe : Cost.le (astarFScore gScore h init) (astarFScore gScore h y) := by
+          cases ha : astarFScore gScore h y with
+          | inf => exact Cost.le_inf _
+          | finite fy =>
+            cases hb : astarFScore gScore h init with
+            | inf =>
+              rw [ha, hb] at hCmp
+              cases hCmp
+            | finite fi =>
+              rw [ha, hb] at hCmp
+              simp only [costLeBool] at hCmp
+              have hNot : ¬ (fy ≤ fi) := of_decide_eq_false hCmp
+              exact Nat.le_of_lt (Nat.lt_of_not_ge hNot)
+        rcases ih init with ⟨hMem, hLeInit, hAllYs⟩
+        refine ⟨?_, hLeInit, ?_⟩
+        · rcases hMem with hEq | hIn
+          · exact Or.inl hEq
+          · exact Or.inr (List.Mem.tail y hIn)
+        · intro v hv
+          cases hv with
+          | head => exact Cost.le_trans hLeInit hInitLe
+          | tail _ hIn => exact hAllYs v hIn
+  cases l with
+  | nil => cases hPick
+  | cons x xs =>
+    dsimp only [pickMinOpen] at hPick
+    have hEq := Option.some.inj hPick
+    rcases hFold xs x with ⟨hMem, hLeX, hAllXs⟩
+    rw [hEq] at hMem hLeX hAllXs
+    refine ⟨?_, ?_⟩
+    · rcases hMem with rfl | hIn
+      · exact List.Mem.head xs
+      · exact List.Mem.tail x hIn
+    · intro v hv
+      cases hv with
+      | head => exact hLeX
+      | tail _ hIn => exact hAllXs v hIn
+
+/-- Frontier crossing lemma over `Cost`: any path from a discovered state to an unclosed target crosses
+    `openSet` at some node `v` whose `gScore v + suffixCost` does not exceed total path cost. -/
 private theorem astar_frontier_crossing {α : Type}
     (G : TransitionSystem α) (w : α → α → Nat)
     (start : α) (st : AStarState α)
     (hInv : AStarInvariant G w start st)
-    {u goal : α} (p : AdmissiblePath G u goal) (prefixCost : Nat)
+    {u target : α} (p : AdmissiblePath G u target) (prefixCost : Nat)
     (hDisc : u ∈ st.openSet ∨ u ∈ st.closedSet)
-    (hGLe : st.gScore u ≤ prefixCost)
-    (hGoalNotClosed : goal ∉ st.closedSet) :
+    (hGLe : Cost.le (st.gScore u) (Cost.finite prefixCost))
+    (hNotClosed : target ∉ st.closedSet) :
     ∃ (v : α), v ∈ st.openSet ∧
-      Nonempty { q : AdmissiblePath G v goal // st.gScore v + q.cost w ≤ prefixCost + p.cost w } := by
+      Nonempty { q : AdmissiblePath G v target //
+        Cost.le (Cost.add (st.gScore v) (Cost.finite (q.cost w))) (Cost.finite (prefixCost + p.cost w)) } := by
   induction p generalizing prefixCost with
   | nil s =>
     rcases hDisc with hOpen | hClosed
     · refine ⟨s, hOpen, ⟨⟨.nil s, ?_⟩⟩⟩
-      show st.gScore s + 0 ≤ prefixCost + 0
-      rw [Nat.add_zero, Nat.add_zero]
+      show Cost.le (Cost.add (st.gScore s) (Cost.finite 0)) (Cost.finite (prefixCost + 0))
+      rw [Cost.add_zero_right, Nat.add_zero]
       exact hGLe
-    · exact False.elim (hGoalNotClosed hClosed)
+    · exact False.elim (hNotClosed hClosed)
   | @cons a b c hEdge rest ih =>
     rcases hDisc with hOpen | hClosed
     · refine ⟨a, hOpen, ⟨⟨.cons hEdge rest, ?_⟩⟩⟩
-      exact Nat.add_le_add_right hGLe _
-    · have hStep := hInv.2.2 a b hEdge hClosed
-      have hBLe : st.gScore b ≤ prefixCost + w a b :=
-        Nat.le_trans hStep.2 (Nat.add_le_add_right hGLe (w a b))
-      rcases ih (prefixCost + w a b) hStep.1 hBLe hGoalNotClosed with ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
+      show Cost.le (Cost.add (st.gScore a) (Cost.finite (w a b + rest.cost w)))
+        (Cost.add (Cost.finite prefixCost) (Cost.finite (w a b + rest.cost w)))
+      exact Cost.add_le_add hGLe (Cost.le_refl _)
+    · have hStep := hInv.2.2.2.2.2.2.2 a b hEdge hClosed
+      have hBLe : Cost.le (st.gScore b) (Cost.finite (prefixCost + w a b)) :=
+        Cost.le_trans hStep.2 (Cost.add_le_add hGLe (Cost.le_refl _))
+      rcases ih (prefixCost + w a b) hStep.1 hBLe hNotClosed with ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
       refine ⟨v, hvOpen, ⟨⟨q, ?_⟩⟩⟩
-      show st.gScore v + q.cost w ≤ prefixCost + (w a b + rest.cost w)
+      show Cost.le (Cost.add (st.gScore v) (Cost.finite (q.cost w)))
+        (Cost.finite (prefixCost + (w a b + rest.cost w)))
       rw [← Nat.add_assoc]
       exact hq
 
-/-- Verified deterministic A* optimality theorem: given `astarInit` (satisfying `AStarInvariant`), any consistent goal-set admissible heuristic `h`, and any A* state satisfying `AStarInvariant` with no goal yet closed, popping a minimum-`f = g + h` node `sPop ∈ openSet` that satisfies `isGoal sPop = true` guarantees exact global cost optimality `gScore sPop ≤ p.cost w` across EVERY goal `g` and EVERY admissible path `p` from `start` to `g`. -/
+/-- Consistent A* Pop Optimality Lemma: whenever `sPop ∈ st.openSet` minimizes `f = g + h` on `st.openSet`
+    under `AStarInvariant` and `hConsistent`, `st.gScore sPop` is ALREADY globally optimal (`≤ p.cost w`)
+    for EVERY admissible path `p : AdmissiblePath G start sPop`. -/
+private theorem astar_pop_optimal {α : Type}
+    (G : TransitionSystem α) (w : α → α → Nat) (h : α → Nat)
+    (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v)
+    (start : α) (st : AStarState α) (sPop : α)
+    (hInv : AStarInvariant G w start st)
+    (hPopOpen : sPop ∈ st.openSet)
+    (hMinF : ∀ v, v ∈ st.openSet →
+      Cost.le (astarFScore st.gScore h sPop) (astarFScore st.gScore h v))
+    (p : AdmissiblePath G start sPop) :
+    Cost.le (st.gScore sPop) (Cost.finite (p.cost w)) := by
+  have hNotClosed : sPop ∉ st.closedSet := hInv.2.2.2.1 sPop hPopOpen
+  have hStartLe : Cost.le (st.gScore start) (Cost.finite 0) := by
+    rw [hInv.2.1]
+    exact Cost.le_refl _
+  rcases astar_frontier_crossing G w start st hInv p 0 hInv.1 hStartLe hNotClosed with
+    ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
+  rw [Nat.zero_add] at hq
+  have hConsQ : h v ≤ q.cost w + h sPop := consistent_path_lower_bound G w h hConsistent q
+  have hStep1 : Cost.le (Cost.add (st.gScore sPop) (Cost.finite (h sPop)))
+      (Cost.add (st.gScore v) (Cost.finite (h v))) := hMinF v hvOpen
+  have hStep2 : Cost.le (Cost.add (st.gScore v) (Cost.finite (h v)))
+      (Cost.add (Cost.add (st.gScore v) (Cost.finite (q.cost w))) (Cost.finite (h sPop))) := by
+    rw [Cost.add_assoc]
+    exact Cost.add_le_add (Cost.le_refl _) hConsQ
+  have hStep3 : Cost.le (Cost.add (Cost.add (st.gScore v) (Cost.finite (q.cost w))) (Cost.finite (h sPop)))
+      (Cost.add (Cost.finite (p.cost w)) (Cost.finite (h sPop))) :=
+    Cost.add_le_add hq (Cost.le_refl _)
+  exact cost_le_of_add_finite_le (Cost.le_trans hStep1 (Cost.le_trans hStep2 hStep3))
+
+private theorem astarRelaxList_spec {α : Type} [DecidableEq α]
+    (G : TransitionSystem α) (w : α → α → Nat) (start u : α) (cU : Nat)
+    (pU : AdmissiblePath G start u) (hpU : pU.cost w = cU) :
+    ∀ (vs : List α) (st : AStarState α),
+      (∀ v, v ∈ vs → G.edge u v) →
+      (start ∈ st.openSet ∨ start ∈ st.closedSet) →
+      st.gScore start = Cost.finite 0 →
+      st.closedSet.Nodup →
+      (∀ x, x ∈ st.openSet → x ∉ st.closedSet) →
+      (∀ x, (x ∈ st.openSet ∨ x ∈ st.closedSet) → st.gScore x ≠ Cost.inf) →
+      PathRealizable G w start st.gScore →
+      (∀ x, x ∈ st.closedSet → ∀ p : AdmissiblePath G start x, Cost.le (st.gScore x) (Cost.finite (p.cost w))) →
+      let st' := astarRelaxList w u (Cost.finite cU) vs st
+      st'.closedSet = st.closedSet ∧
+      (∀ x, x ∈ st.openSet → x ∈ st'.openSet) ∧
+      (∀ x, Cost.le (st'.gScore x) (st.gScore x)) ∧
+      (∀ x, x ∈ st.closedSet → st'.gScore x = st.gScore x) ∧
+      (start ∈ st'.openSet ∨ start ∈ st'.closedSet) ∧
+      st'.gScore start = Cost.finite 0 ∧
+      st'.closedSet.Nodup ∧
+      (∀ x, x ∈ st'.openSet → x ∉ st'.closedSet) ∧
+      (∀ x, (x ∈ st'.openSet ∨ x ∈ st'.closedSet) → st'.gScore x ≠ Cost.inf) ∧
+      PathRealizable G w start st'.gScore ∧
+      (∀ x, x ∈ st'.closedSet → ∀ p : AdmissiblePath G start x, Cost.le (st'.gScore x) (Cost.finite (p.cost w))) ∧
+      (∀ v, v ∈ vs →
+        (v ∈ st'.openSet ∨ v ∈ st'.closedSet) ∧
+        Cost.le (st'.gScore v) (Cost.finite (cU + w u v))) := by
+  intro vs
+  induction vs with
+  | nil =>
+    intro st _ hStart hG0 hNodup hDisj hFin hReal hClosedOpt
+    exact ⟨rfl, fun _ hx => hx, fun _ => Cost.le_refl _, fun _ _ => rfl,
+      hStart, hG0, hNodup, hDisj, hFin, hReal, hClosedOpt, fun _ hv => by cases hv⟩
+  | cons v rest ih =>
+    intro st hEdges hStart hG0 hNodup hDisj hFin hReal hClosedOpt
+    have hEdgeV : G.edge u v := hEdges v (List.Mem.head rest)
+    have hEdgesRest : ∀ x, x ∈ rest → G.edge u x := fun x hx => hEdges x (List.Mem.tail v hx)
+    dsimp only [astarRelaxList]
+    by_cases hvClosed : v ∈ st.closedSet
+    · simp only [hvClosed, ↓reduceIte]
+      rcases ih st hEdgesRest hStart hG0 hNodup hDisj hFin hReal hClosedOpt with
+        ⟨hCl, hOpenSub, hGMono, hClEq, hS', hG0', hNd', hDj', hFn', hRl', hCO', hRest⟩
+      refine ⟨hCl, hOpenSub, hGMono, hClEq, hS', hG0', hNd', hDj', hFn', hRl', hCO', ?_⟩
+      intro x hx
+      cases hx with
+      | head =>
+        refine ⟨Or.inr (hCl ▸ hvClosed), ?_⟩
+        have hPathV : AdmissiblePath G start v := pU.append (.cons hEdgeV (.nil v))
+        have hCostV : hPathV.cost w = cU + w u v := by
+          rw [path_append_cost, hpU]
+          show cU + (w u v + 0) = cU + w u v
+          rw [Nat.add_zero]
+        rw [hClEq v hvClosed, ← hCostV]
+        exact hClosedOpt v hvClosed hPathV
+      | tail _ hIn => exact hRest x hIn
+    · simp only [hvClosed, ↓reduceIte]
+      let cand : Cost := Cost.add (Cost.finite cU) (Cost.finite (w u v))
+      let newG : α → Cost := fun x => if x = v then Cost.min (st.gScore v) cand else st.gScore x
+      let newOpen : List α := if v ∈ st.openSet then st.openSet else v :: st.openSet
+      let st1 : AStarState α := { gScore := newG, openSet := newOpen, closedSet := st.closedSet }
+      have hOpen1Sub : ∀ x, x ∈ st.openSet → x ∈ st1.openSet := by
+        intro x hx
+        dsimp only [st1, newOpen]
+        split
+        · exact hx
+        · exact List.Mem.tail v hx
+      have hvInOpen1 : v ∈ st1.openSet := by
+        dsimp only [st1, newOpen]
+        split
+        · assumption
+        · exact List.Mem.head _
+      have hG1Le : ∀ x, Cost.le (st1.gScore x) (st.gScore x) := by
+        intro x
+        dsimp only [st1, newG]
+        split
+        · rename_i hEq; subst hEq; exact Cost.min_le_left _ _
+        · exact Cost.le_refl _
+      have hG1ClosedEq : ∀ x, x ∈ st.closedSet → st1.gScore x = st.gScore x := by
+        intro x hx
+        dsimp only [st1, newG]
+        split
+        · rename_i hEq; subst hEq; exact False.elim (hvClosed hx)
+        · rfl
+      have hStart1 : start ∈ st1.openSet ∨ start ∈ st1.closedSet := by
+        rcases hStart with hO | hC
+        · exact Or.inl (hOpen1Sub start hO)
+        · exact Or.inr hC
+      have hG01 : st1.gScore start = Cost.finite 0 := by
+        apply Cost.le_zero_eq
+        rw [← hG0]
+        exact hG1Le start
+      have hDisj1 : ∀ x, x ∈ st1.openSet → x ∉ st1.closedSet := by
+        intro x hx
+        dsimp only [st1, newOpen] at hx ⊢
+        split at hx
+        · exact hDisj x hx
+        · cases hx with
+          | head => exact hvClosed
+          | tail _ hIn => exact hDisj x hIn
+      have hFin1 : ∀ x, (x ∈ st1.openSet ∨ x ∈ st1.closedSet) → st1.gScore x ≠ Cost.inf := by
+        intro x hx
+        dsimp only [st1, newG]
+        by_cases hxv : x = v
+        · simp only [hxv, ↓reduceIte]
+          intro hInf
+          have hLe : Cost.le (Cost.min (st.gScore v) cand) cand := Cost.min_le_right _ _
+          rw [hInf] at hLe
+          exact False.elim hLe
+        · simp only [hxv, ↓reduceIte]
+          apply hFin x
+          rcases hx with hO | hC
+          · dsimp only [st1, newOpen] at hO
+            split at hO
+            · exact Or.inl hO
+            · cases hO with
+              | head => exact False.elim (hxv rfl)
+              | tail _ hIn => exact Or.inl hIn
+          · exact Or.inr hC
+      have hReal1 : PathRealizable G w start st1.gScore := by
+        intro x
+        dsimp only [st1, newG]
+        by_cases hxv : x = v
+        · subst hxv
+          simp only [↓reduceIte]
+          rcases Cost.min_cases (st.gScore x) cand with hL | hR
+          · rw [hL]
+            exact hReal x
+          · rw [hR]
+            right
+            refine ⟨cU + w u x, rfl, ⟨⟨pU.append (.cons hEdgeV (.nil x)), ?_⟩⟩⟩
+            rw [path_append_cost, hpU]
+            show cU + (w u x + 0) = cU + w u x
+            rw [Nat.add_zero]
+        · simp only [hxv, ↓reduceIte]
+          exact hReal x
+      have hClosedOpt1 : ∀ x, x ∈ st1.closedSet →
+          ∀ p : AdmissiblePath G start x, Cost.le (st1.gScore x) (Cost.finite (p.cost w)) := by
+        intro x hx p
+        rw [hG1ClosedEq x hx]
+        exact hClosedOpt x hx p
+      rcases ih st1 hEdgesRest hStart1 hG01 hNodup hDisj1 hFin1 hReal1 hClosedOpt1 with
+        ⟨hCl, hOpenSub, hGMono, hClEq, hS', hG0', hNd', hDj', hFn', hRl', hCO', hRest⟩
+      refine ⟨hCl, fun x hx => hOpenSub x (hOpen1Sub x hx),
+        fun x => Cost.le_trans (hGMono x) (hG1Le x),
+        fun x hx => (hClEq x hx).trans (hG1ClosedEq x hx),
+        hS', hG0', hNd', hDj', hFn', hRl', hCO', ?_⟩
+      intro x hx
+      cases hx with
+      | head =>
+        refine ⟨Or.inl (hOpenSub v hvInOpen1), ?_⟩
+        have hVLe : Cost.le (st1.gScore v) (Cost.finite (cU + w u v)) := by
+          dsimp only [st1, newG]
+          simp only [↓reduceIte]
+          exact Cost.min_le_right _ _
+        exact Cost.le_trans (hGMono v) hVLe
+      | tail _ hIn => exact hRest x hIn
+
+private theorem astarStep_preserves_invariant {α : Type} [DecidableEq α]
+    (G : TransitionSystem α) (w : α → α → Nat) (h : α → Nat) (nbrs : α → List α)
+    (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v)
+    (hNbrs : ∀ u v, G.edge u v ↔ v ∈ nbrs u)
+    (start : α) (st : AStarState α) (sPop : α)
+    (hInv : AStarInvariant G w start st)
+    (hPopOpen : sPop ∈ st.openSet)
+    (hMinF : ∀ v, v ∈ st.openSet →
+      Cost.le (astarFScore st.gScore h sPop) (astarFScore st.gScore h v)) :
+    AStarInvariant G w start (astarStep w nbrs st sPop) ∧
+    (astarStep w nbrs st sPop).closedSet = sPop :: st.closedSet ∧
+    (∀ x, x ∈ st.closedSet → (astarStep w nbrs st sPop).gScore x = st.gScore x) := by
+  have hPopNotClosed : sPop ∉ st.closedSet := hInv.2.2.2.1 sPop hPopOpen
+  have hPopFin : st.gScore sPop ≠ Cost.inf := hInv.2.2.2.2.1 sPop (Or.inl hPopOpen)
+  have hPopReal : ∃ cPop : Nat, st.gScore sPop = Cost.finite cPop ∧
+      Nonempty { p : AdmissiblePath G start sPop // p.cost w = cPop } := by
+    rcases hInv.2.2.2.2.2.1 sPop with hInf | hWit
+    · exact False.elim (hPopFin hInf)
+    · exact hWit
+  rcases hPopReal with ⟨cPop, hGPopEq, ⟨⟨pPop, hpPop⟩⟩⟩
+  let popped : AStarState α :=
+    { gScore := st.gScore
+      openSet := st.openSet.filter (fun x => decide (x ≠ sPop))
+      closedSet := sPop :: st.closedSet }
+  have hPopStart : start ∈ popped.openSet ∨ start ∈ popped.closedSet := by
+    by_cases hEq : start = sPop
+    · exact Or.inr (hEq ▸ List.Mem.head _)
+    · rcases hInv.1 with hO | hC
+      · exact Or.inl (List.mem_filter.mpr ⟨hO, decide_eq_true hEq⟩)
+      · exact Or.inr (List.Mem.tail sPop hC)
+  have hPopNodup : popped.closedSet.Nodup :=
+    List.nodup_cons.mpr ⟨hPopNotClosed, hInv.2.2.1⟩
+  have hPopDisj : ∀ x, x ∈ popped.openSet → x ∉ popped.closedSet := by
+    intro x hx hxC
+    rcases List.mem_filter.mp hx with ⟨hxO, hNe⟩
+    have hNe' : x ≠ sPop := of_decide_eq_true hNe
+    cases hxC with
+    | head => exact hNe' rfl
+    | tail _ hIn => exact hInv.2.2.2.1 x hxO hIn
+  have hPopFinAll : ∀ x, (x ∈ popped.openSet ∨ x ∈ popped.closedSet) → popped.gScore x ≠ Cost.inf := by
+    intro x hx
+    apply hInv.2.2.2.2.1 x
+    rcases hx with hO | hC
+    · exact Or.inl (List.mem_filter.mp hO).1
+    · cases hC with
+      | head => exact Or.inl hPopOpen
+      | tail _ hIn => exact Or.inr hIn
+  have hPopClosedOpt : ∀ x, x ∈ popped.closedSet →
+      ∀ p : AdmissiblePath G start x, Cost.le (popped.gScore x) (Cost.finite (p.cost w)) := by
+    intro x hx p
+    cases hx with
+    | head => exact astar_pop_optimal G w h hConsistent start st sPop hInv hPopOpen hMinF p
+    | tail _ hIn => exact hInv.2.2.2.2.2.2.1 x hIn p
+  have hEdgesPop : ∀ v, v ∈ nbrs sPop → G.edge sPop v := fun v hv => (hNbrs sPop v).mpr hv
+  have hRel := astarRelaxList_spec G w start sPop cPop pPop hpPop (nbrs sPop) popped
+    hEdgesPop hPopStart hInv.2.1 hPopNodup hPopDisj hPopFinAll hInv.2.2.2.2.2.1 hPopClosedOpt
+  dsimp only [astarStep]
+  rw [hGPopEq]
+  rcases hRel with ⟨hCl, hOpenSub, hGMono, hClEq, hS', hG0', hNd', hDj', hFn', hRl', hCO', hNbrsRel⟩
+  refine ⟨⟨hS', hG0', hNd', hDj', hFn', hRl', hCO', ?_⟩, hCl, fun x hx => hClEq x (List.Mem.tail sPop hx)⟩
+  intro u v hEdge huCl
+  rw [hCl] at huCl
+  cases huCl with
+  | head =>
+    have hvIn : v ∈ nbrs sPop := (hNbrs sPop v).mp hEdge
+    rcases hNbrsRel v hvIn with ⟨hDiscV, hLeV⟩
+    have hPopG : (astarRelaxList w sPop (Cost.finite cPop) (nbrs sPop) popped).gScore sPop = Cost.finite cPop := by
+      rw [hClEq sPop (List.Mem.head _)]
+      exact hGPopEq
+    rw [hPopG]
+    exact ⟨hDiscV, hLeV⟩
+  | tail _ huOld =>
+    rcases hInv.2.2.2.2.2.2.2 u v hEdge huOld with ⟨hDiscV, hLeV⟩
+    have huEq : (astarRelaxList w sPop (Cost.finite cPop) (nbrs sPop) popped).gScore u = st.gScore u :=
+      hClEq u (List.Mem.tail sPop huOld)
+    refine ⟨?_, ?_⟩
+    · by_cases hvEq : v = sPop
+      · exact Or.inr (hCl ▸ hvEq ▸ List.Mem.head _)
+      · rcases hDiscV with hO | hC
+        · exact Or.inl (hOpenSub v (List.mem_filter.mpr ⟨hO, decide_eq_true hvEq⟩))
+        · exact Or.inr (hCl ▸ List.Mem.tail sPop hC)
+    · rw [huEq]
+      exact Cost.le_trans (hGMono v) hLeV
+
+private def eraseElem {α : Type} [DecidableEq α] (t : α) : List α → List α
+  | [] => []
+  | x :: xs => if x = t then xs else x :: eraseElem t xs
+
+private theorem mem_eraseElem_of_ne {α : Type} [DecidableEq α] {x t : α} {l : List α}
+    (hne : x ≠ t) (hx : x ∈ l) : x ∈ eraseElem t l := by
+  induction l with
+  | nil => cases hx
+  | cons y ys ih =>
+    dsimp only [eraseElem]
+    by_cases hyt : y = t
+    · simp only [hyt, ↓reduceIte]
+      cases hx with
+      | head => exact False.elim (hne hyt)
+      | tail _ hIn => exact hIn
+    · simp only [hyt, ↓reduceIte]
+      cases hx with
+      | head => exact List.Mem.head _
+      | tail _ hIn => exact List.Mem.tail y (ih hIn)
+
+private theorem length_eraseElem_of_mem {α : Type} [DecidableEq α] {t : α} {l : List α}
+    (ht : t ∈ l) : (eraseElem t l).length + 1 = l.length := by
+  induction l with
+  | nil => cases ht
+  | cons y ys ih =>
+    dsimp only [eraseElem]
+    by_cases hyt : y = t
+    · simp only [hyt, ↓reduceIte]
+      rfl
+    · simp only [hyt, ↓reduceIte]
+      cases ht with
+      | head => exact False.elim (hyt rfl)
+      | tail _ hIn =>
+        show (eraseElem t ys).length + 1 + 1 = ys.length + 1
+        exact congrArg Nat.succ (ih hIn)
+
+private theorem nodup_length_le_universe {α : Type} [DecidableEq α]
+    (l u : List α) (hnd : l.Nodup) (hSub : ∀ x, x ∈ l → x ∈ u) :
+    l.length ≤ u.length := by
+  induction l generalizing u with
+  | nil => exact Nat.zero_le _
+  | cons x xs ih =>
+    have hP := List.nodup_cons.mp hnd
+    have hxU : x ∈ u := hSub x (List.Mem.head xs)
+    have hSub' : ∀ y, y ∈ xs → y ∈ eraseElem x u := by
+      intro y hy
+      have hne : y ≠ x := fun hEq => hP.1 (hEq ▸ hy)
+      exact mem_eraseElem_of_ne hne (hSub y (List.Mem.tail x hy))
+    have hLe := ih (eraseElem x u) hP.2 hSub'
+    rw [← length_eraseElem_of_mem hxU]
+    exact Nat.succ_le_succ hLe
+
+private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
+    (G : TransitionSystem α) (w : α → α → Nat)
+    (h : α → Nat) (isGoal : α → Bool) (nbrs : α → List α)
+    (universe : List α) (start : α)
+    (hGoalZero : ∀ g, isGoal g = true → h g = 0)
+    (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v)
+    (hNbrs : ∀ u v, G.edge u v ↔ v ∈ nbrs u)
+    (hUniv : ∀ x : α, x ∈ universe) :
+    ∀ (fuel : Nat) (st : AStarState α),
+      AStarInvariant G w start st →
+      (∀ g, isGoal g = true → g ∉ st.closedSet) →
+      universe.length - st.closedSet.length + 1 ≤ fuel →
+      match astarLoop w h isGoal nbrs fuel st with
+      | .outOfFuel => False
+      | .found gOpt c =>
+        isGoal gOpt = true ∧
+        Nonempty { pOpt : AdmissiblePath G start gOpt // pOpt.cost w = c } ∧
+        (∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → c ≤ p.cost w) ∧
+        (∀ (p : AdmissiblePath G start gOpt), c ≤ p.cost w)
+      | .unreachable =>
+        ∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → False := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro st _ _ hFuel
+    omega
+  | succ k ih =>
+    intro st hInv hNoGoal hFuel
+    dsimp only [astarLoop]
+    cases hPick : pickMinOpen st.gScore h st.openSet with
+    | none =>
+      have hOpenNil : st.openSet = [] := by
+        cases hO : st.openSet with
+        | nil => rfl
+        | cons _ _ =>
+          rw [hO] at hPick
+          cases hPick
+      intro g p hGTrue
+      have hStartLe : Cost.le (st.gScore start) (Cost.finite 0) := by
+        rw [hInv.2.1]; exact Cost.le_refl _
+      rcases astar_frontier_crossing G w start st hInv p 0 hInv.1 hStartLe (hNoGoal g hGTrue) with
+        ⟨v, hvOpen, _⟩
+      rw [hOpenNil] at hvOpen
+      cases hvOpen
+    | some sPop =>
+      rcases pickMinOpen_spec st.gScore h st.openSet sPop hPick with ⟨hPopOpen, hMinF⟩
+      cases hGoalPop : isGoal sPop with
+      | true =>
+        simp only [↓reduceIte]
+        have hPopFin : st.gScore sPop ≠ Cost.inf := hInv.2.2.2.2.1 sPop (Or.inl hPopOpen)
+        rcases hInv.2.2.2.2.2.1 sPop with hInf | ⟨c, hGPop, hWit⟩
+        · exact False.elim (hPopFin hInf)
+        · rw [hGPop]
+          refine ⟨hGoalPop, hWit, ?_, ?_⟩
+          · intro g p hGTrue
+            have hStartLe : Cost.le (st.gScore start) (Cost.finite 0) := by
+              rw [hInv.2.1]; exact Cost.le_refl _
+            rcases astar_frontier_crossing G w start st hInv p 0 hInv.1 hStartLe (hNoGoal g hGTrue) with
+              ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
+            rw [Nat.zero_add] at hq
+            have hAdmiss : h v ≤ q.cost w :=
+              admissible_heuristic_lower_bound G w h g (hGoalZero g hGTrue) hConsistent q
+            have hPopZero : h sPop = 0 := hGoalZero sPop hGoalPop
+            have hFMin : Cost.le (st.gScore sPop) (Cost.add (st.gScore v) (Cost.finite (h v))) := by
+              have h0 := hMinF v hvOpen
+              unfold astarFScore at h0
+              rw [hPopZero, Cost.add_zero_right] at h0
+              exact h0
+            have hComb := Cost.le_trans hFMin (Cost.le_trans (Cost.add_le_add (Cost.le_refl _) hAdmiss) hq)
+            rw [hGPop] at hComb
+            exact hComb
+          · intro p
+            have hOpt := astar_pop_optimal G w h hConsistent start st sPop hInv hPopOpen hMinF p
+            rw [hGPop] at hOpt
+            exact hOpt
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        rcases astarStep_preserves_invariant G w h nbrs hConsistent hNbrs start st sPop hInv hPopOpen hMinF with
+          ⟨hInv', hClosed', _⟩
+        have hNoGoal' : ∀ g, isGoal g = true → g ∉ (astarStep w nbrs st sPop).closedSet := by
+          intro g hg hgCl
+          rw [hClosed'] at hgCl
+          cases hgCl with
+          | head => rw [hg] at hGoalPop; cases hGoalPop
+          | tail _ hIn => exact hNoGoal g hg hIn
+        have hClosedLe : (astarStep w nbrs st sPop).closedSet.length ≤ universe.length :=
+          nodup_length_le_universe _ universe hInv'.2.2.1 (fun x _ => hUniv x)
+        have hLenSucc : (astarStep w nbrs st sPop).closedSet.length = st.closedSet.length + 1 := by
+          rw [hClosed']; rfl
+        have hFuel' : universe.length - (astarStep w nbrs st sPop).closedSet.length + 1 ≤ k := by omega
+        exact ih (astarStep w nbrs st sPop) hInv' hNoGoal' hFuel'
+
+/-- Verified Deterministic A* Completeness, Consistency Step-Preservation, Exact Optimality, and Finite Termination Theorem:
+1. `astarInit start` (`gScore start = 0`, `gScore u = ∞` for `u ≠ start`) satisfies the full `AStarInvariant` including `PathRealizable`.
+2. Pop + `astarRelaxList` step preservation: under consistent `h` (`h u ≤ w u v + h v`), every minimum-`f` expansion preserves `AStarInvariant` and strictly adds `sPop` to duplicate-free `closedSet` (`|closedSet'| = |closedSet| + 1`).
+3. Exact goal-pop optimality: popping a minimum-`f` goal `sPop` guarantees `st.gScore sPop = Cost.finite c` realized by an actual admissible path `pOpt : AdmissiblePath G start sPop` with `c = d*(start, sPop) ≤ p.cost w` for EVERY goal `g` and EVERY path `p : AdmissiblePath G start g`.
+4. Finite termination in `≤ |S|` pops: on any finite state universe `universe` (`∀ x, x ∈ universe`), `astarLoop` with `universe.length + 1` fuel NEVER runs out of fuel, terminating with either an exact globally optimal goal path `.found gOpt c` or certified `.unreachable`. -/
 theorem astar_consistent_optimal {α : Type} [DecidableEq α]
     (G : TransitionSystem α) (w : α → α → Nat)
-    (h : α → Nat) (isGoal : α → Bool) (start : α)
+    (h : α → Nat) (isGoal : α → Bool) (nbrs : α → List α) (start : α)
     (hGoalZero : ∀ g, isGoal g = true → h g = 0)
-    (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v) :
+    (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v)
+    (hNbrs : ∀ u v, G.edge u v ↔ v ∈ nbrs u) :
     AStarInvariant G w start (astarInit start) ∧
+    (∀ (st : AStarState α) (sPop : α),
+      AStarInvariant G w start st →
+      sPop ∈ st.openSet →
+      (∀ v, v ∈ st.openSet →
+        Cost.le (astarFScore st.gScore h sPop) (astarFScore st.gScore h v)) →
+      AStarInvariant G w start (astarStep w nbrs st sPop) ∧
+      (astarStep w nbrs st sPop).closedSet.length = st.closedSet.length + 1) ∧
     (∀ (st : AStarState α) (sPop : α),
       AStarInvariant G w start st →
       (∀ g, isGoal g = true → g ∉ st.closedSet) →
       sPop ∈ st.openSet →
-      (∀ v, v ∈ st.openSet → st.gScore sPop + h sPop ≤ st.gScore v + h v) →
+      (∀ v, v ∈ st.openSet →
+        Cost.le (astarFScore st.gScore h sPop) (astarFScore st.gScore h v)) →
       isGoal sPop = true →
-      ∀ (g : α) (p : AdmissiblePath G start g),
-        isGoal g = true → st.gScore sPop ≤ p.cost w) := by
-  constructor
-  · refine ⟨Or.inl (List.Mem.head []), ?_, ?_⟩
-    · simp [astarInit]
-    · intro _ _ _ hClosed
-      cases hClosed
-  · intro st sPop hInv hNoGoalClosed _hPopOpen hMinF hPopGoal g p hGTrue
-    have hCross := astar_frontier_crossing G w start st hInv p 0
-      hInv.1 (Nat.le_of_eq hInv.2.1) (hNoGoalClosed g hGTrue)
-    rcases hCross with ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
-    have hAdmiss : h v ≤ q.cost w :=
-      admissible_heuristic_lower_bound G w h g (hGoalZero g hGTrue) hConsistent q
-    have hPopZero : h sPop = 0 := hGoalZero sPop hPopGoal
-    have hFMin : st.gScore sPop ≤ st.gScore v + h v := by
-      have h0 := hMinF v hvOpen
-      rw [hPopZero, Nat.add_zero] at h0
-      exact h0
-    have hBound1 : st.gScore v + h v ≤ st.gScore v + q.cost w :=
-      Nat.add_le_add_left hAdmiss (st.gScore v)
-    have hBound2 : st.gScore v + q.cost w ≤ p.cost w := by
-      rw [Nat.zero_add] at hq
-      exact hq
-    exact Nat.le_trans hFMin (Nat.le_trans hBound1 hBound2)
+      ∃ c : Nat,
+        st.gScore sPop = Cost.finite c ∧
+        Nonempty { pOpt : AdmissiblePath G start sPop // pOpt.cost w = c } ∧
+        (∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → c ≤ p.cost w) ∧
+        (∀ (p : AdmissiblePath G start sPop), c ≤ p.cost w)) ∧
+    (∀ (universe : List α), (∀ x : α, x ∈ universe) →
+      match astarLoop w h isGoal nbrs (universe.length + 1) (astarInit start) with
+      | .outOfFuel => False
+      | .found gOpt c =>
+        isGoal gOpt = true ∧
+        Nonempty { pOpt : AdmissiblePath G start gOpt // pOpt.cost w = c } ∧
+        (∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → c ≤ p.cost w) ∧
+        (∀ (p : AdmissiblePath G start gOpt), c ≤ p.cost w)
+      | .unreachable =>
+        ∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → False) := by
+  have hInit : AStarInvariant G w start (astarInit start) := by
+    refine ⟨Or.inl (List.Mem.head []), by simp [astarInit], List.nodup_nil,
+      fun _ _ hC => by cases hC, ?_, ?_, fun _ hC => by cases hC, fun _ _ _ hC => by cases hC⟩
+    · intro u hu
+      rcases hu with hO | hC
+      · cases hO with
+        | head => simp [astarInit]
+        | tail _ hNil => cases hNil
+      · cases hC
+    · intro u
+      dsimp only [astarInit]
+      by_cases hEq : u = start
+      · subst hEq
+        simp only [↓reduceIte]
+        exact Or.inr ⟨0, rfl, ⟨⟨.nil u, rfl⟩⟩⟩
+      · simp only [hEq, ↓reduceIte]
+        exact Or.inl rfl
+  refine ⟨hInit, ?_, ?_, ?_⟩
+  · intro st sPop hInv hPopOpen hMinF
+    rcases astarStep_preserves_invariant G w h nbrs hConsistent hNbrs start st sPop hInv hPopOpen hMinF with
+      ⟨hInv', hCl', _⟩
+    exact ⟨hInv', by rw [hCl']; rfl⟩
+  · intro st sPop hInv hNoGoal hPopOpen hMinF hPopGoal
+    have hPopFin : st.gScore sPop ≠ Cost.inf := hInv.2.2.2.2.1 sPop (Or.inl hPopOpen)
+    rcases hInv.2.2.2.2.2.1 sPop with hInf | ⟨c, hGPop, hWit⟩
+    · exact False.elim (hPopFin hInf)
+    · refine ⟨c, hGPop, hWit, ?_, ?_⟩
+      · intro g p hGTrue
+        have hStartLe : Cost.le (st.gScore start) (Cost.finite 0) := by
+          rw [hInv.2.1]; exact Cost.le_refl _
+        rcases astar_frontier_crossing G w start st hInv p 0 hInv.1 hStartLe (hNoGoal g hGTrue) with
+          ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
+        rw [Nat.zero_add] at hq
+        have hAdmiss : h v ≤ q.cost w :=
+          admissible_heuristic_lower_bound G w h g (hGoalZero g hGTrue) hConsistent q
+        have hPopZero : h sPop = 0 := hGoalZero sPop hPopGoal
+        have hFMin : Cost.le (st.gScore sPop) (Cost.add (st.gScore v) (Cost.finite (h v))) := by
+          have h0 := hMinF v hvOpen
+          unfold astarFScore at h0
+          rw [hPopZero, Cost.add_zero_right] at h0
+          exact h0
+        have hComb := Cost.le_trans hFMin (Cost.le_trans (Cost.add_le_add (Cost.le_refl _) hAdmiss) hq)
+        rw [hGPop] at hComb
+        exact hComb
+      · intro p
+        have hOpt := astar_pop_optimal G w h hConsistent start st sPop hInv hPopOpen hMinF p
+        rw [hGPop] at hOpt
+        exact hOpt
+  · intro universe hUniv
+    exact astarLoop_sound_and_terminates G w h isGoal nbrs universe start
+      hGoalZero hConsistent hNbrs hUniv (universe.length + 1) (astarInit start)
+      hInit (fun _ _ hC => by cases hC) (by simp [astarInit])
 
 end Link

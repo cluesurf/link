@@ -20,7 +20,7 @@ Action_t      = a in M_i   (controllable discrete operator for player i)
 - **Symbolic tokens and ASTs**: discrete symbol streams `coords = [pos]` with `value = token_id` or typed graph node handles.
 - **Internal solver telemetry**: exact integer counters emitted by the agent itself (`steps_used`, `min_belief_rank`, `h_phi`, `residual_cost`, `delta_dl`, `frontier_imbalance`).
 
-Crucially, Link never assumes stationary zero-drift worlds (`stay = id` is NOT assumed) and never assumes clean noiseless sensors. Exogenous environmental dynamics enter directly through transition discrepancy kernels `τ(s, a, s')` and additive cross-modal observation discrepancies `λ(s', o')`.
+Crucially, Link never assumes stationary zero-drift worlds (`stay = id` is NOT assumed) and never assumes clean noiseless sensors. Exogenous environmental dynamics enter directly through transition discrepancy kernels `τ(s, a, s')` and action-conditioned additive cross-modal observation discrepancies `λ(s', a, o')` (specializing to state-only `λ(s', o')` when sensing is action-independent).
 
 ## 2. Factored Equivariant Perception and Contingent Active Sensing
 
@@ -36,15 +36,15 @@ An object is never an isolated pixel patch or a hardcoded coordinate tuple. Insi
 
 ### 2.2 Noise-Tolerant Spohn Ranked Beliefs and Cross-Modal Binding
 
-Visual, auditory, tactile, and motor `Event` channels carry additive integer discrepancy costs `λ(s', o') = Σ_c λ_c(s', o'_c)`. Updating the agent's **Spohn/Tropical cost-ranked belief** `β : S → ℕ ∪ {∞}` via min-plus Viterbi relaxation normalized by Lawvere monus (`β'(s') = β_tilde'(s') ∸ min_u β_tilde'(u)`) solves three problems simultaneously:
+Visual, auditory, tactile, and motor `Event` channels carry action-conditioned additive integer discrepancy costs `λ(s', a, o') = Σ_c λ_c(s', a, o'_c)`. Updating the agent's **Spohn/Tropical cost-ranked belief** `β ∈ [S_disc, Cost]` (a discrete ranking `β : S → ℕ ∪ {∞}` distinct from `1`-Lipschitz functors `[S, Cost]`) via min-plus Viterbi relaxation with guarded Lawvere monus normalization (`β'(s') = ∞` if `m := min_u β̃'(u) = ∞`, else `β̃'(s') ∸ m`) solves three problems simultaneously:
 
-1. **Zero `∅`-Collapse Under Sensor Noise**: a single corrupted pixel or dropped auditory frame raises discrepancy by `+1` rather than wiping out the consistent set or triggering full-universe amnesia.
+1. **Zero `∅`-Collapse Under Sensor Noise**: a single corrupted pixel or dropped auditory frame raises discrepancy by `+1` rather than wiping out the consistent set or triggering full-universe amnesia, while impossible noise-free observations (`m = ∞`) cleanly return `β' ≡ ∞` (`∅`).
 2. **Cross-Modal Redundancy Under Occlusion**: when an object disappears visually behind an occluder, auditory or tactile channels continue constraining `β` through the exact same additive discrepancy kernel `λ` over the shared factored slot `q_j`.
-3. **Anomaly-Triggered World-Model Revision**: whenever raw minimum surprise `min_u β_tilde'(u)` spikes unexpectedly under stationary actions (signaling exogenous physical change or a broken transition rule in `T̂`), the agent flags a transition anomaly and invokes immediate `k = 1` `P_DSL` refinement.
+3. **Anomaly-Triggered World-Model Revision**: whenever raw minimum surprise `min_u β̃'(u)` spikes unexpectedly under stationary actions (signaling exogenous physical change or a broken transition rule in `T̂`), the agent flags a transition anomaly and invokes immediate `k = 1` `P_DSL` refinement.
 
 ### 2.3 Contingent Active Sensing (`π ::= stop | branch(a, { o ↦ π_o })`)
 
-When current `r`-plausible support `B_r(β) = { s | β(s) ≤ r }` spans states requiring different actions (such as Two-Curtain: hidden target behind left or right curtain), open-loop sequences fail (`d* = ∞`). Link plans **Contingent Policy Trees** `π` choosing information-gathering actions (`peek`, camera pans, probing `do(a)` interventions) whose observation branches collapse `B_r(β'_o)` onto action-decisive subsets at minimum `r`-plausible minimax cost `c_r(π) = c(a) + max_{o : B_r(β'_o) ≠ ∅} c_r(π_o)`.
+When current `r`-plausible support `B_r(β) = { s | β(s) ≤ r }` spans states requiring different actions (such as Two-Curtain: hidden target behind left or right curtain), open-loop sequences fail (`d* = ∞`). Link plans **Contingent Policy Trees** `π` choosing information-gathering actions (`peek`, camera pans, probing `do(a)` interventions) whose observation branches collapse `B_r(β'_o)` onto action-decisive subsets at minimum `r`-plausible minimax cost evaluated over **unnormalized** `r`-plausible posteriors `B_r(β̃'_o) ≠ ∅` (equivalently `min_u β̃'_o(u) ≤ r`): `c_r(π, β) = c(a) + max_{o : B_r(β̃'_o) ≠ ∅} c_r(π_o, β'_o)` (or `c_{r ∸ m_o}(π_o, β'_o)` under a cumulative trajectory discrepancy budget `r`).
 
 ### 2.4 Episodic Memory and Bounded Counterfactual Simulation
 
@@ -78,16 +78,22 @@ Hand-crafted multi-branch `if/else` emotion waterfalls fail under multi-hazard c
 
 Base v2 replaces every ad-hoc emotion waterfall with **two exact, conflict-free kernel control laws** over computable belief-space bounds:
 
-### Control Law 1: Viability-Kernel Admissibility Gate (`Win(G_viable)`)
+### Control Law 1: Viability-Kernel Admissibility Gate (`Win(G_viable)` and `Win_bel(G_viable)`)
 
-Equip the action-game category with the Lexicographic-Pareto cost quantale `Q = ℕ_∞ ×_lex ℕ_∞^m`, placing hard viability loss (`s ∉ Win(G_viable)`) strictly above all `m` finite task costs. Define the discrete viability winning set `Win(G_viable)` inductively as the greatest fixed point of states from which there exists an admissible contingent policy tree keeping all `r`-plausible successors viable:
+Equip the action-game category with the viability-collapsed Lexicographic-Pareto cost monoid `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` (collapsing all `viability = ∞` outcomes to a single absorbing top `⊤` so addition remains order-monotone, and lifting to minimal Pareto antichains `𝒫_↑(Q_viable)` under union and Minkowski sum for multi-objective shortest-path enrichment). Hard viability loss sits strictly above all `m` finite task costs. State-space and belief-space viability kernels are two cleanly separated greatest fixed points:
 
-$$s \in \mathrm{Win}(G_{\mathrm{viable}}) \iff G_{\mathrm{viable}}(s) = 1 \land \exists a \in \mathrm{dom}(s),\; \forall o \text{ with } B_r(\beta'_o) \ne \emptyset,\; B_r(\beta'_o) \subseteq \mathrm{Win}(G_{\mathrm{viable}})$$
+1. **State-Space Viability Kernel `Win(G_viable) ⊆ S`** (fully observed or bounded transition-fault setting):
 
-An action `a` is admissible if and only if it keeps the `r`-plausible belief inside `Win(G_viable)` (or minimizes lexicographic viability loss when every branch incurs unavoidable degradation). Every multi-hazard conflict resolves cleanly without priority hacks:
-- **Narrow cliff-edge bridge**: stepping along the safe corridor stays strictly inside `Win(G_viable)` (`viabilityLoss = 0`), so the agent crosses without panic freeze.
+$$s \in \mathrm{Win}(G_{\mathrm{viable}}) \iff G_{\mathrm{viable}}(s) = 1 \land \exists a \in \mathrm{dom}(s),\; \forall s' \in S \text{ with } \tau(s, a, s') \le r,\; s' \in \mathrm{Win}(G_{\mathrm{viable}})$$
+
+2. **Belief-Space Viability Kernel `Win_bel(G_viable) ⊆ [S_disc, Cost]`** (partially observed and noisy sensing setting, quantifying over unnormalized `r`-plausible posteriors `min_u β̃'_o(u) ≤ r` and guarded normalized posteriors `β'_o`):
+
+$$\beta \in \mathrm{Win}_{\mathrm{bel}}(G_{\mathrm{viable}}) \iff B_r(\beta) \subseteq G_{\mathrm{viable}} \land \exists a \in \mathrm{dom}(\beta),\; \forall o \in O \text{ with } \min_{u \in S} \tilde{\beta}'_o(u) \le r,\; \beta'_o \in \mathrm{Win}_{\mathrm{bel}}(G_{\mathrm{viable}})$$
+
+An action `a` is admissible if and only if it keeps the state inside `Win(G_viable)` (or keeps every `r`-plausible posterior belief inside `Win_bel(G_viable)`, minimizing lexicographic viability loss in `Q_viable` when every branch incurs unavoidable degradation). Every multi-hazard conflict resolves cleanly without priority hacks:
+- **Narrow cliff-edge bridge**: stepping along the safe corridor stays strictly inside `Win(G_viable)` (`viability = 0`), so the agent crosses without panic freeze.
 - **Required consumable key or temporary dive**: consuming a key or taking recoverable step cost maintains `s' ∈ Win(G_viable)` while shortening task distance `d*(s', G)`, so the agent commits without false distress abort.
-- **Burning room beside a pit**: staying in the fire leaves `Win(G_viable)` at finite horizon `k_burn`, jumping into the pit leaves `Win(G_viable)` immediately (`∞`), and exiting through the safe door stays inside `Win(G_viable)`, resolving the choice uniquely by lexicographic dominance.
+- **Burning room beside a pit**: staying in the fire leaves `Win(G_viable)` at finite horizon `k_burn`, jumping into the pit leaves `Win(G_viable)` immediately (`⊤`), and exiting through the safe door stays inside `Win(G_viable)`, resolving the choice uniquely by lexicographic dominance.
 
 ### Control Law 2: Budget-Normalized Marginal Return and Immediate `k = 1` Split
 
@@ -102,19 +108,19 @@ Classical affective and social terms correspond to readable telemetry projection
 
 | Telemetry Label | Exact Base v2 Mechanism | Hazard Resolved |
 | --- | --- | --- |
-| **Viability Protection (Alarm / Avoidance)** | Control Law 1: `Win(G_viable)` admissibility filter in `ℕ_∞ ×_lex ℕ_∞^m` | Eliminates cliff-edge freeze and burning-room deadlocks |
-| **Repair and Loss Re-Indexing (Distress / Grief)** | Control Law 1 + `T̂` anomaly revision when `min_u β_tilde'(u)` spikes or anchor becomes `∞` | Preserves recoverable stepping-stone costs while invalidating dead macro paths |
+| **Viability Protection (Alarm / Avoidance)** | Control Law 1: `Win(G_viable)` / `Win_bel(G_viable)` admissibility filter in `Q_viable = (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` | Eliminates cliff-edge freeze and burning-room deadlocks |
+| **Repair and Loss Re-Indexing (Distress / Grief)** | Control Law 1 + `T̂` anomaly revision when `min_u β̃'(u)` spikes or anchor becomes `∞` | Preserves recoverable stepping-stone costs while invalidating dead macro paths |
 | **Exploration and Consolidation (Curiosity / Satisfaction / Boredom)** | Control Law 2: `ΔI_B / ΔB` allocation + 2-competitive Ski-Rental consolidation + `G(θ)` co-evolution | Blocks noise fixation, wireheading, and premature abandonment of hard tasks |
 | **Model Diagnosis (Frustration)** | Control Law 2: immediate `k = 1` CEGAR `Split` on first verified contradiction | Eliminates deterministic double-replay loops |
 | **Calibrated Trust** | Skeptical prior at `0` interactions (never blindly trusts strangers when `trustTotal = 0`) + **stake-weighted defection ledger** weighting verification cost by downside viability stake | Blocks round-1 Prisoner's Dilemma exploitation and long-con trust farming (10 low-stakes cooperations cannot buy 9 catastrophic betrayals) |
-| **Individually Rational Cooperation** | Joint multi-agent contingent plan `π_coop` accepted only when **individually rational** (`c_i(π_coop) ≤ c_i(π_solo)` for every participating agent `i`, not merely lower sum `c_1 + c_2`) and protected against defection | Blocks asymmetric exploitation where `c_solo = (5, 5)` and `c_coop = (8, 1)` lowers the sum `9 < 10` while harming agent 1 |
+| **Individually Rational Cooperation** | Joint multi-agent contingent plan `π_coop` must satisfy Individual Rationality (weakly `c_i(π_coop) ≤ c_i(π_solo)` with at least one strict gain, and **strictly** `c_i(π_coop) < c_i(π_solo)` for every participating agent `i` in `evaluateCooperation`, never merely lower sum `c_1 + c_2`) and stay protected against defection | Blocks asymmetric exploitation where `c_solo = (5, 5)` and `c_coop = (8, 1)` lowers the sum `9 < 10` while harming agent 1 |
 
 ## 5. Multi-Agent Games and the Adversarial Determinism Boundary
 
-Multi-agent interaction lives natively inside Structure I (`|I| ≥ 2`) via alternating minimax contingent strategy trees `π_i` over observation histories. Because Link enforces 100% determinism (zero random numbers, zero PRNGs), Theorem 4.6 ([04-recursive-closure-and-incompleteness.md](math/04-recursive-closure-and-incompleteness.md)) draws a permanent, exact boundary:
+Multi-agent interaction lives natively inside Structure I (`|I| ≥ 2`) via alternating or simultaneous minimax contingent strategy trees `π_i` over observation histories. Because Link enforces 100% determinism (zero random numbers, zero PRNGs), Theorem 4.6 ([04-recursive-closure-and-incompleteness.md](math/04-recursive-closure-and-incompleteness.md)) draws a permanent, exact boundary:
 
-- **Zero-Loss Domains for Strict Determinism**: single-agent planning and synthesis, cooperative coordination, perfect-information sequential games (Zermelo pure equilibria), Stackelberg commitment games, and divisible resource allocation.
-- **Adversarial Determinism Minimax Obstruction**: in simultaneous-move indivisible zero-sum games lacking pure saddle points (such as Matching Pennies or security patrol allocation against an inspecting adversary), a simulating adversary predicts every deterministic pure move, inflicting strict linear regret `R_T^{det} = Ω(T)` (`T / 2` on Matching Pennies) relative to the randomized von Neumann minimax value (`O(√T)` external regret). Attaining mixed minimax equilibria strictly requires injecting **exogenous discrete entropy** outside the deterministic base at the action-execution boundary.
+- **Zero-Loss Domains for Strict Determinism**: single-agent decision, planning, synthesis, and proof problems (`|I| = 1`), finite perfect-information extensive-form games (Zermelo/Kuhn pure subgame-perfect equilibria), and finite two-player zero-sum matrix games possessing a pure saddle point (plus cooperative common-payoff games with deterministic tie-breaking).
+- **Adversarial Determinism Minimax and Mixed-Commitment Obstructions**: in simultaneous-move indivisible zero-sum games lacking pure saddle points (such as Matching Pennies: exact regret `R_T^{det} = T` under zero-sum `{-1, +1}` payoffs with equilibrium value `0`, matching `Link.GameAndPolicy`, or equivalently `T / 2` under `{0, 1}` win-rate rescaling with equilibrium value `1 / 2`, versus randomized `O(√T)` external regret), a simulating adversary predicts every deterministic pure move. Strict pure-vs-mixed gaps also arise in Stackelberg commitment games (Conitzer and Sandholm 2006, where mixed commitment attains `3.5 − ε > 3` on a `2 × 2` game), anonymous uncoordinated team games, and non-concave multi-battlefield Colonel Blotto contests. Attaining mixed minimax or mixed Stackelberg values strictly requires injecting **exogenous discrete entropy** outside the deterministic base at the action-execution boundary.
 
 ## 6. Architectural Tradeoffs Relative to Biological Cognition
 

@@ -60,7 +60,7 @@ $$k_{\mathrm{buy}} := \left\lceil \frac{C_{\mathrm{discover}}}{\Delta c_{\mathrm
 
 1. **Zero-Bloat Exact 2-Competitiveness (`Δc_bloat = 0`).** Consider the deterministic online policy `Π_det` that solves applicable instances directly (renting) for the first `k_buy − 1` occurrences, and crystallizes `a` into `L` on occurrence `k_buy` (buying once). Against every adversarial unknown total recurrence count `n ≥ 1`, letting `OPT(n) := min(n · Δc_use, C_discover)` denote the clairvoyant hindsight excess cost above `n · c_reuse`:
 
-$$\operatorname{Cost}_{\mathrm{excess}}(\Pi_{\mathrm{det}}, n) \le \left(2 - \frac{\Delta c_{\mathrm{use}}}{C_{\mathrm{discover}} + \Delta c_{\mathrm{use}}}\right) \mathrm{OPT}(n) < 2 \cdot \mathrm{OPT}(n)$$
+$$\operatorname{Cost}_{\mathrm{excess}}(\Pi_{\mathrm{det}}, n) \le \left(1 + \frac{(k_{\mathrm{buy}} - 1)\,\Delta c_{\mathrm{use}}}{C_{\mathrm{discover}}}\right) \mathrm{OPT}(n) \le \left(2 - \frac{1}{C_{\mathrm{discover}}}\right) \mathrm{OPT}(n) < 2 \cdot \mathrm{OPT}(n)$$
 
 No deterministic online algorithm can achieve a worst-case competitive ratio strictly below `2` as `C_discover / Δc_use → ∞`.
 2. **Deterministic Price Relative to Randomized Ski-Rental.** Randomized online ski-rental attains optimal competitive ratio `e / (e − 1) ≈ 1.582`. Because Link enforces 100% determinism (zero PRNGs), paying worst-case ratio `2` instead of `e / (e − 1)` is an explicit, irreducible `≈ 26%` deterministic overhead.
@@ -70,19 +70,21 @@ $$n_{\mathrm{seen}} \cdot \Delta c_{\mathrm{use}} > (N_{\mathrm{seen}} - n_{\mat
 
 (equivalently `p_use > Δc_bloat / (Δc_use + Δc_bloat)`) blocks negative-return bloat macros whose non-use tax exceeds their per-use savings across the stream.
 
-**Proof.** For Part 1, measure excess cost above the unavoidable floor `n · c_reuse`. If `n < k_buy`, `Π_det` never buys and pays `n · Δc_use`. Because `n ≤ k_buy − 1 < C_discover / Δc_use`, `n · Δc_use < C_discover`, so `OPT(n) = n · Δc_use` and `Π_det` achieves exact ratio `1 ≤ 2`.
+**Proof.** For Part 1, measure excess cost above the unavoidable floor `n · c_reuse`. If `n < k_buy`, `Π_det` never buys and pays `n · Δc_use`. Because `n ≤ k_buy − 1 < C_discover / Δc_use`, `n · Δc_use < C_discover`, so `OPT(n) = n · Δc_use` and `Π_det` achieves exact ratio `1 ≤ 1 + ((k_buy − 1) · Δc_use) / C_discover`.
 
-If `n ≥ k_buy`, `Π_det` pays `(k_buy − 1) · Δc_use` during the rent phase plus `C_discover` upon buying, while `OPT(n) = min(n · Δc_use, C_discover) = C_discover` (since `n · Δc_use ≥ k_buy · Δc_use ≥ C_discover`). By definition of ceiling, `k_buy − 1 < C_discover / Δc_use`, so `(k_buy − 1) · Δc_use < C_discover`. Thus:
+If `n ≥ k_buy`, `Π_det` pays `(k_buy − 1) · Δc_use` during the rent phase plus `C_discover` upon buying, while `OPT(n) = min(n · Δc_use, C_discover) = C_discover` (since `n · Δc_use ≥ k_buy · Δc_use ≥ C_discover`). By definition of ceiling, `k_buy − 1 < C_discover / Δc_use`, so `(k_buy − 1) · Δc_use < C_discover`. Because both `(k_buy − 1) · Δc_use` and `C_discover` are integers, integrality yields the exact inequality `(k_buy − 1) · Δc_use ≤ C_discover − 1`. Therefore:
 
-$$\operatorname{Cost}_{\mathrm{excess}}(\Pi_{\mathrm{det}}, n) = (k_{\mathrm{buy}} - 1)\,\Delta c_{\mathrm{use}} + C_{\mathrm{discover}} < 2 \, C_{\mathrm{discover}} = 2 \, \mathrm{OPT}(n)$$
+$$\operatorname{Cost}_{\mathrm{excess}}(\Pi_{\mathrm{det}}, n) = (k_{\mathrm{buy}} - 1)\,\Delta c_{\mathrm{use}} + C_{\mathrm{discover}} = \left(1 + \frac{(k_{\mathrm{buy}} - 1)\,\Delta c_{\mathrm{use}}}{C_{\mathrm{discover}}}\right) \mathrm{OPT}(n) \le \left(2 - \frac{1}{C_{\mathrm{discover}}}\right) \mathrm{OPT}(n) < 2 \, \mathrm{OPT}(n)$$
 
-For optimality of `2` among deterministic algorithms, any deterministic algorithm that buys at integer step `b` faces adversary `n = b` (incurring ratio `((b − 1) Δc_use + C_discover) / min(b Δc_use, C_discover)`), which is minimized at `b ≈ C_discover / Δc_use` with limiting ratio `2`. Part 3 follows directly because under stationary frequency `p_use ≤ Δc_bloat / (Δc_use + Δc_bloat)`, net marginal return per stream step `p_use Δc_use − (1 − p_use) Δc_bloat` is non-positive, so refusing promotion preserves zero bloat loss. QED.
+with exact equality `2 − 1 / C_discover` attained whenever `(k_buy − 1) · Δc_use = C_discover − 1` (for example `Δc_use = 1`, or `C_discover = 5, Δc_use = 2` where `k_buy = 3` gives ratio `9 / 5 = 2 − 1 / 5`).
+
+For optimality of `2` among deterministic algorithms, any deterministic algorithm that buys at integer step `b` faces adversary `n = b` (incurring ratio `((b − 1) Δc_use + C_discover) / min(b Δc_use, C_discover)`), which is minimized at `b = k_buy` with limiting ratio `2` as `C_discover / Δc_use → ∞`. Part 3 follows directly because under stationary frequency `p_use ≤ Δc_bloat / (Δc_use + Δc_bloat)`, net marginal return per stream step `p_use Δc_use − (1 − p_use) Δc_bloat` is non-positive, so refusing promotion preserves zero bloat loss. QED.
 
 ## Unified Discrete Pareto Orders and Stepping-Stone Retention
 
 Greedy scalar selection (`width = 1`) routinely destroys intermediate building blocks that carry zero immediate utility until composed. Base v2 eliminates ad-hoc continuous `[0, 1]^8` weighting in favor of two unified exact discrete partial orders:
 
-1. **Control-Level Lexicographic-Pareto Quantale `Q = ℕ_∞ ×_lex ℕ_∞^m`**: places hard viability violation strictly above `m` integer task costs.
+1. **Control-Level Viability-Collapsed Lexicographic-Pareto Monoid `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}`**: places finite viability loss strictly above `m` integer task costs and collapses all `viability = ∞` outcomes to a single absorbing top `⊤` (restoring monotone addition `a ≤ b ⇒ a + c ≤ b + c`, and lifting to minimal Pareto antichains `𝒫_↑(Q_viable)` under union and Minkowski sum for multi-objective shortest-path enrichment).
 2. **Meta-Level Exact Integer Bitmask Pareto Order**: evaluates every frontier agent `A` on finite training family `F_train` by the exact four-tuple of integers:
 
 $$v(A) = \bigl(\mathrm{solvedCount},\; -\mathrm{totalSteps},\; -\mathrm{libraryDL},\; \mathrm{solvedBitmask}\bigr) \in \mathbb{N} \times \mathbb{Z} \times \mathbb{Z} \times \{0, 1\}^{|F_{\mathrm{train}}|}$$
@@ -129,18 +131,20 @@ $$\mathrm{imbalance}(P_{\mathrm{new}}) := \bigl|\, 2 \cdot \mathrm{passCount}(P_
 
 ### Theorem 3 (Guarded Tie-Breaking Separation and Non-Regressing Transfer)
 
-Suppose two frontier agents `A_i` and `A_j` tie across every existing family in `𝒫`, yet there exists an admissible parameter `θ_*` inside the bounded computable enumeration grid `Θ_B` satisfying:
+Suppose two frontier agents `A_i` and `A_j` tie across every existing family in `𝒫`, yet there exists an admissible parameter `θ_*` inside the bounded computable enumeration grid `Θ_B` such that `A_i` produces a verified solution within budget while `A_j` exceeds budget:
 
-$$C_{A_i}\bigl(G(\theta_*)\bigr) \le B(\theta_*) < C_{A_j}\bigl(G(\theta_*)\bigr)$$
+$$V\bigl(G(\theta_*),\, A_i(G(\theta_*))\bigr) = 1 \quad \land \quad C_{A_i}\bigl(G(\theta_*)\bigr) \le B(\theta_*) < C_{A_j}\bigl(G(\theta_*)\bigr)$$
 
 1. **Guaranteed Separation Over Bounded `Θ_B`.** Exhaustive canonical enumeration of `Θ_B` discovers an independently admissible distinguishing challenge `P_new = G(θ_*)` satisfying `M_{i,new} = 1 ≠ 0 = M_{j,new}`. (Over unbounded Turing-complete parameter spaces `Θ`, deciding whether ANY separating `θ_*` exists is undecidable in general by Rice's Theorem, so practical co-evolution strictly searches bounded enumerable grids `Θ_B`.)
-2. **Dispatch-Guarded Cross-Branch Transfer.** Suppose `A_i`'s advantage comes from a verified capability `k_win` absent from `A_j`, and grafting `k_win` onto `A_j` satisfies the **Kraft and Dispatch Non-Regression Guard**: for every prior family `P ∈ 𝒫`, the total cost including `k_win`'s dispatch and Kraft overhead still obeys
+2. **Dispatch-Guarded Cross-Branch Transfer.** Suppose `A_i`'s advantage comes from a verified capability `k_win` absent from `A_j`, and grafting `k_win` (together with its verified dependency closure) onto `A_j` satisfies both:
+   - **Dependency-Closed Transfer Adequacy on `P_new`:** `V(P_new, A_j ∪ {k_win}) = 1 ∧ C_{A_j ∪ {k_win}}(P_new) ≤ B(θ_*)`, and
+   - **Kraft and Dispatch Non-Regression Guard on `𝒫`:** for every prior family `P ∈ 𝒫`, the total cost including `k_win`'s dispatch and Kraft overhead still obeys
 
 $$C_{A_j \cup \{k_{\mathrm{win}}\}}(P) \le B(P) \qquad \text{and} \qquad \mathrm{DL}(L_{A_j} \cup \{k_{\mathrm{win}}\}) \le B_{\mathrm{dl}}$$
 
 Then `A_j ∪ {k_win}` strictly raises `M_{j,new}` from `0` to `1` with zero regression across all prior columns of `M`.
 
-**Proof.** Because `Θ_B` is finite and `G(θ)` and `E` are deterministic and budget-bounded, canonical enumeration reaches `θ_*` in finite steps. At `θ_*`, `A_i` passes within `B(θ_*)` while `A_j` exceeds `B(θ_*)`, giving `0 < passCount < |ℱ_front|` and `|M_{i,new} − M_{j,new}| = 1`. Upon grafting `k_win` with verified dependencies onto `A_j`, `A_j ∪ {k_win}` solves `P_new` within `B(θ_*)`, while the explicit dispatch and Kraft non-regression guard ensures every previously solved task `P ∈ 𝒫` still finishes within `B(P)` and `B_dl` (if a prior task sat at exact budget tightness `C_{A_j}(P) = B(P)` and `k_win` added `+1` dispatch step, the guard detects and rejects the regression rather than assuming free dispatch). QED.
+**Proof.** Because `Θ_B` is finite and `G(θ)` and `E` are deterministic and budget-bounded, canonical enumeration reaches `θ_*` in finite steps. At `θ_*`, the explicit verification hypothesis `V(G(θ_*), A_i(G(θ_*))) = 1` together with `C_{A_i}(G(θ_*)) ≤ B(θ_*)` gives `M_{i,new} = 1`, while `C_{A_j}(G(θ_*)) > B(θ_*)` gives `M_{j,new} = 0`, establishing `0 < passCount < |ℱ_front|` and `|M_{i,new} − M_{j,new}| = 1`. Upon grafting `k_win` onto `A_j`, dependency-closed transfer adequacy guarantees `V(P_new, A_j ∪ {k_win}) = 1` within `B(θ_*)`, raising `M_{j,new}` from `0` to `1`, while the explicit dispatch and Kraft non-regression guard ensures every previously solved task `P ∈ 𝒫` still finishes within `B(P)` and `B_dl` (if a prior task sat at exact budget tightness `C_{A_j}(P) = B(P)` and `k_win` added `+1` dispatch step, the guard detects and rejects the regression rather than assuming free dispatch). QED.
 
 ## Exact Integer Interventional Causal Science
 

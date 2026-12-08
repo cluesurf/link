@@ -62,6 +62,8 @@ import {
 } from '../../code/recurse/protected-kernel'
 import {
   DEFAULT_BENCHMARK_BUDGET,
+  assertTrainEvalDisjoint,
+  generateTrainEvalBenchmarkSplit,
   runAblationBenchmarks,
 } from '../../code/recurse/benchmarks'
 
@@ -504,6 +506,15 @@ function main(): void {
   const mdl = verifyKraftSkiRentalCompressionAndHonestShortcuts()
   verifyHardenedKernelIsolationAndDetectors()
 
+  // Verify strict F_train ∩ F_eval = ∅ disjointness gate (including negative-control overlap trap!)
+  const split = generateTrainEvalBenchmarkSplit(20261208n)
+  assertTrainEvalDisjoint(split.trainTasks, split.evalTasks)
+  assert.throws(
+    () => assertTrainEvalDisjoint(split.trainTasks, [...split.evalTasks, split.trainTasks[0]!]),
+    /VIOLATION/i,
+    'assertTrainEvalDisjoint must fail closed when a train task is copied into eval',
+  )
+
   // Unified Domain-Agnostic Benchmark across all 5 opaque families (strict F_train / F_eval split!)
   const bench = runAblationBenchmarks(20261208n, DEFAULT_BENCHMARK_BUDGET)
 
@@ -518,8 +529,15 @@ function main(): void {
   assert.ok(bench.trainedSummary.totalMacros >= 1n, 'Must mine >= 1 Kraft macro from F_train BFS traces')
   assert.ok(bench.trainedSummary.totalCegarPredicates >= 1n, 'Must synthesize >= 1 P_DSL CEGAR latch from F_train')
   assert.ok(bench.trainedSummary.totalRewriteRules >= 10n, 'Must induce >= 10 Plotkin rewrite rules from F_train')
-  assert.ok(bench.trainedSummary.totalTropicalGraphs >= 1n, 'Must learn >= 1 TropicalLandmarkQuasimetric from F_train')
+  assert.ok(bench.trainedSummary.totalTropicalGraphs >= 3n, 'Must learn >= 3 distinct asymmetric TropicalLandmarkQuasimetric graphs from F_train')
   assert.ok(bench.trainedSummary.totalFactorModels >= 1n, 'Must discover >= 1 factored cyclic model from F_train')
+
+  // Verify real measured Gen 0 problem discovery (zero hardcoded literals!)
+  const gen0Sources = new Set(bench.detectedProblemsFromGen0.map(p => p.source))
+  assert.ok(gen0Sources.has('discrepancy'), 'Measured Gen 0 failures must trigger discrepancy detector')
+  assert.ok(gen0Sources.has('repetition'), 'Measured F_train traces must trigger repetition detector')
+  assert.ok(gen0Sources.has('representation_failure'), 'Measured F_train contradictions must trigger representation_failure detector')
+  assert.ok(gen0Sources.has('missing_inverse'), 'Measured F_train edges must trigger missing_inverse detector')
 
   // Verify strictly increasing held-out I_B frontier across generations (exact ExactRatio!)
   const ib0 = bench.generations.gen0Untrained.intelligenceIB

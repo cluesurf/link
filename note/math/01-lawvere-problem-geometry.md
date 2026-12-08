@@ -20,11 +20,11 @@ $$d(x, z) \le d(x, y) + d(y, z)$$
 
 Neither symmetry (`d(x, y) = d(y, x)`) nor separation (`d(x, y) = 0 ⇒ x = y`) is assumed. Unreachability from `x` to `y` is represented natively by `d(x, y) = ∞`.
 
-In Base v2, a multi-agent or single-agent discrete environment is presented as a **Factored Weighted Action-Game Category** `((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`, where factored discrete states `S ⊆ X_1 × ... × X_m` are acted upon partially by presented operator monoids `(M_i, ∘, ε)` for players `i ∈ I`. The partial action induces the **Grothendieck action category `S ⋊ M`** whose objects are states `s ∈ S` and whose state-indexed arrows are pairs `(s, w) : s → w · s` for `s ∈ dom(w)`. Execution cost `c` is strictly additive on the free path category `Path(G)` of primitive words (`c(g ∘ f) = c(f) + c(g)`), while induced shortest-path distance on `S ⋊ M` (and cost on behavioral quotients `Path(G) / ∼`) is sub-additive:
+In Base v2, a multi-agent or single-agent discrete environment is presented as a **Factored Weighted Action-Game Category** `(S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)`, where factored discrete states `S ⊆ X_1 × ... × X_m` (with monoidal tensor `⊗` acting on factor spaces in the ambient category rather than as an internal binary operation on `S`) are acted upon partially by presented operator monoids `(M_i, ∘, ε)` for players `i ∈ I`, with observation alphabet `O`. Each partial monoid action obeys `dom(ε) = S` with `ε · s = s`, composition domain closure `s ∈ dom(w_2 ∘ w_1) ⇔ s ∈ dom(w_1) ∧ (w_1 · s) ∈ dom(w_2)`, and associativity `(w_2 ∘ w_1) · s = w_2 · (w_1 · s)`. For `|I| ≥ 2`, player actions compose either simultaneously as `M = ∏_{i ∈ I} M_i` with profiles `(a_i, a_{-i})` (`a_{-i} ∈ ∏_{j ≠ i} M_j`) or as turn-based alternating play governed by `turn : S → I` (passive players applying `ε`). The partial action induces the **Grothendieck action category `S ⋊ M`** whose objects are states `s ∈ S` and whose state-indexed arrows are pairs `(s, w) : s → w · s` for `s ∈ dom(w)`. Execution cost is typed on state-indexed morphisms as `c : Mor(S ⋊ M) → Q_viable` (written `c(s, w)` or `w(s, a)`, specializing to state-independent `c(w)` when cost does not depend on `s`). Cost is strictly additive on the free path category `Path(G)` of primitive words (`c(s, w_2 ∘ w_1) = c(s, w_1) + c(w_1 · s, w_2)`), while induced shortest-path distance on `S ⋊ M` (and cost on behavioral quotients `Path(G) / ∼`) is sub-additive:
 
-$$d^*(x, y) := \min \bigl\{ c(w) \mid w \in M,\; x \in \mathrm{dom}(w),\; w \cdot x = y \bigr\} \in \mathbb{N} \cup \{\infty\}$$
+$$d^*(x, y) := \min \bigl\{ c(x, w) \mid w \in M,\; x \in \mathrm{dom}(w),\; w \cdot x = y \bigr\} \in \mathbb{N} \cup \{\infty\}$$
 
-taking value `∞` when no finite admissible word maps `x` to `y`. For multi-objective viability control, scalar `Cost` lifts directly to the **Lexicographic-Pareto discrete cost quantale** `Q = ℕ_∞ ×_lex ℕ_∞^m`, placing hard viability violation strictly above `m` Pareto task-cost axes.
+taking value `∞` when no finite admissible word maps `x` to `y`. For multi-objective viability control, scalar `Cost` lifts to the **Viability-Collapsed Lexicographic-Pareto cost monoid** `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}`, which places finite viability loss (`ℕ`) strictly above `m` task-cost axes (`ℕ_∞^m`) and collapses all `viability = ∞` outcomes to a single absorbing top `⊤` (`a + ⊤ = ⊤ + a = ⊤`, `x ≤ ⊤`), restoring exact order monotonicity `a ≤ b ⇒ a + c ≤ b + c` (which fails on uncollapsed `ℕ_∞ ×_lex ℕ_∞^m` because `(0, 10) ≤ (1, 0)` while `(0, 10) + (∞, 0) = (∞, 10) > (∞, 0) = (1, 0) + (∞, 0)`). Because `Q_viable` is only partially ordered when `m ≥ 2`, true multi-objective Pareto-frontier shortest-path enrichment operates over the quantale of upward-closed subsets `𝒫_↑(Q_viable)` (canonically represented by minimal Pareto antichains) under set union `∪` and Minkowski sum `A ⊕ B = ↑{a + b | a ∈ A, b ∈ B}`, ensuring incomparable vectors `(0, (1, 10))` and `(0, (10, 1))` never collapse into an unrealizable utopia `(0, (1, 1))`.
 
 ## Internal Hom and Exact Discrete Monus
 
@@ -99,7 +99,7 @@ $$d(x, y) = \max_{1 \le i \le n} \bigl( f_i(y) \mathbin{\dot{-}} f_i(x) \bigr)$$
 
 $$k \cdot \lfloor D \rfloor \ge n, \qquad \text{hence} \qquad k \ge \left\lceil \frac{n}{\lfloor D \rfloor} \right\rceil$$
 
-In particular, exact representation (`D = 1`) and every `< 2`-distortion approximation (`D < 2`) on `C_n` both force **`k = n = |S|`** flat channels identically.
+In particular, exact representation (`D = 1`) and every `< 2`-distortion approximation (`D < 2`) on `C_n` both force **`k ≥ n = |S|`** flat channels (with `k = n` as the exact minimum).
 
 3. **Modular Cyclic Coordinate Quasimetric Escape (`k = 1`).** For any integer modulus `m ≥ 2` and discrete coordinate map `θ : S → ℤ / mℤ` (with representatives in `{0, 1, ..., m − 1}`), define the modular cyclic quasimetric:
 
@@ -129,11 +129,11 @@ proving `k ≥ ⌈n / ⌊D⌋⌉`. Whenever `1 ≤ D < 2`, `⌊D⌋ = 1`, forcin
 
 For Part 3, `d_mod(x, x) = (θ(x) − θ(x)) mod m = 0`. For any `x, y, z ∈ S`, write `u = (θ(y) − θ(x)) mod m ∈ [0, m − 1]` and `v = (θ(z) − θ(y)) mod m ∈ [0, m − 1]`. Then `θ(z) − θ(x) ≡ u + v (mod m)`. Since `0 ≤ u + v < 2 m`, reducing modulo `m` gives either `u + v` (when `u + v < m`) or `u + v − m` (when `u + v ≥ m`). In both cases `((θ(z) − θ(x)) mod m) ≤ u + v = d_mod(x, y) + d_mod(y, z)`. On `C_n` with `m = n` and `θ(r) = r`, `d_mod(r, r + 1) = 1` and `d_mod(r + 1, r) = n − 1`, matching `d^*` identically in `k = 1` integer. QED.
 
-**Expander Dimension Wall (Matoušek Lower Bound).** Even for symmetric finite metrics, Matoušek proved that any `D`-distortion `L_∞` embedding of an `n`-vertex bounded-degree expander graph requires dimension `k = Ω(n^{1 / (2 D)})` (and `Ω(n^{1/2})` for small constant distortion). Flat global coordinate tables cannot escape expander complexity. Base v2 therefore constructs **Structured Compositional Discrete Quasimetrics `Φ`** over factored quotients `q_G` by combining:
+**Expander and High-Girth Dimension Walls (Matoušek Lower Bounds).** Even for symmetric finite metrics, flat `L_∞` coordinate tables hit polynomial dimension walls across two distinct graph regimes: **Matoušek (1996)** proved that dense high-girth `C_4`-free graphs force `L_∞` dimension `k = Ω(n^{1/2})` at distortion `D < 3`, while **Matoušek (1997)** proved that any `D`-distortion `L_∞` embedding of an `n`-vertex bounded-degree expander graph (degree `d`, second eigenvalue `λ_2`) requires `k ≥ n^{c(d, λ_2) / D}` for an expander-dependent constant `c(d, λ_2) > 0`. Flat global coordinate tables cannot escape expander complexity. Base v2 therefore constructs **Structured Compositional Discrete Quasimetrics `Φ`** over factored quotients `q_G` by combining:
 
-1. **Forward and Reverse `[N][K]` Node-Major Landmarks** (`f_k(x) = d(a_k, x)` and `g_k(x) = d(x, a_k)`), yielding exact lower bound `h_land(x, y) = max_k max(f_k(y) ∸ f_k(x), g_k(x) ∸ g_k(y))` in contiguous node-major memory.
-2. **Modular and Cyclic Coordinate Quasimetrics** `(θ_j(y) − θ_j(x)) mod m_j` for discovered periodic or group-cyclic quotients.
-3. **Pure-Integer `1`-Lipschitz Max-Plus Tropical Networks** operating strictly in `i32`/`u32` (zero floats) over factored state coordinates, preserving admissibility while generalizing across unseen states in constant channel width `K`.
+1. **Forward and Reverse `[N][K]` Node-Major Landmarks** (`f_k(x) = d(a_k, x)` and `g_k(x) = d(x, a_k)`), yielding exact lower bound `h_land(x, y) = max_k max(f_k(y) ∸ f_k(x), g_k(x) ∸ g_k(y))` in contiguous node-major memory (implemented in TypeScript, Rust, and WGSL).
+2. **Modular and Cyclic Coordinate Quasimetrics** `(θ_j(y) − θ_j(x)) mod m_j` for discovered periodic or group-cyclic quotients (implemented in TypeScript, Rust, and WGSL).
+3. **Pure-Integer `1`-Lipschitz Max-Plus Tropical Networks (Planned Extension)** operating strictly in `i32`/`u32` (zero floats) over factored state coordinates to preserve admissibility while generalizing across unseen states in constant channel width `K`.
 
 ## Functorial Admissible Heuristics
 
@@ -162,34 +162,41 @@ $$h_G(s) \le d_Z\bigl(E(s), E(g)\bigr) \le w(s, a) + d_Z\bigl(E(s'), E(g)\bigr)$
 
 Taking the minimum over `g ∈ G` yields `h_G(s) ≤ w(s, a) + h_G(s')` (including when `h_G(s') = ∞`). Unreachability follows from `∞ = h_G(s) ≤ d_S(s, G)`. QED.
 
-**A* Optimality and Termination Hypothesis.** Because `h_G` is admissible and consistent, best-first A* search ordered by `f(s) = g(s) + h_G(s)` expands every reachable state at most once and certifies optimal cost `d_S(s_0, G)` upon its first goal expansion, **provided either `S` is finite, or every transition satisfies a strictly positive step floor `w(s, a) ≥ w_min ≥ 1` with finite branching factor `|dom(s)| < ∞` at every state `s ∈ S`**. Without that finiteness or positive-weight condition, infinite zero-cost loops or infinite branching can prevent termination even with a consistent heuristic.
+**A* Optimality and Termination Hypothesis.** Because `h_G` is admissible and consistent, best-first A* search ordered by `f(s) = g(s) + h_G(s)` expands every reachable state at most once and certifies optimal cost `d_S(s_0, G)` upon its first goal expansion:
+- When `S` is **finite**, A* terminates unconditionally (returning optimal `d_S(s_0, G)` when reachable, and certifying `∞` when unreachable).
+- When `S` is **infinite** and locally finite (`|dom(s)| < ∞` at every state `s ∈ S`) with a strictly positive step floor `w(s, a) ≥ w_min ≥ 1` (and no infinite zero-cost simple paths), A* terminates with optimal cost **provided `d_S(s_0, G) < ∞`** (or `h_G(s_0) = ∞`, which prunes immediately at the root). Unconditional termination on unreachable goals (`d_S(s_0, G) = ∞` with `h_G < ∞`) requires finite `S`.
 
 ## Native Discrete Partial Observation: Spohn Ranked Beliefs and Contingent Policy Trees
 
 Unweighted powerset filtering `Pow(S)` fails on two fundamental obstructions: (1) a single flipped sensor bit causes `b' = ∅` deadlock, while rare transition slips explode `b'` to `S`, and (2) linear open-loop sequences `γ ∈ M*` yield `d* = ∞` on active-sensing tasks (such as `Two-Curtain`: `peek` to observe `L` or `R`, then execute `grab_L` or `grab_R`). Base v2 closes both obstructions strictly inside `(ℕ ∪ {∞}, ≥, +, 0)` with zero probabilities and zero floats.
 
-**Definition 1.3 (Spohn Cost-Ranked Belief and Contingent Policy Tree).** Equip a discrete action-game environment with discrete transition fault costs `τ : S × M × S → ℕ ∪ {∞}` and additive cross-modal observation discrepancy costs `λ : S × O → ℕ ∪ {∞}`.
+**Definition 1.3 (Spohn Cost-Ranked Belief and Contingent Policy Tree).** Equip a discrete action-game environment with discrete transition fault costs `τ : S × M × S → ℕ ∪ {∞}` and action-conditioned additive cross-modal observation discrepancy costs `λ : S × M × O → ℕ ∪ {∞}` (specializing to state-only `λ(s', o')` when sensing is action-independent, while cleanly modeling action-dependent sensing such as `peek` vs `grab_L`/`grab_R` in Two-Curtain).
 
-1. A **Spohn/Tropical cost-ranked belief** is a finitely supported `Cost`-presheaf `β : S → ℕ ∪ {∞}` with `min_{s ∈ S} β(s) = 0`. For any plausibility threshold `r ∈ ℕ`, its `r`-plausible support is `B_r(β) := { s ∈ S | β(s) ≤ r }`.
-2. Given prior rank `β`, action `a`, and received observation `o'`, the exact discrete **Min-Plus Viterbi Update** computes:
+1. A **Spohn/Tropical cost-ranked belief** is a finitely supported discrete ranking function `β ∈ [S_disc, Cost]` (a map `β : S → ℕ ∪ {∞}` on the discrete carrier `S_disc` forgetting `d*`, distinct from the space `[S, Cost]` of `1`-Lipschitz `Cost`-enriched functors `(S, d*) → Cost`) that is either normalized (`min_{s ∈ S} β(s) = 0`) or identically `∞` (representing the empty belief `∅`). For any plausibility threshold `r ∈ ℕ`, its `r`-plausible support is `B_r(β) := { s ∈ S | β(s) ≤ r }`.
+2. Given prior rank `β`, action `a`, and received observation `o'`, the exact discrete **Min-Plus Viterbi Update with Guarded Normalization** computes:
 
-$$\tilde{\beta}'(s') := \lambda(s', o') + \min_{s \in S} \bigl(\beta(s) + \tau(s, a, s')\bigr), \qquad \beta'(s') := \tilde{\beta}'(s') \mathbin{\dot{-}} \min_{u \in S} \tilde{\beta}'(u)$$
+$$\tilde{\beta}'(s') := \lambda(s', a, o') + \min_{s \in S} \bigl(\beta(s) + \tau(s, a, s')\bigr), \qquad m := \min_{u \in S} \tilde{\beta}'(u)$$
 
+$$\beta'(s') := \begin{cases} \infty & \text{if } m = \infty \\ \tilde{\beta}'(s') \mathbin{\dot{-}} m & \text{if } m < \infty \end{cases}$$
+
+Guarding `m = ∞` prevents Lawvere monus (`∞ ∸ ∞ = 0`) from turning an impossible observation (`∀ s', β̃'(s') = ∞`) into a uniform rank-`0` belief over all states.
 3. A **Contingent Policy Tree Morphism (AND-OR Hyperarrow)** is an inductively defined finite decision tree:
 
 $$\pi ::= \mathrm{stop} \mid \mathrm{branch}\bigl(a,\, \{ o \mapsto \pi_o \}\bigr)$$
 
-whose exact `r`-plausible minimax execution cost from belief `β` is:
+whose exact `r`-plausible minimax execution cost from belief `β` quantifies over observations `o ∈ O` whose **unnormalized** raw posterior `β̃'_o` remains `r`-plausible (`B_r(β̃'_o) ≠ ∅`, equivalently `min_{u ∈ S} β̃'_o(u) ≤ r`):
 
-$$c_r(\mathrm{stop}, \beta) := 0, \qquad c_r\bigl(\mathrm{branch}(a, \{o \mapsto \pi_o\}),\, \beta\bigr) := c(a) + \max_{o : B_r(\beta'_o) \ne \emptyset} c_r(\pi_o,\, \beta'_o)$$
+$$c_r(\mathrm{stop}, \beta) := 0, \qquad c_r\bigl(\mathrm{branch}(a, \{o \mapsto \pi_o\}),\, \beta\bigr) := c(a) + \max_{o : B_r(\tilde{\beta}'_o) \ne \emptyset} c_r(\pi_o,\, \beta'_o)$$
+
+(using the convention `max ∅ = 0` when no `r`-plausible observation exists, and `∞` if an `r`-plausible observation lacks a valid goal-reaching branch). Quantifying over unnormalized `β̃'_o` is mandatory because normalized `β'_o` always resets `min_u β'_o(u) = 0 ≤ r` for every finite-discrepancy observation regardless of how large `min_u β̃'_o(u)` is. Passing the same `r` into `c_r(π_o, β'_o)` enforces a **per-step anomaly cap** `r`, whereas passing remaining fault budget `r_rem := r ∸ min_u β̃'_o(u)` into `c_{r_rem}(π_o, β'_o)` enforces a **cumulative trajectory discrepancy budget** `r`.
 
 **Theorem 1.5 (Spohn Belief Non-Collapse and Contingent Active-Sensing Soundness).**
 
-1. **Exact Recovery of `Pow(S)`.** When `τ(s, a, s') ∈ {0, ∞}` and `λ(s', o') ∈ {0, ∞}` (deterministic noise-free transitions and observations), the rank-`0` set `B_0(β')` equals the exact powerset filter `{ s' ∈ S | ∃ s ∈ B_0(β), τ(s, a, s') = 0 ∧ λ(s', o') = 0 }`.
-2. **Non-Collapse Under Bounded Sensor Faults.** Whenever there exists at least one reachable successor `s'` with finite `β(s) + τ(s, a, s') < ∞` and finite observation discrepancy `λ(s', o') < ∞`, the raw minimum `m := min_u β_tilde'(u)` is finite, `β'` is normalized with `min_u β'(u) = 0` (`B_0(β') ≠ ∅`), and every state `s'` minimizing accumulated discrete faults retains rank `0`.
-3. **Strict Separation Over Open-Loop Planning.** On the 4-state Two-Curtain active-sensing space (`S = {L, R, G, Dead}`, `β_0(L) = β_0(R) = 0`, `obs(L) = 0`, `obs(R) = 1`, actions `{peek, grab_L, grab_R}`), every open-loop word `γ ∈ M*` yields `d*_{open}(β_0, G) = ∞`, whereas the depth-`2` contingent policy tree `branch(peek, {0 ↦ branch(grab_L, stop), 1 ↦ branch(grab_R, stop)})` certifies `B_0(β_final) ⊆ G` with finite minimax cost `c(peek) + max(c(grab_L), c(grab_R))`.
+1. **Exact Recovery of `Pow(S)` (Including `∅`).** When `β(s) ∈ {0, ∞}`, `τ(s, a, s') ∈ {0, ∞}`, and `λ(s', a, o') ∈ {0, ∞}` (binary prior and deterministic noise-free transitions and observations), the rank-`0` set `B_0(β')` under guarded normalization equals the exact powerset filter `{ s' ∈ S | ∃ s ∈ B_0(β), τ(s, a, s') = 0 ∧ λ(s', a, o') = 0 }`, including the empty set `∅` when no state matches.
+2. **Non-Collapse Under Bounded Sensor Faults.** Whenever there exists at least one reachable successor `s'` with finite `β(s) + τ(s, a, s') < ∞` and finite observation discrepancy `λ(s', a, o') < ∞`, the raw minimum `m := min_u β̃'(u)` is finite, `β'` is normalized with `min_u β'(u) = 0` (`B_0(β') ≠ ∅`), and every state `s'` minimizing accumulated discrete faults retains rank `0`.
+3. **Strict Separation Over Open-Loop Planning.** On the 4-state Two-Curtain active-sensing space (`S = {L, R, G, Dead}`, `β_0(L) = β_0(R) = 0`, action-conditioned sensing `λ(L, peek, 0) = λ(R, peek, 1) = 0` and `∞` on mismatched labels, terminal/null observation on `grab_L`/`grab_R`, actions `{peek, grab_L, grab_R}`), every open-loop word `γ ∈ M*` yields `d*_{open}(β_0, G) = ∞`, whereas the depth-`2` contingent policy tree `branch(peek, {0 ↦ branch(grab_L, stop), 1 ↦ branch(grab_R, stop)})` certifies `B_0(β_final) ⊆ G` with finite minimax cost `c(peek) + max(c(grab_L), c(grab_R))`.
 
-**Proof.** Part 1 holds because min-plus over `{0, ∞}` reduces to existential reachability and `0 ∸ 0 = 0`, `∞ ∸ 0 = ∞`. For Part 2, finiteness of `β(s) + τ(s, a, s') + λ(s', o')` guarantees `m = min_u β_tilde'(u) ∈ ℕ`. For any minimizer `u*` achieving `β_tilde'(u*) = m`, Lemma 1.1 gives `β'(u*) = m ∸ m = 0`, so `u* ∈ B_0(β') ≠ ∅`. Part 3 follows directly by evaluating both observation branches `o = 0` (`B_0 = {L} → {G}`) and `o = 1` (`B_0 = {R} → {G}`), whereas any open-loop sequence maps `{L, R}` into `{L, R}` or a set containing `Dead`. QED.
+**Proof.** For Part 1, because `β, τ, λ ∈ {0, ∞}`, every raw value `β̃'(s')` lies in `{0, ∞}`, with `β̃'(s') = 0` iff `λ(s', a, o') = 0` and there exists `s` with `β(s) = 0` and `τ(s, a, s') = 0`. If at least one such `s'` exists, then `m = min_u β̃'(u) = 0`, so `β'(s') = β̃'(s') ∸ 0 = β̃'(s')`, giving `B_0(β') = { s' | β̃'(s') = 0 }`. If no such `s'` exists, then `m = ∞`, so the guarded normalization sets `β'(s') = ∞` for all `s'`, giving `B_0(β') = ∅`. Thus `B_0(β')` recovers `Pow(S)` unconditionally. For Part 2, finiteness of `β(s) + τ(s, a, s') + λ(s', a, o')` guarantees `m = min_u β̃'(u) ∈ ℕ`. For any minimizer `u*` achieving `β̃'(u*) = m`, Lemma 1.1 gives `β'(u*) = m ∸ m = 0`, so `u* ∈ B_0(β') ≠ ∅`. Part 3 follows directly by evaluating both `0`-plausible observation branches after `peek`: `o = 0` yields `B_0 = {L} → {G}` and `o = 1` yields `B_0 = {R} → {G}`, whereas any open-loop sequence maps `{L, R}` into `{L, R}` or a set containing `Dead`. QED.
 
 ## Analytic Limit Extensions (Non-Base Continuous Regimes)
 

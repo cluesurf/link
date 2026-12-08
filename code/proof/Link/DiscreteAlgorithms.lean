@@ -1,57 +1,151 @@
 import Link.CegarRefinement
+import Link.LawvereQuasimetric
 
 set_option autoImplicit false
 
 namespace Link
 
 /-!
-## 1. Coinductive Hopcroft / Moore Coarsest-Partition Bisimulation Refinement
+## 1. Moore Top-Down Coinductive Coarsest-Partition Bisimulation Refinement (`(G, dom, w)` Over Partial `Option (Fin n)` and Extended `Cost`)
 -/
 
-/-- Valid weighted bisimulation relation preserving goals `G`, action weights `w`, and transitions `T`. -/
+/-- Lift a state relation `R` to partial transitions `Option α`: both states must agree on action domain
+    (`none` vs `some`), and defined successors must be related by `R`. -/
+def OptionRel {α : Type} (R : α → α → Prop) : Option α → Option α → Prop
+  | none, none => True
+  | some x, some y => R x y
+  | _, _ => False
+
+/-- Computable Boolean option-lifted equivalence check for partial transitions. -/
+def optionBisimEq {n : Nat} (eq : Fin n → Fin n → Bool) : Option (Fin n) → Option (Fin n) → Bool
+  | none, none => true
+  | some s1, some s2 => eq s1 s2
+  | _, _ => false
+
+/-- Computable Boolean equality test on extended costs `Cost = ℕ ∪ {∞}`. -/
+def costBeq : Cost → Cost → Bool
+  | .finite a, .finite b => a == b
+  | .inf, .inf => true
+  | _, _ => false
+
+private theorem costBeq_iff (c1 c2 : Cost) : costBeq c1 c2 = true ↔ c1 = c2 := by
+  cases c1 with
+  | finite a =>
+    cases c2 with
+    | finite b =>
+      simp only [costBeq]
+      constructor
+      · intro h; exact congrArg Cost.finite (Nat.eq_of_beq_eq_true h)
+      · intro h; rw [Cost.finite.inj h]; exact Nat.beq_refl b
+    | inf => exact ⟨fun h => (by cases h), fun h => (by cases h)⟩
+  | inf =>
+    cases c2 with
+    | finite _ => exact ⟨fun h => (by cases h), fun h => (by cases h)⟩
+    | inf => exact ⟨fun _ => rfl, fun _ => rfl⟩
+
+/-- Valid partial extended-cost weighted bisimulation preserving goals `G`,
+    action domain (`T s1 a = none ↔ T s2 a = none`), extended action weights `w : Fin n → Fin m → Cost`,
+    and partial transitions `OptionRel R (T s1 a) (T s2 a)`. -/
 def IsWeightedBisim {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (R : Fin n → Fin n → Prop) : Prop :=
   ∀ s1 s2 : Fin n, R s1 s2 →
     G s1 = G s2 ∧
     (∀ a : Fin m, w s1 a = w s2 a) ∧
-    (∀ a : Fin m, R (T s1 a) (T s2 a))
+    (∀ a : Fin m, OptionRel R (T s1 a) (T s2 a))
 
-/-- `k`-step coinductive bisimulation equivalence predicate computed top-down. -/
+/-- `k`-step Moore top-down coinductive bisimulation equivalence predicate
+    for partial transitions `Option (Fin n)` and extended weights `Cost`. -/
 def bisimEq {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat) :
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost) :
     Nat → Fin n → Fin n → Bool
   | 0, s1, s2 =>
-    (G s1 == G s2) && (List.finRange m).all (fun a => w s1 a == w s2 a)
+    (G s1 == G s2) &&
+      (List.finRange m).all (fun a =>
+        costBeq (w s1 a) (w s2 a) && ((T s1 a).isSome == (T s2 a).isSome))
   | k + 1, s1, s2 =>
     bisimEq T G w k s1 s2 &&
-      (List.finRange m).all (fun a => bisimEq T G w k (T s1 a) (T s2 a))
+      (List.finRange m).all (fun a => optionBisimEq (bisimEq T G w k) (T s1 a) (T s2 a))
 
 /-- Canonical minimum-index representative of `s` under Boolean equivalence `eq`. -/
 private def firstMatchIdx {n : Nat} (eq : Fin n → Fin n → Bool) (s : Fin n) : List (Fin n) → Nat
   | [] => s.val
   | j :: rest => if eq s j then j.val else firstMatchIdx eq s rest
 
-/-- Canonical quotient map induced by `k`-step coinductive refinement. -/
+/-- Canonical quotient map induced by `k`-step Moore top-down coinductive refinement. -/
 def bisimPart {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) (s : Fin n) : Nat :=
   firstMatchIdx (bisimEq T G w k) s (List.finRange n)
 
-/-- Coinductive coarsest weighted bisimulation quotient on `Fin n` (runs `n - 1` top-down refinement rounds). -/
+/-- Moore top-down coinductive coarsest weighted bisimulation quotient on `Fin n`
+    (runs `n - 1` top-down refinement rounds over partial `T` and extended `Cost` weights). -/
 def coinductiveBisim {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (s : Fin n) : Nat :=
   bisimPart T G w (n - 1) s
+
+/-- Partial action-word rollout returning terminal state and accumulated extended cost `Cost`,
+    or `none` if any action in the word lies outside `dom(T)`. -/
+def execPartialWord {n m : Nat}
+    (T : Fin n → Fin m → Option (Fin n)) (w : Fin n → Fin m → Cost) :
+    Fin n → List (Fin m) → Option (Fin n × Cost)
+  | s, [] => some (s, Cost.finite 0)
+  | s, a :: rest =>
+    match T s a with
+    | none => none
+    | some s' =>
+      match execPartialWord T w s' rest with
+      | none => none
+      | some (sEnd, cRest) => some (sEnd, Cost.add (w s a) cRest)
 
 private theorem bool_eq_refl_local (b : Bool) : (b == b) = true := by
   cases b <;> rfl
 
-private theorem nat_eq_refl_local (a : Nat) : (a == a) = true :=
-  Nat.beq_refl a
+private theorem optionBisimEq_refl {n : Nat} (eq : Fin n → Fin n → Bool)
+    (hRefl : ∀ s, eq s s = true) (o : Option (Fin n)) :
+    optionBisimEq eq o o = true := by
+  cases o with
+  | none => rfl
+  | some s => exact hRefl s
+
+private theorem optionBisimEq_symm {n : Nat} (eq : Fin n → Fin n → Bool)
+    (hSymm : ∀ {x y}, eq x y = true → eq y x = true)
+    {o1 o2 : Option (Fin n)} (h : optionBisimEq eq o1 o2 = true) :
+    optionBisimEq eq o2 o1 = true := by
+  cases o1 with
+  | none =>
+    cases o2 with
+    | none => rfl
+    | some _ => cases h
+  | some x =>
+    cases o2 with
+    | none => cases h
+    | some y => exact hSymm h
+
+private theorem optionBisimEq_trans {n : Nat} (eq : Fin n → Fin n → Bool)
+    (hTrans : ∀ {x y z}, eq x y = true → eq y z = true → eq x z = true)
+    {o1 o2 o3 : Option (Fin n)}
+    (h12 : optionBisimEq eq o1 o2 = true) (h23 : optionBisimEq eq o2 o3 = true) :
+    optionBisimEq eq o1 o3 = true := by
+  cases o1 with
+  | none =>
+    cases o2 with
+    | none =>
+      cases o3 with
+      | none => rfl
+      | some _ => cases h23
+    | some _ => cases h12
+  | some x =>
+    cases o2 with
+    | none => cases h12
+    | some y =>
+      cases o3 with
+      | none => cases h23
+      | some z => exact hTrans h12 h23
 
 private theorem bisimEq_refl {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) (s : Fin n) :
     bisimEq T G w k s s = true := by
   induction k generalizing s with
@@ -61,17 +155,18 @@ private theorem bisimEq_refl {n m : Nat}
     refine ⟨bool_eq_refl_local (G s), ?_⟩
     rw [List.all_eq_true]
     intro a _
-    exact nat_eq_refl_local (w s a)
+    rw [Bool.and_eq_true_iff]
+    exact ⟨(costBeq_iff _ _).mpr rfl, bool_eq_refl_local _⟩
   | succ j ih =>
     unfold bisimEq
     rw [Bool.and_eq_true_iff]
     refine ⟨ih s, ?_⟩
     rw [List.all_eq_true]
     intro a _
-    exact ih (T s a)
+    exact optionBisimEq_refl (bisimEq T G w j) ih (T s a)
 
 private theorem bisimEq_symm {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) {s1 s2 : Fin n} (h : bisimEq T G w k s1 s2 = true) :
     bisimEq T G w k s2 s1 = true := by
   induction k generalizing s1 s2 with
@@ -85,9 +180,15 @@ private theorem bisimEq_symm {n m : Nat}
       exact bool_eq_refl_local (G s2)
     · rw [List.all_eq_true] at hW ⊢
       intro a ha
-      have hEq : w s1 a = w s2 a := Nat.eq_of_beq_eq_true (hW a ha)
-      rw [hEq]
-      exact nat_eq_refl_local (w s2 a)
+      rcases Bool.and_eq_true_iff.mp (hW a ha) with ⟨hCost, hDom⟩
+      rw [Bool.and_eq_true_iff]
+      refine ⟨?_, ?_⟩
+      · have hEq : w s1 a = w s2 a := (costBeq_iff _ _).mp hCost
+        rw [hEq]
+        exact (costBeq_iff _ _).mpr rfl
+      · have hDEq : (T s1 a).isSome = (T s2 a).isSome := beq_iff_eq.mp hDom
+        rw [hDEq]
+        exact bool_eq_refl_local _
   | succ j ih =>
     unfold bisimEq at h ⊢
     rcases Bool.and_eq_true_iff.mp h with ⟨hPrev, hAll⟩
@@ -95,10 +196,10 @@ private theorem bisimEq_symm {n m : Nat}
     refine ⟨ih hPrev, ?_⟩
     rw [List.all_eq_true] at hAll ⊢
     intro a ha
-    exact ih (hAll a ha)
+    exact optionBisimEq_symm (bisimEq T G w j) (fun h' => ih h') (hAll a ha)
 
 private theorem bisimEq_trans {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) {s1 s2 s3 : Fin n}
     (h12 : bisimEq T G w k s1 s2 = true) (h23 : bisimEq T G w k s2 s3 = true) :
     bisimEq T G w k s1 s3 = true := by
@@ -115,10 +216,18 @@ private theorem bisimEq_trans {n m : Nat}
       exact bool_eq_refl_local (G s3)
     · rw [List.all_eq_true] at hW12 hW23 ⊢
       intro a ha
-      have h1 : w s1 a = w s2 a := Nat.eq_of_beq_eq_true (hW12 a ha)
-      have h2 : w s2 a = w s3 a := Nat.eq_of_beq_eq_true (hW23 a ha)
-      rw [h1, h2]
-      exact nat_eq_refl_local (w s3 a)
+      rcases Bool.and_eq_true_iff.mp (hW12 a ha) with ⟨hC12, hD12⟩
+      rcases Bool.and_eq_true_iff.mp (hW23 a ha) with ⟨hC23, hD23⟩
+      rw [Bool.and_eq_true_iff]
+      refine ⟨?_, ?_⟩
+      · have h1 : w s1 a = w s2 a := (costBeq_iff _ _).mp hC12
+        have h2 : w s2 a = w s3 a := (costBeq_iff _ _).mp hC23
+        rw [h1, h2]
+        exact (costBeq_iff _ _).mpr rfl
+      · have h1 : (T s1 a).isSome = (T s2 a).isSome := beq_iff_eq.mp hD12
+        have h2 : (T s2 a).isSome = (T s3 a).isSome := beq_iff_eq.mp hD23
+        rw [h1, h2]
+        exact bool_eq_refl_local _
   | succ j ih =>
     unfold bisimEq at h12 h23 ⊢
     rcases Bool.and_eq_true_iff.mp h12 with ⟨hP12, hA12⟩
@@ -127,10 +236,10 @@ private theorem bisimEq_trans {n m : Nat}
     refine ⟨ih hP12 hP23, ?_⟩
     rw [List.all_eq_true] at hA12 hA23 ⊢
     intro a ha
-    exact ih (hA12 a ha) (hA23 a ha)
+    exact optionBisimEq_trans (bisimEq T G w j) (fun h1 h2 => ih h1 h2) (hA12 a ha) (hA23 a ha)
 
 private theorem bisimEq_mono {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) {s1 s2 : Fin n} (h : bisimEq T G w (k + 1) s1 s2 = true) :
     bisimEq T G w k s1 s2 = true :=
   (Bool.and_eq_true_iff.mp h).1
@@ -183,7 +292,7 @@ private theorem firstMatchIdx_mem_match {n : Nat} (eq : Fin n → Fin n → Bool
       exact ⟨j', List.Mem.tail j hj'In, hj'Val, hj'T⟩
 
 private theorem bisimPart_eq_iff {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) (s1 s2 : Fin n) :
     bisimPart T G w k s1 = bisimPart T G w k s2 ↔ bisimEq T G w k s1 s2 = true := by
   unfold bisimPart
@@ -344,16 +453,8 @@ private theorem classCount_le_of_refines {n : Nat} {α β : Type} [DecidableEq �
   rw [List.length_map] at hRes
   exact hRes
 
-private theorem bisimPart_mono_count {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat) (k : Nat) :
-    classCount (bisimPart T G w k) ≤ classCount (bisimPart T G w (k + 1)) := by
-  apply classCount_le_of_refines
-  intro s1 s2 hEq
-  exact (bisimPart_eq_iff T G w k s1 s2).mpr
-    (bisimEq_mono T G w k ((bisimPart_eq_iff T G w (k + 1) s1 s2).mp hEq))
-
 private theorem bisimPart_strict_count_of_split {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) (s1 s2 : Fin n)
     (hAlias : bisimEq T G w k s1 s2 = true)
     (hSplit : bisimEq T G w (k + 1) s1 s2 = false) :
@@ -387,7 +488,7 @@ private theorem bisimPart_strict_count_of_split {n m : Nat}
   exact Nat.lt_of_lt_of_le hLt (classCount_le_of_refines (bisimPart T G w (k + 1)) (splitMap (bisimPart T G w k) c) hRef)
 
 private theorem bisimEq_stable_after_fixpoint {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (k : Nat) (hFix : ∀ s1 s2 : Fin n, bisimEq T G w (k + 1) s1 s2 = bisimEq T G w k s1 s2) :
     ∀ d : Nat, ∀ s1 s2 : Fin n, bisimEq T G w (k + d) s1 s2 = bisimEq T G w k s1 s2 := by
   intro d
@@ -398,21 +499,26 @@ private theorem bisimEq_stable_after_fixpoint {n m : Nat}
     change bisimEq T G w (k + j + 1) s1 s2 = bisimEq T G w k s1 s2
     have hUnfold : bisimEq T G w (k + j + 1) s1 s2 =
         (bisimEq T G w (k + j) s1 s2 &&
-          (List.finRange m).all (fun a => bisimEq T G w (k + j) (T s1 a) (T s2 a))) := rfl
+          (List.finRange m).all (fun a => optionBisimEq (bisimEq T G w (k + j)) (T s1 a) (T s2 a))) := rfl
     rw [hUnfold]
     have h1 : bisimEq T G w (k + j) s1 s2 = bisimEq T G w k s1 s2 := ih s1 s2
-    have hAll : (List.finRange m).all (fun a => bisimEq T G w (k + j) (T s1 a) (T s2 a)) =
-        (List.finRange m).all (fun a => bisimEq T G w k (T s1 a) (T s2 a)) := by
-      have hFun : (fun a => bisimEq T G w (k + j) (T s1 a) (T s2 a)) =
-          (fun a => bisimEq T G w k (T s1 a) (T s2 a)) := by
+    have hAll : (List.finRange m).all (fun a => optionBisimEq (bisimEq T G w (k + j)) (T s1 a) (T s2 a)) =
+        (List.finRange m).all (fun a => optionBisimEq (bisimEq T G w k) (T s1 a) (T s2 a)) := by
+      have hFun : (fun a => optionBisimEq (bisimEq T G w (k + j)) (T s1 a) (T s2 a)) =
+          (fun a => optionBisimEq (bisimEq T G w k) (T s1 a) (T s2 a)) := by
         funext a
-        exact ih (T s1 a) (T s2 a)
+        cases h1a : T s1 a with
+        | none => cases h2a : T s2 a <;> rfl
+        | some t1 =>
+          cases h2a : T s2 a with
+          | none => rfl
+          | some t2 => exact ih t1 t2
       rw [hFun]
     rw [h1, hAll]
     exact hFix s1 s2
 
 private theorem bisimEq_has_split_or_fixpoint {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat) (k : Nat) :
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost) (k : Nat) :
     (∀ s1 s2 : Fin n, bisimEq T G w (k + 1) s1 s2 = bisimEq T G w k s1 s2) ∨
     (∃ s1 s2 : Fin n, bisimEq T G w k s1 s2 = true ∧ bisimEq T G w (k + 1) s1 s2 = false) := by
   let pairs := (List.finRange n).flatMap fun s1 => (List.finRange n).map fun s2 => (s1, s2)
@@ -450,7 +556,7 @@ private theorem bisimEq_has_split_or_fixpoint {n m : Nat}
         exact False.elim (hF rfl)
 
 private theorem bisimEq_reaches_fixpoint {n m : Nat} (hn : 0 < n)
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat) :
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost) :
     ∀ s1 s2 : Fin n, bisimEq T G w n s1 s2 = bisimEq T G w (n - 1) s1 s2 := by
   have hStepOrFix : ∀ k : Nat,
       (∀ s1 s2 : Fin n, bisimEq T G w (k + 1) s1 s2 = bisimEq T G w k s1 s2) ∨
@@ -502,14 +608,14 @@ private theorem bisimEq_reaches_fixpoint {n m : Nat} (hn : 0 < n)
     omega
 
 private theorem bisim_contained_in_bisimEq {n m : Nat}
-    (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat)
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
     (R : Fin n → Fin n → Prop) (hBisim : IsWeightedBisim T G w R) :
     ∀ (k : Nat) (s1 s2 : Fin n), R s1 s2 → bisimEq T G w k s1 s2 = true := by
   intro k
   induction k with
   | zero =>
     intro s1 s2 hR
-    rcases hBisim s1 s2 hR with ⟨hG, hW, _⟩
+    rcases hBisim s1 s2 hR with ⟨hG, hW, hT⟩
     unfold bisimEq
     rw [Bool.and_eq_true_iff]
     refine ⟨?_, ?_⟩
@@ -517,8 +623,18 @@ private theorem bisim_contained_in_bisimEq {n m : Nat}
       exact bool_eq_refl_local (G s2)
     · rw [List.all_eq_true]
       intro a _
-      rw [hW a]
-      exact nat_eq_refl_local (w s2 a)
+      rw [Bool.and_eq_true_iff]
+      refine ⟨(costBeq_iff _ _).mpr (hW a), ?_⟩
+      have hOpt := hT a
+      cases h1 : T s1 a with
+      | none =>
+        cases h2 : T s2 a with
+        | none => rfl
+        | some _ => rw [h1, h2] at hOpt; exact False.elim hOpt
+      | some _ =>
+        cases h2 : T s2 a with
+        | none => rw [h1, h2] at hOpt; exact False.elim hOpt
+        | some _ => rfl
   | succ j ih =>
     intro s1 s2 hR
     rcases hBisim s1 s2 hR with ⟨_, _, hT⟩
@@ -527,44 +643,105 @@ private theorem bisim_contained_in_bisimEq {n m : Nat}
     refine ⟨ih s1 s2 hR, ?_⟩
     rw [List.all_eq_true]
     intro a _
-    exact ih (T s1 a) (T s2 a) (hT a)
+    have hOpt := hT a
+    cases h1 : T s1 a with
+    | none =>
+      cases h2 : T s2 a with
+      | none => rfl
+      | some _ => rw [h1, h2] at hOpt; exact False.elim hOpt
+    | some t1 =>
+      cases h2 : T s2 a with
+      | none => rw [h1, h2] at hOpt; exact False.elim hOpt
+      | some t2 =>
+        rw [h1, h2] at hOpt
+        exact ih t1 t2 hOpt
 
-/-- 4-State Paired 2-Cycle Transition System (`0 ↔ 1`, `2 ↔ 3`, single action `Fin 1`). -/
-def pairedCycleT (s : Fin 4) (_ : Fin 1) : Fin 4 :=
+private theorem weightedBisim_preserves_execPartialWord {n m : Nat}
+    (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost)
+    (R : Fin n → Fin n → Prop) (hBisim : IsWeightedBisim T G w R) :
+    ∀ (word : List (Fin m)) (s1 s2 : Fin n), R s1 s2 →
+      OptionRel (fun p1 p2 => R p1.1 p2.1 ∧ G p1.1 = G p2.1 ∧ p1.2 = p2.2)
+        (execPartialWord T w s1 word) (execPartialWord T w s2 word) := by
+  intro word
+  induction word with
+  | nil =>
+    intro s1 s2 hR
+    exact ⟨hR, (hBisim s1 s2 hR).1, rfl⟩
+  | cons a rest ih =>
+    intro s1 s2 hR
+    rcases hBisim s1 s2 hR with ⟨_, hW, hT⟩
+    have hOpt := hT a
+    dsimp only [execPartialWord]
+    cases h1 : T s1 a with
+    | none =>
+      cases h2 : T s2 a with
+      | none => trivial
+      | some _ => rw [h1, h2] at hOpt; exact False.elim hOpt
+    | some t1 =>
+      cases h2 : T s2 a with
+      | none => rw [h1, h2] at hOpt; exact False.elim hOpt
+      | some t2 =>
+        rw [h1, h2] at hOpt
+        dsimp only
+        have hRest := ih t1 t2 hOpt
+        cases hr1 : execPartialWord T w t1 rest with
+        | none =>
+          cases hr2 : execPartialWord T w t2 rest with
+          | none => trivial
+          | some _ => rw [hr1, hr2] at hRest; exact False.elim hRest
+        | some p1 =>
+          cases hr2 : execPartialWord T w t2 rest with
+          | none => rw [hr1, hr2] at hRest; exact False.elim hRest
+          | some p2 =>
+            rw [hr1, hr2] at hRest
+            rcases hRest with ⟨hREnd, hGEnd, hCEnd⟩
+            refine ⟨hREnd, hGEnd, ?_⟩
+            dsimp only
+            rw [hW a, hCEnd]
+
+/-- 4-State Paired 2-Cycle Partial Transition System (`0 ↔ 1`, `2 ↔ 3`, single defined action `Fin 1`). -/
+def pairedCycleT (s : Fin 4) (_ : Fin 1) : Option (Fin 4) :=
   match s.val with
-  | 0 => ⟨1, by decide⟩
-  | 1 => ⟨0, by decide⟩
-  | 2 => ⟨3, by decide⟩
-  | _ => ⟨2, by decide⟩
+  | 0 => some ⟨1, by decide⟩
+  | 1 => some ⟨0, by decide⟩
+  | 2 => some ⟨3, by decide⟩
+  | _ => some ⟨2, by decide⟩
 
 /-- Goal predicate on the 4-state paired 2-cycle (`G 0 = G 2 = false`, `G 1 = G 3 = true`). -/
 def pairedCycleG (s : Fin 4) : Bool :=
   s.val == 1 || s.val == 3
 
-/-- Unit action costs on the 4-state paired 2-cycle. -/
-def pairedCycleW (_ : Fin 4) (_ : Fin 1) : Nat := 1
+/-- Unit extended action costs `Cost.finite 1` on the 4-state paired 2-cycle. -/
+def pairedCycleW (_ : Fin 4) (_ : Fin 1) : Cost := Cost.finite 1
 
-/-- Coinductive Hopcroft Coarsest Bisimulation & 4-State Paired 2-Cycle Separation Theorem:
-1. Soundness: for every nonempty finite weighted system `(T, G, w)`, `coinductiveBisim T G w` induces a valid `IsWeightedBisim` preserving goals `G`, edge weights `w`, and transitions `T`.
-2. Maximality (Coarseness): EVERY valid weighted bisimulation `R` is refined by `coinductiveBisim T G w` (`R s1 s2 → coinductiveBisim s1 = coinductiveBisim s2`).
-3. 4-State Paired 2-Cycle Witness: local pairwise 1-step merge on the singleton partition `id : Fin 4 → Fin 4` fails for EVERY distinct pair `(s1, s2)` (stalling at `4` classes), whereas `coinductiveBisim` achieves the true minimal `2` classes (`2 < 4`). -/
-theorem coinductive_hopcroft_coarsest_bisimulation :
+/-- Moore Top-Down Coinductive Coarsest Bisimulation & 4-State Paired 2-Cycle Separation Theorem:
+1. Soundness over partial `Option (Fin n)` and extended `Cost`: for every nonempty finite partial weighted system `(T, G, w)`, `coinductiveBisim T G w` induces a valid `IsWeightedBisim` preserving goals `G`, action domains `dom(T)`, extended costs `w : Cost`, and partial transitions.
+2. Maximality (Greatest Fixed Point): EVERY valid partial extended-cost bisimulation `R` is contained in `coinductiveBisim T G w` (`R s1 s2 → coinductiveBisim s1 = coinductiveBisim s2`).
+3. Exact Distance & Goal Preservation: any two bisimilar states (`coinductiveBisim s1 = coinductiveBisim s2`) have identical domain validity, identical terminal goal status, and identical accumulated extended cost `Cost` across EVERY action word `word : List (Fin m)`.
+4. 4-State Paired 2-Cycle Witness: local pairwise 1-step merge on the singleton partition `id : Fin 4 → Fin 4` fails for EVERY distinct pair `(s1, s2)` (stalling at `4` classes), whereas Moore top-down coinductive partition refinement (`coinductiveBisim`) collapses to the exact minimal `2` classes (`2 < 4`). -/
+theorem coinductive_moore_coarsest_bisimulation :
     (∀ {n m : Nat}, 0 < n →
-      ∀ (T : Fin n → Fin m → Fin n) (G : Fin n → Bool) (w : Fin n → Fin m → Nat),
+      ∀ (T : Fin n → Fin m → Option (Fin n)) (G : Fin n → Bool) (w : Fin n → Fin m → Cost),
       IsWeightedBisim T G w (fun s1 s2 => coinductiveBisim T G w s1 = coinductiveBisim T G w s2) ∧
       (∀ R : Fin n → Fin n → Prop, IsWeightedBisim T G w R →
-        ∀ s1 s2 : Fin n, R s1 s2 → coinductiveBisim T G w s1 = coinductiveBisim T G w s2)) ∧
+        ∀ s1 s2 : Fin n, R s1 s2 → coinductiveBisim T G w s1 = coinductiveBisim T G w s2) ∧
+      (∀ (word : List (Fin m)) (s1 s2 : Fin n),
+        coinductiveBisim T G w s1 = coinductiveBisim T G w s2 →
+        OptionRel (fun p1 p2 =>
+            coinductiveBisim T G w p1.1 = coinductiveBisim T G w p2.1 ∧
+            G p1.1 = G p2.1 ∧ p1.2 = p2.2)
+          (execPartialWord T w s1 word) (execPartialWord T w s2 word))) ∧
     (∀ s1 s2 : Fin 4, s1 ≠ s2 →
       ¬ (pairedCycleG s1 = pairedCycleG s2 ∧
-         mergeClass s1 s2 (pairedCycleT s1 ⟨0, by decide⟩) =
-           mergeClass s1 s2 (pairedCycleT s2 ⟨0, by decide⟩))) ∧
+         Option.map (mergeClass s1 s2) (pairedCycleT s1 ⟨0, by decide⟩) =
+           Option.map (mergeClass s1 s2) (pairedCycleT s2 ⟨0, by decide⟩))) ∧
     classCount (id : Fin 4 → Fin 4) = 4 ∧
     classCount (coinductiveBisim pairedCycleT pairedCycleG pairedCycleW) = 2 ∧
     classCount (coinductiveBisim pairedCycleT pairedCycleG pairedCycleW) < classCount (id : Fin 4 → Fin 4) := by
   refine ⟨?_, ?_, by decide, by decide, by decide⟩
   · intro n m hn T G w
-    constructor
-    · intro s1 s2 hEq
+    have hSound : IsWeightedBisim T G w (fun s1 s2 => coinductiveBisim T G w s1 = coinductiveBisim T G w s2) := by
+      intro s1 s2 hEq
       have hB : bisimEq T G w (n - 1) s1 s2 = true :=
         (bisimPart_eq_iff T G w (n - 1) s1 s2).mp hEq
       have hBNext : bisimEq T G w n s1 s2 = true := by
@@ -578,7 +755,7 @@ theorem coinductive_hopcroft_coarsest_bisimulation :
       have h0 := hBase (n - 1) hB
       unfold bisimEq at h0
       rcases Bool.and_eq_true_iff.mp h0 with ⟨hG, hW⟩
-      have hTrans : ∀ a : Fin m, bisimEq T G w (n - 1) (T s1 a) (T s2 a) = true := by
+      have hTrans : ∀ a : Fin m, optionBisimEq (bisimEq T G w (n - 1)) (T s1 a) (T s2 a) = true := by
         have hEqK : bisimEq T G w ((n - 1) + 1) s1 s2 = true := by
           have hCong := congrArg (fun k => bisimEq T G w k s1 s2) (Nat.sub_add_cancel hn)
           exact hCong.trans hBNext
@@ -587,28 +764,41 @@ theorem coinductive_hopcroft_coarsest_bisimulation :
         exact List.all_eq_true.mp hAll a (List.mem_finRange a)
       refine ⟨beq_iff_eq.mp hG, ?_, ?_⟩
       · intro a
-        exact Nat.eq_of_beq_eq_true (List.all_eq_true.mp hW a (List.mem_finRange a))
+        have hPair := Bool.and_eq_true_iff.mp (List.all_eq_true.mp hW a (List.mem_finRange a))
+        exact (costBeq_iff _ _).mp hPair.1
       · intro a
-        exact (bisimPart_eq_iff T G w (n - 1) (T s1 a) (T s2 a)).mpr (hTrans a)
-    · intro R hBisim s1 s2 hR
-      exact (bisimPart_eq_iff T G w (n - 1) s1 s2).mpr
-        (bisim_contained_in_bisimEq T G w R hBisim (n - 1) s1 s2 hR)
+        have hTa := hTrans a
+        cases h1 : T s1 a with
+        | none =>
+          cases h2 : T s2 a with
+          | none => trivial
+          | some _ => rw [h1, h2] at hTa; cases hTa
+        | some t1 =>
+          cases h2 : T s2 a with
+          | none => rw [h1, h2] at hTa; cases hTa
+          | some t2 =>
+            rw [h1, h2] at hTa
+            exact (bisimPart_eq_iff T G w (n - 1) t1 t2).mpr hTa
+    refine ⟨hSound, ?_, weightedBisim_preserves_execPartialWord T G w _ hSound⟩
+    intro R hBisim s1 s2 hR
+    exact (bisimPart_eq_iff T G w (n - 1) s1 s2).mpr
+      (bisim_contained_in_bisimEq T G w R hBisim (n - 1) s1 s2 hR)
   · intro s1 s2 hne hBad
     match s1, s2 with
     | ⟨0, _⟩, ⟨0, _⟩ => exact hne rfl
     | ⟨0, _⟩, ⟨1, _⟩ => cases hBad.1
-    | ⟨0, _⟩, ⟨2, _⟩ => exact (by decide : ¬ (mergeClass (⟨0, by decide⟩ : Fin 4) ⟨2, by decide⟩ (pairedCycleT ⟨0, by decide⟩ ⟨0, by decide⟩) = mergeClass ⟨0, by decide⟩ ⟨2, by decide⟩ (pairedCycleT ⟨2, by decide⟩ ⟨0, by decide⟩))) hBad.2
+    | ⟨0, _⟩, ⟨2, _⟩ => exact (by decide : ¬ (Option.map (mergeClass (⟨0, by decide⟩ : Fin 4) ⟨2, by decide⟩) (pairedCycleT ⟨0, by decide⟩ ⟨0, by decide⟩) = Option.map (mergeClass ⟨0, by decide⟩ ⟨2, by decide⟩) (pairedCycleT ⟨2, by decide⟩ ⟨0, by decide⟩))) hBad.2
     | ⟨0, _⟩, ⟨3, _⟩ => cases hBad.1
     | ⟨1, _⟩, ⟨0, _⟩ => cases hBad.1
     | ⟨1, _⟩, ⟨1, _⟩ => exact hne rfl
     | ⟨1, _⟩, ⟨2, _⟩ => cases hBad.1
-    | ⟨1, _⟩, ⟨3, _⟩ => exact (by decide : ¬ (mergeClass (⟨1, by decide⟩ : Fin 4) ⟨3, by decide⟩ (pairedCycleT ⟨1, by decide⟩ ⟨0, by decide⟩) = mergeClass ⟨1, by decide⟩ ⟨3, by decide⟩ (pairedCycleT ⟨3, by decide⟩ ⟨0, by decide⟩))) hBad.2
-    | ⟨2, _⟩, ⟨0, _⟩ => exact (by decide : ¬ (mergeClass (⟨2, by decide⟩ : Fin 4) ⟨0, by decide⟩ (pairedCycleT ⟨2, by decide⟩ ⟨0, by decide⟩) = mergeClass ⟨2, by decide⟩ ⟨0, by decide⟩ (pairedCycleT ⟨0, by decide⟩ ⟨0, by decide⟩))) hBad.2
+    | ⟨1, _⟩, ⟨3, _⟩ => exact (by decide : ¬ (Option.map (mergeClass (⟨1, by decide⟩ : Fin 4) ⟨3, by decide⟩) (pairedCycleT ⟨1, by decide⟩ ⟨0, by decide⟩) = Option.map (mergeClass ⟨1, by decide⟩ ⟨3, by decide⟩) (pairedCycleT ⟨3, by decide⟩ ⟨0, by decide⟩))) hBad.2
+    | ⟨2, _⟩, ⟨0, _⟩ => exact (by decide : ¬ (Option.map (mergeClass (⟨2, by decide⟩ : Fin 4) ⟨0, by decide⟩) (pairedCycleT ⟨2, by decide⟩ ⟨0, by decide⟩) = Option.map (mergeClass ⟨2, by decide⟩ ⟨0, by decide⟩) (pairedCycleT ⟨0, by decide⟩ ⟨0, by decide⟩))) hBad.2
     | ⟨2, _⟩, ⟨1, _⟩ => cases hBad.1
     | ⟨2, _⟩, ⟨2, _⟩ => exact hne rfl
     | ⟨2, _⟩, ⟨3, _⟩ => cases hBad.1
     | ⟨3, _⟩, ⟨0, _⟩ => cases hBad.1
-    | ⟨3, _⟩, ⟨1, _⟩ => exact (by decide : ¬ (mergeClass (⟨3, by decide⟩ : Fin 4) ⟨1, by decide⟩ (pairedCycleT ⟨3, by decide⟩ ⟨0, by decide⟩) = mergeClass ⟨3, by decide⟩ ⟨1, by decide⟩ (pairedCycleT ⟨1, by decide⟩ ⟨0, by decide⟩))) hBad.2
+    | ⟨3, _⟩, ⟨1, _⟩ => exact (by decide : ¬ (Option.map (mergeClass (⟨3, by decide⟩ : Fin 4) ⟨1, by decide⟩) (pairedCycleT ⟨3, by decide⟩ ⟨0, by decide⟩) = Option.map (mergeClass ⟨3, by decide⟩ ⟨1, by decide⟩) (pairedCycleT ⟨1, by decide⟩ ⟨0, by decide⟩))) hBad.2
     | ⟨3, _⟩, ⟨2, _⟩ => cases hBad.1
     | ⟨3, _⟩, ⟨3, _⟩ => exact hne rfl
 

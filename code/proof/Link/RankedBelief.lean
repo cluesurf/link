@@ -127,52 +127,222 @@ private theorem boolToCost_eq_zero_iff (b : Bool) :
   | true => exact ⟨fun _ => rfl, fun _ => rfl⟩
   | false => exact ⟨fun h => (by cases h), fun h => (by cases h)⟩
 
-/-- Exact Powerset Recovery Theorem: when `β, τ, λ` take binary `{0, ∞}` values from `(B0, T0, O0)`, min-plus Viterbi filtering recovers classical `Pow(S)` belief filtering identically (and normalized `viterbiUpdate` agrees identically whenever the post-image is non-empty). -/
-theorem ranked_belief_recovers_powerset {n : Nat} {A O : Type}
-    (B0 : Fin n → Bool) (T0 : Fin n → A → Fin n → Bool) (O0 : Fin n → O → Bool)
+private theorem boolToCost_binary (b : Bool) : IsBinaryCost (boolToCost b) := by
+  cases b with
+  | true => exact Or.inl rfl
+  | false => exact Or.inr rfl
+
+private theorem cost_add_binary {a b : Cost} (ha : IsBinaryCost a) (hb : IsBinaryCost b) :
+    IsBinaryCost (Cost.add a b) := by
+  rcases ha with rfl | rfl
+  · rcases hb with rfl | rfl
+    · exact Or.inl rfl
+    · exact Or.inr rfl
+  · rcases hb with rfl | rfl <;> exact Or.inr rfl
+
+private theorem minCostList_binary {l : List Cost} (hAll : ∀ c, c ∈ l → IsBinaryCost c) :
+    IsBinaryCost (minCostList l) := by
+  induction l with
+  | nil => exact Or.inr rfl
+  | cons y ys ih =>
+    have hy := hAll y (List.Mem.head ys)
+    have hys := ih (fun c hc => hAll c (List.Mem.tail y hc))
+    dsimp only [minCostList]
+    rcases Cost.min_cases y (minCostList ys) with hL | hR
+    · rw [hL]; exact hy
+    · rw [hR]; exact hys
+
+private theorem minCostList_eq_inf_of_all_inf {l : List Cost} (hAll : ∀ c, c ∈ l → c = Cost.inf) :
+    minCostList l = Cost.inf := by
+  induction l with
+  | nil => rfl
+  | cons y ys ih =>
+    dsimp only [minCostList]
+    rw [hAll y (List.Mem.head ys), ih (fun c hc => hAll c (List.Mem.tail y hc))]
+    rfl
+
+private theorem viterbiRaw_binary {n : Nat} {A O : Type}
+    (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
+    (a : A) (o : O)
+    (hβ : ∀ s, IsBinaryCost (β s))
+    (hτ : ∀ s s', IsBinaryCost (τ s a s'))
+    (hLam : ∀ s', IsBinaryCost (lam s' o))
+    (s' : Fin n) :
+    IsBinaryCost (viterbiRaw β τ lam a o s') := by
+  unfold viterbiRaw
+  apply cost_add_binary (hLam s')
+  apply minCostList_binary
+  intro c hc
+  rcases List.mem_map.mp hc with ⟨s, _, rfl⟩
+  exact cost_add_binary (hβ s) (hτ s s')
+
+private theorem spohnNormalize_le_self_of_min_le {c minC : Cost} (hMin : Cost.le minC c) :
+    Cost.le (spohnNormalize c minC) c := by
+  cases minC with
+  | finite m =>
+    exact Cost.monus_le_self c (.finite m)
+  | inf =>
+    cases c with
+    | finite _ => exact False.elim hMin
+    | inf => exact Cost.le_refl .inf
+
+private theorem viterbiUpdate_minAnomaly_zero {n : Nat} {A O : Type}
+    (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
+    (a : A) (o : O) (s0 : Fin n)
+    (hFinite : viterbiRaw β τ lam a o s0 ≠ Cost.inf) :
+    ∃ sStar : Fin n,
+      viterbiRaw β τ lam a o sStar ≠ Cost.inf ∧
+      viterbiUpdate β τ lam a o sStar = Cost.finite 0 ∧
+      minAnomaly (viterbiUpdate β τ lam a o) = Cost.finite 0 := by
+  have hNonEmpty : (List.finRange n).map (viterbiRaw β τ lam a o) ≠ [] := by
+    intro hNil
+    have hMem : viterbiRaw β τ lam a o s0 ∈ (List.finRange n).map (viterbiRaw β τ lam a o) :=
+      List.mem_map_of_mem (List.mem_finRange s0)
+    rw [hNil] at hMem
+    cases hMem
+  rcases minCostList_attained hNonEmpty with ⟨cMin, hcIn, hcEq⟩
+  rcases List.mem_map.mp hcIn with ⟨sStar, _, hsStarEq⟩
+  have hAnomEq : minAnomaly (viterbiRaw β τ lam a o) = viterbiRaw β τ lam a o sStar := by
+    unfold minAnomaly
+    rw [hcEq, hsStarEq]
+  have hMinLe : Cost.le (viterbiRaw β τ lam a o sStar) (viterbiRaw β τ lam a o s0) := by
+    rw [← hAnomEq]
+    exact minCostList_le_of_mem (List.mem_map_of_mem (List.mem_finRange s0))
+  have hNotInf : viterbiRaw β τ lam a o sStar ≠ Cost.inf := by
+    intro hInf
+    rw [hInf] at hMinLe
+    cases h0 : viterbiRaw β τ lam a o s0 with
+    | inf => exact hFinite h0
+    | finite _ =>
+      rw [h0] at hMinLe
+      exact False.elim hMinLe
+  cases hVal : viterbiRaw β τ lam a o sStar with
+  | inf => exact False.elim (hNotInf hVal)
+  | finite m =>
+    have hUpdStar : viterbiUpdate β τ lam a o sStar = Cost.finite 0 := by
+      unfold viterbiUpdate
+      rw [hAnomEq, hVal]
+      exact Cost.monus_self (.finite m)
+    have hAnomUpd : minAnomaly (viterbiUpdate β τ lam a o) = Cost.finite 0 := by
+      unfold minAnomaly
+      exact minCostList_eq_zero_iff.mpr (List.mem_map.mpr ⟨sStar, List.mem_finRange sStar, hUpdStar⟩)
+    exact ⟨sStar, hNotInf, hUpdStar, hAnomUpd⟩
+
+/-- Exact Guarded Powerset Recovery and Normalization Theorem:
+1. For ANY binary `{0, ∞}` belief `β`, transition `τ`, and observation `λ`, guarded `viterbiUpdate` equals `viterbiRaw` identically across ALL cases (including the empty post-image `∅`, which stays `Cost.inf` everywhere via `∞ ∸_∞ ∞ = ∞` rather than collapsing to `S`), and recovers classical `Pow(S)` filtering identically.
+2. Specialized to Boolean `(B0, T0, O0)` via `boolToCost`, `viterbiUpdate` recovers classical `Pow(S)` unconditionally for EVERY state `s'` (with ZERO non-emptiness restriction!).
+3. For ANY ranked belief `(β, τ, λ)`: non-empty finite support normalizes to exact `min_s β'(s) = 0`, while impossible observations (`∀ s', raw s' = ∞`) yield `minAnomaly raw = ∞` and `∀ s', viterbiUpdate ... s' = ∞`. -/
+theorem ranked_belief_recovers_powerset_and_normalizes {n : Nat} {A O : Type}
     (a : A) (o : O) :
-    let β : Fin n → Cost := fun s => boolToCost (B0 s)
-    let τ : Fin n → A → Fin n → Cost := fun s act s' => boolToCost (T0 s act s')
-    let lam : Fin n → O → Cost := fun s' obs => boolToCost (O0 s' obs)
-    (∀ s' : Fin n,
-      viterbiRaw β τ lam a o s' = Cost.finite 0 ↔
-        (O0 s' o = true ∧ ∃ s : Fin n, B0 s = true ∧ T0 s a s' = true)) ∧
-    ((∃ s0 : Fin n, O0 s0 o = true ∧ ∃ s : Fin n, B0 s = true ∧ T0 s a s0 = true) →
+    (∀ (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost),
+      (∀ s, IsBinaryCost (β s)) →
+      (∀ s s', IsBinaryCost (τ s a s')) →
+      (∀ s', IsBinaryCost (lam s' o)) →
+      (∀ s' : Fin n, viterbiUpdate β τ lam a o s' = viterbiRaw β τ lam a o s') ∧
+      (∀ s' : Fin n,
+        viterbiUpdate β τ lam a o s' = Cost.finite 0 ↔
+          (lam s' o = Cost.finite 0 ∧ ∃ s : Fin n, β s = Cost.finite 0 ∧ τ s a s' = Cost.finite 0))) ∧
+    (∀ (B0 : Fin n → Bool) (T0 : Fin n → A → Fin n → Bool) (O0 : Fin n → O → Bool),
+      let β : Fin n → Cost := fun s => boolToCost (B0 s)
+      let τ : Fin n → A → Fin n → Cost := fun s act s' => boolToCost (T0 s act s')
+      let lam : Fin n → O → Cost := fun s' obs => boolToCost (O0 s' obs)
       ∀ s' : Fin n,
         viterbiUpdate β τ lam a o s' = Cost.finite 0 ↔
-          (O0 s' o = true ∧ ∃ s : Fin n, B0 s = true ∧ T0 s a s' = true)) := by
-  dsimp only
-  have hRaw : ∀ s' : Fin n,
-      viterbiRaw (fun s => boolToCost (B0 s)) (fun s act s' => boolToCost (T0 s act s'))
-        (fun s' obs => boolToCost (O0 s' obs)) a o s' = Cost.finite 0 ↔
-        (O0 s' o = true ∧ ∃ s : Fin n, B0 s = true ∧ T0 s a s' = true) := by
+          (O0 s' o = true ∧ ∃ s : Fin n, B0 s = true ∧ T0 s a s' = true)) ∧
+    (∀ (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost),
+      ((∃ s0 : Fin n, viterbiRaw β τ lam a o s0 ≠ Cost.inf) →
+        minAnomaly (viterbiUpdate β τ lam a o) = Cost.finite 0) ∧
+      ((∀ s' : Fin n, viterbiRaw β τ lam a o s' = Cost.inf) →
+        minAnomaly (viterbiRaw β τ lam a o) = Cost.inf ∧
+        (∀ s' : Fin n, viterbiUpdate β τ lam a o s' = Cost.inf))) := by
+  have hBinEq :
+      ∀ (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost),
+        (∀ s, IsBinaryCost (β s)) →
+        (∀ s s', IsBinaryCost (τ s a s')) →
+        (∀ s', IsBinaryCost (lam s' o)) →
+        (∀ s' : Fin n, viterbiUpdate β τ lam a o s' = viterbiRaw β τ lam a o s') ∧
+        (∀ s' : Fin n,
+          viterbiRaw β τ lam a o s' = Cost.finite 0 ↔
+            (lam s' o = Cost.finite 0 ∧ ∃ s : Fin n, β s = Cost.finite 0 ∧ τ s a s' = Cost.finite 0)) := by
+    intro β τ lam hβ hτ hLam
+    have hRawBin : ∀ s' : Fin n, IsBinaryCost (viterbiRaw β τ lam a o s') :=
+      viterbiRaw_binary β τ lam a o hβ hτ hLam
+    have hAnomBin : IsBinaryCost (minAnomaly (viterbiRaw β τ lam a o)) := by
+      unfold minAnomaly
+      apply minCostList_binary
+      intro c hc
+      rcases List.mem_map.mp hc with ⟨s', _, rfl⟩
+      exact hRawBin s'
+    have hEqUpd : ∀ s' : Fin n, viterbiUpdate β τ lam a o s' = viterbiRaw β τ lam a o s' := by
+      intro s'
+      unfold viterbiUpdate
+      rcases hAnomBin with hZero | hInf
+      · rw [hZero]
+        exact Cost.monus_zero _
+      · rw [hInf]
+        dsimp only [spohnNormalize]
+        have hLe : Cost.le (minAnomaly (viterbiRaw β τ lam a o)) (viterbiRaw β τ lam a o s') :=
+          minCostList_le_of_mem (List.mem_map_of_mem (List.mem_finRange s'))
+        rw [hInf] at hLe
+        cases hR : viterbiRaw β τ lam a o s' with
+        | inf => rfl
+        | finite _ =>
+          rw [hR] at hLe
+          exact False.elim hLe
+    have hRawIff : ∀ s' : Fin n,
+        viterbiRaw β τ lam a o s' = Cost.finite 0 ↔
+          (lam s' o = Cost.finite 0 ∧ ∃ s : Fin n, β s = Cost.finite 0 ∧ τ s a s' = Cost.finite 0) := by
+      intro s'
+      unfold viterbiRaw
+      rw [cost_add_eq_zero_iff, minCostList_eq_zero_iff, List.mem_map]
+      constructor
+      · intro ⟨hO, s, _, hAdd⟩
+        rcases (cost_add_eq_zero_iff _ _).mp hAdd with ⟨hB, hT⟩
+        exact ⟨hO, s, hB, hT⟩
+      · intro ⟨hO, s, hB, hT⟩
+        exact ⟨hO, s, List.mem_finRange s, (cost_add_eq_zero_iff _ _).mpr ⟨hB, hT⟩⟩
+    exact ⟨hEqUpd, hRawIff⟩
+  refine ⟨?_, ?_, ?_⟩
+  · intro β τ lam hβ hτ hLam
+    rcases hBinEq β τ lam hβ hτ hLam with ⟨hEqUpd, hRawIff⟩
+    exact ⟨hEqUpd, fun s' => by rw [hEqUpd s']; exact hRawIff s'⟩
+  · intro B0 T0 O0
+    dsimp only
+    rcases hBinEq (fun s => boolToCost (B0 s)) (fun s act s' => boolToCost (T0 s act s'))
+        (fun s' obs => boolToCost (O0 s' obs))
+        (fun s => boolToCost_binary (B0 s))
+        (fun s s' => boolToCost_binary (T0 s a s'))
+        (fun s' => boolToCost_binary (O0 s' o)) with ⟨hEqUpd, hRawIff⟩
     intro s'
-    unfold viterbiRaw
-    rw [cost_add_eq_zero_iff, boolToCost_eq_zero_iff, minCostList_eq_zero_iff, List.mem_map]
+    rw [hEqUpd s', hRawIff s', boolToCost_eq_zero_iff]
     constructor
-    · intro ⟨hO, s, _, hAdd⟩
-      rcases (cost_add_eq_zero_iff _ _).mp hAdd with ⟨hB, hT⟩
+    · intro ⟨hO, s, hB, hT⟩
       exact ⟨hO, s, (boolToCost_eq_zero_iff _).mp hB, (boolToCost_eq_zero_iff _).mp hT⟩
     · intro ⟨hO, s, hB, hT⟩
-      refine ⟨hO, s, List.mem_finRange s, (cost_add_eq_zero_iff _ _).mpr ?_⟩
-      exact ⟨(boolToCost_eq_zero_iff _).mpr hB, (boolToCost_eq_zero_iff _).mpr hT⟩
-  refine ⟨hRaw, ?_⟩
-  intro ⟨s0, hWitness⟩ s'
-  have hS0Zero : viterbiRaw (fun s => boolToCost (B0 s)) (fun s act s' => boolToCost (T0 s act s'))
-      (fun s' obs => boolToCost (O0 s' obs)) a o s0 = Cost.finite 0 :=
-    (hRaw s0).mpr hWitness
-  have hAnomZero : minAnomaly (viterbiRaw (fun s => boolToCost (B0 s))
-      (fun s act s' => boolToCost (T0 s act s'))
-      (fun s' obs => boolToCost (O0 s' obs)) a o) = Cost.finite 0 := by
-    unfold minAnomaly
-    exact minCostList_eq_zero_iff.mpr (List.mem_map.mpr ⟨s0, List.mem_finRange s0, hS0Zero⟩)
-  unfold viterbiUpdate
-  rw [hAnomZero, Cost.monus_zero]
-  exact hRaw s'
+      exact ⟨hO, s, (boolToCost_eq_zero_iff _).mpr hB, (boolToCost_eq_zero_iff _).mpr hT⟩
+  · intro β τ lam
+    constructor
+    · intro ⟨s0, hFin⟩
+      rcases viterbiUpdate_minAnomaly_zero β τ lam a o s0 hFin with ⟨_, _, _, hAnom⟩
+      exact hAnom
+    · intro hAllInf
+      have hAnomInf : minAnomaly (viterbiRaw β τ lam a o) = Cost.inf := by
+        unfold minAnomaly
+        apply minCostList_eq_inf_of_all_inf
+        intro c hc
+        rcases List.mem_map.mp hc with ⟨s', _, rfl⟩
+        exact hAllInf s'
+      refine ⟨hAnomInf, ?_⟩
+      intro s'
+      unfold viterbiUpdate
+      rw [hAnomInf]
+      rfl
 
-/-- Non-Collapse Theorem and 1-Bit Sensor-Flip Separation:
-1. Whenever any state has finite raw Viterbi cost (`viterbiRaw β τ lam a o s0 ≠ Cost.inf`), normalized belief filtering ALWAYS retains a finite-discrepancy state `sStar` at normalized rank `0` (`viterbiUpdate ... sStar = Cost.finite 0` and `viterbiRaw ... sStar ≠ Cost.inf`).
-2. Concrete 2-state 1-bit sensor-flip witness: classical `{0, ∞}` `Pow(S)` collapses to empty belief (`∀ s', raw s' = Cost.inf`), whereas finite-discrepancy ranked belief retains the true state at normalized rank `0`. -/
+/-- Non-Collapse Theorem and 1-Bit Sensor-Flip / Contradiction Detection Separation:
+1. Whenever any state has finite raw Viterbi cost (`viterbiRaw β τ lam a o s0 ≠ Cost.inf`), guarded normalized belief filtering ALWAYS retains a finite-discrepancy state `sStar` at normalized rank `0` and normalizes `minAnomaly (viterbiUpdate ...) = Cost.finite 0`.
+2. Concrete 2-state witness separating impossible observation from 1-bit sensor glitch:
+   - Classical `{0, ∞}` `Pow(S)` has `minAnomaly raw = Cost.inf` and guarded `viterbiUpdate` returns `Cost.inf` on ALL states (faithfully preserving `∅` without collapsing to `S`).
+   - Finite-discrepancy ranked belief detects the 1-bit glitch via strictly positive anomaly `minAnomaly raw = Cost.finite 1` (`1 > 0`), retains the true state at normalized rank `0`, and normalizes `minAnomaly update = Cost.finite 0`. -/
 theorem ranked_belief_non_collapse :
     (∀ {n : Nat} {A O : Type}
       (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
@@ -180,49 +350,33 @@ theorem ranked_belief_non_collapse :
       viterbiRaw β τ lam a o s0 ≠ Cost.inf →
       ∃ sStar : Fin n,
         viterbiRaw β τ lam a o sStar ≠ Cost.inf ∧
-        viterbiUpdate β τ lam a o sStar = Cost.finite 0) ∧
+        viterbiUpdate β τ lam a o sStar = Cost.finite 0 ∧
+        minAnomaly (viterbiUpdate β τ lam a o) = Cost.finite 0) ∧
     (let β0 : Fin 2 → Cost := fun s => if s.val = 0 then Cost.finite 0 else Cost.inf
      let τ0 : Fin 2 → Unit → Fin 2 → Cost := fun s _ s' => if s = s' then Cost.finite 0 else Cost.inf
      let lamPow : Fin 2 → Bool → Cost := fun s o => if (s.val == 0) == o then Cost.finite 0 else Cost.inf
      let lamRanked : Fin 2 → Bool → Cost := fun s o => if (s.val == 0) == o then Cost.finite 0 else Cost.finite 1
+     minAnomaly (viterbiRaw β0 τ0 lamPow () false) = Cost.inf ∧
      (∀ s' : Fin 2, viterbiRaw β0 τ0 lamPow () false s' = Cost.inf) ∧
-     viterbiUpdate β0 τ0 lamRanked () false ⟨0, by decide⟩ = Cost.finite 0) := by
+     (∀ s' : Fin 2, viterbiUpdate β0 τ0 lamPow () false s' = Cost.inf) ∧
+     minAnomaly (viterbiRaw β0 τ0 lamRanked () false) = Cost.finite 1 ∧
+     viterbiUpdate β0 τ0 lamRanked () false ⟨0, by decide⟩ = Cost.finite 0 ∧
+     minAnomaly (viterbiUpdate β0 τ0 lamRanked () false) = Cost.finite 0) := by
   constructor
   · intro n A O β τ lam a o s0 hFinite
-    have hNonEmpty : (List.finRange n).map (viterbiRaw β τ lam a o) ≠ [] := by
-      intro hNil
-      have hMem : viterbiRaw β τ lam a o s0 ∈ (List.finRange n).map (viterbiRaw β τ lam a o) :=
-        List.mem_map_of_mem (List.mem_finRange s0)
-      rw [hNil] at hMem
-      cases hMem
-    rcases minCostList_attained hNonEmpty with ⟨cMin, hcIn, hcEq⟩
-    rcases List.mem_map.mp hcIn with ⟨sStar, _, hsStarEq⟩
-    have hAnomEq : minAnomaly (viterbiRaw β τ lam a o) = viterbiRaw β τ lam a o sStar := by
-      unfold minAnomaly
-      rw [hcEq, hsStarEq]
-    have hMinLe : Cost.le (viterbiRaw β τ lam a o sStar) (viterbiRaw β τ lam a o s0) := by
-      rw [← hAnomEq]
-      exact minCostList_le_of_mem (List.mem_map_of_mem (List.mem_finRange s0))
-    have hNotInf : viterbiRaw β τ lam a o sStar ≠ Cost.inf := by
-      intro hInf
-      rw [hInf] at hMinLe
-      cases h0 : viterbiRaw β τ lam a o s0 with
-      | inf => exact hFinite h0
-      | finite _ =>
-        rw [h0] at hMinLe
-        exact False.elim hMinLe
-    refine ⟨sStar, hNotInf, ?_⟩
-    unfold viterbiUpdate
-    rw [hAnomEq, Cost.monus_self]
+    exact viterbiUpdate_minAnomaly_zero β τ lam a o s0 hFinite
   · dsimp only
-    constructor
+    refine ⟨rfl, ?_, ?_, rfl, rfl, rfl⟩
     · intro s'
       match s' with
       | ⟨0, _⟩ => rfl
       | ⟨1, _⟩ => rfl
-    · rfl
+    · intro s'
+      match s' with
+      | ⟨0, _⟩ => rfl
+      | ⟨1, _⟩ => rfl
 
-/-- True-State Rank Bound Theorem: for any true transition `sTrue --(a, o)--> sTrue'`, both unnormalized `viterbiRaw` and normalized `viterbiUpdate` at `sTrue'` are bounded above by `β(sTrue) + τ(sTrue, a, sTrue') + λ(sTrue', o)`. -/
+/-- True-State Rank Bound Theorem: for any true transition `sTrue --(a, o)--> sTrue'`, both unnormalized `viterbiRaw` and guarded normalized `viterbiUpdate` at `sTrue'` are bounded above by `β(sTrue) + τ(sTrue, a, sTrue') + λ(sTrue', o)`. -/
 theorem ranked_belief_true_state_bound {n : Nat} {A O : Type}
     (β : Fin n → Cost) (τ : Fin n → A → Fin n → Cost) (lam : Fin n → O → Cost)
     (sTrue sTrue' : Fin n) (a : A) (o : O) :
@@ -241,8 +395,10 @@ theorem ranked_belief_true_state_bound {n : Nat} {A O : Type}
     unfold viterbiRaw
     rw [Cost.add_comm (Cost.add (β sTrue) (τ sTrue a sTrue')) (lam sTrue' o)]
     exact Cost.add_le_add (Cost.le_refl (lam sTrue' o)) hMinLe
+  have hAnomLe : Cost.le (minAnomaly (viterbiRaw β τ lam a o)) (viterbiRaw β τ lam a o sTrue') :=
+    minCostList_le_of_mem (List.mem_map_of_mem (List.mem_finRange sTrue'))
   have hNormLe : Cost.le (viterbiUpdate β τ lam a o sTrue') (viterbiRaw β τ lam a o sTrue') :=
-    Cost.monus_le_self _ _
+    spohnNormalize_le_self_of_min_le hAnomLe
   exact ⟨hRawLe, hNormLe, Cost.le_trans hNormLe hRawLe⟩
 
 /-- Accumulated transition and observation discrepancy along a true state trajectory `s0 → ... → sT`. -/

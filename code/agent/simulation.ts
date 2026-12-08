@@ -20,12 +20,14 @@
  * zero hidden-state predicate catalogs, zero F_eval leakage during training!
  */
 
+import { createHash } from 'node:crypto'
 import {
   type AgentState,
   BinaryMinHeap,
   type CausalAuditReport,
   type DiscreteProblem,
   type EvaluationReport,
+  type FiniteBeliefSet,
   type GenerationTelemetry,
   MetaEvolutionEngine,
   type MeteredSolverFn,
@@ -33,6 +35,8 @@ import {
   type PrimitiveAction,
   ProtectedEvaluationBoundary,
   auditCapability,
+  beliefFromKeys,
+  beliefObservation,
   bigintAbs,
   createInitialAgent,
   createMeteredProblem,
@@ -177,6 +181,7 @@ export interface HanoiSpec {
   readonly numDisks: number
   readonly startPeg: number
   readonly goalPeg: number
+  readonly initialPegs?: readonly number[]
   readonly actionLabels?: readonly [string, string, string, string, string, string]
 }
 
@@ -206,7 +211,11 @@ export function makeHanoiProblem(spec: HanoiSpec): DiscreteProblem {
   const parse = (key: string): number[] => key.split(',').map(Number)
   const encode = (pegs: readonly number[]): string => pegs.join(',')
 
-  const startKey = encode(Array.from({ length: spec.numDisks }, () => spec.startPeg))
+  const startPegs =
+    spec.initialPegs !== undefined
+      ? [...spec.initialPegs]
+      : Array.from({ length: spec.numDisks }, () => spec.startPeg)
+  const startKey = encode(startPegs)
   const goalKey = encode(Array.from({ length: spec.numDisks }, () => spec.goalPeg))
 
   const step = (stateKey: string, actionId: string): string | null => {
@@ -657,6 +666,118 @@ export interface BenchmarkSuite {
   readonly transferSuite: readonly DiscreteProblem[]
 }
 
+/**
+ * Computes an action-label-invariant canonical structural signature for a `DiscreteProblem`
+ * by fingerprinting its initial belief cardinality, sorted action-cost multiset, `maxExecCost`,
+ * observable channel arity, and bounded canonical BFS transition-graph isomorphism profile
+ * (up to 48 belief nodes). Catches BOTH exact duplicates AND action-relabeled geometric twins!
+ */
+export function canonicalProblemStructureSignature(problem: DiscreteProblem): string {
+  const sortedCosts = problem.actions
+    .map(a => a.cost.toString())
+    .sort()
+    .join(',')
+  const startBelief = beliefFromKeys(problem.initialBeliefKeys)
+  const startObs = beliefObservation(startBelief, problem)
+
+  // Assign deterministic BFS discovery IDs to beliefs, sorting anonymous outgoing transitions
+  // purely by (actionCost, nextObsChannels, nextBeliefSize, nextIsGoal) — 100% label-invariant!
+  const beliefIdByKey = new Map<string, number>([[startBelief.canonicalKey(), 0]])
+  const queue: FiniteBeliefSet<string>[] = [startBelief]
+  const nodeSignatures: string[] = []
+  let head = 0
+  const maxNodes = 48
+
+  while (head < queue.length && head < maxNodes) {
+    const cur = queue[head]!
+    const curId = head
+    head += 1
+    const curObs = beliefObservation(cur, problem)
+    const curGoal = cur.allSatisfyGoal(problem.isGoal) ? 'G' : 'N'
+    const curH = problem.surfaceHeuristic(curObs).toString()
+
+    const edgeSpecs: { readonly sortKey: string; readonly nextBelief: FiniteBeliefSet<string> | null }[] = []
+    for (const act of problem.actions) {
+      const nxt = cur.stepAction(problem.step, act.id, true)
+      if (nxt === null) {
+        edgeSpecs.push({ sortKey: `c${act.cost.toString()}:X`, nextBelief: null })
+      } else {
+        const nObs = beliefObservation(nxt, problem)
+        const nGoal = nxt.allSatisfyGoal(problem.isGoal) ? 'G' : 'N'
+        const nH = problem.surfaceHeuristic(nObs).toString()
+        const nCh = nObs.channels.map(c => c.toString()).join(',')
+        edgeSpecs.push({
+          sortKey: `c${act.cost.toString()}:b${nxt.size().toString()}:${nGoal}:h${nH}:[${nCh}]`,
+          nextBelief: nxt,
+        })
+      }
+    }
+    edgeSpecs.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0))
+
+    const resolvedEdges: string[] = []
+    for (const es of edgeSpecs) {
+      if (es.nextBelief === null) {
+        resolvedEdges.push(es.sortKey)
+      } else {
+        const bk = es.nextBelief.canonicalKey()
+        let nid = beliefIdByKey.get(bk)
+        if (nid === undefined && queue.length < maxNodes) {
+          nid = queue.length
+          beliefIdByKey.set(bk, nid)
+          queue.push(es.nextBelief)
+        }
+        resolvedEdges.push(`${es.sortKey}->${nid !== undefined ? nid : 'CAP'}`)
+      }
+    }
+
+    nodeSignatures.push(
+      `#${curId}:b${cur.size().toString()}:${curGoal}:h${curH}:[${curObs.channels.map(c => c.toString()).join(',')}]:{${resolvedEdges.join(';')}}`,
+    )
+  }
+
+  const raw = JSON.stringify({
+    initBeliefCount: problem.initialBeliefKeys.length,
+    channelArity: startObs.channels.length,
+    sortedCosts,
+    maxExecCost: problem.maxExecCost !== undefined ? problem.maxExecCost.toString() : 'none',
+    nodes: nodeSignatures,
+  })
+  return createHash('sha256').update(raw).digest('hex')
+}
+
+/**
+ * Fail-closed structural disjointness gate proving `F_train ∩ F_eval = ∅` BOTH by task ID
+ * AND by action-label-invariant canonical transition-graph structure!
+ */
+export function assertTrainEvalDisjoint(
+  trainTasks: readonly DiscreteProblem[],
+  evalTasks: readonly DiscreteProblem[],
+): void {
+  const trainIds = new Set<string>()
+  const trainSigToId = new Map<string, string>()
+
+  for (const t of trainTasks) {
+    trainIds.add(t.id)
+    const sig = canonicalProblemStructureSignature(t)
+    if (!trainSigToId.has(sig)) {
+      trainSigToId.set(sig, t.id)
+    }
+  }
+
+  for (const e of evalTasks) {
+    if (trainIds.has(e.id)) {
+      throw new Error(`F_train ∩ F_eval VIOLATION: duplicate task id '${e.id}'`)
+    }
+    const sig = canonicalProblemStructureSignature(e)
+    const matchedTrain = trainSigToId.get(sig)
+    if (matchedTrain !== undefined) {
+      throw new Error(
+        `F_train ∩ F_eval STRUCTURAL VIOLATION: eval task '${e.id}' shares identical canonical structure with train task '${matchedTrain}' (sig=${sig.slice(0, 12)})`,
+      )
+    }
+  }
+}
+
 export function buildBenchmarkSuite(): BenchmarkSuite {
   // Strictly disjoint training curriculum (Domains A, B, C, D only — ZERO Domain E!)
   const trainCurriculum: DiscreteProblem[] = [
@@ -744,13 +865,13 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
     }),
   ]
 
-  // Co-Evolution Challenge Pool (Domains A, B, C, D only — ZERO Domain E!)
+  // Co-Evolution Challenge Pool (strictly disjoint from F_eval in BOTH ID and geometry!)
   const challengePool: DiscreteProblem[] = [
     makeMultiStageLockProblem({
-      id: 'B_coev_lock7',
+      id: 'B_coev_lock5',
       domain: DOMAIN_B,
-      family: 'lock_7',
-      stages: 7,
+      family: 'lock_5',
+      stages: 5,
     }),
     makeHanoiProblem({
       id: 'B_coev_hanoi4_01',
@@ -777,7 +898,7 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
       modB: 5,
       modC: 4,
       goalA: 1,
-      goalB: 4,
+      goalB: 1,
       goalC: 2,
       maxExecCost: 10n,
       actionLabels: {
@@ -796,15 +917,15 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
       },
     }),
     makePartialObsHomingProblem({
-      id: 'D_coev_4mode',
+      id: 'D_coev_3mode',
       domain: DOMAIN_D,
-      family: 'homing_4mode',
-      trackLen: 5,
-      numModes: 4,
+      family: 'homing_3mode',
+      trackLen: 3,
+      numModes: 3,
     }),
   ]
 
-  // 24 Held-Out Unseen Evaluation Tasks (F_eval — NEVER seen during training!)
+  // 24 Held-Out Unseen Evaluation Tasks (F_eval — strictly structurally disjoint from F_train!)
   const domainAEval: DiscreteProblem[] = [
     makeCyclicKeyDoorProblem({
       id: 'A_eval_1',
@@ -855,19 +976,21 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
 
   const domainBEval: DiscreteProblem[] = [
     makeHanoiProblem({
-      id: 'B_eval_hanoi3',
+      id: 'B_eval_hanoi4_mixed',
       domain: DOMAIN_B,
-      family: 'hanoi_3',
-      numDisks: 3,
+      family: 'hanoi_4_mixed',
+      numDisks: 4,
       startPeg: 0,
+      initialPegs: [1, 0, 0, 0],
       goalPeg: 2,
     }),
     makeHanoiProblem({
-      id: 'B_eval_hanoi4',
+      id: 'B_eval_hanoi4_split',
       domain: DOMAIN_B,
-      family: 'hanoi_4',
+      family: 'hanoi_4_split',
       numDisks: 4,
       startPeg: 0,
+      initialPegs: [2, 1, 0, 0],
       goalPeg: 2,
     }),
     makeHanoiProblem({
@@ -933,11 +1056,11 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
       id: 'C_eval_4',
       domain: DOMAIN_C,
       family: 'rewrite_torus',
-      modA: 8,
-      modB: 5,
+      modA: 9,
+      modB: 7,
       modC: 4,
-      goalA: 1,
-      goalB: 4,
+      goalA: 6,
+      goalB: 5,
       goalC: 2,
       maxExecCost: 10n,
     }),
@@ -993,7 +1116,7 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
     }),
   ]
 
-  // Withheld Cross-Domain Transfer Suite E (completely relabeled actions, NEVER in training!)
+  // Withheld Cross-Domain Transfer Suite E (completely relabeled actions AND distinct geometry!)
   const domainEEval: DiscreteProblem[] = [
     makeCyclicKeyDoorProblem({
       id: 'E_eval_1_vault_conduit',
@@ -1014,8 +1137,9 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
       id: 'E_eval_2_crane_stack',
       domain: DOMAIN_E,
       family: 'xfer_crane_stack',
-      numDisks: 4,
+      numDisks: 5,
       startPeg: 0,
+      initialPegs: [0, 0, 0, 0, 1],
       goalPeg: 2,
       actionLabels: [
         'crane_ab',
@@ -1030,11 +1154,11 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
       id: 'E_eval_3_signal_filter',
       domain: DOMAIN_E,
       family: 'xfer_signal_filter',
-      modA: 8,
+      modA: 11,
       modB: 5,
       modC: 4,
       goalA: 1,
-      goalB: 4,
+      goalB: 3,
       goalC: 2,
       maxExecCost: 10n,
       actionLabels: {
@@ -1077,6 +1201,9 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
     ...domainEEval,
   ]
 
+  // Fail-closed proof of F_train ∩ F_eval = ∅ (IDs AND label-invariant structure!)
+  assertTrainEvalDisjoint([...trainCurriculum, ...challengePool], evalSuite)
+
   return {
     trainCurriculum,
     challengePool,
@@ -1092,39 +1219,55 @@ export function buildBenchmarkSuite(): BenchmarkSuite {
 export interface TrainedSurfaceTable {
   readonly policyByObs: ReadonlyMap<string, string>
   readonly trainSolved: bigint
+  readonly trainingPasses: bigint
+  readonly trainingFuelUsed: bigint
 }
 
 /**
- * Trains GreedySurfaceBaseline on F_train under identical fuel budget B, recording
- * observed winning `(domain:obsKey) -> actionId` surface state-action pairs.
+ * Trains GreedySurfaceBaseline on F_train across `trainingPasses` iterative passes under
+ * identical per-task fuel budget `budget` (matching EvolvingLinkAgent's multi-generation
+ * training budget) with full conformant belief-set tracking (`FiniteBeliefSet<string>`).
  */
 export function trainGreedySurfaceBaseline(
   trainTasks: readonly DiscreteProblem[],
   budget: bigint,
+  trainingPasses = 5,
 ): TrainedSurfaceTable {
   const policyByObs = new Map<string, string>()
-  let trainSolved = 0n
+  const solvedIds = new Set<string>()
+  let trainingFuelUsed = 0n
 
-  for (const prob of trainTasks) {
-    const handle = createMeteredProblem(prob, budget)
-    const res = runGreedySurfaceSearch(handle.problem, handle.meter.maxSteps, handle.meter.stepsUsed, policyByObs)
-    if (res.solved) {
-      trainSolved += 1n
-      // Record surface state-action transitions from the verified training trajectory
-      let cur = prob.startKey
-      for (const act of res.ops) {
-        const oKey = `${prob.domain}:${prob.observe(cur).key}`
-        if (!policyByObs.has(oKey)) {
+  for (let pass = 0; pass < trainingPasses; pass += 1) {
+    for (const prob of trainTasks) {
+      const handle = createMeteredProblem(prob, budget)
+      const res = runGreedySurfaceSearch(
+        handle.problem,
+        handle.meter.maxSteps,
+        handle.meter.stepsUsed,
+        policyByObs,
+      )
+      trainingFuelUsed += handle.meter.stepsUsed()
+      if (res.solved) {
+        solvedIds.add(prob.id)
+        // Record surface observation -> action transitions along the conformant belief trace
+        let curBelief: FiniteBeliefSet<string> | null = beliefFromKeys(prob.initialBeliefKeys)
+        for (const act of res.ops) {
+          if (curBelief === null) break
+          const obs = beliefObservation(curBelief, prob)
+          const oKey = `${prob.domain}:${obs.key}`
           policyByObs.set(oKey, act)
+          curBelief = curBelief.stepAction(prob.step, act, true)
         }
-        const nxt = prob.step(cur, act)
-        if (nxt === null) break
-        cur = nxt
       }
     }
   }
 
-  return { policyByObs, trainSolved }
+  return {
+    policyByObs,
+    trainSolved: BigInt(solvedIds.size),
+    trainingPasses: BigInt(trainingPasses),
+    trainingFuelUsed,
+  }
 }
 
 function runGreedySurfaceSearch(
@@ -1141,17 +1284,18 @@ function runGreedySurfaceSearch(
   })
 
   interface BeamItem {
-    readonly state: string
+    readonly belief: FiniteBeliefSet<string>
     readonly ops: readonly string[]
     readonly gExec: bigint
     readonly h: bigint
     readonly policyMatch: number
   }
 
-  const startObs = meteredProblem.observe(meteredProblem.startKey)
+  const startBelief = beliefFromKeys(meteredProblem.initialBeliefKeys)
+  const startObs = beliefObservation(startBelief, meteredProblem)
   let beam: BeamItem[] = [
     {
-      state: meteredProblem.startKey,
+      belief: startBelief,
       ops: [],
       gExec: 0n,
       h: meteredProblem.surfaceHeuristic(startObs),
@@ -1165,10 +1309,10 @@ function runGreedySurfaceSearch(
     const nextPool: BeamItem[] = []
     for (const node of beam) {
       if (stepsUsed() >= maxSteps) break
-      if (meteredProblem.isGoal(node.state)) {
+      if (node.belief.allSatisfyGoal(meteredProblem.isGoal)) {
         return { solved: true, ops: node.ops }
       }
-      const curObsKey = `${meteredProblem.domain}:${meteredProblem.observe(node.state).key}`
+      const curObsKey = `${meteredProblem.domain}:${beliefObservation(node.belief, meteredProblem).key}`
       const preferredAction = learnedPolicy.get(curObsKey)
 
       for (const act of actions) {
@@ -1177,17 +1321,17 @@ function runGreedySurfaceSearch(
         if (meteredProblem.maxExecCost !== undefined && nextG > meteredProblem.maxExecCost) {
           continue
         }
-        const nextState = meteredProblem.step(node.state, act.id)
-        if (nextState === null) continue
+        const nextBelief = node.belief.stepAction(meteredProblem.step, act.id, true)
+        if (nextBelief === null) continue
         const nextOps = [...node.ops, act.id]
-        if (meteredProblem.isGoal(nextState)) {
+        if (nextBelief.allSatisfyGoal(meteredProblem.isGoal)) {
           return { solved: true, ops: nextOps }
         }
-        const nextObs = meteredProblem.observe(nextState)
+        const nextObs = beliefObservation(nextBelief, meteredProblem)
         if (visitedObs.has(nextObs.key)) continue
         visitedObs.add(nextObs.key)
         nextPool.push({
-          state: nextState,
+          belief: nextBelief,
           ops: nextOps,
           gExec: nextG,
           h: meteredProblem.surfaceHeuristic(nextObs),
@@ -1225,21 +1369,27 @@ export interface TrainedSymmetricL1Model {
   /** Symmetric (undirected) Bellman potential trained on observed F_train edges per domain. */
   readonly symmetricPotential: ReadonlyMap<string, bigint>
   readonly trainSolved: bigint
+  readonly trainingPasses: bigint
+  readonly trainingFuelUsed: bigint
 }
 
 /**
- * Trains SymmetricL1Baseline on F_train under identical budget B:
- * explores observed coarse transitions on F_train and fits a symmetric/additive L_1
- * distance potential `phi(domain:obsKey)` to goal observations (naturally exhibiting the
- * proved L_1 Zero-Curl Obstruction on directed cycles and coarse observation collisions!).
+ * Trains SymmetricL1Baseline on F_train across `trainingPasses` iterative passes under
+ * identical fuel budget B (matching EvolvingLinkAgent's multi-generation training budget)
+ * with observation-matched conformant belief-set tracking (`FiniteBeliefSet<string>`).
  */
 export function trainSymmetricL1Baseline(
   trainTasks: readonly DiscreteProblem[],
   budget: bigint,
+  trainingPasses = 5,
 ): TrainedSymmetricL1Model {
   const undirectedAdj = new Map<string, { readonly to: string; readonly cost: bigint }[]>()
+  const seenUndirectedEdge = new Set<string>()
   const goalObsKeys = new Set<string>()
   const addUndirected = (u: string, v: string, cost: bigint): void => {
+    const ek = `${u}|${v}|${cost.toString()}`
+    if (seenUndirectedEdge.has(ek)) return
+    seenUndirectedEdge.add(ek)
     let lu = undirectedAdj.get(u)
     if (lu === undefined) {
       lu = []
@@ -1254,58 +1404,70 @@ export function trainSymmetricL1Baseline(
     lv.push({ to: u, cost })
   }
 
-  let trainSolved = 0n
-  const emptyPot = new Map<string, bigint>()
+  const solveReverseDijkstra = (): Map<string, bigint> => {
+    const pot = new Map<string, bigint>()
+    const heap = new BinaryMinHeap<{ readonly k: string; readonly d: bigint }>((a, b) => {
+      if (a.d !== b.d) return a.d < b.d ? -1 : 1
+      return a.k < b.k ? -1 : a.k > b.k ? 1 : 0
+    })
 
-  for (const prob of trainTasks) {
-    const handle = createMeteredProblem(prob, budget)
-    const res = runSymmetricL1AStar(
-      handle.problem,
-      handle.meter.maxSteps,
-      handle.meter.stepsUsed,
-      emptyPot,
-      (fromObs, toObs, cost, goalHit) => {
-        const u = `${prob.domain}:${fromObs}`
-        const v = `${prob.domain}:${toObs}`
-        addUndirected(u, v, cost)
-        if (goalHit) {
-          goalObsKeys.add(v)
-        }
-      },
-    )
-    if (res.solved) {
-      trainSolved += 1n
+    for (const gk of [...goalObsKeys].sort()) {
+      pot.set(gk, 0n)
+      heap.push({ k: gk, d: 0n })
     }
-  }
 
-  // Exact integer reverse Dijkstra over the symmetric undirected observed graph
-  const symmetricPotential = new Map<string, bigint>()
-  const heap = new BinaryMinHeap<{ readonly k: string; readonly d: bigint }>((a, b) => {
-    if (a.d !== b.d) return a.d < b.d ? -1 : 1
-    return a.k < b.k ? -1 : a.k > b.k ? 1 : 0
-  })
-
-  for (const gk of [...goalObsKeys].sort()) {
-    symmetricPotential.set(gk, 0n)
-    heap.push({ k: gk, d: 0n })
-  }
-
-  while (!heap.isEmpty()) {
-    const cur = heap.pop()
-    if (cur === undefined) break
-    const best = symmetricPotential.get(cur.k)
-    if (best !== undefined && best < cur.d) continue
-    for (const edge of undirectedAdj.get(cur.k) ?? []) {
-      const cand = cur.d + edge.cost
-      const prev = symmetricPotential.get(edge.to)
-      if (prev === undefined || cand < prev) {
-        symmetricPotential.set(edge.to, cand)
-        heap.push({ k: edge.to, d: cand })
+    while (!heap.isEmpty()) {
+      const cur = heap.pop()
+      if (cur === undefined) break
+      const best = pot.get(cur.k)
+      if (best !== undefined && best < cur.d) continue
+      for (const edge of undirectedAdj.get(cur.k) ?? []) {
+        const cand = cur.d + edge.cost
+        const prev = pot.get(edge.to)
+        if (prev === undefined || cand < prev) {
+          pot.set(edge.to, cand)
+          heap.push({ k: edge.to, d: cand })
+        }
       }
     }
+    return pot
   }
 
-  return { symmetricPotential, trainSolved }
+  const solvedIds = new Set<string>()
+  let symmetricPotential = new Map<string, bigint>()
+  let trainingFuelUsed = 0n
+
+  for (let pass = 0; pass < trainingPasses; pass += 1) {
+    for (const prob of trainTasks) {
+      const handle = createMeteredProblem(prob, budget)
+      const res = runSymmetricL1AStar(
+        handle.problem,
+        handle.meter.maxSteps,
+        handle.meter.stepsUsed,
+        symmetricPotential,
+        (fromObs, toObs, cost, goalHit) => {
+          const u = `${prob.domain}:${fromObs}`
+          const v = `${prob.domain}:${toObs}`
+          addUndirected(u, v, cost)
+          if (goalHit) {
+            goalObsKeys.add(v)
+          }
+        },
+      )
+      trainingFuelUsed += handle.meter.stepsUsed()
+      if (res.solved) {
+        solvedIds.add(prob.id)
+      }
+    }
+    symmetricPotential = solveReverseDijkstra()
+  }
+
+  return {
+    symmetricPotential,
+    trainSolved: BigInt(solvedIds.size),
+    trainingPasses: BigInt(trainingPasses),
+    trainingFuelUsed,
+  }
 }
 
 function runSymmetricL1AStar(
@@ -1323,7 +1485,7 @@ function runSymmetricL1AStar(
   })
 
   interface AStarNode {
-    readonly state: string
+    readonly belief: FiniteBeliefSet<string>
     readonly obsKey: string
     readonly ops: readonly string[]
     readonly g: bigint
@@ -1340,7 +1502,8 @@ function runSymmetricL1AStar(
     return surf
   }
 
-  const startObs = meteredProblem.observe(meteredProblem.startKey)
+  const startBelief = beliefFromKeys(meteredProblem.initialBeliefKeys)
+  const startObs = beliefObservation(startBelief, meteredProblem)
   const open = new BinaryMinHeap<AStarNode>((a, b) => {
     if (a.f !== b.f) return a.f < b.f ? -1 : 1
     if (a.g !== b.g) return a.g < b.g ? -1 : 1
@@ -1348,7 +1511,7 @@ function runSymmetricL1AStar(
   })
 
   open.push({
-    state: meteredProblem.startKey,
+    belief: startBelief,
     obsKey: startObs.key,
     ops: [],
     g: 0n,
@@ -1356,12 +1519,15 @@ function runSymmetricL1AStar(
     lex: '',
   })
 
-  // Fixed coarse representation collapses states sharing identical raw observation
+  // Fixed coarse representation collapses beliefs sharing identical raw observation
   const closedObs = new Map<string, bigint>([[startObs.key, 0n]])
 
   while (!open.isEmpty() && stepsUsed() < maxSteps) {
     const cur = open.pop()
     if (cur === undefined) break
+    if (cur.belief.allSatisfyGoal(meteredProblem.isGoal)) {
+      return { solved: true, ops: cur.ops }
+    }
 
     for (const act of actions) {
       if (stepsUsed() >= maxSteps) break
@@ -1369,10 +1535,10 @@ function runSymmetricL1AStar(
       if (meteredProblem.maxExecCost !== undefined && nextG > meteredProblem.maxExecCost) {
         continue
       }
-      const nextState = meteredProblem.step(cur.state, act.id)
-      if (nextState === null) continue
-      const nextObs = meteredProblem.observe(nextState)
-      const hitGoal = meteredProblem.isGoal(nextState)
+      const nextBelief = cur.belief.stepAction(meteredProblem.step, act.id, true)
+      if (nextBelief === null) continue
+      const nextObs = beliefObservation(nextBelief, meteredProblem)
+      const hitGoal = nextBelief.allSatisfyGoal(meteredProblem.isGoal)
       if (onEdge !== undefined) {
         onEdge(cur.obsKey, nextObs.key, act.cost, hitGoal)
       }
@@ -1386,7 +1552,7 @@ function runSymmetricL1AStar(
       }
       closedObs.set(nextObs.key, nextG)
       open.push({
-        state: nextState,
+        belief: nextBelief,
         obsKey: nextObs.key,
         ops: nextOps,
         g: nextG,
@@ -1465,13 +1631,13 @@ export function runHeadToHeadSimulation(
 
   // === PHASE 1: TRAINING (STRICTLY ON F_train, ZERO ACCESS TO F_eval!) ===
 
-  // 1. Train GreedySurfaceBaseline on F_train (equal training access & budget)
-  const surfaceTrained = trainGreedySurfaceBaseline(fullTrainTasks, budget)
+  // 1. Train GreedySurfaceBaseline on F_train (equal multi-pass budget matching generations!)
+  const surfaceTrained = trainGreedySurfaceBaseline(fullTrainTasks, budget, generations)
   const surfaceAgent = createInitialAgent('greedy_surface_baseline', { frontierWidth: 1n })
   const surfaceSolver = makeGreedySurfaceSolver(surfaceTrained)
 
-  // 2. Train SymmetricL1Baseline on F_train (equal training access & budget)
-  const symL1Trained = trainSymmetricL1Baseline(fullTrainTasks, budget)
+  // 2. Train SymmetricL1Baseline on F_train (equal multi-pass budget matching generations!)
+  const symL1Trained = trainSymmetricL1Baseline(fullTrainTasks, budget, generations)
   const symL1Agent = createInitialAgent('symmetric_l1_baseline', { frontierWidth: 1n })
   const symL1Solver = makeSymmetricL1Solver(symL1Trained)
 

@@ -96,15 +96,15 @@ $$W_{\mathrm{res}} < 2^{DL_L(p^*) + 1} \cdot t(p^*)$$
 $$DL_L(p^*) \le \log_2\!\left(\frac{B}{t(p^*)}\right) - 1$$
 
 Furthermore, changing the underlying universal reference machine shifts `DL_L` by an additive compiler constant `c_U`, scaling worst-case search work by `2^{c_U}`.
-4. **Incremental Conditional-Complexity Bridge.** Solving a deep target `p_m` with initial description length `DL_{L_0}(p_m) ≫ log_2 B` in polynomial total work strictly requires an incremental curriculum `P_1, ..., P_m` along which updating `L_{i−1} → L_i` keeps every step inside the logarithmic window:
+4. **Incremental Conditional-Complexity Bridge.** Solving a deep target `p_m` with initial description length `DL_{L_0}(p_m) ≫ log_2 B` in polynomial total work strictly requires an incremental curriculum `P_1, ..., P_m` along which updating `L_{i−1} → L_i` keeps every stage inside the logarithmic tractability band with exponent `0 < c_0 < 1`:
 
-$$DL_{L_{i-1}}(p_i) \le c_0 \log_2 B \qquad \forall i \in \{1, \dots, m\}$$
+$$DL_{L_{i-1}}(p_i) \le \min\left(c_0 \log_2 B,\; \log_2\!\left(\frac{B}{t(p_i)}\right) - 1\right) \qquad \forall i \in \{1, \dots, m\}$$
 
-Under this bridge condition, total cumulative discovery work collapses from exponential `2^{DL_{L_0}(p_m)}` to polynomial `Σ_{i=1}^m O(B^{c_0} · t(p_i))`.
+Under this bridge condition, each stage finishes strictly inside budget `B` (`W_{res,i} < 2 · B^{c_0} · t(p_i) ≤ B`), collapsing total cumulative discovery work from exponential `2^{DL_{L_0}(p_m)}` to polynomial `Σ_{i=1}^m O(B^{c_0} · t(p_i))`.
 
-**Proof.** Let `k^* = ⌈DL_L(p^*) + log_2 t(p^*)⌉`. Then `⌊2^{k^* − DL_L(p^*)}⌋ ≥ t(p^*)`, so `p^*` completes by phase `k^*`. Since `k^* < DL_L(p^*) + log_2 t(p^*) + 1`, summing work across active programs and applying Lemma 2.1 gives `W_res ≤ 2^{k^*} Σ_{p ∈ Π} 2^{-DL_L(p)} ≤ 2^{k^*} < 2^{DL_L(p^*) + 1} · t(p^*)`. Setting `2^{DL_L(p^*) + 1} · t(p^*) ≤ B` and taking base-2 logarithms yields `DL_L(p^*) ≤ log_2(B / t(p^*)) − 1`. Shifting `DL` by `c_U` multiplies `2^{DL}` by `2^{c_U}`. Summing Part 1 across `i = 1, ..., m` under `DL_{L_{i−1}}(p_i) ≤ c_0 log_2 B` bounds each stage by `2 · B^{c_0} · t(p_i)`. QED.
+**Proof.** Let `k^* = ⌈DL_L(p^*) + log_2 t(p^*)⌉`. Then `⌊2^{k^* − DL_L(p^*)}⌋ ≥ t(p^*)`, so `p^*` completes by phase `k^*`. Since `k^* < DL_L(p^*) + log_2 t(p^*) + 1`, summing work across active programs and applying Lemma 2.1 gives `W_res ≤ 2^{k^*} Σ_{p ∈ Π} 2^{-DL_L(p)} ≤ 2^{k^*} < 2^{DL_L(p^*) + 1} · t(p^*)`. Setting `2^{DL_L(p^*) + 1} · t(p^*) ≤ B` and taking base-2 logarithms yields `DL_L(p^*) ≤ log_2(B / t(p^*)) − 1`. Shifting `DL` by `c_U` multiplies `2^{DL}` by `2^{c_U}`. Summing Part 1 across `i = 1, ..., m` under `DL_{L_{i−1}}(p_i) ≤ min(c_0 log_2 B, log_2(B / t(p_i)) − 1)` (`0 < c_0 < 1`) bounds each stage within budget `B` by `2 · B^{c_0} · t(p_i)`. QED.
 
-Note that **graph Dijkstra is not Levin enumeration**: genuine Levin enumeration time-slices candidate programs `p ∈ Π` by `(DL_L(p), steps)` with resumable execution state.
+Note that **graph Dijkstra is not Levin enumeration**: genuine Levin enumeration time-slices candidate programs `p ∈ Π` by `(DL_L(p), steps)` with resumable execution state. In the current codebase, the implemented Levin verifier (`code/search/portfolio.ts`) enumerates open-loop and iterative `LevinProgramAst` action programs (`action`, `seq`, `repeat`, `loop`), whereas phase-resumed Levin enumeration over the full Turing-expressive `Expr` language in `code/abstract/egraph-and-library.ts` is a planned extension.
 
 ## Exact Finite Adaptive No-Free-Lunch Conservation
 

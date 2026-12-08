@@ -19,63 +19,73 @@
 <br/>
 <br/>
 
-Link is a strictly discrete, 100% deterministic, substrate-independent formal
-model of general intelligence defined as resource-bounded problem-solving
-capability. The verified base (`code/base/`, `code/proof/`, `code/rust/`) uses
-zero random numbers, zero PRNGs, zero floating-point continua, zero wall-clock
-budget gating, and makes no assumptions about natural language, biological
-brains, neural architectures, physical spacetime substrates, or subjective
-experience.
+Link explores a strictly discrete, 100% deterministic, substrate-independent
+formal model of general intelligence defined as resource-bounded
+problem-solving capability. The verified base (`code/base/`, `code/proof/`,
+`code/rust/`) uses zero random numbers, zero PRNGs, zero floating-point
+continua, zero wall-clock budget gating, and makes no assumptions about natural
+language, biological brains, neural architectures, physical spacetime
+substrates, or subjective experience.
 
-Everything reduces to **three discrete primitive structures**, **two dual
-structural moves**, **two kernel control laws**, and **one self-application
-recursion** (**Base v2**):
+The current working base (**Base v2**) tests whether these mechanisms reduce to
+**three discrete primitive structures**, **two dual structural moves**, **two
+kernel control laws**, and **one self-application recursion**:
 
-- **Structure I: Factored Weighted Action-Game Category `((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`**:
+- **Structure I: Factored Weighted Action-Game Category `(S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)`**:
   factored discrete states `S ⊆ X_1 × ... × X_m` acted upon partially by
   presented operator monoids `(M_i, ∘, ε)` inducing the Grothendieck action
-  category `S ⋊ M` over the Lexicographic-Pareto discrete cost quantale
-  `Q = ℕ_∞ ×_lex ℕ_∞^m` (reducing to `(ℕ ∪ {∞}, ≥, +, 0)` for scalar cost).
-  Under partial observation and noisy sensing, states lift to **Spohn/Tropical
-  cost-ranked beliefs** `β ∈ [S, ℕ ∪ {∞}]` updated by min-plus Viterbi
-  relaxation with `Cost.monus` normalization (recovering `Pow(S)` at `{0, ∞}`
-  with zero empty-set collapse), and plans lift to **Contingent Policy Tree
-  Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with exact `r`-plausible
-  minimax cost.
+  category `S ⋊ M` with state-indexed morphism costs `c : Mor(S ⋊ M) → Q_viable`
+  in the viability-collapsed Lexicographic-Pareto cost monoid
+  `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` (lifted to minimal Pareto antichains
+  `𝒫_↑(Q_viable)` for multi-objective shortest paths, and reducing to
+  `(ℕ ∪ {∞}, ≥, +, 0)` for scalar cost). Under partial observation and noisy
+  sensing (`τ`, action-conditioned `λ : S × M × O → Cost`), states lift to
+  **Spohn/Tropical cost-ranked beliefs** `β ∈ [S_disc, Cost]` updated by
+  min-plus Viterbi relaxation with guarded `Cost.monus` normalization
+  (recovering `Pow(S)` at `{0, ∞}` including `∅` while avoiding empty-set
+  collapse under finite sensor faults), and plans lift to **Contingent Policy
+  Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with exact
+  `r`-plausible minimax cost over unnormalized `B_r(β̃'_o) ≠ ∅`.
 - **Structure II: Write-Isolated and Readout-Isolated Evidence Boundary `(E, B)`**:
-  evaluates pure data-encoded candidate IR inside an unbypassable integer
-  fuel-metered sandbox under multi-resource budget `B = (B_steps, B_mem, B_dl)
-  ∈ ℕ^3` (blocking lookup-table memorization), returning graded discrete
-  evidence `E(β_0, π, G) → (falsified, residualCost, mdlBits)` and preventing
-  adaptive holdout overfitting via the **1-Bit Blum-Hardt Deterministic
-  Ladder** (`(T + 1)^K` transcripts) or single-use disjoint procedural holdout
-  batches.
+  formally evaluates pure data-encoded candidate IR inside a fuel-metered and
+  memory-metered VM under multi-resource budget `B = (B_steps, B_mem, B_dl)
+  ∈ ℕ^3` (blocking lookup-table memorization), realized cooperatively in
+  reference TypeScript via `#private` verifier guards, frozen snapshots, and
+  `createFuelMeteredStep` (with out-of-process WASM/VM sandboxing required for
+  untrusted code). Returns graded discrete evidence
+  `E(β_0, π, G) → (falsified, residualCost, mdlBits)` and prevents adaptive
+  holdout overfitting via the **1-Bit Blum-Hardt Deterministic Ladder**
+  (`≥ Δ` promotion margin, `(T + 1)^K` transcripts) or single-use disjoint
+  procedural holdout batches.
 - **Structure III: Compositional Agent State `(q_G, T̂, L, Φ)` and Two Dual Moves**:
   a goal-indexed factored quotient `q_G` over compositional discrete predicate
-  grammar `P_DSL` updated by **Move 1** (top-down coinductive Hopcroft `Merge`
-  preserving `(G, dom, w)` and immediate `k = 1` `Split`), an explicit abstract
-  transition model `T̂`, a Kraft-valid combinator library `L ⊆ M` updated by
-  **Move 2** (Plotkin AST `Compose` via 2-competitive Online Ski-Rental + full
-  corpus bloat tax, and Stratified **Certified vs Refutable `Equate`**), and
-  structured compositional discrete quasimetrics `Φ` (`[N][K]` forward/reverse
-  landmarks, `k = 1` modular cyclic coordinates `(θ(y) − θ(x)) mod m`, and
-  pure-integer `1`-Lipschitz max-plus networks).
+  grammar `P_DSL` updated by **Move 1** (top-down coinductive Moore partition
+  refinement `Merge` preserving `(G, dom, w)` and immediate `k = 1` `Split`),
+  an explicit abstract transition model `T̂`, a Kraft-valid combinator library
+  `L ⊆ M` updated by **Move 2** (Plotkin AST `Compose` via 2-competitive Online
+  Ski-Rental + full corpus bloat tax, and Stratified **Certified vs Refutable
+  `Equate`**), and structured compositional discrete quasimetrics `Φ`
+  (implemented `[N][K]` forward/reverse landmarks and `k = 1` modular cyclic
+  coordinates `(θ(y) − θ(x)) mod m`, with pure-integer `1`-Lipschitz max-plus
+  networks as a planned extension).
 - **Two Kernel Control Laws and Self-Application**: viability admissibility
-  (`Win(G_viable)` in `ℕ_∞ ×_lex ℕ_∞^m`) and budget-normalized marginal return
-  (`ΔI_B / ΔB` + `k = 1` split) govern control without ad-hoc emotion
-  waterfalls. Lifting `(q_G, T̂, L, Φ)` onto meta-space `S_meta` with exact
-  integer Bitmask Pareto frontiers (`W ≥ 2`), deterministic `G(θ)` co-evolution
-  minimizing integer split imbalance `|2 · passCount(P) − |F_front||`, and
-  exact integer `do`-ablations accounts for evolution and meta-learning with
-  zero extra primitives.
+  (`Win(G_viable)` and `Win_bel(G_viable)` in `Q_viable` and `𝒫_↑(Q_viable)`)
+  and budget-normalized marginal return (`ΔI_B / ΔB` + `k = 1` split) govern
+  control without ad-hoc emotion waterfalls. Lifting `(q_G, T̂, L, Φ)` onto
+  meta-space `S_meta` with exact integer Bitmask Pareto frontiers (`W ≥ 2`),
+  deterministic `G(θ)` co-evolution minimizing integer split imbalance
+  `|2 · passCount(P) − |F_front||`, and exact integer `do`-ablations tests
+  evolution and meta-learning with zero extra primitives.
 
 Link states its proved mathematical scope boundaries upfront, including the
 Adversarial Determinism Minimax Obstruction (`Ω(T)` regret in simultaneous
-indivisible zero-sum games without exogenous entropy), Levin's
+indivisible zero-sum games such as Matching Pennies plus mixed-commitment gaps
+in Stackelberg games without exogenous entropy), Levin's
 `DL_L ≤ log_2(B / t) − 1` tractability band, the `C_n` `k · ⌊D⌋ ≥ n` flat
-tropical wall and Matoušek's `Ω(n^{1/2})` expander wall, and Discrete
-Contraction Impossibility on separated `ℕ`-valued spaces. Physical substrates
-enter only via an optional clean-ancilla reversible ternary bijection
+tropical wall, Matoušek's `Ω(n^{1/2})` `C_4`-free (1996) and
+`n^{c(d, λ_2)/D}` expander (1997) `L_∞` walls, and Discrete Contraction
+Impossibility on separated `ℕ`-valued spaces. Physical substrates enter only
+via an optional clean-ancilla reversible ternary bijection
 `U_f(x, y) = (x, (y + f(x)) mod 3)` with Bennett pebbling metered inside `B`.
 
 ## Start Here
@@ -97,17 +107,20 @@ live in [`note/`](note/):
 
 Every top-level directory follows the four-letter repository vocabulary:
 
-- [`code/`](code/) holds the canonical zero-dependency discrete TypeScript base
-  and engines (`code/base/`, `code/abstract/`, `code/ecology/`, `code/agent/`,
-  `code/recurse/`, plus cleanly segregated continuous comparison adapters), the
-  pure constructive Lean `4.35.0` formal proof suite (`code/proof/`), and the
-  multi-threaded Rust plus 2D-dispatched WGSL crate (`code/rust/`).
+- [`code/`](code/) holds the 100% pure-discrete integer/`BigInt` TypeScript
+  base and modules exported from `code/index.ts` (`code/base/`, `code/metric/`,
+  `code/search/`, `code/model/`, `code/memory/`, `code/abstract/`,
+  `code/recurse/`, `code/ecology/`, and `code/agent/`), the pure constructive
+  Lean `4.35.0` formal proof suite (`code/proof/`), and the multi-threaded Rust
+  plus 2D-dispatched WGSL crate (`code/rust/`).
 - [`test/`](test/) holds standalone deterministic verification suites
   (`test/verify/`) with fail-closed negative-control mutants, falsification
   probes, and equal-budget ablation benchmarks.
 - [`task/`](task/) holds the fail-closed verification runner, static discrete
-  purity and layer gate, and model-table audit (`task/check-verify.ts`,
-  `task/check-layers.ts`, `task/check-model-table.ts`, `task/model-table.json`).
+  purity and layer gate, model-table audit, and deterministic closure-ledger
+  generator (`task/check-verify.ts`, `task/check-layers.ts`,
+  `task/check-model-table.ts`, `task/generate-closure-ledger.ts`,
+  `task/model-table.json`).
 - [`note/`](note/) holds the mathematical treatise, architecture designs,
   closure ledger, open problem catalog, and decision records.
 - [`text/`](text/) holds formal manuscript sources.

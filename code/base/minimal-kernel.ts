@@ -194,6 +194,28 @@ export function bigintDivCeil(num: bigint, den: bigint): bigint {
   return (num + den - 1n) / den
 }
 
+/** Exact prefix-free Elias-gamma bit length for positive integer n >= 1: 2 * floor(log2(n)) + 1. */
+export function eliasGammaBits(n: bigint): bigint {
+  if (n < 1n) {
+    throw new Error(`eliasGammaBits requires positive integer >= 1, received ${n.toString()}`)
+  }
+  return 2n * bigintIntLog2Floor(n) + 1n
+}
+
+/** Exact prefix-free Elias-gamma bit length for non-negative integer n >= 0 (encodes n + 1). */
+export function eliasGammaNonNegBits(n: bigint): bigint {
+  if (n < 0n) {
+    throw new Error(`eliasGammaNonNegBits requires non-negative integer, received ${n.toString()}`)
+  }
+  return eliasGammaBits(n + 1n)
+}
+
+/** Exact prefix-free signed integer bit length: 1 sign bit + Elias-gamma(|v| + 1). */
+export function eliasGammaSignedBits(v: bigint): bigint {
+  const absV = v < 0n ? -v : v
+  return 1n + eliasGammaBits(absV + 1n)
+}
+
 // ---------------------------------------------------------------------------
 // 1. Extended Discrete Cost Quantale (N u {inf}) & Lawvere Internal Hom
 // ---------------------------------------------------------------------------
@@ -315,6 +337,14 @@ export function makeLexParetoCost(
   viability: DiscreteCost,
   objectives: readonly DiscreteCost[],
 ): LexParetoCost {
+  // Canonical absorbing top element T: any non-viable cost (viability === INF) collapses
+  // identically to (inf, [inf, ..., inf]) so addition remains strictly monotone on Q_viable u {T}.
+  if (!isFiniteCost(viability)) {
+    return Object.freeze({
+      viability: INF_COST,
+      objectives: Object.freeze(Array.from({ length: objectives.length }, () => INF_COST)),
+    })
+  }
   return Object.freeze({
     viability,
     objectives: Object.freeze([...objectives]),
@@ -345,6 +375,10 @@ export function lexParetoAdd(a: LexParetoCost, b: LexParetoCost): LexParetoCost 
       `LexParetoCost dimension mismatch: ${a.objectives.length} vs ${b.objectives.length}`,
     )
   }
+  // Canonical absorbing top T: T + x = x + T = T preserving monotonicity a <= b => a + c <= b + c.
+  if (!isFiniteCost(a.viability) || !isFiniteCost(b.viability)) {
+    return lexParetoInf(a.objectives.length)
+  }
   const objs: DiscreteCost[] = []
   for (let i = 0; i < a.objectives.length; i += 1) {
     objs.push(costAdd(a.objectives[i] ?? INF_COST, b.objectives[i] ?? INF_COST))
@@ -353,15 +387,24 @@ export function lexParetoAdd(a: LexParetoCost, b: LexParetoCost): LexParetoCost 
 }
 
 /**
- * Exact strict dominance in Q = N_inf x_lex N_inf^m:
- * Hard viability strictly dominates all task objectives. When viability costs match,
- * standard componentwise Pareto dominance applies on objectives.
+ * Exact strict dominance in Q = (N x_lex N_inf^m) u {T}:
+ * Every non-viable cost collapses canonically to absorbing top T.
+ * Hard viability strictly dominates T and all task objectives; when finite viability
+ * costs match, standard componentwise Pareto dominance applies on objectives.
  */
 export function lexParetoDominates(a: LexParetoCost, b: LexParetoCost): boolean {
   if (a.objectives.length !== b.objectives.length) {
     throw new Error(
       `LexParetoCost dimension mismatch: ${a.objectives.length} vs ${b.objectives.length}`,
     )
+  }
+  const aViable = isFiniteCost(a.viability)
+  const bViable = isFiniteCost(b.viability)
+  if (!aViable) {
+    return false
+  }
+  if (!bViable) {
+    return true
   }
   const vCmp = costCmp(a.viability, b.viability)
   if (vCmp < 0) {
@@ -389,6 +432,14 @@ export function lexParetoWeaklyDominates(a: LexParetoCost, b: LexParetoCost): bo
       `LexParetoCost dimension mismatch: ${a.objectives.length} vs ${b.objectives.length}`,
     )
   }
+  const aViable = isFiniteCost(a.viability)
+  const bViable = isFiniteCost(b.viability)
+  if (!bViable) {
+    return true
+  }
+  if (!aViable) {
+    return false
+  }
   const vCmp = costCmp(a.viability, b.viability)
   if (vCmp < 0) {
     return true
@@ -404,7 +455,26 @@ export function lexParetoWeaklyDominates(a: LexParetoCost, b: LexParetoCost): bo
   return true
 }
 
+export function lexParetoEq(a: LexParetoCost, b: LexParetoCost): boolean {
+  return lexParetoWeaklyDominates(a, b) && lexParetoWeaklyDominates(b, a)
+}
+
+export function lexParetoIncomparable(a: LexParetoCost, b: LexParetoCost): boolean {
+  return !lexParetoWeaklyDominates(a, b) && !lexParetoWeaklyDominates(b, a)
+}
+
 export function lexParetoCmp(a: LexParetoCost, b: LexParetoCost): -1 | 0 | 1 {
+  const aViable = isFiniteCost(a.viability)
+  const bViable = isFiniteCost(b.viability)
+  if (!aViable && !bViable) {
+    return 0
+  }
+  if (!aViable) {
+    return 1
+  }
+  if (!bViable) {
+    return -1
+  }
   const vCmp = costCmp(a.viability, b.viability)
   if (vCmp !== 0) {
     return vCmp
@@ -423,6 +493,38 @@ export function lexParetoCmp(a: LexParetoCost, b: LexParetoCost): -1 | 0 | 1 {
     return 1
   }
   return 0
+}
+
+/**
+ * Exact minimal antichain reduction representing upper-set join in P_up(Q_viable u {T}).
+ * Canonicalizes all non-viable entries to absorbing top T, removes strictly dominated
+ * and duplicate entries, and returns deterministically ordered minimal elements.
+ */
+export function paretoAntichainMin(costs: readonly LexParetoCost[]): readonly LexParetoCost[] {
+  if (costs.length === 0) {
+    return Object.freeze([])
+  }
+  const canonical = costs.map(c => makeLexParetoCost(c.viability, c.objectives))
+  const minimal: LexParetoCost[] = []
+  for (let i = 0; i < canonical.length; i += 1) {
+    const ci = canonical[i]!
+    let dominated = false
+    for (let j = 0; j < canonical.length; j += 1) {
+      if (i === j) {
+        continue
+      }
+      const cj = canonical[j]!
+      if (lexParetoDominates(cj, ci)) {
+        dominated = true
+        break
+      }
+    }
+    if (!dominated && !minimal.some(m => lexParetoEq(m, ci))) {
+      minimal.push(ci)
+    }
+  }
+  minimal.sort((a, b) => lexParetoCmp(a, b))
+  return Object.freeze(minimal)
 }
 
 export interface ViabilityKernelResult {
@@ -876,6 +978,54 @@ export class CyclicCoordQuasimetric {
     return this.coords.get(key)
   }
 
+  hasKey(key: string): boolean {
+    return this.coords.has(key)
+  }
+
+  domainKeys(): readonly string[] {
+    return Object.freeze([...this.coords.keys()].sort())
+  }
+
+  coversAll(keys: readonly string[]): boolean {
+    for (const k of keys) {
+      if (!this.coords.has(k)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  validateAgainstGraph(
+    keys: readonly string[],
+    edges: readonly { readonly from: string; readonly to: string; readonly cost: DiscreteCost }[],
+  ): {
+    readonly valid: boolean
+    readonly missingKeys: readonly string[]
+    readonly violatedEdgeCount: bigint
+  } {
+    const missingKeys: string[] = []
+    for (const k of keys) {
+      if (!this.coords.has(k)) {
+        missingKeys.push(k)
+      }
+    }
+    let violatedEdgeCount = 0n
+    for (const e of edges) {
+      if (!isFiniteCost(e.cost)) {
+        continue
+      }
+      const dc = this.distanceByKey(e.from, e.to)
+      if (!costLe(dc, e.cost)) {
+        violatedEdgeCount += 1n
+      }
+    }
+    return Object.freeze({
+      valid: missingKeys.length === 0 && violatedEdgeCount === 0n,
+      missingKeys: Object.freeze(missingKeys),
+      violatedEdgeCount,
+    })
+  }
+
   coordinateCount(): bigint {
     return 1n
   }
@@ -963,7 +1113,15 @@ export class TropicalLandmarkQuasimetric {
       }
     }
     this.indexOf = idx
-    this.cyclicCoords = Object.freeze([...(options.cyclicCoords ?? [])])
+    const cycs = [...(options.cyclicCoords ?? [])]
+    for (const cyc of cycs) {
+      if (!cyc.coversAll(this.keys)) {
+        throw new Error(
+          'TropicalLandmarkQuasimetric cyclic coordinate must cover 100% of graph states (fail-closed against dom(theta) bypass)',
+        )
+      }
+    }
+    this.cyclicCoords = Object.freeze(cycs)
   }
 
   static fromAdjacency(
@@ -973,6 +1131,14 @@ export class TropicalLandmarkQuasimetric {
     cyclicCoords: readonly CyclicCoordQuasimetric[] = [],
   ): TropicalLandmarkQuasimetric {
     const sortedKeys = [...new Set(keys)].sort()
+    for (const cyc of cyclicCoords) {
+      const audit = cyc.validateAgainstGraph(sortedKeys, edges)
+      if (!audit.valid) {
+        throw new Error(
+          `Inadmissible CyclicCoordQuasimetric rejected fail-closed (missingKeys=${audit.missingKeys.length}, violatedEdges=${audit.violatedEdgeCount.toString()})`,
+        )
+      }
+    }
     const n = sortedKeys.length
     const idxOf = new Map<string, number>()
     for (let i = 0; i < n; i += 1) {
@@ -1083,7 +1249,7 @@ export class TropicalLandmarkQuasimetric {
 
     for (const cyc of this.cyclicCoords) {
       const dc = cyc.distanceByKey(fromKey, toKey)
-      if (isFiniteCost(dc) && costLt(best, dc)) {
+      if (costLt(best, dc)) {
         best = dc
       }
     }
@@ -1646,15 +1812,49 @@ export class RankedBelief<S> {
   }
 
   /**
+   * Unnormalized min-plus pushforward pred(s') = min_s (beta(s) + tau(s, a, s')).
+   * Preserves raw transition discrepancy ranks without normalizing away tau before observation fusion.
+   */
+  pushForwardUnnormalized<A>(
+    action: A,
+    transitions: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[],
+  ): RankedBelief<S> {
+    const predStates = new Map<string, S>()
+    const predRanks = new Map<string, DiscreteCost>()
+
+    for (const k of this.sortedKeys) {
+      const s = this.statesByKey.get(k)
+      const prior = this.ranks.get(k) ?? INF_COST
+      if (s === undefined || !isFiniteCost(prior)) {
+        continue
+      }
+      for (const out of transitions(s, action)) {
+        if (!isFiniteCost(out.transCost)) {
+          continue
+        }
+        const cand = costAdd(prior, out.transCost)
+        const nk = this.keyOf(out.next)
+        const prev = predRanks.get(nk)
+        if (prev === undefined || costLt(cand, prev)) {
+          predRanks.set(nk, cand)
+          predStates.set(nk, out.next)
+        }
+      }
+    }
+
+    return new RankedBelief<S>(this.keyOf, predStates, predRanks)
+  }
+
+  /**
    * Exact min-plus Viterbi filtering + costMonus normalization:
-   *   beta_tilde'(s') = obsCost(s', o) + min_s (beta(s) + transCost(s, a, s'))
+   *   beta_tilde'(s') = obsCost(s', o, a) + min_s (beta(s) + transCost(s, a, s'))
    *   beta'(s')       = beta_tilde'(s') -. min_u beta_tilde'(u)
    */
   stepWithDiscrepancy<A, O>(
     action: A,
     transitions: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[],
     observation: O,
-    obsCost: (state: S, obs: O) => DiscreteCost,
+    obsCost: (state: S, obs: O, action?: A) => DiscreteCost,
     maxRetainedRank: DiscreteCost = INF_COST,
   ): RankedBeliefUpdateResult<S> {
     // Step 1: min-plus pushforward pred(s') = min_s (beta(s) + tau(s, a, s'))
@@ -1681,7 +1881,7 @@ export class RankedBelief<S> {
       }
     }
 
-    // Step 2: add observation discrepancy lambda(s', o) and normalize via costMonus
+    // Step 2: add observation discrepancy lambda(s', a, o) directly onto unnormalized pred and normalize via costMonus
     const rawRanks = new Map<string, DiscreteCost>()
     const nextStates = new Map<string, S>()
     let rawMin: DiscreteCost = INF_COST
@@ -1691,7 +1891,7 @@ export class RankedBelief<S> {
       if (ns === undefined) {
         continue
       }
-      const total = costAdd(predRank, obsCost(ns, observation))
+      const total = costAdd(predRank, obsCost(ns, observation, action))
       if (!isFiniteCost(total)) {
         continue
       }
@@ -1756,9 +1956,12 @@ export interface ContingentPlanOptions<S, A, O> {
   readonly actions: readonly A[]
   readonly transitions: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[]
   readonly actionCost: (action: A) => DiscreteCost
-  readonly candidateObservations: (beliefAfterAction: RankedBelief<S>) => readonly O[]
+  readonly candidateObservations: (beliefAfterAction: RankedBelief<S>, action?: A) => readonly O[]
   readonly obsKey: (obs: O) => string
-  readonly obsCost: (state: S, obs: O) => DiscreteCost
+  /** Observation discrepancy lambda(s', o) or action-dependent lambda(s', o, a). */
+  readonly obsCost: (state: S, obs: O, action?: A) => DiscreteCost
+  /** Optional explicit action-dependent observation discrepancy lambda(s', a, o). */
+  readonly actionObsCost?: (state: S, action: A, obs: O) => DiscreteCost
   readonly isGoal: (state: S) => boolean
   readonly plausibilityCut?: DiscreteCost
   readonly maxDepth?: bigint
@@ -1770,11 +1973,18 @@ export interface ContingentPlanOptions<S, A, O> {
  * Exact deterministic r-plausible AND-OR minimax contingent policy planner.
  * Solves active-sensing problems (e.g., Two-Curtain peek -> grab_L / grab_R)
  * where open-loop linear words in A* have infinite worst-case cost.
+ *
+ * Soundness guarantees:
+ * - Combines transition discrepancy tau and observation discrepancy lambda directly into
+ *   unnormalized beta_tilde'_o (never normalizing away tau before filtering).
+ * - Filters branches strictly by unnormalized min_u beta_tilde'_o(u) <= remainingCut
+ *   and decrements remainingCut = costMonus(remainingCut, rawMinRank) along recursion.
+ * - Tracks hitAncestorCycle so cycle-tainted branch failures never poison memoization.
  */
 export function planContingentPolicy<S, A, O>(
   options: ContingentPlanOptions<S, A, O>,
 ): ContingentPlanResult<A, O> {
-  const cut = options.plausibilityCut ?? ZERO_COST
+  const initialCut = options.plausibilityCut ?? ZERO_COST
   const maxDepth = options.maxDepth ?? 8n
   const maxExpansions = options.maxExpansions ?? 10_000n
   const maxRetained = options.maxRetainedRank ?? finiteCost(4n)
@@ -1788,48 +1998,78 @@ export function planContingentPolicy<S, A, O>(
     }
   }
 
+  const evalObsCost = (state: S, obs: O, action?: A): DiscreteCost => {
+    if (options.actionObsCost !== undefined && action !== undefined) {
+      return options.actionObsCost(state, action, obs)
+    }
+    return options.obsCost(state, obs, action)
+  }
+
   let nodesExplored = 0n
   const memo = new Map<
     string,
     { readonly found: boolean; readonly cost: DiscreteCost; readonly policy: ContingentPolicyTree<A, O> | null }
   >()
 
-  const pushForward = (belief: RankedBelief<S>, action: A): RankedBelief<S> => {
-    // Push forward without observation conditioning (obsCost = 0)
-    return belief.stepWithDiscrepancy(
-      action,
-      options.transitions,
-      null as unknown as O,
-      () => ZERO_COST,
-      maxRetained,
-    ).belief
-  }
-
   const solve = (
     belief: RankedBelief<S>,
     remainingDepth: bigint,
+    remainingCut: DiscreteCost,
     ancestors: Set<string>,
   ): {
     readonly found: boolean
     readonly cost: DiscreteCost
     readonly policy: ContingentPolicyTree<A, O> | null
+    readonly hitAncestorCycle: boolean
+    readonly truncatedByExpansions: boolean
   } => {
-    if (belief.allPlausibleSatisfyGoal(cut, options.isGoal)) {
-      return { found: true, cost: ZERO_COST, policy: Object.freeze({ kind: 'stop' }) }
+    if (belief.allPlausibleSatisfyGoal(remainingCut, options.isGoal)) {
+      return {
+        found: true,
+        cost: ZERO_COST,
+        policy: Object.freeze({ kind: 'stop' }),
+        hitAncestorCycle: false,
+        truncatedByExpansions: false,
+      }
     }
-    if (remainingDepth <= 0n || nodesExplored >= maxExpansions) {
-      return { found: false, cost: INF_COST, policy: null }
+    if (remainingDepth <= 0n) {
+      return {
+        found: false,
+        cost: INF_COST,
+        policy: null,
+        hitAncestorCycle: false,
+        truncatedByExpansions: false,
+      }
+    }
+    if (nodesExplored >= maxExpansions) {
+      return {
+        found: false,
+        cost: INF_COST,
+        policy: null,
+        hitAncestorCycle: false,
+        truncatedByExpansions: true,
+      }
     }
 
     const bKey = belief.canonicalKey()
     if (ancestors.has(bKey)) {
-      return { found: false, cost: INF_COST, policy: null }
+      return {
+        found: false,
+        cost: INF_COST,
+        policy: null,
+        hitAncestorCycle: true,
+        truncatedByExpansions: false,
+      }
     }
 
-    const memoKey = `${bKey}#${remainingDepth.toString()}`
+    const memoKey = `${bKey}#${remainingDepth.toString()}#${costFormat(remainingCut)}`
     const cached = memo.get(memoKey)
     if (cached !== undefined) {
-      return cached
+      return {
+        ...cached,
+        hitAncestorCycle: false,
+        truncatedByExpansions: false,
+      }
     }
 
     nodesExplored += 1n
@@ -1837,6 +2077,8 @@ export function planContingentPolicy<S, A, O>(
 
     let bestCost: DiscreteCost = INF_COST
     let bestPolicy: ContingentPolicyTree<A, O> | null = null
+    let sawAncestorCycle = false
+    let sawExpansionCap = false
 
     for (const act of options.actions) {
       const aCost = options.actionCost(act)
@@ -1844,8 +2086,8 @@ export function planContingentPolicy<S, A, O>(
         continue
       }
 
-      // Verify every r-plausible state in belief has at least one finite transition under act
-      const plausibleNow = belief.plausibleCut(cut).states()
+      // Verify every remainingCut-plausible state in belief has at least one finite transition under act
+      const plausibleNow = belief.plausibleCut(remainingCut).states()
       let actionApplicable = plausibleNow.length > 0
       for (const s of plausibleNow) {
         const outs = options.transitions(s, act)
@@ -1858,12 +2100,13 @@ export function planContingentPolicy<S, A, O>(
         continue
       }
 
-      const pushed = pushForward(belief, act)
-      if (pushed.isEmpty()) {
+      // Unnormalized min-plus pushforward preserves transition discrepancy tau before observation conditioning!
+      const pushedRaw = belief.pushForwardUnnormalized(act, options.transitions)
+      if (pushedRaw.isEmpty()) {
         continue
       }
 
-      const obsList = options.candidateObservations(pushed)
+      const obsList = options.candidateObservations(pushedRaw, act)
       const uniqueObs = new Map<string, O>()
       for (const obs of obsList) {
         const ok = options.obsKey(obs)
@@ -1881,13 +2124,30 @@ export function planContingentPolicy<S, A, O>(
 
       for (const ok of sortedObsKeys) {
         const obs = uniqueObs.get(ok)!
-        const upd = pushed.filterWithObservationCost(obs, options.obsCost, maxRetained)
-        // Only observations that can plausibly occur (rawMinRank <= cut) must be covered
-        if (!costLe(upd.rawMinRank, cut) || upd.belief.plausibleCut(cut).isEmpty()) {
+        // Combine tau + lambda directly into unnormalized beta_tilde'_o without pre-normalizing tau!
+        const upd = belief.stepWithDiscrepancy(
+          act,
+          options.transitions,
+          obs,
+          evalObsCost,
+          maxRetained,
+        )
+        // Only observations whose unnormalized min_u beta_tilde'_o(u) <= remainingCut are plausible
+        if (!costLe(upd.rawMinRank, remainingCut)) {
+          continue
+        }
+        const nextCut = costMonus(remainingCut, upd.rawMinRank)
+        if (upd.belief.plausibleCut(nextCut).isEmpty()) {
           continue
         }
         plausibleBranches += 1
-        const sub = solve(upd.belief, remainingDepth - 1n, ancestors)
+        const sub = solve(upd.belief, remainingDepth - 1n, nextCut, ancestors)
+        if (sub.hitAncestorCycle) {
+          sawAncestorCycle = true
+        }
+        if (sub.truncatedByExpansions) {
+          sawExpansionCap = true
+        }
         if (!sub.found || sub.policy === null) {
           allBranchesSolved = false
           break
@@ -1922,11 +2182,18 @@ export function planContingentPolicy<S, A, O>(
       bestPolicy !== null
         ? { found: true, cost: bestCost, policy: bestPolicy }
         : { found: false, cost: INF_COST, policy: null }
-    memo.set(memoKey, res)
-    return res
+    // Never write cycle-tainted or expansion-truncated results into memo!
+    if (!sawAncestorCycle && !sawExpansionCap) {
+      memo.set(memoKey, res)
+    }
+    return {
+      ...res,
+      hitAncestorCycle: sawAncestorCycle,
+      truncatedByExpansions: sawExpansionCap,
+    }
   }
 
-  const finalRes = solve(options.initialBelief, maxDepth, new Set<string>())
+  const finalRes = solve(options.initialBelief, maxDepth, initialCut, new Set<string>())
   return {
     found: finalRes.found,
     policy: finalRes.policy,
@@ -1943,7 +2210,7 @@ export function executeContingentPolicy<S, A, O>(
   policy: ContingentPolicyTree<A, O>,
   start: S,
   transition: (state: S, action: A) => S | null,
-  observe: (state: S) => O,
+  observe: (state: S, action?: A) => O,
   obsKey: (obs: O) => string,
   actionCost: (action: A) => DiscreteCost,
   isGoal: (state: S) => boolean,
@@ -1964,16 +2231,17 @@ export function executeContingentPolicy<S, A, O>(
     if (steps >= maxSteps) {
       return { solved: false, finalState: curState, actionsTaken, totalCost: INF_COST }
     }
-    const nxt = transition(curState, curNode.action)
+    const act = curNode.action
+    const nxt = transition(curState, act)
     if (nxt === null) {
       return { solved: false, finalState: curState, actionsTaken, totalCost: INF_COST }
     }
-    actionsTaken.push(curNode.action)
-    totalCost = costAdd(totalCost, actionCost(curNode.action))
+    actionsTaken.push(act)
+    totalCost = costAdd(totalCost, actionCost(act))
     curState = nxt
     steps += 1n
 
-    const ok = obsKey(observe(curState))
+    const ok = obsKey(observe(curState, act))
     const nextBranch = curNode.branches.get(ok)
     if (nextBranch === undefined) {
       return { solved: false, finalState: curState, actionsTaken, totalCost: INF_COST }
@@ -1987,6 +2255,374 @@ export function executeContingentPolicy<S, A, O>(
     actionsTaken,
     totalCost,
   }
+}
+
+export interface ContingentBeliefExecutionOptions<S, A, O> {
+  readonly policy: ContingentPolicyTree<A, O>
+  readonly start: S
+  readonly initialBelief: RankedBelief<S>
+  readonly transition: (state: S, action: A) => S | null
+  readonly beliefTransitions: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[]
+  readonly observe: (state: S, action: A, stepIndex: bigint) => O
+  readonly obsKey: (obs: O) => string
+  readonly obsCost: (state: S, obs: O, action?: A) => DiscreteCost
+  readonly actionCost: (action: A) => DiscreteCost
+  readonly isGoal: (state: S) => boolean
+  readonly maxRetainedRank?: DiscreteCost
+  readonly maxSteps?: bigint
+}
+
+export interface ContingentBeliefExecutionResult<S, A> {
+  readonly solved: boolean
+  readonly finalState: S
+  readonly finalBelief: RankedBelief<S>
+  readonly beliefTrajectory: readonly RankedBelief<S>[]
+  readonly anomalySpikes: readonly DiscreteCost[]
+  readonly actionsTaken: readonly A[]
+  readonly totalCost: DiscreteCost
+  readonly fallbackBranchesUsed: bigint
+}
+
+/**
+ * Executes a ContingentPolicyTree with live Spohn RankedBelief filtering for noisy online
+ * observations: tracks exact anomaly spikes and selects the lowest-discrepancy covered branch
+ * via the updated RankedBelief whenever a noisy sensor emits an off-tree observation.
+ */
+export function executeContingentPolicyWithBelief<S, A, O>(
+  options: ContingentBeliefExecutionOptions<S, A, O>,
+): ContingentBeliefExecutionResult<S, A> {
+  const maxSteps = options.maxSteps ?? 1_000n
+  const maxRetained = options.maxRetainedRank ?? finiteCost(8n)
+  let curState = options.start
+  let curBelief = options.initialBelief
+  let curNode = options.policy
+  const actionsTaken: A[] = []
+  const beliefTrajectory: RankedBelief<S>[] = [curBelief]
+  const anomalySpikes: DiscreteCost[] = []
+  let totalCost: DiscreteCost = ZERO_COST
+  let steps = 0n
+  let fallbackBranchesUsed = 0n
+
+  while (curNode.kind === 'branch') {
+    if (steps >= maxSteps) {
+      return {
+        solved: false,
+        finalState: curState,
+        finalBelief: curBelief,
+        beliefTrajectory,
+        anomalySpikes,
+        actionsTaken,
+        totalCost: INF_COST,
+        fallbackBranchesUsed,
+      }
+    }
+    const act = curNode.action
+    const nxt = options.transition(curState, act)
+    if (nxt === null) {
+      return {
+        solved: false,
+        finalState: curState,
+        finalBelief: curBelief,
+        beliefTrajectory,
+        anomalySpikes,
+        actionsTaken,
+        totalCost: INF_COST,
+        fallbackBranchesUsed,
+      }
+    }
+    actionsTaken.push(act)
+    totalCost = costAdd(totalCost, options.actionCost(act))
+    curState = nxt
+
+    const obs = options.observe(curState, act, steps)
+    steps += 1n
+
+    const upd = curBelief.stepWithDiscrepancy(
+      act,
+      options.beliefTransitions,
+      obs,
+      options.obsCost,
+      maxRetained,
+    )
+    curBelief = upd.belief
+    beliefTrajectory.push(curBelief)
+    anomalySpikes.push(upd.anomalySpike)
+
+    const ok = options.obsKey(obs)
+    let nextBranch = curNode.branches.get(ok)
+    if (nextBranch === undefined && curNode.observations !== undefined && !curBelief.isEmpty()) {
+      // Noisy off-tree observation: pick the covered branch with minimum discrepancy under curBelief
+      let bestBranchKey: string | null = null
+      let bestScore: DiscreteCost = INF_COST
+      for (const bk of [...curNode.branches.keys()].sort()) {
+        const branchObs = curNode.observations.get(bk)
+        if (branchObs === undefined) {
+          continue
+        }
+        const check = curBelief.filterWithObservationCost(branchObs, (s, o) =>
+          options.obsCost(s, o, act),
+        )
+        if (costLt(check.rawMinRank, bestScore)) {
+          bestScore = check.rawMinRank
+          bestBranchKey = bk
+        }
+      }
+      if (bestBranchKey !== null) {
+        nextBranch = curNode.branches.get(bestBranchKey)
+        fallbackBranchesUsed += 1n
+      }
+    }
+
+    if (nextBranch === undefined) {
+      return {
+        solved: false,
+        finalState: curState,
+        finalBelief: curBelief,
+        beliefTrajectory,
+        anomalySpikes,
+        actionsTaken,
+        totalCost: INF_COST,
+        fallbackBranchesUsed,
+      }
+    }
+    curNode = nextBranch
+  }
+
+  return {
+    solved: options.isGoal(curState),
+    finalState: curState,
+    finalBelief: curBelief,
+    beliefTrajectory,
+    anomalySpikes,
+    actionsTaken,
+    totalCost,
+    fallbackBranchesUsed,
+  }
+}
+
+export interface BeliefViabilityCheckOptions<S, A, O> {
+  readonly belief: RankedBelief<S>
+  readonly keyOf: (state: S) => string
+  readonly viabilityKernel: ViabilityKernelResult
+  readonly plausibilityCut?: DiscreteCost
+  readonly actions?: readonly A[]
+  readonly transitions?: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[]
+  readonly candidateObservations?: (beliefAfterAction: RankedBelief<S>, action?: A) => readonly O[]
+  readonly obsKey?: (obs: O) => string
+  readonly obsCost?: (state: S, obs: O, action?: A) => DiscreteCost
+}
+
+/**
+ * Exact belief-space viability predicate:
+ *   1. B_r(beta) is non-empty and B_r(beta) subseteq Win(G_viable).
+ *   2. When dynamics are provided, checks exists a in A such that every s in B_r(beta)
+ *      has a finite transition and for every r-plausible observation o (unnormalized
+ *      min_u beta_tilde'_o(u) <= r), B_{r'}(beta'_o) subseteq Win(G_viable).
+ */
+export function isBeliefViable<S, A = never, O = never>(
+  options: BeliefViabilityCheckOptions<S, A, O>,
+): {
+  readonly viable: boolean
+  readonly supportInsideKernel: boolean
+  readonly safeActions: readonly A[]
+} {
+  const cut = options.plausibilityCut ?? ZERO_COST
+  const cutStates = options.belief.plausibleCut(cut).states()
+  if (cutStates.length === 0) {
+    return Object.freeze({ viable: false, supportInsideKernel: false, safeActions: Object.freeze([]) })
+  }
+  const supportInsideKernel = cutStates.every(s => options.viabilityKernel.isViable(options.keyOf(s)))
+  if (!supportInsideKernel) {
+    return Object.freeze({ viable: false, supportInsideKernel: false, safeActions: Object.freeze([]) })
+  }
+
+  if (
+    options.actions === undefined ||
+    options.transitions === undefined ||
+    options.candidateObservations === undefined ||
+    options.obsKey === undefined ||
+    options.obsCost === undefined
+  ) {
+    return Object.freeze({ viable: true, supportInsideKernel: true, safeActions: Object.freeze([]) })
+  }
+
+  const safeActions: A[] = []
+  for (const act of options.actions) {
+    let definedEverywhere = true
+    for (const s of cutStates) {
+      if (!options.transitions(s, act).some(o => isFiniteCost(o.transCost))) {
+        definedEverywhere = false
+        break
+      }
+    }
+    if (!definedEverywhere) {
+      continue
+    }
+    const pushedRaw = options.belief.pushForwardUnnormalized(act, options.transitions)
+    if (pushedRaw.isEmpty()) {
+      continue
+    }
+    const obsList = options.candidateObservations(pushedRaw, act)
+    const uniqueObs = new Map<string, O>()
+    for (const obs of obsList) {
+      const ok = options.obsKey(obs)
+      if (!uniqueObs.has(ok)) {
+        uniqueObs.set(ok, obs)
+      }
+    }
+    let plausibleCount = 0
+    let allBranchesViable = true
+    for (const ok of [...uniqueObs.keys()].sort()) {
+      const obs = uniqueObs.get(ok)!
+      const upd = options.belief.stepWithDiscrepancy(act, options.transitions, obs, options.obsCost)
+      if (!costLe(upd.rawMinRank, cut)) {
+        continue
+      }
+      plausibleCount += 1
+      const nextCut = costMonus(cut, upd.rawMinRank)
+      const nextStates = upd.belief.plausibleCut(nextCut).states()
+      if (
+        nextStates.length === 0 ||
+        !nextStates.every(ns => options.viabilityKernel.isViable(options.keyOf(ns)))
+      ) {
+        allBranchesViable = false
+        break
+      }
+    }
+    if (plausibleCount > 0 && allBranchesViable) {
+      safeActions.push(act)
+    }
+  }
+
+  return Object.freeze({
+    viable: safeActions.length > 0,
+    supportInsideKernel: true,
+    safeActions: Object.freeze(safeActions),
+  })
+}
+
+export interface BeliefViabilityKernelResult<A> {
+  readonly viableBeliefKeys: ReadonlySet<string>
+  readonly iterations: bigint
+  readonly isBeliefViableKey: (canonicalBeliefKey: string) => boolean
+  readonly safeActionsForKey: (canonicalBeliefKey: string) => readonly A[]
+}
+
+/**
+ * Greatest controlled-invariant belief-space viability kernel over a finite candidate set
+ * of RankedBelief<S> states:
+ *   W_0 = { beta | B_r(beta) != empty and B_r(beta) subseteq Win(G_viable) }
+ *   W_{k+1} = { beta in W_k | exists a in A, forall o plausible, beta'_o in W_k }
+ */
+export function computeBeliefViabilityKernel<S, A, O>(options: {
+  readonly beliefs: readonly RankedBelief<S>[]
+  readonly keyOf: (state: S) => string
+  readonly viabilityKernel: ViabilityKernelResult
+  readonly actions: readonly A[]
+  readonly transitions: (state: S, action: A) => readonly WeightedTransitionOutcome<S>[]
+  readonly candidateObservations: (beliefAfterAction: RankedBelief<S>, action?: A) => readonly O[]
+  readonly obsKey: (obs: O) => string
+  readonly obsCost: (state: S, obs: O, action?: A) => DiscreteCost
+  readonly plausibilityCut?: DiscreteCost
+  readonly maxRetainedRank?: DiscreteCost
+}): BeliefViabilityKernelResult<A> {
+  const cut = options.plausibilityCut ?? ZERO_COST
+  const maxRetained = options.maxRetainedRank ?? INF_COST
+  const byKey = new Map<string, RankedBelief<S>>()
+  for (const b of options.beliefs) {
+    const bk = b.canonicalKey()
+    if (!byKey.has(bk)) {
+      byKey.set(bk, b)
+    }
+  }
+  const sortedKeys = [...byKey.keys()].sort()
+  let viable = new Set<string>()
+  for (const bk of sortedKeys) {
+    const b = byKey.get(bk)!
+    const cutStates = b.plausibleCut(cut).states()
+    if (cutStates.length > 0 && cutStates.every(s => options.viabilityKernel.isViable(options.keyOf(s)))) {
+      viable.add(bk)
+    }
+  }
+
+  const safeActionsMap = new Map<string, readonly A[]>()
+  let iterations = 0n
+  let changed = true
+  while (changed) {
+    changed = false
+    iterations += 1n
+    const nextViable = new Set<string>()
+    safeActionsMap.clear()
+
+    for (const bk of sortedKeys) {
+      if (!viable.has(bk)) {
+        continue
+      }
+      const b = byKey.get(bk)!
+      const cutStates = b.plausibleCut(cut).states()
+      const safeForB: A[] = []
+
+      for (const act of options.actions) {
+        let definedAll = true
+        for (const s of cutStates) {
+          if (!options.transitions(s, act).some(o => isFiniteCost(o.transCost))) {
+            definedAll = false
+            break
+          }
+        }
+        if (!definedAll) {
+          continue
+        }
+        const pushedRaw = b.pushForwardUnnormalized(act, options.transitions)
+        if (pushedRaw.isEmpty()) {
+          continue
+        }
+        const obsList = options.candidateObservations(pushedRaw, act)
+        const uniqueObs = new Map<string, O>()
+        for (const obs of obsList) {
+          const ok = options.obsKey(obs)
+          if (!uniqueObs.has(ok)) {
+            uniqueObs.set(ok, obs)
+          }
+        }
+        let plausibleBranches = 0
+        let allSafe = true
+        for (const ok of [...uniqueObs.keys()].sort()) {
+          const obs = uniqueObs.get(ok)!
+          const upd = b.stepWithDiscrepancy(act, options.transitions, obs, options.obsCost, maxRetained)
+          if (!costLe(upd.rawMinRank, cut)) {
+            continue
+          }
+          plausibleBranches += 1
+          const nbKey = upd.belief.canonicalKey()
+          if (!viable.has(nbKey)) {
+            allSafe = false
+            break
+          }
+        }
+        if (plausibleBranches > 0 && allSafe) {
+          safeForB.push(act)
+        }
+      }
+
+      if (safeForB.length > 0) {
+        nextViable.add(bk)
+        safeActionsMap.set(bk, Object.freeze(safeForB))
+      } else {
+        changed = true
+      }
+    }
+
+    viable = nextViable
+  }
+
+  const frozenKeys: ReadonlySet<string> = new Set(viable)
+  return Object.freeze({
+    viableBeliefKeys: frozenKeys,
+    iterations,
+    isBeliefViableKey: (bk: string) => frozenKeys.has(bk),
+    safeActionsForKey: (bk: string) => safeActionsMap.get(bk) ?? Object.freeze([]),
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -2438,9 +3074,9 @@ export class StateQuotient<S> {
   }
 
   /**
-   * Top-down coinductive Hopcroft / Paige-Tarjan partition refinement.
+   * Moore top-down coinductive partition refinement.
    * Computes the exact unique greatest bisimulation S / ~_bisim respecting
-   * (isGoal, definedActions, edgeCost), including coupled isomorphic cycles!
+   * (isGoal, definedActions, edgeCost), including coupled isomorphic cycles.
    */
   private computeCoinductiveMinimalPartition<A>(
     actions: readonly A[],
@@ -2477,7 +3113,7 @@ export class StateQuotient<S> {
       partOf.set(k, pid)
     }
 
-    // Refine blocks top-down until fixed point (exact Paige-Tarjan / Moore coinductive greatest fixed point)
+    // Refine blocks top-down until fixed point (exact Moore top-down coinductive greatest fixed point)
     let blockCount = nextId
     const maxIters = this.sortedKeys.length + 1
     for (let iter = 0; iter < maxIters; iter += 1) {
@@ -2527,7 +3163,7 @@ export class StateQuotient<S> {
 
   /**
    * Phase 1: Failure-driven CEGAR splits on verified contradictions (<= |S| - 1 per call).
-   * Phase 2: Exact coinductive Hopcroft / Paige-Tarjan bisimulation coarsening collapsing
+   * Phase 2: Exact Moore top-down coinductive partition refinement collapsing
    * all bisimilar classes simultaneously (fixes paired 2-cycle local-merge obstruction!).
    */
   convergeToMinimalBisimulation<A>(
@@ -2540,7 +3176,7 @@ export class StateQuotient<S> {
     const nStates = this.stateCount()
     const maxAllowedSplits = nStates > 0n ? nStates - 1n : 0n
 
-    // Phase 1: Failure-driven CEGAR splits tracked per call (fixing cumulative counter bug!)
+    // Phase 1: Failure-driven CEGAR splits tracked per call
     let callSplits = 0n
     while (callSplits < maxAllowedSplits) {
       const contradiction = this.findContradiction(actions, transition, isGoal, edgeCost)
@@ -2554,7 +3190,7 @@ export class StateQuotient<S> {
       callSplits += 1n
     }
 
-    // Phase 2: Coinductive greatest bisimulation coarsening
+    // Phase 2: Moore top-down coinductive greatest bisimulation coarsening
     const coinductivePart = this.computeCoinductiveMinimalPartition(
       actions,
       transition,
@@ -2580,9 +3216,9 @@ export class StateQuotient<S> {
     }
 
     const countAfterCoarsen = this.classCount()
-    if (countBeforeCoarsen > countAfterCoarsen) {
-      this.mergesCount += countBeforeCoarsen - countAfterCoarsen
-    }
+    const callMerges =
+      countBeforeCoarsen > countAfterCoarsen ? countBeforeCoarsen - countAfterCoarsen : 0n
+    this.mergesCount += callMerges
 
     const remaining = this.findContradiction(actions, transition, isGoal, edgeCost) === null ? 0n : 1n
     return {
@@ -2590,7 +3226,7 @@ export class StateQuotient<S> {
       initialClassCount,
       finalClassCount: countAfterCoarsen,
       splitsPerformed: callSplits,
-      mergesPerformed: this.mergesCount,
+      mergesPerformed: callMerges,
       maxAllowedSplits,
       remainingContradictions: remaining,
     }
@@ -2599,12 +3235,48 @@ export class StateQuotient<S> {
   /**
    * Computes the exact admissible quotient heuristic lower bound
    *   h_q(s, G) = d_Z(q(s), q(G)) <= d*(s, G)
-   * over the discrete cost quantale (N u {inf}).
+   * over the discrete cost quantale (N u {inf}), supporting both action-only
+   * actionCost(a) and state-dependent edgeCost(s, a).
    */
   computeQuotientLowerBound<A>(
     actions: readonly A[],
     transition: (state: S, action: A) => S | null,
     actionCost: (action: A) => DiscreteCost,
+    isGoal: (state: S) => boolean,
+    edgeCost?: (state: S, action: A) => DiscreteCost,
+  ): (state: S) => DiscreteCost
+  computeQuotientLowerBound<A>(
+    actions: readonly A[],
+    transition: (state: S, action: A) => S | null,
+    edgeCost: (state: S, action: A) => DiscreteCost,
+    isGoal: (state: S) => boolean,
+  ): (state: S) => DiscreteCost
+  computeQuotientLowerBound<A>(
+    actions: readonly A[],
+    transition: (state: S, action: A) => S | null,
+    costFn: ((action: A) => DiscreteCost) | ((state: S, action: A) => DiscreteCost),
+    isGoal: (state: S) => boolean,
+    edgeCost?: (state: S, action: A) => DiscreteCost,
+  ): (state: S) => DiscreteCost {
+    const evalCost = (s: S, act: A): DiscreteCost => {
+      if (edgeCost !== undefined) {
+        return edgeCost(s, act)
+      }
+      if (costFn.length >= 2) {
+        return (costFn as (state: S, action: A) => DiscreteCost)(s, act)
+      }
+      return (costFn as (action: A) => DiscreteCost)(act)
+    }
+    return this.computeQuotientLowerBoundWithEdgeCost(actions, transition, evalCost, isGoal)
+  }
+
+  /**
+   * Explicit state-dependent edgeCost(s, a) overload for exact quotient lower bound h_q <= d*.
+   */
+  computeQuotientLowerBoundWithEdgeCost<A>(
+    actions: readonly A[],
+    transition: (state: S, action: A) => S | null,
+    edgeCost: (state: S, action: A) => DiscreteCost,
     isGoal: (state: S) => boolean,
   ): (state: S) => DiscreteCost {
     const cids = this.classIds()
@@ -2624,7 +3296,7 @@ export class StateQuotient<S> {
         goalClasses.add(srcClass)
       }
       for (const act of actions) {
-        const c = actionCost(act)
+        const c = edgeCost(s, act)
         if (!isFiniteCost(c)) {
           continue
         }
@@ -2686,6 +3358,7 @@ export class StateQuotient<S> {
 
 export const KRAFT_SCALE_BITS = 32n
 export const KRAFT_DENOM = 1n << KRAFT_SCALE_BITS
+export const KRAFT_STOP_TOKEN = '⊥'
 
 export interface ExactBreakEvenResult {
   readonly discoveryCost: bigint
@@ -2844,6 +3517,25 @@ export interface KraftVerificationReport {
   readonly scaledDenom: bigint
   readonly exactSum: ExactRatio
   readonly entryCount: bigint
+  readonly stopTokenBits: bigint
+  readonly includesStopToken: boolean
+}
+
+export interface StreamingMacroCandidateSpec<S> {
+  readonly name: string
+  readonly componentNames: readonly string[]
+  readonly discoveryCost: bigint
+  readonly savingsPerUse: bigint
+  readonly bloatTaxPerNonUse?: bigint
+  readonly compressedDescriptionLength: bigint
+  readonly witnessStates?: readonly S[]
+}
+
+export interface StreamingCandidateObservationResult<S, A> {
+  readonly candidateName: string
+  readonly status: OnlineSkiRentalStatus
+  readonly promotedNow: boolean
+  readonly composeResult: ComposeMacroResult<S, A> | null
 }
 
 export interface ComposeMacroSpec<S> {
@@ -2883,6 +3575,7 @@ export interface EquateShortcutResult<S, A> {
   readonly costAfter: DiscreteCost | null
   readonly mismatchStateKey: string | null
   readonly updatedMorphism: DiscreteMorphism<S, A> | null
+  readonly heuristicAdmissibilityPreserved?: boolean
 }
 
 export interface HypothesizedShortcut<S, A> {
@@ -2890,6 +3583,8 @@ export interface HypothesizedShortcut<S, A> {
   readonly targetName: string
   readonly shortcut: DiscreteMorphism<S, A>
   readonly probesVerified: bigint
+  readonly invocations: bigint
+  readonly baseVerifications: bigint
   readonly invalidated: boolean
   readonly counterexampleKey: string | null
 }
@@ -2903,11 +3598,23 @@ export interface LibrarySearchResult<S, A> {
   readonly descriptionLength: bigint
   readonly expansions: bigint
   readonly hypothesesInvalidated: bigint
+  readonly speculativeBaseCalls?: bigint
+  readonly heuristicInvalidatedByShortcut?: boolean
 }
 
 export class MorphismLibrary<S, A> {
   private readonly entries = new Map<string, DiscreteMorphism<S, A>>()
+  private readonly activePrimitiveNames = new Set<string>()
   private readonly hypotheses = new Map<string, HypothesizedShortcut<S, A>>()
+  private readonly streamingCandidates = new Map<
+    string,
+    {
+      readonly spec: StreamingMacroCandidateSpec<S>
+      readonly amortizer: OnlineSkiRentalAmortizer
+      promotedCommitted: boolean
+    }
+  >()
+  private stopTokenBits = 1n
   private macroPromotions = 0n
   private shortcutReplacements = 0n
   private invalidatedHypothesesCount = 0n
@@ -2915,13 +3622,23 @@ export class MorphismLibrary<S, A> {
   constructor(initialGenerators: readonly DiscreteMorphism<S, A>[] = []) {
     for (const gen of initialGenerators) {
       this.entries.set(gen.name, gen)
+      this.activePrimitiveNames.add(gen.name)
     }
     this.ensureKraftValid()
   }
 
   addGenerator(morphism: DiscreteMorphism<S, A>): void {
     this.entries.set(morphism.name, morphism)
+    this.activePrimitiveNames.add(morphism.name)
     this.ensureKraftValid()
+  }
+
+  stopTokenDescriptionLength(): bigint {
+    return this.stopTokenBits
+  }
+
+  primitiveNames(): readonly string[] {
+    return Object.freeze([...this.activePrimitiveNames].sort())
   }
 
   get(name: string): DiscreteMorphism<S, A> | undefined {
@@ -2964,30 +3681,39 @@ export class MorphismLibrary<S, A> {
 
   clone(): MorphismLibrary<S, A> {
     const copy = new MorphismLibrary<S, A>(this.all())
+    copy.activePrimitiveNames.clear()
+    for (const p of this.activePrimitiveNames) {
+      copy.activePrimitiveNames.add(p)
+    }
+    copy.stopTokenBits = this.stopTokenBits
     copy.macroPromotions = this.macroPromotions
     copy.shortcutReplacements = this.shortcutReplacements
     copy.invalidatedHypothesesCount = this.invalidatedHypothesesCount
     for (const [k, h] of this.hypotheses.entries()) {
       copy.hypotheses.set(k, { ...h })
     }
+    copy.ensureKraftValid()
     return copy
   }
 
   canonicalSignature(): string {
-    return this.all()
+    return `${this.all()
       .map(m => `${m.name}[c=${costFormat(m.cost)},dl=${m.descriptionLength.toString()}]`)
-      .join(';')
+      .join(';')};${KRAFT_STOP_TOKEN}[dl=${this.stopTokenBits.toString()}]`
   }
 
   /**
-   * Exact integer Kraft inequality audit:
-   *   sum_{m in L} 2^{-DL(m)} <= 1
-   * Verified in both exact reduced rational arithmetic and KRAFT_DENOM = 2^32 scaled integer units.
+   * Exact integer Kraft inequality audit over ALL active primitive operators A,
+   * all promoted macros M_lib, AND the mandatory self-delimiting stop token ⊥:
+   *   sum_{e in A u M_lib} 2^{W - dl(e)} + 2^{W - dl(⊥)} <= 2^W
+   * Guarantees sum_{p in (A u M_lib)*} 2^{-DL_L(p)} <= 1 strictly (never diverges!).
    */
   verifyKraftInequality(): KraftVerificationReport {
     const list = this.all()
-    let scaledSum = 0n
-    let maxDl = 0n
+    const stopDl = this.stopTokenBits < 1n ? 1n : this.stopTokenBits
+    let scaledSum = stopDl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> stopDl
+    let maxDl = stopDl
+
     for (const m of list) {
       const dl = m.descriptionLength < 1n ? 1n : m.descriptionLength
       if (dl > maxDl) {
@@ -2997,7 +3723,7 @@ export class MorphismLibrary<S, A> {
       scaledSum += term
     }
     const commonDen = 1n << maxDl
-    let exactNum = 0n
+    let exactNum = 1n << (maxDl - stopDl)
     for (const m of list) {
       const dl = m.descriptionLength < 1n ? 1n : m.descriptionLength
       exactNum += 1n << (maxDl - dl)
@@ -3009,21 +3735,52 @@ export class MorphismLibrary<S, A> {
       scaledDenom: KRAFT_DENOM,
       exactSum,
       entryCount: BigInt(list.length),
+      stopTokenBits: stopDl,
+      includesStopToken: true,
     })
   }
 
   /**
-   * Deterministically reallocates prefix-free integer code lengths if Kraft sum exceeds 1.
-   * Assigns ceil(log2(|L|)) bits minimum when needed while preserving shorter codes where feasible.
+   * Deterministically reallocates prefix-free integer code lengths including the
+   * mandatory stop token ⊥ so sum_{e in A u M_lib} 2^{-dl(e)} + 2^{-dl(⊥)} <= 1.
    */
   private ensureKraftValid(): void {
     const check = this.verifyKraftInequality()
-    if (check.valid || this.entries.size === 0) {
+    if (check.valid) {
       return
     }
     const list = this.all()
-    const n = BigInt(list.length)
-    const uniformMinBits = n <= 1n ? 1n : bigintIntLog2Ceil(n)
+    // First check if entries alone sum strictly < 1 so lifting stopTokenBits suffices without inflating entries
+    let maxEntryDl = 1n
+    for (const m of list) {
+      const dl = m.descriptionLength < 1n ? 1n : m.descriptionLength
+      if (dl > maxEntryDl) {
+        maxEntryDl = dl
+      }
+    }
+    const entryDen = 1n << maxEntryDl
+    let entryNum = 0n
+    for (const m of list) {
+      const dl = m.descriptionLength < 1n ? 1n : m.descriptionLength
+      entryNum += 1n << (maxEntryDl - dl)
+    }
+    if (entryNum < entryDen) {
+      const slack = makeRatio(entryDen - entryNum, entryDen)
+      // Find smallest stopBits >= 1n such that 2^{-stopBits} <= slack (i.e. slack.num * 2^{stopBits} >= slack.den)
+      let stopBits = 1n
+      while (slack.num * (1n << stopBits) < slack.den && stopBits < KRAFT_SCALE_BITS) {
+        stopBits += 1n
+      }
+      this.stopTokenBits = stopBits
+      if (this.verifyKraftInequality().valid) {
+        return
+      }
+    }
+
+    // Otherwise lift lengths using total symbol count |A u M_lib| + 1 (including stop token ⊥)
+    const totalSymbols = BigInt(list.length) + 1n
+    const uniformMinBits = totalSymbols <= 1n ? 1n : bigintIntLog2Ceil(totalSymbols)
+    this.stopTokenBits = uniformMinBits
     for (const m of list) {
       const nextDl = m.descriptionLength < uniformMinBits ? uniformMinBits : m.descriptionLength
       if (nextDl !== m.descriptionLength) {
@@ -3036,8 +3793,8 @@ export class MorphismLibrary<S, A> {
         )
       }
     }
-    // If still > 1 due to mixed lengths, lift all lengths to uniformMinBits (which satisfies n / 2^{ceil(log2 n)} <= 1)
     if (!this.verifyKraftInequality().valid) {
+      this.stopTokenBits = uniformMinBits
       for (const m of list) {
         this.entries.set(
           m.name,
@@ -3051,11 +3808,108 @@ export class MorphismLibrary<S, A> {
   }
 
   /**
+   * Registers a candidate macro for true streaming arrival-order Online Ski-Rental amortization.
+   */
+  registerMacroCandidate(spec: StreamingMacroCandidateSpec<S>): void {
+    const amortizer = new OnlineSkiRentalAmortizer(
+      spec.discoveryCost,
+      spec.savingsPerUse,
+      spec.bloatTaxPerNonUse ?? 0n,
+    )
+    this.streamingCandidates.set(spec.name, {
+      spec,
+      amortizer,
+      promotedCommitted: false,
+    })
+  }
+
+  /**
+   * Feeds one arriving task's applicability bit into the candidate's live OnlineSkiRentalAmortizer.
+   * Promotes the macro immediately upon crossing the 2-competitive buy threshold (checking Kraft,
+   * witnesses, and strict DL compression).
+   */
+  observeCandidateUsage(
+    candidateName: string,
+    applicable: boolean,
+  ): StreamingCandidateObservationResult<S, A> {
+    const rec = this.streamingCandidates.get(candidateName)
+    if (rec === undefined) {
+      throw new Error(`Unknown streaming macro candidate '${candidateName}'`)
+    }
+    const wasPromoted = rec.amortizer.status().promoted
+    const status = rec.amortizer.observeTask(applicable)
+    let composeResult: ComposeMacroResult<S, A> | null = null
+    let promotedNow = false
+
+    if (!wasPromoted && status.promoted && !rec.promotedCommitted) {
+      const spec = rec.spec
+      const uses = status.usesObserved
+      const nonUses = status.nonUsesObserved
+      const bloatTax = spec.bloatTaxPerNonUse ?? 0n
+      // At exact Ski-Rental buy step, cumulative rent + next savings >= discoveryCost;
+      // install via composeMacro using exact amortized accounting when profitable or exact buy point
+      const effectiveUses =
+        uses * spec.savingsPerUse > spec.discoveryCost + nonUses * bloatTax
+          ? uses
+          : (spec.discoveryCost + nonUses * bloatTax) / spec.savingsPerUse + 1n
+      composeResult = this.composeMacro({
+        name: spec.name,
+        componentNames: spec.componentNames,
+        discoveryCost: spec.discoveryCost,
+        baseSearchCost: spec.savingsPerUse + 1n,
+        reuseSearchCost: 1n,
+        uses: effectiveUses,
+        nonUses,
+        bloatTaxPerNonUse: bloatTax,
+        compressedDescriptionLength: spec.compressedDescriptionLength,
+        witnessStates: spec.witnessStates,
+      })
+      if (composeResult.accepted) {
+        rec.promotedCommitted = true
+        promotedNow = true
+      }
+    }
+
+    return Object.freeze({
+      candidateName,
+      status,
+      promotedNow,
+      composeResult,
+    })
+  }
+
+  /**
+   * Checks whether replacing or adding a cheaper shortcut preserves admissibility/consistency
+   * h(u) <= shortcut.cost + h(v) across all provided domain states.
+   */
+  checkShortcutHeuristicAdmissibility(
+    shortcut: DiscreteMorphism<S, A>,
+    domainStates: readonly S[],
+    heuristic: (state: S) => DiscreteCost,
+  ): {
+    readonly admissible: boolean
+    readonly violatedState: S | null
+  } {
+    for (const s of domainStates) {
+      const nxt = shortcut.apply(s)
+      if (nxt === null) {
+        continue
+      }
+      const hu = heuristic(s)
+      const hv = heuristic(nxt)
+      if (!costLe(hu, costAdd(shortcut.cost, hv))) {
+        return Object.freeze({ admissible: false, violatedState: s })
+      }
+    }
+    return Object.freeze({ admissible: true, violatedState: null })
+  }
+
+  /**
    * Move 2a (Compose): promotes m = f_k o ... o f_1 into L iff:
    *   1. exact BigInt break-even (including optional corpus bloat tax) holds,
    *   2. compressedDescriptionLength < sum DL(f_i),
    *   3. m executes validly on every provided witness state, and
-   *   4. prefix-free Kraft inequality holds (auto-reallocating library lengths when growing).
+   *   4. prefix-free Kraft inequality with stop token ⊥ holds.
    */
   composeMacro(spec: ComposeMacroSpec<S>): ComposeMacroResult<S, A> {
     if (this.entries.has(spec.name)) {
@@ -3144,8 +3998,9 @@ export class MorphismLibrary<S, A> {
       }
     }
 
-    // Snapshot entries in case Kraft reallocation fails to keep strict DL compression
+    // Snapshot entries + stopTokenBits in case Kraft reallocation fails to keep strict DL compression
     const snapshot = new Map(this.entries)
+    const prevStopBits = this.stopTokenBits
     const macro: DiscreteMorphism<S, A> = Object.freeze({
       id: spec.name,
       name: spec.name,
@@ -3170,6 +4025,7 @@ export class MorphismLibrary<S, A> {
       for (const [k, v] of snapshot.entries()) {
         this.entries.set(k, v)
       }
+      this.stopTokenBits = prevStopBits
       return {
         accepted: false,
         reason: 'kraft_violation',
@@ -3185,6 +4041,7 @@ export class MorphismLibrary<S, A> {
       for (const [k, v] of snapshot.entries()) {
         this.entries.set(k, v)
       }
+      this.stopTokenBits = prevStopBits
       return {
         accepted: false,
         reason: 'no_dl_compression',
@@ -3208,13 +4065,15 @@ export class MorphismLibrary<S, A> {
 
   /**
    * Move 2b-Certified (Certified Equate): replaces an existing morphism in L with a
-   * semantically equivalent lower-cost morphism, verified exhaustively across domainStates.
+   * semantically equivalent lower-cost morphism, verified exhaustively across domainStates
+   * and optionally checked for heuristic admissibility preservation.
    */
   equateCertifiedShortcut(
     existingName: string,
     fasterMorphism: DiscreteMorphism<S, A>,
     domainStates: readonly S[],
     keyOf: (state: S) => string,
+    heuristic?: (state: S) => DiscreteCost,
   ): EquateShortcutResult<S, A> {
     const existing = this.entries.get(existingName)
     if (existing === undefined) {
@@ -3266,6 +4125,11 @@ export class MorphismLibrary<S, A> {
       apply: fasterMorphism.apply,
     })
 
+    const heuristicOk =
+      heuristic !== undefined
+        ? this.checkShortcutHeuristicAdmissibility(installed, domainStates, heuristic).admissible
+        : undefined
+
     this.entries.set(existingName, installed)
     this.ensureKraftValid()
     this.shortcutReplacements += 1n
@@ -3276,6 +4140,7 @@ export class MorphismLibrary<S, A> {
       costAfter: installed.cost,
       mismatchStateKey: null,
       updatedMorphism: this.entries.get(existingName) ?? installed,
+      ...(heuristicOk !== undefined ? { heuristicAdmissibilityPreserved: heuristicOk } : {}),
     }
   }
 
@@ -3285,14 +4150,15 @@ export class MorphismLibrary<S, A> {
     fasterMorphism: DiscreteMorphism<S, A>,
     domainStates: readonly S[],
     keyOf: (state: S) => string,
+    heuristic?: (state: S) => DiscreteCost,
   ): EquateShortcutResult<S, A> {
-    return this.equateCertifiedShortcut(existingName, fasterMorphism, domainStates, keyOf)
+    return this.equateCertifiedShortcut(existingName, fasterMorphism, domainStates, keyOf, heuristic)
   }
 
   /**
    * Move 2b-Refutable (Hypothesized Equate): probe-inferred priority hint that NEVER deletes
    * or overwrites the underlying primitive operator, and invalidates immediately upon the first
-   * runtime counterexample state where shortcut(s) != existing(s).
+   * verified runtime counterexample state where shortcut(s) != existing(s).
    */
   proposeHypothesizedShortcut(
     existingName: string,
@@ -3336,6 +4202,8 @@ export class MorphismLibrary<S, A> {
       targetName: existingName,
       shortcut: fasterMorphism,
       probesVerified: probesChecked,
+      invocations: 0n,
+      baseVerifications: 0n,
       invalidated: false,
       counterexampleKey: null,
     }
@@ -3344,49 +4212,208 @@ export class MorphismLibrary<S, A> {
   }
 
   /**
-   * Validates any active hypothesized shortcut for `morphismName` on concrete state `state`.
-   * If a counterexample is observed, immediately invalidates the hypothesis and falls back
-   * cleanly to the preserved primitive operator.
+   * Honest speculative execution for Refutable Equate:
+   * - Does NOT run `base` for free on every step!
+   * - Runs `hyp.shortcut` speculatively (charging only `hyp.shortcut.cost` + `chargeStep`).
+   * - Validates against `base` ONLY on deterministic logarithmic probes (powers of 2: 1, 2, 4, 8, ...),
+   *   on shortcut failure (`outHyp === null`), or when `options.verifyNow === true`, charging BOTH
+   *   `chargeStep` and `base.cost` honestly whenever `base` runs!
+   * - Immediately invalidates the hypothesis and falls back to `base` upon any mismatch.
    */
   applyWithHypothesisCheck(
     morphismName: string,
     state: S,
     keyOf: (state: S) => string,
+    options: {
+      readonly verifyNow?: boolean
+      readonly chargeStep?: () => boolean
+    } = {},
   ): {
     readonly morphismUsed: DiscreteMorphism<S, A> | null
     readonly nextState: S | null
     readonly invalidatedNow: boolean
+    readonly baseRan: boolean
+    readonly speculative: boolean
+    readonly hypothesisId: string | null
+    readonly effectiveCost: DiscreteCost
   } {
     const base = this.entries.get(morphismName)
     if (base === undefined) {
-      return { morphismUsed: null, nextState: null, invalidatedNow: false }
+      return {
+        morphismUsed: null,
+        nextState: null,
+        invalidatedNow: false,
+        baseRan: false,
+        speculative: false,
+        hypothesisId: null,
+        effectiveCost: INF_COST,
+      }
     }
     for (const [hid, hyp] of this.hypotheses.entries()) {
       if (hyp.targetName !== morphismName || hyp.invalidated) {
         continue
       }
-      const outBase = base.apply(state)
+      const nextInvocations = hyp.invocations + 1n
       const outHyp = hyp.shortcut.apply(state)
+      const isLogarithmicProbe = (nextInvocations & (nextInvocations - 1n)) === 0n
+      const shouldVerify = options.verifyNow === true || outHyp === null || isLogarithmicProbe
+
+      if (!shouldVerify) {
+        this.hypotheses.set(hid, {
+          ...hyp,
+          invocations: nextInvocations,
+        })
+        return {
+          morphismUsed: hyp.shortcut,
+          nextState: outHyp,
+          invalidatedNow: false,
+          baseRan: false,
+          speculative: true,
+          hypothesisId: hid,
+          effectiveCost: hyp.shortcut.cost,
+        }
+      }
+
+      // Honest probe/failure verification: charge budget step and account base.cost!
+      if (options.chargeStep !== undefined && !options.chargeStep()) {
+        this.hypotheses.set(hid, {
+          ...hyp,
+          invocations: nextInvocations,
+        })
+        return {
+          morphismUsed: hyp.shortcut,
+          nextState: outHyp,
+          invalidatedNow: false,
+          baseRan: false,
+          speculative: true,
+          hypothesisId: hid,
+          effectiveCost: hyp.shortcut.cost,
+        }
+      }
+
+      const outBase = base.apply(state)
       const sameOutcome =
         (outBase === null && outHyp === null) ||
         (outBase !== null && outHyp !== null && keyOf(outBase) === keyOf(outHyp))
       if (sameOutcome) {
-        return { morphismUsed: hyp.shortcut, nextState: outHyp, invalidatedNow: false }
+        this.hypotheses.set(hid, {
+          ...hyp,
+          invocations: nextInvocations,
+          baseVerifications: hyp.baseVerifications + 1n,
+        })
+        return {
+          morphismUsed: hyp.shortcut,
+          nextState: outHyp,
+          invalidatedNow: false,
+          baseRan: true,
+          speculative: false,
+          hypothesisId: hid,
+          effectiveCost: costAdd(hyp.shortcut.cost, base.cost),
+        }
       }
+
       this.hypotheses.set(hid, {
         ...hyp,
+        invocations: nextInvocations,
+        baseVerifications: hyp.baseVerifications + 1n,
         invalidated: true,
         counterexampleKey: keyOf(state),
       })
       this.invalidatedHypothesesCount += 1n
-      return { morphismUsed: base, nextState: outBase, invalidatedNow: true }
+      return {
+        morphismUsed: base,
+        nextState: outBase,
+        invalidatedNow: true,
+        baseRan: true,
+        speculative: false,
+        hypothesisId: hid,
+        effectiveCost: costAdd(hyp.shortcut.cost, base.cost),
+      }
     }
-    return { morphismUsed: base, nextState: base.apply(state), invalidatedNow: false }
+
+    return {
+      morphismUsed: base,
+      nextState: base.apply(state),
+      invalidatedNow: false,
+      baseRan: true,
+      speculative: false,
+      hypothesisId: null,
+      effectiveCost: base.cost,
+    }
+  }
+
+  /**
+   * Reactive verification for a previously speculative shortcut edge (used when a speculative
+   * branch hits a dead end or fails downstream validation). Charges `chargeStep` and `base.cost`
+   * honestly, invalidating the hypothesis on mismatch and returning the true `base` outcome.
+   */
+  verifySpeculativeOutcome(
+    morphismName: string,
+    parentState: S,
+    speculativeNext: S | null,
+    keyOf: (state: S) => string,
+    chargeStep?: () => boolean,
+  ): {
+    readonly matched: boolean
+    readonly invalidatedNow: boolean
+    readonly baseMorphism: DiscreteMorphism<S, A> | null
+    readonly baseNextState: S | null
+    readonly verificationCost: DiscreteCost
+  } {
+    const base = this.entries.get(morphismName)
+    if (base === undefined) {
+      return {
+        matched: false,
+        invalidatedNow: false,
+        baseMorphism: null,
+        baseNextState: null,
+        verificationCost: ZERO_COST,
+      }
+    }
+    if (chargeStep !== undefined && !chargeStep()) {
+      return {
+        matched: false,
+        invalidatedNow: false,
+        baseMorphism: base,
+        baseNextState: null,
+        verificationCost: ZERO_COST,
+      }
+    }
+    const outBase = base.apply(parentState)
+    const matched =
+      (outBase === null && speculativeNext === null) ||
+      (outBase !== null && speculativeNext !== null && keyOf(outBase) === keyOf(speculativeNext))
+    let invalidatedNow = false
+    if (!matched) {
+      for (const [hid, hyp] of this.hypotheses.entries()) {
+        if (hyp.targetName === morphismName && !hyp.invalidated) {
+          this.hypotheses.set(hid, {
+            ...hyp,
+            baseVerifications: hyp.baseVerifications + 1n,
+            invalidated: true,
+            counterexampleKey: keyOf(parentState),
+          })
+          this.invalidatedHypothesesCount += 1n
+          invalidatedNow = true
+        }
+      }
+    }
+    return {
+      matched,
+      invalidatedNow,
+      baseMorphism: base,
+      baseNextState: outBase,
+      verificationCost: base.cost,
+    }
   }
 
   /**
    * Unit-pure Execution-Cost A* / Dijkstra search (priority = g_exec + h_q, strictly in DiscreteCost units).
-   * Zero mixing of DL_L bits with execution-cost heuristic h_q!
+   * - Zero mixing of DL_L bits with execution-cost heuristic h_q.
+   * - Charges `usedMor.descriptionLength` on every edge plus stop token `⊥` in returned `descriptionLength`.
+   * - Verifies heuristic admissibility `h(u) <= usedMor.cost + h(v)` when shortcuts apply; falls back
+   *   to exact Dijkstra (`h = 0`) if a cheaper shortcut invalidates the supplied heuristic.
+   * - Reactively refutes speculative shortcut dead-ends by running and billing `base`.
    */
   searchByExecCost(
     start: S,
@@ -3398,7 +4425,9 @@ export class MorphismLibrary<S, A> {
       readonly chargeStep?: () => boolean
     } = {},
   ): LibrarySearchResult<S, A> {
-    const heuristic = options.heuristic ?? (() => ZERO_COST)
+    const rawHeuristic = options.heuristic ?? (() => ZERO_COST)
+    let heuristicValid = true
+    const evalHeuristic = (s: S): DiscreteCost => (heuristicValid ? rawHeuristic(s) : ZERO_COST)
     const maxExpansions = options.maxExpansions ?? 10_000n
 
     if (isGoal(start)) {
@@ -3408,10 +4437,22 @@ export class MorphismLibrary<S, A> {
         primitiveSteps: [],
         states: [start],
         executionCost: ZERO_COST,
-        descriptionLength: 0n,
+        descriptionLength: this.stopTokenBits,
         expansions: 0n,
         hypothesesInvalidated: 0n,
+        speculativeBaseCalls: 0n,
+        heuristicInvalidatedByShortcut: false,
       }
+    }
+
+    interface SpeculativeOrigin {
+      readonly parentState: S
+      readonly baseMorphismName: string
+      readonly parentExecCost: DiscreteCost
+      readonly parentDl: bigint
+      readonly parentMorNames: readonly string[]
+      readonly parentSteps: readonly A[]
+      readonly parentPathStates: readonly S[]
     }
 
     interface ExecNode {
@@ -3423,6 +4464,7 @@ export class MorphismLibrary<S, A> {
       readonly morNames: readonly string[]
       readonly steps: readonly A[]
       readonly pathStates: readonly S[]
+      readonly speculativeOrigin?: SpeculativeOrigin
     }
 
     const startKey = keyOf(start)
@@ -3430,13 +4472,11 @@ export class MorphismLibrary<S, A> {
     const closed = new Set<string>()
     const generators = this.all()
 
-    const open = new BinaryMinHeap<ExecNode>((a, b) => {
+    const compareExecNodes = (a: ExecNode, b: ExecNode): number => {
       const cmpF = costCmp(a.fCost, b.fCost)
       if (cmpF !== 0) {
         return cmpF
       }
-      // Classic A* tie-breaking when f = g + h is equal: prefer highest g (smallest remaining h,
-      // strictly closest to goal), then smallest DL_L (macro preference), then canonical key.
       const cmpG = costCmp(b.execCost, a.execCost)
       if (cmpG !== 0) {
         return cmpG
@@ -3445,13 +4485,15 @@ export class MorphismLibrary<S, A> {
         return a.dl < b.dl ? -1 : 1
       }
       return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
-    })
+    }
+
+    const open = new BinaryMinHeap<ExecNode>(compareExecNodes)
 
     open.push({
       state: start,
       key: startKey,
       execCost: ZERO_COST,
-      fCost: heuristic(start),
+      fCost: evalHeuristic(start),
       dl: 0n,
       morNames: [],
       steps: [],
@@ -3460,6 +4502,7 @@ export class MorphismLibrary<S, A> {
 
     let expansions = 0n
     let localInvalidations = 0n
+    let baseCalls = 0n
 
     while (!open.isEmpty()) {
       const cur = open.pop()
@@ -3473,9 +4516,11 @@ export class MorphismLibrary<S, A> {
           primitiveSteps: cur.steps,
           states: cur.pathStates,
           executionCost: cur.execCost,
-          descriptionLength: cur.dl,
+          descriptionLength: cur.dl + this.stopTokenBits,
           expansions,
           hypothesesInvalidated: localInvalidations,
+          speculativeBaseCalls: baseCalls,
+          heuristicInvalidatedByShortcut: !heuristicValid,
         }
       }
 
@@ -3488,8 +4533,14 @@ export class MorphismLibrary<S, A> {
       closed.add(cur.key)
       expansions += 1n
 
+      let generatedValidSuccessor = false
       for (const mor of generators) {
-        const applied = this.applyWithHypothesisCheck(mor.name, cur.state, keyOf)
+        const applied = this.applyWithHypothesisCheck(mor.name, cur.state, keyOf, {
+          chargeStep: options.chargeStep,
+        })
+        if (applied.baseRan) {
+          baseCalls += 1n
+        }
         if (applied.invalidatedNow) {
           localInvalidations += 1n
         }
@@ -3498,25 +4549,85 @@ export class MorphismLibrary<S, A> {
         if (usedMor === null || nxt === null) {
           continue
         }
+        generatedValidSuccessor = true
+
+        // Verify heuristic admissibility when a cheaper shortcut is used: h(u) <= c_used + h(v)
+        if (heuristicValid && options.heuristic !== undefined && costLt(usedMor.cost, mor.cost)) {
+          if (!costLe(rawHeuristic(cur.state), costAdd(usedMor.cost, rawHeuristic(nxt)))) {
+            heuristicValid = false
+          }
+        }
+
         const nk = keyOf(nxt)
         if (closed.has(nk)) {
           continue
         }
-        const nextExec = costAdd(cur.execCost, usedMor.cost)
+        const nextExec = costAdd(cur.execCost, applied.effectiveCost)
         const prevExec = bestExec.get(nk)
         if (prevExec === undefined || costLt(nextExec, prevExec)) {
           bestExec.set(nk, nextExec)
-          const fCost = costAdd(nextExec, heuristic(nxt))
+          const fCost = costAdd(nextExec, evalHeuristic(nxt))
           open.push({
             state: nxt,
             key: nk,
             execCost: nextExec,
             fCost,
-            dl: cur.dl + mor.descriptionLength,
+            dl: cur.dl + usedMor.descriptionLength,
             morNames: [...cur.morNames, usedMor.name],
             steps: [...cur.steps, ...usedMor.steps],
             pathStates: [...cur.pathStates, nxt],
+            ...(applied.speculative
+              ? {
+                  speculativeOrigin: {
+                    parentState: cur.state,
+                    baseMorphismName: mor.name,
+                    parentExecCost: cur.execCost,
+                    parentDl: cur.dl,
+                    parentMorNames: cur.morNames,
+                    parentSteps: cur.steps,
+                    parentPathStates: cur.pathStates,
+                  },
+                }
+              : {}),
           })
+        }
+      }
+
+      // Reactive refutation: if a node reached via an unverified speculative shortcut hits a dead end,
+      // run and charge `base` on its parent to refute any broken shortcut and recover the true path!
+      if (!generatedValidSuccessor && cur.speculativeOrigin !== undefined) {
+        const orig = cur.speculativeOrigin
+        const refutation = this.verifySpeculativeOutcome(
+          orig.baseMorphismName,
+          orig.parentState,
+          cur.state,
+          keyOf,
+          options.chargeStep,
+        )
+        baseCalls += 1n
+        if (refutation.invalidatedNow) {
+          localInvalidations += 1n
+        }
+        if (!refutation.matched && refutation.baseMorphism !== null && refutation.baseNextState !== null) {
+          const trueNxt = refutation.baseNextState
+          const trueKey = keyOf(trueNxt)
+          if (!closed.has(trueKey)) {
+            const recoveredExec = costAdd(orig.parentExecCost, refutation.verificationCost)
+            const prev = bestExec.get(trueKey)
+            if (prev === undefined || costLt(recoveredExec, prev)) {
+              bestExec.set(trueKey, recoveredExec)
+              open.push({
+                state: trueNxt,
+                key: trueKey,
+                execCost: recoveredExec,
+                fCost: costAdd(recoveredExec, evalHeuristic(trueNxt)),
+                dl: orig.parentDl + refutation.baseMorphism.descriptionLength,
+                morNames: [...orig.parentMorNames, refutation.baseMorphism.name],
+                steps: [...orig.parentSteps, ...refutation.baseMorphism.steps],
+                pathStates: [...orig.parentPathStates, trueNxt],
+              })
+            }
+          }
         }
       }
     }
@@ -3530,11 +4641,14 @@ export class MorphismLibrary<S, A> {
       descriptionLength: 0n,
       expansions,
       hypothesesInvalidated: localInvalidations,
+      speculativeBaseCalls: baseCalls,
+      heuristicInvalidatedByShortcut: !heuristicValid,
     }
   }
 
   /**
    * Unit-pure Description-Length search (ordered strictly by (DL_L + h_dl, executionCost, key)).
+   * Charges `usedMor.descriptionLength` on every edge plus stop token `⊥` in final `descriptionLength`.
    * Never adds execution-cost h_q to bit-length DL_L.
    */
   searchByDescriptionLength(
@@ -3557,10 +4671,21 @@ export class MorphismLibrary<S, A> {
         primitiveSteps: [],
         states: [start],
         executionCost: ZERO_COST,
-        descriptionLength: 0n,
+        descriptionLength: this.stopTokenBits,
         expansions: 0n,
         hypothesesInvalidated: 0n,
+        speculativeBaseCalls: 0n,
       }
+    }
+
+    interface SpeculativeDlOrigin {
+      readonly parentState: S
+      readonly baseMorphismName: string
+      readonly parentExecCost: DiscreteCost
+      readonly parentDl: bigint
+      readonly parentMorNames: readonly string[]
+      readonly parentSteps: readonly A[]
+      readonly parentPathStates: readonly S[]
     }
 
     interface DlNode {
@@ -3572,6 +4697,7 @@ export class MorphismLibrary<S, A> {
       readonly morNames: readonly string[]
       readonly steps: readonly A[]
       readonly pathStates: readonly S[]
+      readonly speculativeOrigin?: SpeculativeDlOrigin
     }
 
     const startKey = keyOf(start)
@@ -3606,6 +4732,7 @@ export class MorphismLibrary<S, A> {
 
     let expansions = 0n
     let localInvalidations = 0n
+    let baseCalls = 0n
 
     while (!open.isEmpty()) {
       const cur = open.pop()
@@ -3619,9 +4746,10 @@ export class MorphismLibrary<S, A> {
           primitiveSteps: cur.steps,
           states: cur.pathStates,
           executionCost: cur.execCost,
-          descriptionLength: cur.dl,
+          descriptionLength: cur.dl + this.stopTokenBits,
           expansions,
           hypothesesInvalidated: localInvalidations,
+          speculativeBaseCalls: baseCalls,
         }
       }
 
@@ -3634,8 +4762,14 @@ export class MorphismLibrary<S, A> {
       closed.add(cur.key)
       expansions += 1n
 
+      let generatedValidSuccessor = false
       for (const mor of generators) {
-        const applied = this.applyWithHypothesisCheck(mor.name, cur.state, keyOf)
+        const applied = this.applyWithHypothesisCheck(mor.name, cur.state, keyOf, {
+          chargeStep: options.chargeStep,
+        })
+        if (applied.baseRan) {
+          baseCalls += 1n
+        }
         if (applied.invalidatedNow) {
           localInvalidations += 1n
         }
@@ -3644,11 +4778,12 @@ export class MorphismLibrary<S, A> {
         if (usedMor === null || nxt === null) {
           continue
         }
+        generatedValidSuccessor = true
         const nk = keyOf(nxt)
         if (closed.has(nk)) {
           continue
         }
-        const nextDl = cur.dl + mor.descriptionLength
+        const nextDl = cur.dl + usedMor.descriptionLength
         const prevDl = bestDl.get(nk)
         if (prevDl === undefined || nextDl < prevDl) {
           bestDl.set(nk, nextDl)
@@ -3657,11 +4792,60 @@ export class MorphismLibrary<S, A> {
             key: nk,
             dl: nextDl,
             dlPriority: nextDl + dlHeuristic(nxt),
-            execCost: costAdd(cur.execCost, usedMor.cost),
+            execCost: costAdd(cur.execCost, applied.effectiveCost),
             morNames: [...cur.morNames, usedMor.name],
             steps: [...cur.steps, ...usedMor.steps],
             pathStates: [...cur.pathStates, nxt],
+            ...(applied.speculative
+              ? {
+                  speculativeOrigin: {
+                    parentState: cur.state,
+                    baseMorphismName: mor.name,
+                    parentExecCost: cur.execCost,
+                    parentDl: cur.dl,
+                    parentMorNames: cur.morNames,
+                    parentSteps: cur.steps,
+                    parentPathStates: cur.pathStates,
+                  },
+                }
+              : {}),
           })
+        }
+      }
+
+      if (!generatedValidSuccessor && cur.speculativeOrigin !== undefined) {
+        const orig = cur.speculativeOrigin
+        const refutation = this.verifySpeculativeOutcome(
+          orig.baseMorphismName,
+          orig.parentState,
+          cur.state,
+          keyOf,
+          options.chargeStep,
+        )
+        baseCalls += 1n
+        if (refutation.invalidatedNow) {
+          localInvalidations += 1n
+        }
+        if (!refutation.matched && refutation.baseMorphism !== null && refutation.baseNextState !== null) {
+          const trueNxt = refutation.baseNextState
+          const trueKey = keyOf(trueNxt)
+          if (!closed.has(trueKey)) {
+            const recoveredDl = orig.parentDl + refutation.baseMorphism.descriptionLength
+            const prevDl = bestDl.get(trueKey)
+            if (prevDl === undefined || recoveredDl < prevDl) {
+              bestDl.set(trueKey, recoveredDl)
+              open.push({
+                state: trueNxt,
+                key: trueKey,
+                dl: recoveredDl,
+                dlPriority: recoveredDl + dlHeuristic(trueNxt),
+                execCost: costAdd(orig.parentExecCost, refutation.verificationCost),
+                morNames: [...orig.parentMorNames, refutation.baseMorphism.name],
+                steps: [...orig.parentSteps, ...refutation.baseMorphism.steps],
+                pathStates: [...orig.parentPathStates, trueNxt],
+              })
+            }
+          }
         }
       }
     }
@@ -3675,6 +4859,7 @@ export class MorphismLibrary<S, A> {
       descriptionLength: 0n,
       expansions,
       hypothesesInvalidated: localInvalidations,
+      speculativeBaseCalls: baseCalls,
     }
   }
 

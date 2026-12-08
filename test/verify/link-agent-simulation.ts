@@ -30,25 +30,32 @@ import {
   COST_INF,
   COST_ZERO,
   CyclicCoordQuasimetric,
+  type DiscreteProblem,
   MetaEvolutionEngine,
   OnlineSkiRentalAmortizer,
   ProtectedEvaluationBoundary,
   type QuotientEdge,
+  allocateKraftCodebook,
+  computeVocabularyCodeLength,
   costEq,
   costMonus,
   createInitialAgent,
   createMeteredProblem,
   discoverRefutableShortcuts,
+  encodeTraceDL,
   evaluatePredicateAst,
   finiteCost,
   formatExactPercent,
   formatPredicateAst,
   formatRatio,
   makeRatio,
+  makeRootLeaf,
+  mergeBisimilarClasses,
   ratioGe,
   ratioGt,
   ratioLe,
   relaxTropicalPotentials,
+  solveAndLearn,
   solveProblem,
   synthesizeCompositionalPredicate,
   tropicalDistance,
@@ -62,6 +69,7 @@ import {
   DOMAIN_C,
   DOMAIN_D,
   DOMAIN_E,
+  assertTrainEvalDisjoint,
   buildBenchmarkSuite,
   makeProbeCollisionCounterexampleProblem,
   runHeadToHeadSimulation,
@@ -202,13 +210,151 @@ function verifyProbeCollisionRefutableEquateSoundness(): void {
     'Stratified Refutable Equate MUST still reach goal when shortcut diverges at unseen state s12',
   )
   assert(
-    res.hypothesesInvalidated >= 1n,
+    res.hypothesesInvalidated >= 1n && res.invalidatedShortcutIds.length >= 1,
     `Refutable shortcut must record runtime counterexample invalidation (got ${res.hypothesesInvalidated.toString()})`,
   )
   assert(
     res.ops[res.ops.length - 1] === 'safe_heavy',
     'Preserved primitive safe_heavy must execute on state s12 to reach goal',
   )
+
+  // Verify solveAndLearn persists rule.invalidated = true across tasks
+  const learnedAfterRefute = solveAndLearn(agent, [prob], 120n)
+  assert(
+    learnedAfterRefute.agent.refutableShortcuts.some(
+      r => r.fromOps[0] === 'safe_heavy' && r.invalidated === true,
+    ),
+    'solveAndLearn must persist rule.invalidated = true on refuted shortcuts across tasks',
+  )
+}
+
+function verifyFullKraftAndBaseV2Unification(): void {
+  // 1. Full primitive + macro + stop-token Kraft inequality (dynamic code lengths, no hardcoded 3n!)
+  const codebook = allocateKraftCodebook([
+    { isMacro: true, ops: ['a', 'b', 'c'] },
+    { isMacro: false, ops: ['a'] },
+    { isMacro: false, ops: ['b'] },
+    { isMacro: false, ops: ['c'] },
+    { isMacro: false, ops: ['d'] },
+  ])
+  assert(codebook.kraftReport.valid, 'Codebook with dedicated stop token must satisfy Kraft inequality')
+  assert(
+    codebook.kraftReport.entryCount === 6n,
+    `Full codebook must include all 5 operators + 1 stop token (got ${codebook.kraftReport.entryCount.toString()})`,
+  )
+  const expectedStop = computeVocabularyCodeLength(4n, 0n)
+  assert(
+    encodeTraceDL([], [], 4n) === expectedStop,
+    'Empty program DL must still charge dedicated stop token +l(⊥)',
+  )
+
+  // 2. mergeBisimilarClasses distinguishes 'unknown' from 'blocked' and respects edgeCost
+  const tree = {
+    id: 'root',
+    kind: 'branch' as const,
+    predicateId: 'test',
+    onFalse: makeRootLeaf(0),
+    onTrue: makeRootLeaf(1),
+  }
+  const blockedVsUnknown = mergeBisimilarClasses(tree, [
+    { fromClass: 0, actionId: 'go', toClass: null, isGoalState: false, cost: 1n },
+    { fromClass: 1, actionId: 'stay', toClass: 1, isGoalState: false, cost: 1n },
+  ])
+  assert(
+    blockedVsUnknown.mergedCount === 0,
+    'mergeBisimilarClasses must NEVER conflate observed blocked with unobserved unknown transitions',
+  )
+  const diffCost = mergeBisimilarClasses(tree, [
+    { fromClass: 0, actionId: 'go', toClass: 0, isGoalState: false, cost: 1n },
+    { fromClass: 1, actionId: 'go', toClass: 1, isGoalState: false, cost: 5n },
+  ])
+  assert(
+    diffCost.mergedCount === 0,
+    'mergeBisimilarClasses must respect edgeCost and refuse merging classes with different action costs',
+  )
+
+  // 3. Base v2 Unification in LinkAgent: Active Sensing via RankedBelief + planContingentPolicy
+  const twoCurtainProb: DiscreteProblem = {
+    id: 'link_two_curtain_active_sensing',
+    domain: 'ActiveSensing',
+    family: 'two_curtain',
+    startKey: 'L:0:P',
+    initialBeliefKeys: ['L:0:P', 'R:0:P'],
+    activeSensing: true,
+    actions: [
+      { id: 'peek', cost: 1n },
+      { id: 'grab_l', cost: 1n },
+      { id: 'grab_r', cost: 1n },
+    ],
+    step: (s, a) => {
+      const [side, peeked, out] = s.split(':')
+      if (out !== 'P') return null
+      if (a === 'peek') return `${side}:1:P`
+      if (a === 'grab_l') return `${side}:${peeked}:${side === 'L' ? 'W' : 'X'}`
+      if (a === 'grab_r') return `${side}:${peeked}:${side === 'R' ? 'W' : 'X'}`
+      return null
+    },
+    observe: s => {
+      const [side, peeked, out] = s.split(':')
+      const key = out !== 'P' ? `out_${out}` : peeked === '1' ? `see_${side}` : 'closed'
+      return { key, channels: [peeked === '1' ? 1n : 0n] }
+    },
+    isGoal: s => s.endsWith(':W'),
+    surfaceHeuristic: () => 1n,
+  }
+  const activeRes = solveProblem(createInitialAgent('active_v2_agent'), twoCurtainProb, 120n)
+  assert(
+    activeRes.solved && activeRes.verified && activeRes.contingentPolicy !== null && activeRes.contingentPolicy !== undefined,
+    'LinkAgent must solve active-sensing Two-Curtain directly via Base v2 RankedBelief + planContingentPolicy',
+  )
+
+  // 4. Base v2 Unification in LinkAgent: Viability-Kernel filtering via computeViabilityKernel
+  const cliffProb: DiscreteProblem = {
+    id: 'link_viability_cliff',
+    domain: 'Viability',
+    family: 'cliff',
+    startKey: 'start',
+    initialBeliefKeys: ['start'],
+    actions: [
+      { id: 'trap_step', cost: 1n },
+      { id: 'safe_bridge', cost: 2n },
+      { id: 'finish', cost: 1n },
+    ],
+    step: (s, a) => {
+      if (s === 'start' && a === 'trap_step') return 'doomed_ledge'
+      if (s === 'doomed_ledge') return 'pit'
+      if (s === 'start' && a === 'safe_bridge') return 'bridge'
+      if (s === 'bridge' && a === 'finish') return 'goal'
+      if (s === 'goal' && a === 'finish') return 'goal'
+      return null
+    },
+    observe: s => ({ key: s, channels: [s === 'goal' ? 0n : 1n] }),
+    isGoal: s => s === 'goal',
+    isSafe: s => s !== 'pit',
+    surfaceHeuristic: () => 1n,
+    maxExecCost: 5n,
+  }
+  const viableRes = solveProblem(createInitialAgent('viable_v2_agent'), cliffProb, 120n)
+  assert(
+    viableRes.solved && viableRes.verified && viableRes.ops[0] === 'safe_bridge',
+    'LinkAgent must use computeViabilityKernel to prune 1-step-safe doomed_ledge and choose safe_bridge',
+  )
+}
+
+function verifyTrainEvalDisjointnessGate(): void {
+  const suite = buildBenchmarkSuite()
+  const fullTrain = [...suite.trainCurriculum, ...suite.challengePool]
+  // Must pass cleanly on the actual suite
+  assertTrainEvalDisjoint(fullTrain, suite.evalSuite)
+
+  // Negative control: inserting a train task into eval MUST throw!
+  let caughtOverlap = false
+  try {
+    assertTrainEvalDisjoint(fullTrain, [...suite.evalSuite, suite.trainCurriculum[0]!])
+  } catch {
+    caughtOverlap = true
+  }
+  assert(caughtOverlap, 'assertTrainEvalDisjoint must fail closed when any train task leaks into eval')
 }
 
 function verifyBlumHardtLadderReadoutIsolation(): void {
@@ -222,6 +368,7 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
     {
       ladderMargin: makeRatio(1n, 4n),
       evaluateImmediately: false,
+      mode: 'ladder',
     },
   )
 
@@ -245,10 +392,12 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
 }
 
 function main(): void {
-  // 1. Canonical algebraic & falsification unit proofs
+  // 1. Canonical algebraic, Base v2 unification, disjointness, & falsification unit proofs
   verifyAlgebraicPrimitives()
   verifyZeroCatalogRelationalAndXorCegar()
   verifyProbeCollisionRefutableEquateSoundness()
+  verifyFullKraftAndBaseV2Unification()
+  verifyTrainEvalDisjointnessGate()
   verifyBlumHardtLadderReadoutIsolation()
 
   // 2. Run full 5-generation simulation TWICE and verify bit-for-bit determinism
@@ -283,6 +432,11 @@ function main(): void {
   assert(
     verifyLibraryKraftInequality(run1.greedyWidth1Link.finalAgent.library).valid,
     'GreedyWidth1Link library must strictly satisfy prefix-free Kraft inequality',
+  )
+  // Verify evaluateOnce records genuine verified execCost (never hardcoded 0n!)
+  assert(
+    run1.evolvingLinkAgent.report.outcomes.some(o => o.solved && o.execCost > 0n),
+    'evaluateOnce must record real verified execCost > 0n for solved problems',
   )
 
   // 4. Verify training trace progress (Gen 0 -> Gen 5 on F_train, wireheads blocked every gen)

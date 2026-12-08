@@ -38,18 +38,18 @@ Proposition `2.2` establishes the exact integer Kraft bloat tax and full corpus 
 
 ## 5. Ranked-Belief Stability Under Bounded Adversarial and Sensor Noise
 
-Theorem `1.5` upgrades unweighted `Pow(S)` to Spohn/Tropical cost-ranked beliefs `β ∈ [S, ℕ ∪ {∞}]`, preventing empty-set collapse under finite sensor discrepancies `λ(s', o') < ∞`, while Theorem `3.2` characterizes exact weighted bisimulation `∼_bisim`.
+Theorem `1.5` upgrades unweighted `Pow(S)` to Spohn/Tropical cost-ranked beliefs `β ∈ [S_disc, Cost]` with guarded `Cost.monus` normalization, preventing empty-set collapse under finite sensor discrepancies `λ(s', a, o') < ∞`, while Theorem `3.2` characterizes exact weighted bisimulation `∼_bisim`.
 
-- **Known status.** Under bounded cumulative fault rate, rank-`0` states track minimum-fault trajectories and `r`-plausible contingent policy trees preserve soundness over `B_r(β) = { s | β(s) ≤ r }`.
+- **Known status.** Under bounded cumulative fault rate, rank-`0` states track minimum-fault trajectories and `r`-plausible contingent policy trees preserve soundness over unnormalized `B_r(β̃'_o) ≠ ∅`.
 - **What is open.** When a factored quotient `q_G` is learned online from noisy `Event` streams carrying rate-`η` discrete sensor bit flips, what is the sharpest quantitative stability theorem relating sensor fault rate `η`, plausibility radius `r`, planning horizon `H`, and contingent policy suboptimality without exponential blowup in quotient size `|Z|`?
 - **Falsification target.** Tight upper and lower bounds linking `(η, r, H)` to worst-case minimax planning gap and `P_DSL` split false-positive rate.
 
 ## 6. Minimal Compositional Quasimetric Dimension Beyond Flat Tropical Tables
 
-Theorem `1.3` proves that flat Tropical `L_∞` embeddings `max_{1 ≤ i ≤ k} (f_i(y) ∸ f_i(x))` suffer an exact linear lower bound `k · ⌊D⌋ ≥ n` on directed cycles `C_n` (forcing `k = n` for all `D < 2`), while modular cyclic coordinates `(θ(y) − θ(x)) mod m` collapse `C_n` to `k = 1` integer. Meanwhile, Matoušek's lower bound forces `k = Ω(n^{1/2})` flat `L_∞` channels on bounded-degree expanders.
+Theorem `1.3` proves that flat Tropical `L_∞` embeddings `max_{1 ≤ i ≤ k} (f_i(y) ∸ f_i(x))` suffer an exact linear lower bound `k · ⌊D⌋ ≥ n` on directed cycles `C_n` (forcing `k ≥ n` for all `D < 2`), while modular cyclic coordinates `(θ(y) − θ(x)) mod m` collapse `C_n` to `k = 1` integer. Meanwhile, Matoušek (1996) forces `k = Ω(n^{1/2})` flat `L_∞` channels on dense high-girth `C_4`-free graphs at `D < 3`, and Matoušek (1997) forces `k ≥ n^{c(d, λ_2)/D}` on `n`-vertex bounded-degree expanders.
 
-- **Known status.** Flat `dim_∞(S, d) ≤ |S|` reduces to Dushnik-Miller order dimension on posets (NP-complete for `k ≥ 3`), while combining `[N][K]` forward/reverse landmarks, modular coordinates, and integer `1`-Lipschitz tropical networks circumvents cyclic walls.
-- **What is open.** Which natural combinatorial planning families (Cayley graphs, factored key-door worlds, planar directed graphs, AST rewrite graphs) admit exact or `(1 + ε)`-approximate representations of size `O(polylog |S|)` using Base v2's compositional primitive family (landmarks + modular coordinates + bounded-depth integer max-plus networks)?
+- **Known status.** Flat `dim_∞(S, d) ≤ |S|` reduces to Dushnik-Miller order dimension on posets (NP-complete for `k ≥ 3`), while combining implemented `[N][K]` forward/reverse landmarks and modular coordinates (with planned integer `1`-Lipschitz max-plus tropical networks) circumvents cyclic walls.
+- **What is open.** Which natural combinatorial planning families (Cayley graphs, factored key-door worlds, planar directed graphs, AST rewrite graphs) admit exact or `(1 + ε)`-approximate representations of size `O(polylog |S|)` using Base v2's compositional primitive family (landmarks, modular coordinates, and planned bounded-depth integer max-plus networks)?
 - **Falsification target.** Exact compositional dimension bounds for finite-group Cayley graphs and factored planning domains, or circuit lower bounds showing where compositional integer tropical networks still hit exponential walls.
 
 ## 7. Exact Dynamical Conditions for Skill-JEPA Macro Contraction
@@ -78,7 +78,7 @@ Given two discrete Lawvere action spaces `(S_1, d_1)` and `(S_2, d_2)` with mini
 
 ## 10. Adaptive Holdout Capacity Under Unbounded Deterministic Self-Modification
 
-Theorem `4.2` Part 3 proves that the **1-Bit Blum-Hardt Deterministic Ladder** protects a static holdout set of size `n_eval` across `T` adaptive rounds with zero PRNGs using `n_eval = O((ln T) / ε^3)` samples (capping promotions at `K ≤ ⌊1 / Δ⌋` and adaptive transcripts at `(T + 1)^K`).
+Theorem `4.2` Part 3 proves that under external i.i.d. sampling, `A_0`-independence, and stateless per-instance evaluation, the **1-Bit Blum-Hardt Deterministic Ladder** protects a static holdout set of size `n_eval` across `T` adaptive rounds with zero PRNGs using `n_eval = O((ln T) / ε^3 + ln(1 / δ) / ε^2)` samples (capping promotions at `K ≤ ⌊1 / Δ⌋` and adaptive transcripts at `(T + 1)^K`).
 
 - **Known status.** Without readout isolation, deterministic adaptive optimization overfits a fixed holdout set in `T = O(n_eval)` rounds. The 1-bit Ladder extends survival exponentially to `T = exp(Ω(n_eval ε^3))` at fixed `K`, whereas single-use disjoint procedural holdout batches eliminate reuse leakage completely at the cost of fresh problem generation.
 - **What is open.** In a Protected Kernel driven by a deterministic procedural problem generator `G_eval` of finite description length `d_gen`, what is the exact minimum structural complexity rate of fresh holdout batches required to prevent indirect generator-inversion overfitting across unbounded self-modification `t → ∞`?

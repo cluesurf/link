@@ -9,7 +9,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Barrier;
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Instant;
 
@@ -386,6 +386,9 @@ impl PartialOrd for DijkstraItem {
 
 /// Exact single-source integer Dijkstra over `CsrGraph` returning `(distances, genuine_edge_relaxations)`.
 pub fn exact_single_source_dijkstra_counted(graph: &CsrGraph, src: usize) -> (Vec<u32>, u64) {
+    graph
+        .checked_max_path_bound()
+        .expect("graph violates checked Lawvere u32 path bound");
     let n = graph.num_nodes;
     let mut dist = vec![INF; n];
     if src >= n {
@@ -1052,55 +1055,88 @@ impl PartialObsModel {
 
     /// Synthesize a guaranteed worst-case winning contingent AND-OR policy tree strictly from
     /// initial belief ranks `init_ranks` (NEVER reading `true_s` or any hidden world variable!).
+    ///
+    /// - Tracks `hit_cycle` on every recursive call so cycle-tainted failures are NEVER written
+    ///   into `memo_fail` (eliminating cycle-ancestor memo poisoning).
+    /// - Cleanly decrements cumulative `fault_rem` (`next_fault_rem = fault_rem - min_anomaly`)
+    ///   along every observation branch reachable within `fault_rem`, automatically synthesizing
+    ///   fault-tolerant confirmation policies (such as adaptive 2-of-3 sensing) under genuine
+    ///   state-corrupting sensor bit flips.
     pub fn synthesize_contingent_policy(
         &self,
         init_ranks: &[u32],
         max_depth: usize,
-        max_plausible_rank: u32,
+        fault_budget: u32,
         use_spohn_faults: bool,
     ) -> Option<(ContingentPolicy, u32)> {
-        let mut memo_fail: BTreeSet<(Vec<u32>, usize)> = BTreeSet::new();
-        let mut path_visited: BTreeSet<Vec<u32>> = BTreeSet::new();
+        let eff_budget = if use_spohn_faults { fault_budget } else { 0 };
+        let clamped_init: Vec<u32> = init_ranks
+            .iter()
+            .map(|&r| if r <= eff_budget { r } else { INF })
+            .collect();
+
+        let mut memo_fail: BTreeSet<(Vec<u32>, u32, usize)> = BTreeSet::new();
+        let mut path_visited: BTreeSet<(Vec<u32>, u32)> = BTreeSet::new();
         let mut expanded: u32 = 0;
 
+        #[allow(clippy::too_many_arguments)]
         fn dfs(
             model: &PartialObsModel,
             ranks: &[u32],
             depth_rem: usize,
-            max_plausible_rank: u32,
+            fault_rem: u32,
             use_spohn_faults: bool,
-            memo_fail: &mut BTreeSet<(Vec<u32>, usize)>,
-            path_visited: &mut BTreeSet<Vec<u32>>,
+            memo_fail: &mut BTreeSet<(Vec<u32>, u32, usize)>,
+            path_visited: &mut BTreeSet<(Vec<u32>, u32)>,
             expanded: &mut u32,
-        ) -> Option<ContingentPolicy> {
-            if model.is_goal_belief(ranks, max_plausible_rank) {
-                return Some(ContingentPolicy::Stop);
+        ) -> (Option<ContingentPolicy>, bool) {
+            if model.is_goal_belief(ranks, fault_rem) {
+                return (Some(ContingentPolicy::Stop), false);
             }
             if depth_rem == 0 {
-                return None;
+                return (None, false);
             }
-            let key = (ranks.to_vec(), depth_rem);
-            if memo_fail.contains(&key) {
-                return None;
+            let path_key = (ranks.to_vec(), fault_rem);
+            if path_visited.contains(&path_key) {
+                return (None, true);
             }
-            if !path_visited.insert(ranks.to_vec()) {
-                return None;
+            let memo_key = (ranks.to_vec(), fault_rem, depth_rem);
+            if memo_fail.contains(&memo_key) {
+                return (None, false);
             }
+            path_visited.insert(path_key.clone());
             *expanded += 1;
 
+            let n = model.filter.csr.num_states;
+            let mut any_cycle = false;
+
             for action in 0..model.filter.csr.num_actions {
-                // Collect every observation id that can arise from at least one plausible successor.
+                // Collect every observation id reachable within the remaining cumulative fault budget.
                 let mut possible_obs: BTreeSet<u32> = BTreeSet::new();
                 for (s, &r) in ranks.iter().enumerate() {
-                    if r > max_plausible_rank {
+                    if r > fault_rem {
                         continue;
                     }
-                    let rk = action * model.filter.csr.num_states + s;
+                    let rk = action * n + s;
                     let es = model.filter.csr.row_offsets[rk] as usize;
                     let ee = model.filter.csr.row_offsets[rk + 1] as usize;
                     for e in es..ee {
-                        let v = model.filter.csr.edges[e].target as usize;
-                        possible_obs.insert(model.nominal_obs[v]);
+                        let edge = model.filter.csr.edges[e];
+                        let trans_r = cost_add_u32(r, edge.fault_cost);
+                        if trans_r > fault_rem {
+                            continue;
+                        }
+                        let v = edge.target as usize;
+                        if !use_spohn_faults {
+                            possible_obs.insert(model.nominal_obs[v]);
+                        } else {
+                            for &obs_id in &model.all_obs_ids {
+                                let of = model.obs_fault_table[&obs_id][v];
+                                if cost_add_u32(trans_r, of) <= fault_rem {
+                                    possible_obs.insert(obs_id);
+                                }
+                            }
+                        }
                     }
                 }
                 if possible_obs.is_empty() {
@@ -1111,26 +1147,41 @@ impl PartialObsModel {
                 let mut all_ok = true;
                 for obs_id in possible_obs {
                     let obs_faults = &model.obs_fault_table[&obs_id];
-                    let next_ranks = if use_spohn_faults {
-                        model.filter.step(ranks, action, obs_faults).0
+                    let (raw_next, min_anom) = if use_spohn_faults {
+                        model.filter.step(ranks, action, obs_faults)
                     } else {
-                        model.filter.step_powerset_only(ranks, action, obs_faults)
+                        let nr = model.filter.step_powerset_only(ranks, action, obs_faults);
+                        let ma = if nr.iter().all(|&r| r == INF) { INF } else { 0 };
+                        (nr, ma)
                     };
+                    if min_anom == INF || min_anom > fault_rem {
+                        all_ok = false;
+                        break;
+                    }
+                    let next_fault_rem = fault_rem - min_anom;
+                    let next_ranks: Vec<u32> = raw_next
+                        .into_iter()
+                        .map(|r| if r <= next_fault_rem { r } else { INF })
+                        .collect();
                     if next_ranks.iter().all(|&r| r == INF) {
                         all_ok = false;
                         break;
                     }
-                    if let Some(sub) = dfs(
+                    let (sub, child_cycle) = dfs(
                         model,
                         &next_ranks,
                         depth_rem - 1,
-                        max_plausible_rank,
+                        next_fault_rem,
                         use_spohn_faults,
                         memo_fail,
                         path_visited,
                         expanded,
-                    ) {
-                        branches.insert(obs_id, sub);
+                    );
+                    if child_cycle {
+                        any_cycle = true;
+                    }
+                    if let Some(pol) = sub {
+                        branches.insert(obs_id, pol);
                     } else {
                         all_ok = false;
                         break;
@@ -1138,38 +1189,43 @@ impl PartialObsModel {
                 }
 
                 if all_ok {
-                    path_visited.remove(ranks);
-                    return Some(ContingentPolicy::Branch { action, branches });
+                    path_visited.remove(&path_key);
+                    return (Some(ContingentPolicy::Branch { action, branches }), false);
                 }
             }
 
-            path_visited.remove(ranks);
-            memo_fail.insert(key);
-            None
+            path_visited.remove(&path_key);
+            // ONLY memoize genuine cycle-free dead-ends (never poison memo_fail with cycle hits!).
+            if !any_cycle {
+                memo_fail.insert(memo_key);
+            }
+            (None, any_cycle)
         }
 
         // Iterative deepening over depth `0..=max_depth` for shortest guaranteed contingent tree.
         for d in 0..=max_depth {
             memo_fail.clear();
             path_visited.clear();
-            if let Some(pol) = dfs(
+            let (pol, _) = dfs(
                 self,
-                init_ranks,
+                &clamped_init,
                 d,
-                max_plausible_rank,
+                eff_budget,
                 use_spohn_faults,
                 &mut memo_fail,
                 &mut path_visited,
                 &mut expanded,
-            ) {
-                return Some((pol, expanded.max(1)));
+            );
+            if let Some(p) = pol {
+                return Some((p, expanded.max(1)));
             }
         }
         None
     }
 
     /// Execute a contingent policy tree online using ONLY observed discrete emissions (possibly
-    /// with a 1-bit sensor flip injected by the hidden environment!), updating Spohn beliefs cleanly.
+    /// with genuine state-corrupting bit flips injected by the hidden environment!), updating
+    /// Spohn/Powerset beliefs cleanly with zero fallback cheats.
     pub fn execute_policy_online<F>(
         &self,
         policy: &ContingentPolicy,
@@ -1239,26 +1295,8 @@ impl PartialObsModel {
                     }
                     cur_ranks = next_ranks;
 
-                    // Select branch for raw_obs, or if sensor flipped to an unexpected obs id,
-                    // follow the branch matching the nominal obs of the rank-0 plausible state!
                     if let Some(child) = branches.get(&raw_obs) {
                         cur_node = child;
-                    } else if use_spohn_faults {
-                        let inferred_obs = cur_ranks
-                            .iter()
-                            .enumerate()
-                            .filter(|&(_, &r)| r == 0)
-                            .map(|(s, _)| self.nominal_obs[s])
-                            .next();
-                        if let Some(io) = inferred_obs {
-                            if let Some(child) = branches.get(&io) {
-                                cur_node = child;
-                            } else {
-                                return (false, actions_taken, total_cost, max_anomaly);
-                            }
-                        } else {
-                            return (false, actions_taken, total_cost, max_anomaly);
-                        }
                     } else {
                         return (false, actions_taken, total_cost, max_anomaly);
                     }
@@ -1269,20 +1307,19 @@ impl PartialObsModel {
     }
 }
 
-/// Build the Two-Curtain active-sensing benchmark world:
-/// - States `0..6`: `prize in {0=Left, 1=Right}` x `phase in {0=Start, 1=Peeked, 2=Goal, 3=Trap}` -> 8 states
-/// - Actions: `0 = Peek` (reveals prize), `1 = GrabLeft`, `2 = GrabRight`.
-/// - Every open-loop action sequence fails on at least one hidden prize side (`d*_open_loop = INF`).
-/// - Contingent policy `Branch(Peek, { Left => GrabLeft, Right => GrabRight })` solves both 100%!
+/// Build the Two-Curtain active-sensing training world (8 states, 3 actions):
+/// - `prize in {0=Left, 1=Right}` x `phase in {0=Init, 1=Peeked, 2=Goal, 3=Trap}`
+/// - Actions: `0 = Peek` (repeatable for confirmation), `1 = GrabLeft`, `2 = GrabRight`.
+/// - Genuine state-corrupting bit-flip noise: `SawLeft (1)` <-> `SawRight (2)` has `lambda = 1`
+///   with ZERO `noisy_flag` bits (a flipped reading matches the WRONG prize with `obs_cost = 0`!).
 pub fn build_two_curtain_model() -> (PartialObsModel, Vec<u32>) {
-    // State encoding: s = prize * 4 + phase (phase: 0=Init, 1=Peeked, 2=Goal, 3=Trap)
     let num_states = 8usize;
     let num_actions = 3usize;
     let mut trans = Vec::new();
     for prize in 0..2usize {
         for phase in 0..4usize {
             let s = prize * 4 + phase;
-            // Action 0: Peek (Init -> Peeked; terminal states stay put)
+            // Action 0: Peek (Init -> Peeked; Peeked -> Peeked so agent can confirm noisy reads)
             let p_peek = if phase == 0 { 1 } else { phase };
             trans.push((0, s, prize * 4 + p_peek, 0));
             // Action 1: GrabLeft (succeeds iff prize == 0 and not trapped)
@@ -1313,7 +1350,6 @@ pub fn build_two_curtain_model() -> (PartialObsModel, Vec<u32>) {
         goal_states[prize * 4 + 2] = true;
     }
 
-    // Spohn discrepancy table: 0 on exact match, 1 on 1-bit flipped peek, INF on incompatible phase
     let all_obs_ids = vec![0u32, 1, 2, 3, 4];
     let mut obs_fault_table = BTreeMap::new();
     for &o in &all_obs_ids {
@@ -1344,64 +1380,72 @@ pub fn build_two_curtain_model() -> (PartialObsModel, Vec<u32>) {
     (model, init_ranks)
 }
 
-/// Build the 16-state Partial-Observation Key-Door world with Spohn discrepancy kernel
-/// supporting 1-bit sensor flip recovery (no clairvoyant `true_s` access!).
+/// Build the 20-state 4-Room Dual-Latch Key-Door training world with **genuine state-corrupting
+/// 1-bit `has_key` sensor flips** (ZERO `noisy_flag` bit!).
 ///
-/// State encoding: `s = (room << 2) | (key_loc << 1) | has_key`
-/// - `room in 0..4` (`3` = vault goal), `key_loc in {0, 1}`, `has_key in {0, 1}`
-/// - Actions: `0 = MoveRight`, `1 = MoveLeft`, `2 = TakeKey`, `3 = OpenVault`
-/// - Nominal observation: `obs_id = (room << 1) | has_key` (in `0..8`), hiding `key_loc`!
-/// - Discrepancy `lambda(s, o)`: Hamming distance between `(room, has_key)` bits of `s` and `o`
-///   (with `room` mismatch weighted 2 and `has_key` 1-bit flip weighted 1!).
+/// State encoding: `s = room * 4 + key_loc * 2 + has_key`
+/// - `room in 0..5` (`0, 1, 2` corridors, `3 = VaultGoal`, `4 = Trap`), `key_loc in {0, 1}`, `has_key in {0, 1}`
+/// - Actions: `0 = MoveRight`, `1 = TakeKey`, `2 = OpenVault0`, `3 = OpenVault1`
+/// - Nominal observation: `obs_id = (room << 1) | has_key` in `0..10` ONLY (zero noise flag!).
+/// - Discrepancy `lambda(s, o)`: `2` on room mismatch, `1` on 1-bit `has_key` flip.
+///   Under a 1-bit `has_key` flip, the emitted observation matches a WRONG state with `obs_cost = 0`
+///   while the TRUE state incurs `obs_cost = 1`!
 pub fn build_noisy_key_door_po_model() -> (PartialObsModel, Vec<u32>) {
-    let num_states = 16usize;
+    let num_states = 20usize;
     let num_actions = 4usize;
     let mut trans = Vec::new();
     let mut nominal_obs = vec![0u32; num_states];
     let mut goal_states = vec![false; num_states];
 
-    for s in 0..num_states {
-        let room = (s >> 2) & 3;
-        let key_loc = (s >> 1) & 1;
-        let has_key = s & 1;
-        nominal_obs[s] = ((room << 1) | has_key) as u32;
-        goal_states[s] = room == 3;
+    for room in 0..5usize {
+        for key_loc in 0..2usize {
+            for has_key in 0..2usize {
+                let s = room * 4 + key_loc * 2 + has_key;
+                nominal_obs[s] = ((room << 1) | has_key) as u32;
+                goal_states[s] = room == 3;
 
-        // 0: MoveRight (capped at room 2)
-        let r_right = if room < 2 { room + 1 } else { room };
-        trans.push((0, s, (r_right << 2) | (key_loc << 1) | has_key, 0));
-        // 1: MoveLeft
-        let r_left = room.saturating_sub(1);
-        trans.push((1, s, (r_left << 2) | (key_loc << 1) | has_key, 0));
-        // 2: TakeKey (succeeds iff room == key_loc)
-        let nk = if room == key_loc { 1 } else { has_key };
-        trans.push((2, s, (room << 2) | (key_loc << 1) | nk, 0));
-        // 3: OpenVault (room 2 -> 3 iff has_key == 1)
-        let r_open = if room == 2 && has_key == 1 { 3 } else { room };
-        trans.push((3, s, (r_open << 2) | (key_loc << 1) | has_key, 0));
+                // 0: MoveRight (0 -> 1 -> 2; terminal/vault rooms stay put)
+                let r_right = if room < 2 { room + 1 } else { room };
+                trans.push((0, s, r_right * 4 + key_loc * 2 + has_key, 0));
+
+                // 1: TakeKey (succeeds iff room == key_loc and not in goal/trap)
+                let nk = if room < 3 && room == key_loc { 1 } else { has_key };
+                trans.push((1, s, room * 4 + key_loc * 2 + nk, 0));
+
+                // 2: OpenVault0 (in room 2: Goal if has_key==1 && key_loc==0, else Trap!)
+                let r_v0 = if room == 2 {
+                    if has_key == 1 && key_loc == 0 { 3 } else { 4 }
+                } else {
+                    room
+                };
+                trans.push((2, s, r_v0 * 4 + key_loc * 2 + has_key, 0));
+
+                // 3: OpenVault1 (in room 2: Goal if has_key==1 && key_loc==1, else Trap!)
+                let r_v1 = if room == 2 {
+                    if has_key == 1 && key_loc == 1 { 3 } else { 4 }
+                } else {
+                    room
+                };
+                trans.push((3, s, r_v1 * 4 + key_loc * 2 + has_key, 0));
+            }
+        }
     }
 
-    // Observation ids 0..8 = normal `(room, has_key)`; 8..16 = noisy 1-bit indicator flip!
-    let all_obs_ids: Vec<u32> = (0..16u32).collect();
+    // ONLY the 10 real `(room << 1) | has_key` observations — ZERO noisy flag bit!
+    let all_obs_ids: Vec<u32> = (0..10u32).collect();
     let mut obs_fault_table = BTreeMap::new();
-    for o in 0..16u32 {
-        let noisy_flag = (o >> 3) & 1;
-        let obs_room = ((o >> 1) & 3) as usize;
+    for &o in &all_obs_ids {
+        let obs_room = (o >> 1) as usize;
         let obs_key = (o & 1) as usize;
         let mut faults = vec![INF; num_states];
-        for s in 0..num_states {
-            let room = (s >> 2) & 3;
-            let has_key = s & 1;
-            if noisy_flag == 0 {
-                let room_diff = if room == obs_room { 0u32 } else { 2u32 };
-                let key_diff = if has_key == obs_key { 0u32 } else { 1u32 };
-                faults[s] = room_diff + key_diff;
-            } else {
-                // Noisy sensor reading with 1-bit parity glitch: exact room/key gets rank 1,
-                // wrong room/key gets rank 3 (strictly worse), so Spohn normalizes 1 -> 0!
-                let room_diff = if room == obs_room { 0u32 } else { 2u32 };
-                let key_diff = if has_key == obs_key { 0u32 } else { 2u32 };
-                faults[s] = 1 + room_diff + key_diff;
+        for room in 0..5usize {
+            for key_loc in 0..2usize {
+                for has_key in 0..2usize {
+                    let s = room * 4 + key_loc * 2 + has_key;
+                    let room_diff = if room == obs_room { 0u32 } else { 2u32 };
+                    let key_diff = if has_key == obs_key { 0u32 } else { 1u32 };
+                    faults[s] = room_diff + key_diff;
+                }
             }
         }
         obs_fault_table.insert(o, faults);
@@ -1418,9 +1462,234 @@ pub fn build_noisy_key_door_po_model() -> (PartialObsModel, Vec<u32>) {
     };
 
     let mut init_ranks = vec![INF; num_states];
-    // Room 0, has_key = 0, hidden key_loc in {0, 1}
-    init_ranks[0] = 0; // (0, 0, 0)
-    init_ranks[2] = 0; // (0, 1, 0)
+    init_ranks[0] = 0; // room=0, key_loc=0, has_key=0
+    init_ranks[2] = 0; // room=0, key_loc=1, has_key=0
+    (model, init_ranks)
+}
+
+/// Held-out `F_eval` World E1: Three-Curtain Active Sensing (12 states, 4 actions).
+/// Structurally distinct from Two-Curtain (`3` hidden curtains, `4` actions, `6` observations).
+pub fn build_three_curtain_model() -> (PartialObsModel, Vec<u32>) {
+    let num_states = 12usize;
+    let num_actions = 4usize; // 0=Peek, 1=Grab0, 2=Grab1, 3=Grab2
+    let mut trans = Vec::new();
+    for prize in 0..3usize {
+        for phase in 0..4usize {
+            let s = prize * 4 + phase;
+            let p_peek = if phase == 0 { 1 } else { phase };
+            trans.push((0, s, prize * 4 + p_peek, 0));
+            for grab in 0..3usize {
+                let p_next = if phase <= 1 {
+                    if prize == grab { 2 } else { 3 }
+                } else {
+                    phase
+                };
+                trans.push((grab + 1, s, prize * 4 + p_next, 0));
+            }
+        }
+    }
+
+    // Obs: 0=Closed, 1=Saw0, 2=Saw1, 3=Saw2, 4=Won, 5=Lost
+    let mut nominal_obs = vec![0u32; num_states];
+    let mut goal_states = vec![false; num_states];
+    for prize in 0..3usize {
+        nominal_obs[prize * 4] = 0;
+        nominal_obs[prize * 4 + 1] = (prize + 1) as u32;
+        nominal_obs[prize * 4 + 2] = 4;
+        nominal_obs[prize * 4 + 3] = 5;
+        goal_states[prize * 4 + 2] = true;
+    }
+
+    let all_obs_ids = vec![0u32, 1, 2, 3, 4, 5];
+    let mut obs_fault_table = BTreeMap::new();
+    for &o in &all_obs_ids {
+        let mut faults = vec![INF; num_states];
+        for s in 0..num_states {
+            if nominal_obs[s] == o {
+                faults[s] = 0;
+            } else if (1..=3).contains(&o) && (1..=3).contains(&nominal_obs[s]) {
+                // Genuine curtain misread: wrong curtain observation has obs_cost = 1!
+                faults[s] = 1;
+            }
+        }
+        obs_fault_table.insert(o, faults);
+    }
+
+    let csr = SparseActionCsr::from_transitions(num_states, num_actions, &trans);
+    let model = PartialObsModel {
+        filter: SpohnBeliefFilter::new(csr),
+        goal_states,
+        nominal_obs,
+        all_obs_ids,
+        obs_fault_table,
+        action_costs: vec![1, 1, 1, 1],
+    };
+
+    let mut init_ranks = vec![INF; num_states];
+    init_ranks[0] = 0;
+    init_ranks[4] = 0;
+    init_ranks[8] = 0;
+    (model, init_ranks)
+}
+
+/// Held-out `F_eval` World E2: 5-Room 3-Key-Location Key-Door POMDP (30 states, 5 actions).
+/// Structurally distinct from `F_train`'s 4-room 2-key-location model:
+/// `room in 0..5` (`0,1,2` corridors + `2` has 3 vault locks -> `3=Goal`, `4=Trap`),
+/// `key_loc in {0, 1, 2}`, `has_key in {0, 1}`. Genuine state-corrupting 1-bit `has_key` flips!
+pub fn build_key_door_5room_po_model() -> (PartialObsModel, Vec<u32>) {
+    let num_states = 30usize; // 5 rooms * 3 key_locs * 2 has_key
+    let num_actions = 5usize; // 0=MoveRight, 1=TakeKey, 2=Open0, 3=Open1, 4=Open2
+    let mut trans = Vec::new();
+    let mut nominal_obs = vec![0u32; num_states];
+    let mut goal_states = vec![false; num_states];
+
+    for room in 0..5usize {
+        for key_loc in 0..3usize {
+            for has_key in 0..2usize {
+                let s = room * 6 + key_loc * 2 + has_key;
+                nominal_obs[s] = ((room << 1) | has_key) as u32;
+                goal_states[s] = room == 3;
+
+                let r_right = if room < 2 { room + 1 } else { room };
+                trans.push((0, s, r_right * 6 + key_loc * 2 + has_key, 0));
+
+                let nk = if room < 3 && room == key_loc { 1 } else { has_key };
+                trans.push((1, s, room * 6 + key_loc * 2 + nk, 0));
+
+                for v_idx in 0..3usize {
+                    let r_v = if room == 2 {
+                        if has_key == 1 && key_loc == v_idx { 3 } else { 4 }
+                    } else {
+                        room
+                    };
+                    trans.push((2 + v_idx, s, r_v * 6 + key_loc * 2 + has_key, 0));
+                }
+            }
+        }
+    }
+
+    let all_obs_ids: Vec<u32> = (0..10u32).collect();
+    let mut obs_fault_table = BTreeMap::new();
+    for &o in &all_obs_ids {
+        let obs_room = (o >> 1) as usize;
+        let obs_key = (o & 1) as usize;
+        let mut faults = vec![INF; num_states];
+        for room in 0..5usize {
+            for key_loc in 0..3usize {
+                for has_key in 0..2usize {
+                    let s = room * 6 + key_loc * 2 + has_key;
+                    let room_diff = if room == obs_room { 0u32 } else { 2u32 };
+                    let key_diff = if has_key == obs_key { 0u32 } else { 1u32 };
+                    faults[s] = room_diff + key_diff;
+                }
+            }
+        }
+        obs_fault_table.insert(o, faults);
+    }
+
+    let csr = SparseActionCsr::from_transitions(num_states, num_actions, &trans);
+    let model = PartialObsModel {
+        filter: SpohnBeliefFilter::new(csr),
+        goal_states,
+        nominal_obs,
+        all_obs_ids,
+        obs_fault_table,
+        action_costs: vec![1, 1, 1, 1, 1],
+    };
+
+    let mut init_ranks = vec![INF; num_states];
+    init_ranks[0] = 0; // room=0, key_loc=0, has_key=0
+    init_ranks[2] = 0; // room=0, key_loc=1, has_key=0
+    init_ranks[4] = 0; // room=0, key_loc=2, has_key=0
+    (model, init_ranks)
+}
+
+/// Held-out `F_eval` World E3: Dual-Sensor Relay-Vault POMDP (16 states, 4 actions).
+/// Requires BOTH active sensing (`Scan` to read hidden `code in {0, 1}`) AND staging (`Arm`
+/// before unlocking, else Trap!). Genuine state-corrupting 1-bit code flip on `Scan`.
+pub fn build_dual_sensor_relay_po_model() -> (PartialObsModel, Vec<u32>) {
+    // State: pos * 4 + code * 2 + scanned
+    // pos: 0=Entry, 1=Armed, 2=Goal, 3=Trap
+    let num_states = 16usize;
+    let num_actions = 4usize; // 0=Scan, 1=Arm, 2=Unlock0, 3=Unlock1
+    let mut trans = Vec::new();
+    let mut nominal_obs = vec![0u32; num_states];
+    let mut goal_states = vec![false; num_states];
+
+    for pos in 0..4usize {
+        for code in 0..2usize {
+            for scanned in 0..2usize {
+                let s = pos * 4 + code * 2 + scanned;
+                // Obs: Entry-unscanned=0, Entry-code0=1, Entry-code1=2,
+                //      Armed-unscanned=3, Armed-code0=4, Armed-code1=5, Goal=6, Trap=7
+                nominal_obs[s] = match pos {
+                    0 => if scanned == 0 { 0 } else { (1 + code) as u32 },
+                    1 => if scanned == 0 { 3 } else { (4 + code) as u32 },
+                    2 => 6,
+                    _ => 7,
+                };
+                goal_states[s] = pos == 2;
+
+                // 0: Scan (sets scanned = 1 if active)
+                let ns = if pos <= 1 { 1 } else { scanned };
+                trans.push((0, s, pos * 4 + code * 2 + ns, 0));
+
+                // 1: Arm (Entry -> Armed)
+                let np_arm = if pos == 0 { 1 } else { pos };
+                trans.push((1, s, np_arm * 4 + code * 2 + scanned, 0));
+
+                // 2: Unlock0 (succeeds iff Armed && code == 0; else Trap if active)
+                let np_u0 = if pos <= 1 {
+                    if pos == 1 && code == 0 { 2 } else { 3 }
+                } else {
+                    pos
+                };
+                trans.push((2, s, np_u0 * 4 + code * 2 + scanned, 0));
+
+                // 3: Unlock1 (succeeds iff Armed && code == 1; else Trap if active)
+                let np_u1 = if pos <= 1 {
+                    if pos == 1 && code == 1 { 2 } else { 3 }
+                } else {
+                    pos
+                };
+                trans.push((3, s, np_u1 * 4 + code * 2 + scanned, 0));
+            }
+        }
+    }
+
+    let all_obs_ids: Vec<u32> = (0..8u32).collect();
+    let mut obs_fault_table = BTreeMap::new();
+    for &o in &all_obs_ids {
+        let mut faults = vec![INF; num_states];
+        for s in 0..num_states {
+            let nom = nominal_obs[s];
+            if nom == o {
+                faults[s] = 0;
+            } else if (nom == 1 && o == 2)
+                || (nom == 2 && o == 1)
+                || (nom == 4 && o == 5)
+                || (nom == 5 && o == 4)
+            {
+                // Genuine 1-bit code flip between code=0 and code=1!
+                faults[s] = 1;
+            }
+        }
+        obs_fault_table.insert(o, faults);
+    }
+
+    let csr = SparseActionCsr::from_transitions(num_states, num_actions, &trans);
+    let model = PartialObsModel {
+        filter: SpohnBeliefFilter::new(csr),
+        goal_states,
+        nominal_obs,
+        all_obs_ids,
+        obs_fault_table,
+        action_costs: vec![1, 1, 1, 1],
+    };
+
+    let mut init_ranks = vec![INF; num_states];
+    init_ranks[0] = 0; // Entry, code=0, unscanned
+    init_ranks[2] = 0; // Entry, code=1, unscanned
     (model, init_ranks)
 }
 
@@ -1746,8 +2015,78 @@ pub trait OpaqueProblemEnv {
     fn clone_boxed(&self) -> Box<dyn OpaqueProblemEnv>;
 }
 
+/// Kernel-owned metered wrapper around any `OpaqueProblemEnv`.
+/// Every `step_metered` call across ALL `clone_boxed()` clones atomically increments the shared
+/// kernel counter and enforces `max_total_probes`, so agents CANNOT bypass search budgets or
+/// under-report `search_steps`.
+pub struct KernelMeteredEnv {
+    inner: Box<dyn OpaqueProblemEnv>,
+    probe_counter: Arc<AtomicU32>,
+    max_total_probes: u32,
+}
+
+impl KernelMeteredEnv {
+    pub fn wrap(inner: Box<dyn OpaqueProblemEnv>, max_total_probes: u32) -> (Self, Arc<AtomicU32>) {
+        let counter = Arc::new(AtomicU32::new(0));
+        (
+            Self {
+                inner,
+                probe_counter: Arc::clone(&counter),
+                max_total_probes,
+            },
+            counter,
+        )
+    }
+
+    pub fn probes_used(&self) -> u32 {
+        self.probe_counter.load(Ordering::Relaxed)
+    }
+}
+
+impl OpaqueProblemEnv for KernelMeteredEnv {
+    fn num_actions(&self) -> usize {
+        self.inner.num_actions()
+    }
+
+    fn observe(&self) -> Vec<i32> {
+        self.inner.observe()
+    }
+
+    fn is_goal(&self) -> bool {
+        self.inner.is_goal()
+    }
+
+    fn step_metered(&mut self, action: usize) -> Option<u32> {
+        let prev = self.probe_counter.fetch_add(1, Ordering::Relaxed);
+        if prev >= self.max_total_probes {
+            // Undo increment beyond cap? Keep exact attempted probe count so kernel sees excess.
+            return None;
+        }
+        self.inner.step_metered(action)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn remaining_steps(&self) -> u32 {
+        let used = self.probe_counter.load(Ordering::Relaxed);
+        self.max_total_probes
+            .saturating_sub(used)
+            .min(self.inner.remaining_steps())
+    }
+
+    fn clone_boxed(&self) -> Box<dyn OpaqueProblemEnv> {
+        Box::new(Self {
+            inner: self.inner.clone_boxed(),
+            probe_counter: Arc::clone(&self.probe_counter),
+            max_total_probes: self.max_total_probes,
+        })
+    }
+}
+
 /// Real Cyclic Key-Door opaque environment: emits `[room, latch_sensor, distractor_0, distractor_1]`.
-/// Agents never receive `requires_key`, `picks_up_key`, or `expect_unreachable`.
+/// Agents never receive `requires_latch` or `sets_latch`.
 #[derive(Clone, Debug)]
 struct CyclicEdgeInternal {
     from: usize,
@@ -1792,38 +2131,6 @@ impl CyclicKeyDoorEnv {
             cur_latch: 0,
             steps_used: 0,
         }
-    }
-
-    /// Ground-truth exact reachability check used ONLY inside `ProtectedKernel` to verify
-    /// an agent's `CertifiedUnreachable` claim.
-    fn is_ground_truth_unreachable(&self) -> bool {
-        let total_states = self.num_rooms * 2;
-        let mut adj = vec![Vec::new(); total_states];
-        for e in &self.edges {
-            for l in 0..2usize {
-                if e.requires_latch && l == 0 {
-                    continue;
-                }
-                let nl = if l == 1 || e.sets_latch { 1 } else { 0 };
-                adj[e.from * 2 + l].push(e.to * 2 + nl);
-            }
-        }
-        let mut vis = vec![false; total_states];
-        let mut q = VecDeque::new();
-        vis[self.start_room * 2] = true;
-        q.push_back(self.start_room * 2);
-        while let Some(u) = q.pop_front() {
-            if u / 2 == self.goal_room {
-                return false;
-            }
-            for &v in &adj[u] {
-                if !vis[v] {
-                    vis[v] = true;
-                    q.push_back(v);
-                }
-            }
-        }
-        true
     }
 }
 
@@ -1879,7 +2186,7 @@ impl OpaqueProblemEnv for CyclicKeyDoorEnv {
 }
 
 /// Real multi-disk 3-peg Tower of Hanoi environment (`3^d` states, 6 legal peg moves).
-/// Zero fake 1D chains and zero artificial sabotage!
+/// Exposed strictly through `&dyn OpaqueProblemEnv` with ZERO analytical distance oracle!
 #[derive(Clone, Debug)]
 pub struct HanoiEnv {
     pub num_disks: usize,
@@ -1916,22 +2223,6 @@ impl HanoiEnv {
             mul *= 3;
         }
         code
-    }
-
-    /// Exact 100% admissible and consistent integer Tower of Hanoi distance-to-goal:
-    /// walks disks from largest to smallest tracking the required recursive target peg.
-    /// Each misplaced disk `d` contributes `2^d` moves and redirects disks `0..d` to `aux`.
-    #[inline]
-    pub fn h_admissible(&self) -> u32 {
-        let mut target = self.goal_peg;
-        let mut dist: u32 = 0;
-        for d in (0..self.num_disks).rev() {
-            if self.pegs[d] != target {
-                dist += 1u32 << d;
-                target = 3 - self.pegs[d] - target;
-            }
-        }
-        dist
     }
 
     fn top_disk_on(&self, peg: u8) -> Option<usize> {
@@ -2471,34 +2762,47 @@ impl IntEGraph {
         total_merges
     }
 
-    /// Exact bottom-up minimum-cost extraction over saturated e-classes.
+    /// Exact bottom-up minimum-cost extraction over saturated e-classes with strict
+    /// union-find canonicalization (`rebuild` + `uf.find` on all child ids).
     pub fn extract_min_cost(&mut self, root_id: usize) -> (TermExpr, u32) {
+        self.rebuild();
         let root = self.uf.find(root_id);
         let class_ids: Vec<usize> = self.classes.keys().copied().collect();
         let mut best_cost: BTreeMap<usize, u32> = class_ids.iter().map(|&c| (c, INF)).collect();
         let mut best_node: BTreeMap<usize, ENode> = BTreeMap::new();
 
-        // Fixed-point Bellman-like bottom-up cost relaxation over e-class DAG/cycles
+        // Fixed-point Bellman-like bottom-up cost relaxation over canonical e-classes
         for _ in 0..=class_ids.len() {
             let mut changed = false;
             for &cid in &class_ids {
-                if let Some(nodes) = self.classes.get(&cid) {
-                    for &node in nodes {
-                        let cand = match node {
-                            ENode::Var(_) | ENode::Const(_) => node.op_cost(),
-                            ENode::Neg(a) | ENode::Shl1(a) => {
-                                cost_add_u32(node.op_cost(), best_cost[&a])
-                            }
-                            ENode::Add(a, b) | ENode::Mul(a, b) => cost_add_u32(
-                                node.op_cost(),
-                                cost_add_u32(best_cost[&a], best_cost[&b]),
-                            ),
-                        };
-                        if cand < best_cost[&cid] {
-                            best_cost.insert(cid, cand);
-                            best_node.insert(cid, node);
-                            changed = true;
+                let nodes_snap: Vec<ENode> = self
+                    .classes
+                    .get(&cid)
+                    .map(|s| s.iter().copied().collect())
+                    .unwrap_or_default();
+                for node in nodes_snap {
+                    let canon = node.canonicalize(&mut self.uf);
+                    let cand = match canon {
+                        ENode::Var(_) | ENode::Const(_) => canon.op_cost(),
+                        ENode::Neg(a) | ENode::Shl1(a) => {
+                            let ca = best_cost.get(&a).copied().unwrap_or(INF);
+                            cost_add_u32(canon.op_cost(), ca)
                         }
+                        ENode::Add(a, b) | ENode::Mul(a, b) => {
+                            let ca = best_cost.get(&a).copied().unwrap_or(INF);
+                            let cb = best_cost.get(&b).copied().unwrap_or(INF);
+                            cost_add_u32(canon.op_cost(), cost_add_u32(ca, cb))
+                        }
+                    };
+                    let cur_best = best_cost[&cid];
+                    let better = cand < cur_best
+                        || (cand == cur_best
+                            && cand < INF
+                            && best_node.get(&cid).map_or(true, |prev| canon < *prev));
+                    if better {
+                        best_cost.insert(cid, cand);
+                        best_node.insert(cid, canon);
+                        changed = true;
                     }
                 }
             }
@@ -2528,6 +2832,56 @@ impl IntEGraph {
         let cost = best_cost[&root];
         (term, cost)
     }
+
+    /// Semantic e-class consistency check over a concrete valuation `env`:
+    /// verifies every `ENode` merged into the same e-class evaluates identically.
+    pub fn check_classes_sound_on_env(&mut self, env: &[i64; 3]) -> bool {
+        self.rebuild();
+        let class_ids: Vec<usize> = self.classes.keys().copied().collect();
+        let mut class_val: BTreeMap<usize, i64> = BTreeMap::new();
+
+        for _ in 0..=class_ids.len() {
+            let mut progress = false;
+            for &cid in &class_ids {
+                let nodes_snap: Vec<ENode> = self
+                    .classes
+                    .get(&cid)
+                    .map(|s| s.iter().copied().collect())
+                    .unwrap_or_default();
+                for node in nodes_snap {
+                    let canon = node.canonicalize(&mut self.uf);
+                    let eval_opt = match canon {
+                        ENode::Var(i) => Some(env[(i as usize) % 3]),
+                        ENode::Const(c) => Some(c as i64),
+                        ENode::Neg(a) => class_val.get(&a).map(|v| v.wrapping_neg()),
+                        ENode::Shl1(a) => class_val.get(&a).map(|v| v.wrapping_mul(2)),
+                        ENode::Add(a, b) => match (class_val.get(&a), class_val.get(&b)) {
+                            (Some(&va), Some(&vb)) => Some(va.wrapping_add(vb)),
+                            _ => None,
+                        },
+                        ENode::Mul(a, b) => match (class_val.get(&a), class_val.get(&b)) {
+                            (Some(&va), Some(&vb)) => Some(va.wrapping_mul(vb)),
+                            _ => None,
+                        },
+                    };
+                    if let Some(v) = eval_opt {
+                        if let Some(&existing) = class_val.get(&cid) {
+                            if existing != v {
+                                return false;
+                            }
+                        } else {
+                            class_val.insert(cid, v);
+                            progress = true;
+                        }
+                    }
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        true
+    }
 }
 
 /// Independently verify algebraic equivalence of two `TermExpr`s across an exhaustive 216-point
@@ -2539,6 +2893,54 @@ pub fn verify_term_equivalence(orig: &TermExpr, rewritten: &TermExpr) -> bool {
             for &z in &vals {
                 if orig.eval_int(&[x, y, z]) != rewritten.eval_int(&[x, y, z]) {
                     return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Genuine semantic audit of a `RewriteAxiom` via `IntEGraph` saturation + exhaustive
+/// concrete valuation-grid verification over `[-2..=3]^3` (ZERO enum-variant blacklists!).
+pub fn audit_rewrite_axiom_soundness(axiom: RewriteAxiom) -> bool {
+    let v0 = || Box::new(TermExpr::Var(0));
+    let v1 = || Box::new(TermExpr::Var(1));
+    let v2 = || Box::new(TermExpr::Var(2));
+    let c = |n: i32| Box::new(TermExpr::Const(n));
+
+    let probes = vec![
+        TermExpr::Add(v0(), v1()),
+        TermExpr::Add(v0(), c(0)),
+        TermExpr::Add(c(0), v1()),
+        TermExpr::Add(v0(), v0()),
+        TermExpr::Add(v0(), Box::new(TermExpr::Neg(v0()))),
+        TermExpr::Add(Box::new(TermExpr::Neg(v0())), v1()),
+        TermExpr::Mul(v0(), v1()),
+        TermExpr::Mul(v0(), c(1)),
+        TermExpr::Mul(c(1), v1()),
+        TermExpr::Mul(v0(), c(0)),
+        TermExpr::Mul(v0(), c(2)),
+        TermExpr::Mul(c(2), v1()),
+        TermExpr::Neg(Box::new(TermExpr::Neg(v0()))),
+        TermExpr::Add(Box::new(TermExpr::Mul(v0(), v2())), Box::new(TermExpr::Mul(v1(), v2()))),
+        TermExpr::Add(Box::new(TermExpr::Mul(v0(), v1())), Box::new(TermExpr::Mul(v0(), v2()))),
+    ];
+
+    let vals = [-2i64, -1, 0, 1, 2, 3];
+    for probe in &probes {
+        let mut eg = IntEGraph::new();
+        let root = eg.add_expr(probe);
+        eg.saturate(&[axiom], 4);
+        let (extracted, _) = eg.extract_min_cost(root);
+        if !verify_term_equivalence(probe, &extracted) {
+            return false;
+        }
+        for &x in &vals {
+            for &y in &vals {
+                for &z in &vals {
+                    if !eg.check_classes_sound_on_env(&[x, y, z]) {
+                        return false;
+                    }
                 }
             }
         }

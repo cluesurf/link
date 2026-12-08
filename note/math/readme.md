@@ -6,23 +6,23 @@ This treatise formalizes the strictly discrete, 100% deterministic mathematical 
 
 Every mechanism in Link derives from five coupled discrete axioms (`L1` through `L5`) unified by the minimal Base v2 specification in [00-minimal-kernel.md](00-minimal-kernel.md).
 
-- **Axiom L1 (Factored Lawvere Action-Game Geometry).** A discrete problem space is a factored weighted action-game category `((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)` inducing the Grothendieck action category `S ⋊ M` over the Lexicographic-Pareto discrete cost quantale `Q = ℕ_∞ ×_lex ℕ_∞^m` (reducing to the complete quantale `(ℕ ∪ {∞}, ≥, +, 0)` for scalar task cost). Under partial observation and sensor or transition faults, states lift to finitely supported **Spohn/Tropical cost-ranked beliefs** `β ∈ [S, ℕ ∪ {∞}]` updated by min-plus Viterbi filtering with exact `Cost.monus` normalization, and plans lift to **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, o ↦ π_o)` with `r`-plausible minimax cost.
+- **Axiom L1 (Factored Lawvere Action-Game Geometry).** A discrete problem space is a factored weighted action-game category `(S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)` over factored states `S ⊆ X_1 × ... × X_m` inducing the Grothendieck action category `S ⋊ M` with state-indexed morphism costs `c : Mor(S ⋊ M) → Q_viable` in the viability-collapsed Lexicographic-Pareto cost monoid `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` (lifted to minimal Pareto antichains `𝒫_↑(Q_viable)` under union and Minkowski sum for multi-objective shortest paths, and reducing to the complete quantale `(ℕ ∪ {∞}, ≥, +, 0)` for scalar task cost). Under partial observation and sensor or transition faults (`τ : S × M × S → Cost`, action-conditioned `λ : S × M × O → Cost`), states lift to finitely supported **Spohn/Tropical cost-ranked beliefs** `β ∈ [S_disc, Cost]` updated by min-plus Viterbi filtering with guarded `Cost.monus` normalization, and plans lift to **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, o ↦ π_o)` with `r`-plausible minimax cost over unnormalized `B_r(β̃'_o) ≠ ∅`.
 - **Axiom L2 (Bi-Cost Path Category and Stratified Equivalence).** Admissible executions form a free path category `Path(G)` with strictly additive primitive execution cost `C_exec : Path(G) → ℕ ∪ {∞}` and a behavioral quotient `Path(G) / ∼` with sub-additive cost. A parameterized combinator library `L ⊆ M` carries exact integer prefix-free Kraft weights (`∑ w_e + w_⊥ ≤ W_max`), cleanly separating `c`-optimal execution search from `DL_L`-guided synthesis and stratifying **Certified `Equate`** from **Refutable/Hypothesized `Equate`**.
-- **Axiom L3 (Factored Weighted Bisimulation Lattice and Discrete Rollouts).** Goal-indexed factored state quotients `q_G : S → Z_1 × ... × Z_m` sit in the complete partition lattice `Part(S)`. Coinductive top-down Hopcroft / Paige-Tarjan refinement computes the unique coarsest weighted Lawvere bisimulation preserving `(G, dom, w)`, while compositional `P_DSL` CEGAR splitting refines observable contradictions strictly within `≤ |S| − 1` splits. Approximate latent rollouts obey exact discrete Gronwall bounds and integer cross-multiplied rational contraction bounds on finite `ℚ_≥0`.
+- **Axiom L3 (Factored Weighted Bisimulation Lattice and Discrete Rollouts).** Goal-indexed factored state quotients `q_G : S → Z_1 × ... × Z_m` sit in the complete partition lattice `Part(S)` (matching `S / ∼_{bisim, G}` iff bisimulation classes are Cartesian-closed). Coinductive top-down Moore partition refinement (`O(|M||S|^2)`, matching Hopcroft / Paige-Tarjan `O(|M||S| log |S|)`) computes the unique coarsest weighted Lawvere bisimulation preserving `(G, dom, w)`, while compositional `P_DSL` CEGAR splitting refines observable contradictions strictly within `≤ |S| − 1` splits. Approximate latent rollouts obey exact discrete Gronwall bounds and integer cross-multiplied rational contraction bounds on finite `ℚ_≥0`.
 - **Axiom L4 (Multi-Resource Graded Evidence Boundary).** An agent `A` is evaluated on an explicit finite problem family `F` under a pure integer multi-resource budget `B = (B_steps, B_mem, B_dl) ∈ ℕ^3` (zero wall-clock gating) by an independent graded discrete evidence boundary `E(β_0, π, G) → (falsified, residualCost, mdlBits)`, yielding exact reduced rational capability `I_B(A, F) ∈ ℚ ∩ [0, 1]`.
-- **Axiom L5 (Write-Isolated and Readout-Isolated Recursive Closure).** Self-modification `m` transforms pure data-encoded solver IRs inside an unbypassable fuel-metered sandbox while keeping `(E, F_eval, B)` write-isolated and readout-isolated via either the **1-Bit Blum-Hardt Deterministic Ladder** (`(T + 1)^K` transcript bound) or single-use disjoint procedural holdout batches.
+- **Axiom L5 (Write-Isolated and Readout-Isolated Recursive Closure).** In the formal contract, self-modification `m` transforms pure data-encoded solver IRs inside a fuel-metered and memory-metered VM (realized cooperatively via `#private` guards and `createFuelMeteredStep` in reference TypeScript, with out-of-process WASM/VM sandboxing required for untrusted code) while keeping `(E, F_eval, B)` write-isolated and readout-isolated via either the **1-Bit Blum-Hardt Deterministic Ladder** (`(T + 1)^K` transcripts) or single-use disjoint procedural holdout batches.
 
 ## Theorem Dependency Graph
 
 Every theorem in the treatise traces back to `L1` through `L5` without circularity.
 
 ```text
-L1 (Factored Lawvere Action-Game Geometry on ℕ ∪ {∞})
+L1 (Factored Lawvere Action-Game Geometry on ℕ ∪ {∞}, Q_viable, 𝒫_↑(Q_viable))
  ├── T1.1 Exact Lawvere-Yoneda Isometry (with ∞ states via exact monus ∸)
  │    ├── T1.2 Additive L₁ Zero-Curl Obstruction (Ω(n) distortion on C_n)
  │    └── T1.3 Tropical L_∞ Universality, C_n Wall (k·⌊D⌋ ≥ n) & Modular Escape (k = 1)
  ├── T1.4 Functorial Admissible & Consistent Heuristic + ∞-Unreachability
- ├── T1.5 Spohn Ranked Beliefs [S, ℕ ∪ {∞}] & Contingent Policy Tree Soundness
+ ├── T1.5 Spohn Ranked Beliefs [S_disc, Cost] (Guarded Monus) & Contingent Policy Trees
  └── [Analytic Limit Extension] T1.6 Directed Optimal Transport & C1.2 QMDP Collapse
 
 L2 (Bi-Cost Path Category) + L4 (Multi-Resource Evaluation)
@@ -33,37 +33,38 @@ L2 (Bi-Cost Path Category) + L4 (Multi-Resource Evaluation)
 
 L3 (Factored Weighted Bisimulation Lattice) + L1 (Lawvere Geometry)
  ├── P3.1 Partition Lattice & Compositional Predicate Galois Connection
- ├── T3.2 Unique Coarsest Weighted Lawvere Bisimulation & Coinductive Hopcroft Merge
+ ├── T3.2 Unique Coarsest Weighted Lawvere Bisimulation & Coinductive Moore Merge
  ├── T3.3 White-Box Symbolic vs Black-Box P_DSL Empirical CEGAR Termination
  ├── T3.4 Discrete Gronwall Bound, Discrete Contraction Impossibility & ℚ Cross-Multiplication
  │    └── C3.5 Skill-JEPA Macro-Horizon Compression (guarded at L_k = 1, L_F = 1)
  └── P3.6 Trivial Zero-Loss Collapse & T3.7 Discrete Cardinality Anti-Collapse Bound
 
 L4 (Multi-Resource Evidence Boundary) + L5 (Isolated Recursive Closure)
- ├── P4.1 Capability Monotonicity & Lexicographic-Pareto / Bitmask Pareto Dominance
+ ├── P4.1 Capability Monotonicity & Viability-Collapsed Lex-Pareto / Bitmask Pareto Orders
  ├── T4.2 Anti-Goodhart Isolation & Blum-Hardt Deterministic 1-Bit Ladder Bound
  ├── T4.3 Protected Monotone Promotion & Finite-Step Stabilization
  ├── T4.4 Rice Undecidability, ∀B Gödel Incompleteness & Bounded Decidability
  ├── T4.5 Reversible Ternary Clean-Ancilla Bridge (U_f³ = I) & Bennett Pebbling Cost
- └── T4.6 Adversarial Determinism Minimax Obstruction (Ω(T) Regret on Matching Pennies)
+ └── T4.6 Adversarial Determinism Minimax Obstruction (Matching Pennies + Stackelberg)
 ```
 
 ## Epistemic Status Tiers
 
-Every claim in this directory obeys three strict epistemic tiers:
+Every claim in this directory obeys four strict epistemic tiers (synchronized automatically in [master-closure-ledger.md](../master-closure-ledger.md)):
 
-- **Formally Proved.** All base theorems `T1.1` through `T4.6` and propositions `P2.2`, `P3.1`, `P3.6`, `P4.1` carry self-contained proofs with explicit hypotheses, finiteness guards, and impossibility boundaries. Finite algebraic and algorithmic pillars are additionally machine-checked in pure constructive Lean `4.35.0` under `code/proof/Link/`.
-- **Computationally Verified.** Finite witnesses, counterexamples (paired 2-cycles, `C_n`, noisy bit flips, Two-Curtain active sensing, adaptive holdout attacks, probe-collision rewrites, Ski-Rental horizons), and negative-control ablation mutants are verified deterministically under `test/verify/` with zero PRNGs and zero floating-point drift.
-- **Mathematically Open.** Ten falsifiable open problems concerning joint representation-quasimetric sample complexity, coupled curriculum scheduling, open-ended non-stagnation, dynamic library eviction, ranked-belief stability, minimal tropical dimension, macro-contraction invariants, e-graph discovery complexity, directed Gromov-Hausdorff transfer bounds, and adaptive procedural holdout capacity are isolated in [05-open-mathematical-problems.md](05-open-mathematical-problems.md).
+- **Proved in Lean `4.35.0`.** Machine-checked constructive proofs with zero `sorry`, zero `Classical.choice`, zero `native_decide`, and zero custom axioms under `code/proof/Link/` and `code/proof/Statements.lean`.
+- **Verified in Code.** Deterministic pure-discrete TypeScript, Rust, and WGSL implementations checked against fail-closed unit and invariant suites under `test/verify/` with zero PRNGs and zero floating-point drift.
+- **Controlled Experiment.** Equal-budget ablations, unseen-domain transfers, negative-control mutants, and finite empirical witnesses (including paired 2-cycles, `C_n`, noisy bit flips, Two-Curtain active sensing, adaptive holdout attacks, probe-collision rewrites, and Ski-Rental horizons).
+- **Planned and Open.** Unimplemented extensions (pure-integer max-plus tropical networks, full `Expr` Levin enumeration, out-of-process WASM/VM adversarial isolation) plus ten falsifiable open mathematical problems isolated in [05-open-mathematical-problems.md](05-open-mathematical-problems.md).
 
 ## Chapter Index
 
 - [00-minimal-kernel.md](00-minimal-kernel.md) specifies Base v2: three discrete structures, two dual moves, two kernel control laws, one self-application recursion, and explicit impossibility boundaries.
-- [01-lawvere-problem-geometry.md](01-lawvere-problem-geometry.md) develops `L1` on `(ℕ ∪ {∞}, ≥, +, 0)`, exact Lawvere-Yoneda isometry, `L₁` zero-curl obstruction, the `C_n` `k · ⌊D⌋ ≥ n` tropical dimension wall and modular `k = 1` escape, Matoušek's expander wall, functorial heuristics, Spohn ranked beliefs and contingent policy trees, and segregated analytic optimal-transport extensions.
+- [01-lawvere-problem-geometry.md](01-lawvere-problem-geometry.md) develops `L1` on `(ℕ ∪ {∞}, ≥, +, 0)`, `Q_viable`, and `𝒫_↑(Q_viable)`, exact Lawvere-Yoneda isometry, `L₁` zero-curl obstruction, the `C_n` `k · ⌊D⌋ ≥ n` tropical dimension wall and modular `k = 1` escape, Matoušek's (1996, 1997) `L_∞` walls, functorial heuristics, guarded Spohn ranked beliefs and contingent policy trees, and segregated analytic optimal-transport extensions.
 - [02-bicost-compression-and-shortcuts.md](02-bicost-compression-and-shortcuts.md) develops `L2`, strict vs sub-additive costs, stratified Certified vs Refutable `Equate`, integer Kraft bloat tax, Levin's tractability regime and incremental bridge, strict search-unit separation, and finite adaptive No-Free-Lunch conservation.
-- [03-abstraction-bisimulation-and-rollout-bounds.md](03-abstraction-bisimulation-and-rollout-bounds.md) develops `L3`, weighted Lawvere bisimulation, coinductive Hopcroft refinement (with the 4-state 2-cycle counterexample), white-box vs black-box `P_DSL` CEGAR, Discrete Contraction Impossibility, exact integer cross-multiplied `ℚ_≥0` contraction bounds, guarded macro-horizon compression, and discrete cardinality anti-collapse bounds.
-- [04-recursive-closure-and-incompleteness.md](04-recursive-closure-and-incompleteness.md) develops `L4` and `L5`, multi-resource integer budgets `B = (B_steps, B_mem, B_dl)`, write- and readout-isolation via the Blum-Hardt 1-bit Deterministic Ladder, protected monotone promotion, Rice and `∀ B` Gödel boundaries, clean-ancilla reversible ternary embedding with Bennett pebbling overhead, and the Adversarial Determinism Minimax Obstruction.
+- [03-abstraction-bisimulation-and-rollout-bounds.md](03-abstraction-bisimulation-and-rollout-bounds.md) develops `L3`, weighted Lawvere bisimulation, coinductive Moore refinement (with the 4-state 2-cycle counterexample), white-box vs black-box `P_DSL` CEGAR, Discrete Contraction Impossibility, exact integer cross-multiplied `ℚ_≥0` contraction bounds, guarded macro-horizon compression, and discrete cardinality anti-collapse bounds.
+- [04-recursive-closure-and-incompleteness.md](04-recursive-closure-and-incompleteness.md) develops `L4` and `L5`, multi-resource integer budgets `B = (B_steps, B_mem, B_dl)`, write- and readout-isolation via the Blum-Hardt 1-bit Deterministic Ladder, protected monotone promotion, Rice and `∀ B` Gödel boundaries, clean-ancilla reversible ternary embedding with Bennett pebbling overhead, and the Adversarial Determinism Minimax Obstruction (including Conitzer-Sandholm Stackelberg bounds).
 - [05-open-mathematical-problems.md](05-open-mathematical-problems.md) catalogs ten open mathematical problems with formal statements, known partial bounds, and falsification targets.
-- [06-computational-ecology-and-evolution.md](06-computational-ecology-and-evolution.md) develops capability ecology, 2-competitive deterministic Online Ski-Rental with corpus bloat tax, unified Lexicographic-Pareto and Bitmask Pareto frontiers, guarded co-evolution separation, interventional causal audits, and open-ended expansion.
+- [06-computational-ecology-and-evolution.md](06-computational-ecology-and-evolution.md) develops capability ecology, exact `(2 − 1 / C_discover)`-bounded deterministic Online Ski-Rental with corpus bloat tax, unified `Q_viable` and Bitmask Pareto frontiers, guarded co-evolution separation, interventional causal audits, and open-ended expansion.
 - [07-how-intelligence-evolves-and-discovers.md](07-how-intelligence-evolves-and-discovers.md) maps discovery methodology, the four structural levers, five evolutionary traps and escapes, and the `E0 → E9` scaffolding-removal ladder onto Base v2.
 - [recursive-intelligence-architecture.md](../recursive-intelligence-architecture.md) aligns these foundations with the operational subsystems of `@cluesurf/link`.

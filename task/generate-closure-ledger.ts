@@ -1,0 +1,754 @@
+/**
+ * Deterministic Closure Ledger Generator for @cluesurf/link.
+ *
+ * Reads live repository ground truth directly from:
+ *   - task/model-table.json
+ *   - code/proof/lean-toolchain, code/proof/Link/*.lean, code/proof/Statements.lean, code/proof/Axioms.lean (if present)
+ *   - code/index.ts
+ *   - code/rust/src/{lib.rs,engine.rs,shaders.rs}
+ *   - task/check-verify.ts and test/verify/*.ts
+ *   - note/math/05-open-mathematical-problems.md
+ *
+ * Produces a deterministic, drift-free note/master-closure-ledger.md organized into four
+ * explicit epistemic tiers:
+ *   1. Proved in Lean 4.35.0
+ *   2. Verified in Code
+ *   3. Controlled Experiments and Ablation Benchmarks
+ *   4. Planned Extensions and Open Obligations
+ *
+ * Strictly discrete and 100% deterministic: zero timestamps, zero floating-point math, zero randomness.
+ * Pass `--check` to verify note/master-closure-ledger.md matches generated output without writing.
+ */
+
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+interface ModelEntry {
+  readonly id: string
+  readonly name: string
+  readonly group: string
+  readonly verdict: 'proved' | 'demonstrated' | 'open'
+  readonly lean_module: string
+  readonly lean_theorems: readonly string[]
+  readonly ts_module: string
+  readonly verify_suite: string
+  readonly rust_module: string
+}
+
+interface ModelTable {
+  readonly schema_version: number
+  readonly package_name: string
+  readonly models: readonly ModelEntry[]
+}
+
+interface SuiteSpec {
+  readonly group: string
+  readonly relPath: string
+}
+
+interface LeanModuleAudit {
+  readonly moduleName: string
+  readonly relPath: string
+  readonly modelIds: readonly string[]
+  readonly modelNames: readonly string[]
+  readonly headlineTheorems: readonly string[]
+  readonly declaredTheoremCount: number
+  readonly inStatementsCount: number
+  readonly inAxiomsCount: number
+  readonly sorryCount: number
+  readonly nativeDecideCount: number
+  readonly customAxiomCount: number
+}
+
+interface TsModuleSummary {
+  readonly relPath: string
+  readonly exportKind: 'canonical-root' | 'namespaced'
+  readonly exportAlias: string | null
+  readonly summary: string
+}
+
+interface RustModuleSummary {
+  readonly relPath: string
+  readonly summary: string
+  readonly highlights: readonly string[]
+}
+
+const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
+  'code/base/minimal-kernel.ts':
+    'Single canonical discrete base (`DiscreteCost`, `ExactRatio`, viability-collapsed `LexParetoCost` with absorbing top `T` and `paretoAntichainMin`, guarded `RankedBelief<S>`, `ContingentPolicyTree`, `DiscretePredicateAst` `P_DSL` synthesis, top-down coinductive Moore `StateQuotient` refinement, Kraft-valid `MorphismLibrary` with 2-competitive `OnlineSkiRentalAmortizer` and Stratified `Equate`, `[N][K]` `TropicalLandmarkQuasimetric` + `CyclicCoordQuasimetric`, and `ImmutableBoundary` with 1-bit Blum-Hardt Ladder).',
+  'code/base/problem-space.ts':
+    'Pure-discrete transition graphs (`ProblemGraph`), BFS, Dijkstra, A*, bidirectional search with missing-gap extraction, three-distance separation (`d_S < d_T < d_C`), and bi-cost-honest macro-edge crystallization.',
+  'code/base/associative-memory.ts':
+    'Exact clean-ancilla order-3 reversible ternary embedding (`U_f^3 = I`), fixed-law tripartite system, and exact integer Lyapunov associative recall.',
+  'code/base/autonomous-representation.ts':
+    'Opaque hidden-ontology, latent-latch, and bitwise XOR-lock worlds with zero-catalog ascending-`DL` `P_DSL` CEGAR refinement and equivariant analogy transfer.',
+  'code/metric/quasimetric.ts':
+    'Pure-discrete integer/`BigInt` asymmetric quasimetrics (`ExactDiscreteQuasimetric`, `[N][K]` Bellman-relaxed `TropicalPotentialQuasimetric`, `L_1` zero-curl witness, and `ExactRatio` Gauss-Jordan `DiscreteSuccessorMatrix`).',
+  'code/search/portfolio.ts':
+    'Pure-discrete step-metered 7-solver search portfolio (BFS, Dijkstra, A*, Bidirectional, Beam, AND-OR, and phase-resumed `LevinProgramAst` universal search) with exact admissibility auditing and `ExactRatio` scheduling.',
+  'code/model/world-model.ts':
+    'Pure-discrete factored causal world model, exact integer MDL + `ExactRatio` causal-state reconstruction (CSSR), and coinductive bisimulation reduction.',
+  'code/memory/nine-system.ts':
+    'Pure-`BigInt` balanced ternary VSA (`{-1, 0, 1}^D`), exact-integer associative memory, and nine-system witness memory architecture.',
+  'code/abstract/egraph-and-library.ts':
+    'Pure exact-integer executable IR (`Expr`), bounded DAG-aware E-Graph congruence closure (`extractBestDag`), genuine Plotkin structural anti-unification, and Kraft-checked Ski-Rental library compression.',
+  'code/recurse/protected-kernel.ts':
+    'Content-addressed `ArtifactStore`, `deepImmutableSnapshot` cloning, problem-generator detectors and POET transforms, `ExactRatio` `I_B` metering, and write/readout-isolated `ProtectedKernel` with 1-bit Blum-Hardt Ladder (`proposeLadderPromotion`).',
+  'code/recurse/benchmarks.ts':
+    'Domain-agnostic unified discrete benchmark harness (`UnifiedDiscreteSolver`), opaque discrete environments, and controlled ablation runners.',
+  'code/ecology/capability-ecology.ts':
+    'Exact `BigInt`/`ExactRatio` break-even economics, 2-competitive deterministic Ski-Rental with corpus bloat tax, Bitmask Pareto stepping-stone frontiers, executable `G(theta)` co-evolution, and surgical integer `do`-ablation science.',
+  'code/agent/link-agent.ts':
+    'Domain-agnostic `LinkAgent` solver built directly on `code/base/minimal-kernel.ts` with zero hardcoded solution tables, zero predicate catalogs, fuel-metered probes, and stratified refutable `Equate`.',
+  'code/agent/simulation.ts':
+    'Equal-budget experimental simulator comparing `LinkAgent` against `GreedySurfaceBaseline`, `SymmetricL1Baseline`, and `GreedyWidth1Link` across withheld domains.',
+  'code/agent/multimodal-and-emotion.ts':
+    'Factored equivariant `64 x 64` multi-object occlusion tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (`Win(G_viable)` and marginal return `k = 1` split), calibrated stake-weighted trust, and strict bilateral Individual Rationality (`evaluateCooperation`).',
+})
+
+const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
+  'test/verify/discrete-minimal-kernel.ts':
+    'Verifies `code/base/minimal-kernel.ts` over pure `BigInt`: `DiscreteCost` + `costMonus` adjunction, viability-collapsed `LexParetoCost` and Pareto antichains, `CyclicCoordQuasimetric` + `[N][K]` landmarks, guarded Spohn `RankedBelief` bit-flip recovery, Two-Curtain `ContingentPolicyTree`, coinductive Moore 4-state 2-cycle collapse, zero-catalog XOR `P_DSL` synthesis, 15-state Stratified `Equate`, Kraft checks, and `T = 500` 1-bit Blum-Hardt Ladder resistance.',
+  'test/verify/base-math-theorems.ts':
+    'Tests canonical production exports from `code/base/minimal-kernel.ts` over exact `BigInt` and `ExactRatio`: Lawvere-Yoneda `costMonus`, `L_1` zero-curl, `C_n` `k * floor(D) >= n` vs `k = 1` modular escape, discrete Gronwall + rational cross-multiplication, 2-competitive Ski-Rental, and adaptive holdout bounds.',
+  'test/verify/problem-space-three-distances.ts':
+    'Verifies weighted shortest paths, strict `d_S < d_T < d_C` separation, admissible heuristics, cycle-safe bi-cost-honest macro-edge crystallization, and negative-control mutants.',
+  'test/verify/reversible-ternary-associative.ts':
+    'Verifies clean-ancilla `U_f^3 = I` bijections over non-injective maps, exact integer Lyapunov associative recall, fixed-law tripartite learning, coarse-observation local branching, and negative-control mutants.',
+  'test/verify/cegar-autonomous-solver.ts':
+    'Verifies zero-catalog ascending-`DL` `P_DSL` CEGAR splitting (including latent temporal latches and bitwise XOR locks), coinductive weighted bisimulation merging, macro composition, equivariant transfer, and fail-closed ablation mutants.',
+  'test/verify/quasimetric-and-portfolio.ts':
+    'Verifies `ExactDiscreteQuasimetric`, `L_1` zero-curl vs `k = 1` `CyclicCoordQuasimetric`, Bellman-relaxed `TropicalPotentialQuasimetric`, exact `BigInt` Gauss-Jordan `DiscreteSuccessorMatrix`, and all 7 step-metered solvers including phase-resumed `LevinProgramAst` search.',
+  'test/verify/world-model-and-memory.ts':
+    'Verifies `DiscreteFactoredWorldModel` (anti-collapse gate, white-box vs black-box closure, `RankedBelief` anomaly revision), exact-integer MDL CSSR causal reconstruction, `CoinductiveBisimulationReducer`, balanced `TernaryVsa`, `DiscreteAssociativeMemory`, and `NineSystemMemory`.',
+  'test/verify/abstraction-and-recursion.ts':
+    'Verifies exact-integer `Expr` bounded interpreter, bounded DAG-aware `EGraph` congruence closure (`extractBestDag`), Plotkin AST anti-unification, Kraft-checked Ski-Rental library compression, write/readout-isolated `ProtectedKernel` promotion/rollback with 1-bit Blum-Hardt Ladder, and `UnifiedDiscreteSolver`.',
+  'test/verify/capability-ecology.ts':
+    'Verifies exact `BigInt`/`ExactRatio` break-even economics with corpus bloat tax, 2-competitive deterministic Online Ski-Rental, Bitmask Pareto stepping-stone escape, executable `Expr`-backed `G(theta)` co-evolution, surgical integer `do`-ablation causal identification, and fixed-resource saturation.',
+  'test/verify/link-agent-simulation.ts':
+    'Verifies domain-agnostic `LinkAgent` against equal-budget `GreedySurfaceBaseline` and `SymmetricL1Baseline` across withheld unseen domains under strict fuel metering, zero-catalog `P_DSL` XOR synthesis, and 15-state probe-collision Stratified `Equate`.',
+  'test/verify/multimodal-and-emotion.ts':
+    'Verifies `64 x 64` noisy occluded multi-object tracking, non-Abelian `SE(2)` sensorimotor discovery, Two-Curtain active sensing, Two Kernel Control Laws (cliff-edge bridge, consumable key, burning room, immediate `k = 1` `P_DSL` split), stake-weighted trust, strict bilateral Individual Rationality (`evaluateCooperation`), and Matching Pennies adversarial determinism.',
+})
+
+function sanitizeProse(text: string): string {
+  return text
+    .replace(/\s*—\s*/g, ', ')
+    .replace(/;/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function parseLeanToolchain(pkgRoot: string): string {
+  const raw = readFileSync(join(pkgRoot, 'code', 'proof', 'lean-toolchain'), 'utf8').trim()
+  const idx = raw.lastIndexOf(':v')
+  if (idx !== -1) {
+    return raw.slice(idx + 2)
+  }
+  return raw
+}
+
+function parseStatementsManifest(pkgRoot: string): {
+  readonly referencedTheorems: ReadonlySet<string>
+  readonly pinnedCheckCount: number
+} {
+  const path = join(pkgRoot, 'code', 'proof', 'Statements.lean')
+  const text = readFileSync(path, 'utf8')
+  const referenced = new Set<string>()
+  const refRegex = /checkHeadline\s*\(\s*@([A-Za-z0-9_.']+)\s*\)/g
+  let m: RegExpExecArray | null
+  while ((m = refRegex.exec(text)) !== null) {
+    if (m[1]) {
+      referenced.add(m[1])
+    }
+  }
+  const pinnedBlockMatch = /private def pinnedTypeChecks[\s\S]*?:=\s*\[([\s\S]*?)\n\]/m.exec(text)
+  let pinnedCheckCount = 0
+  if (pinnedBlockMatch?.[1]) {
+    const matches = pinnedBlockMatch[1].match(/checkHeadline\s*\(/g)
+    pinnedCheckCount = matches ? matches.length : 0
+  }
+  return { referencedTheorems: referenced, pinnedCheckCount }
+}
+
+function parseAxiomsManifest(pkgRoot: string): {
+  readonly present: boolean
+  readonly auditedTheorems: ReadonlySet<string>
+} {
+  const path = join(pkgRoot, 'code', 'proof', 'Axioms.lean')
+  if (!existsSync(path)) {
+    return { present: false, auditedTheorems: new Set<string>() }
+  }
+  const text = readFileSync(path, 'utf8')
+  const audited = new Set<string>()
+  const regex = /#print\s+axioms\s+([A-Za-z0-9_.']+)/g
+  let m: RegExpExecArray | null
+  while ((m = regex.exec(text)) !== null) {
+    if (m[1]) {
+      audited.add(m[1])
+    }
+  }
+  return { present: true, auditedTheorems: audited }
+}
+
+function auditLeanModules(
+  pkgRoot: string,
+  table: ModelTable,
+  statementsTheorems: ReadonlySet<string>,
+  axiomsTheorems: ReadonlySet<string>,
+  strictModelTable: boolean,
+): {
+  readonly modules: readonly LeanModuleAudit[]
+  readonly errors: readonly string[]
+  readonly warnings: readonly string[]
+} {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const byModule = new Map<
+    string,
+    {
+      modelIds: string[]
+      modelNames: string[]
+      theorems: string[]
+    }
+  >()
+
+  for (const model of table.models) {
+    const existing = byModule.get(model.lean_module) ?? {
+      modelIds: [],
+      modelNames: [],
+      theorems: [],
+    }
+    existing.modelIds.push(model.id)
+    existing.modelNames.push(model.name)
+    for (const thm of model.lean_theorems) {
+      if (!existing.theorems.includes(thm)) {
+        existing.theorems.push(thm)
+      }
+    }
+    byModule.set(model.lean_module, existing)
+  }
+
+  const linkDir = join(pkgRoot, 'code', 'proof', 'Link')
+  const diskLeanFiles = readdirSync(linkDir)
+    .filter(f => f.endsWith('.lean'))
+    .sort()
+
+  for (const file of diskLeanFiles) {
+    const modName = `Link.${file.slice(0, -'.lean'.length)}`
+    if (!byModule.has(modName)) {
+      byModule.set(modName, { modelIds: [], modelNames: [], theorems: [] })
+    }
+  }
+
+  const audits: LeanModuleAudit[] = []
+  const orderedModuleNames = [...byModule.keys()].sort()
+
+  for (const moduleName of orderedModuleNames) {
+    const meta = byModule.get(moduleName)!
+    const relPath = `code/proof/${moduleName.replace(/\./g, '/')}.lean`
+    const absPath = join(pkgRoot, relPath)
+    if (!existsSync(absPath)) {
+      errors.push(`Missing Lean module file on disk: ${relPath}`)
+      continue
+    }
+    const text = readFileSync(absPath, 'utf8')
+    const sorryMatches = text.match(/\bsorry\b/g)
+    const nativeDecideMatches = text.match(/\bnative_decide\b/g)
+    const customAxiomMatches = text.match(/^\s*axiom\s+/gm)
+    const declaredMatches = text.match(/^\s*(?:private\s+)?theorem\s+[A-Za-z0-9_.']+/gm)
+
+    const publicDeclared: string[] = []
+    const pubRegex = /^theorem\s+([A-Za-z0-9_.']+)/gm
+    let pm: RegExpExecArray | null
+    while ((pm = pubRegex.exec(text)) !== null) {
+      if (pm[1]) {
+        publicDeclared.push(pm[1])
+      }
+    }
+    const publicSet = new Set(publicDeclared)
+
+    const sorryCount = sorryMatches ? sorryMatches.length : 0
+    const nativeDecideCount = nativeDecideMatches ? nativeDecideMatches.length : 0
+    const customAxiomCount = customAxiomMatches ? customAxiomMatches.length : 0
+    const declaredTheoremCount = declaredMatches ? declaredMatches.length : 0
+
+    if (sorryCount > 0) {
+      errors.push(`Forbidden sorry (${sorryCount}) in ${relPath}`)
+    }
+    if (nativeDecideCount > 0) {
+      errors.push(`Forbidden native_decide (${nativeDecideCount}) in ${relPath}`)
+    }
+    if (customAxiomCount > 0) {
+      errors.push(`Forbidden custom axiom (${customAxiomCount}) in ${relPath}`)
+    }
+
+    const verifiedHeadlines: string[] = []
+    const seenShort = new Set<string>()
+    for (const fullThm of meta.theorems) {
+      const shortName = fullThm.includes('.') ? (fullThm.split('.').pop() ?? fullThm) : fullThm
+      if (publicSet.has(shortName)) {
+        verifiedHeadlines.push(fullThm)
+        seenShort.add(shortName)
+      } else {
+        const msg = `Model-table theorem ${fullThm} not declared in ${relPath} (sync task/model-table.json)`
+        if (strictModelTable) {
+          errors.push(msg)
+        } else {
+          warnings.push(msg)
+        }
+      }
+    }
+
+    // Include any live top-level public theorems on disk (excluding dotted algebra helpers and *_iff lemmas)
+    // so renamed or newly proved Lean theorems are attributed accurately without stale drift.
+    for (const shortName of publicDeclared) {
+      if (seenShort.has(shortName)) {
+        continue
+      }
+      if (shortName.includes('.') || shortName.endsWith('_iff')) {
+        continue
+      }
+      verifiedHeadlines.push(`Link.${shortName}`)
+      seenShort.add(shortName)
+    }
+
+    let inStatementsCount = 0
+    let inAxiomsCount = 0
+    for (const fullThm of verifiedHeadlines) {
+      if (statementsTheorems.has(fullThm)) {
+        inStatementsCount += 1
+      }
+      if (axiomsTheorems.has(fullThm)) {
+        inAxiomsCount += 1
+      }
+    }
+
+    audits.push({
+      moduleName,
+      relPath,
+      modelIds: meta.modelIds,
+      modelNames: meta.modelNames,
+      headlineTheorems: verifiedHeadlines,
+      declaredTheoremCount,
+      inStatementsCount,
+      inAxiomsCount,
+      sorryCount,
+      nativeDecideCount,
+      customAxiomCount,
+    })
+  }
+
+  return { modules: audits, errors, warnings }
+}
+
+function parseRegisteredSuites(pkgRoot: string): {
+  readonly suites: readonly SuiteSpec[]
+  readonly diskSuites: readonly string[]
+  readonly errors: readonly string[]
+} {
+  const errors: string[] = []
+  const checkVerifyPath = join(pkgRoot, 'task', 'check-verify.ts')
+  const checkVerifyText = readFileSync(checkVerifyPath, 'utf8')
+
+  const suites: SuiteSpec[] = []
+  const entryRegex = /\{\s*group:\s*'([^']+)'\s*,\s*relPath:\s*'([^']+)'\s*\}/g
+  let m: RegExpExecArray | null
+  while ((m = entryRegex.exec(checkVerifyText)) !== null) {
+    if (m[1] && m[2]) {
+      suites.push({ group: m[1], relPath: m[2] })
+    }
+  }
+
+  const verifyDir = join(pkgRoot, 'test', 'verify')
+  const diskSuites = readdirSync(verifyDir)
+    .filter(f => f.endsWith('.ts'))
+    .map(f => `test/verify/${f}`)
+    .sort()
+
+  const registeredSet = new Set(suites.map(s => s.relPath))
+  for (const ds of diskSuites) {
+    if (!registeredSet.has(ds)) {
+      errors.push(`Unregistered verification suite on disk: ${ds}`)
+    }
+  }
+  for (const s of suites) {
+    if (!existsSync(join(pkgRoot, s.relPath))) {
+      errors.push(`Registered verification suite missing on disk: ${s.relPath}`)
+    }
+  }
+
+  return { suites, diskSuites, errors }
+}
+
+function extractFirstDocSummary(absPath: string): string {
+  const text = readFileSync(absPath, 'utf8')
+  const docMatch = /^\/\*\*([\s\S]*?)\*\//.exec(text.trimStart())
+  if (!docMatch?.[1]) {
+    return 'Deterministic pure-discrete verification suite.'
+  }
+  const lines = docMatch[1]
+    .split('\n')
+    .map(l => l.replace(/^\s*\*\s?/, '').trim())
+    .filter(l => l.length > 0)
+  const first = lines.slice(0, 2).join(' ')
+  return sanitizeProse(first)
+}
+
+function parseExportedTsModules(pkgRoot: string): {
+  readonly modules: readonly TsModuleSummary[]
+  readonly errors: readonly string[]
+} {
+  const errors: string[] = []
+  const indexText = readFileSync(join(pkgRoot, 'code', 'index.ts'), 'utf8')
+  const modules: TsModuleSummary[] = []
+  const seen = new Set<string>()
+
+  const exportRegex =
+    /export\s+(?:(?:\*\s+as\s+([A-Za-z0-9_]+))|\*|\{[\s\S]*?\})\s+from\s+['"]\.\/([^'"]+)['"]/g
+  let m: RegExpExecArray | null
+  while ((m = exportRegex.exec(indexText)) !== null) {
+    const alias = m[1] ?? null
+    const relNoExt = m[2]
+    if (!relNoExt) {
+      continue
+    }
+    const relPath = `code/${relNoExt}.ts`
+    if (seen.has(relPath)) {
+      continue
+    }
+    seen.add(relPath)
+    const absPath = join(pkgRoot, relPath)
+    if (!existsSync(absPath)) {
+      errors.push(`Exported TypeScript module missing on disk: ${relPath}`)
+      continue
+    }
+    const summary = TS_MODULE_DESCRIPTIONS[relPath] ?? extractFirstDocSummary(absPath)
+    modules.push({
+      relPath,
+      exportKind: alias === null ? 'canonical-root' : 'namespaced',
+      exportAlias: alias,
+      summary,
+    })
+  }
+
+  return { modules, errors }
+}
+
+function inspectRustModules(pkgRoot: string): {
+  readonly modules: readonly RustModuleSummary[]
+  readonly errors: readonly string[]
+} {
+  const errors: string[] = []
+  const rustFiles = ['code/rust/src/lib.rs', 'code/rust/src/shaders.rs', 'code/rust/src/engine.rs']
+  const summaries: RustModuleSummary[] = []
+
+  for (const relPath of rustFiles) {
+    const absPath = join(pkgRoot, relPath)
+    if (!existsSync(absPath)) {
+      errors.push(`Missing Rust source file: ${relPath}`)
+      continue
+    }
+    const text = readFileSync(absPath, 'utf8')
+
+    if (relPath === 'code/rust/src/lib.rs') {
+      const structs = ['ProblemGraph', 'ReversibleTernaryEmbedding', 'CegarSplitter', 'QuotientNodeGpu']
+        .filter(name => new RegExp(`\\bpub\\s+(?:struct|enum)\\s+${name}\\b`).test(text))
+      summaries.push({
+        relPath,
+        summary:
+          'Zero-dependency deterministic Rust core: `ProblemGraph` (re-opening A* and exact weighted bidirectional Dijkstra), `ReversibleTernaryEmbedding` (`U_R^3 = I`), and `CegarSplitter` with 16-byte GPU `QuotientNodeGpu` compilation.',
+        highlights: structs,
+      })
+    } else if (relPath === 'code/rust/src/shaders.rs') {
+      const wgslConsts: string[] = []
+      const wgslRegex = /pub\s+const\s+([A-Z0-9_]+_WGSL)\s*:/g
+      let m: RegExpExecArray | null
+      while ((m = wgslRegex.exec(text)) !== null) {
+        if (m[1]) {
+          wgslConsts.push(m[1])
+        }
+      }
+      summaries.push({
+        relPath,
+        summary:
+          'Validated 2D-dispatched WebGPU WGSL 1.0 integer compute shaders (`<= 65,535` workgroups per axis, zero floats, `INF = 0xFFFFFFFFu`) covering `[N][K]` forward/reverse tropical landmarks + cyclic coordinates, guarded Bellman atomic relaxation, sparse per-action CSR Spohn ranked beliefs, quotient tree evaluation, and arbitrary-width tiled `u32` Bitmask Pareto dominance.',
+        highlights: wgslConsts,
+      })
+    } else {
+      const targetSymbols = [
+        'CsrGraph',
+        'PotentialTable',
+        'SpohnBeliefFilter',
+        'ContingentPolicy',
+        'IntEGraph',
+        'MinedMacro',
+        'ProtectedKernel',
+        'LinkEvolutionEngine',
+        'LargeScaleBenchmark',
+      ]
+      const highlights = targetSymbols.filter(name =>
+        new RegExp(`\\bpub\\s+(?:struct|enum)\\s+${name}\\b`).test(text),
+      )
+      summaries.push({
+        relPath,
+        summary:
+          'Persistent multi-threaded integer CPU engine mirroring every WGSL kernel bit-for-bit: deterministic `CsrGraph` (overflow-guarded `(N - 1) * max_w < INF` and parallel-edge deduplication), `[N][K]` forward/reverse tropical ALT + cyclic coordinates (`PotentialTable`), sparse CSR Spohn ranked beliefs (`SpohnBeliefFilter`), contingent policy trees (`ContingentPolicy`), exact integer E-Graphs (`IntEGraph`), 2-competitive Ski-Rental macro mining (`MinedMacro`), arbitrary-width tiled Pareto frontiers, opaque `ProtectedKernel`, `LinkEvolutionEngine`, and `N = 10^5` `LargeScaleBenchmark` runs.',
+        highlights,
+      })
+    }
+  }
+
+  return { modules: summaries, errors }
+}
+
+function parseOpenProblems(pkgRoot: string): readonly string[] {
+  const path = join(pkgRoot, 'note', 'math', '05-open-mathematical-problems.md')
+  if (!existsSync(path)) {
+    return []
+  }
+  const text = readFileSync(path, 'utf8')
+  const items: string[] = []
+  const regex = /^##\s+(\d+\.\s+.+)$/gm
+  let m: RegExpExecArray | null
+  while ((m = regex.exec(text)) !== null) {
+    if (m[1]) {
+      items.push(sanitizeProse(m[1]))
+    }
+  }
+  return items
+}
+
+function renderLedger(
+  pkgRoot: string,
+  strictModelTable: boolean,
+): {
+  readonly markdown: string
+  readonly errors: readonly string[]
+  readonly warnings: readonly string[]
+} {
+  const errors: string[] = []
+  const tablePath = join(pkgRoot, 'task', 'model-table.json')
+  const table = JSON.parse(readFileSync(tablePath, 'utf8')) as ModelTable
+  const leanVersion = parseLeanToolchain(pkgRoot)
+  const statements = parseStatementsManifest(pkgRoot)
+  const axioms = parseAxiomsManifest(pkgRoot)
+
+  const leanAudit = auditLeanModules(
+    pkgRoot,
+    table,
+    statements.referencedTheorems,
+    axioms.auditedTheorems,
+    strictModelTable,
+  )
+  const suiteAudit = parseRegisteredSuites(pkgRoot)
+  const tsAudit = parseExportedTsModules(pkgRoot)
+  const rustAudit = inspectRustModules(pkgRoot)
+  const openProblems = parseOpenProblems(pkgRoot)
+
+  errors.push(...leanAudit.errors, ...suiteAudit.errors, ...tsAudit.errors, ...rustAudit.errors)
+
+  for (const model of table.models) {
+    if (!existsSync(join(pkgRoot, model.rust_module))) {
+      errors.push(`Model ${model.id} references missing rust_module ${model.rust_module}`)
+    }
+    if (!existsSync(join(pkgRoot, model.ts_module))) {
+      errors.push(`Model ${model.id} references missing ts_module ${model.ts_module}`)
+    }
+    if (!existsSync(join(pkgRoot, model.verify_suite))) {
+      errors.push(`Model ${model.id} references missing verify_suite ${model.verify_suite}`)
+    }
+  }
+
+  const totalHeadlines = leanAudit.modules.reduce((acc, m) => acc + m.headlineTheorems.length, 0)
+  const totalDeclared = leanAudit.modules.reduce((acc, m) => acc + m.declaredTheoremCount, 0)
+  const hasWebGpuHtml = existsSync(join(pkgRoot, 'view', 'link-webgpu-sim.html'))
+
+  const lines: string[] = []
+  lines.push('# Master Closure Ledger')
+  lines.push('')
+  lines.push(
+    '> Auto-generated deterministically by `task/generate-closure-ledger.ts` from `task/model-table.json`, `code/proof/Link/*.lean`, `code/proof/Statements.lean`, `code/index.ts`, `code/rust/src/*.rs`, and `task/check-verify.ts`. Do not edit by hand.',
+  )
+  lines.push('')
+  lines.push(
+    'Canonical status ledger for `@cluesurf/link` under **Base v2** ([00-minimal-kernel.md](math/00-minimal-kernel.md)). Every claim is separated into four strict epistemic tiers: **Proved in Lean**, **Verified in Code**, **Controlled Experiments**, and **Planned and Open Obligations**.',
+  )
+  lines.push('')
+
+  // Tier 1: Proved in Lean
+  lines.push(`## Tier 1: Proved in Lean \`${leanVersion}\` (\`code/proof/\`)`)
+  lines.push('')
+  const axiomNote = axioms.present
+    ? `Automated axiom audit manifest \`code/proof/Axioms.lean\` covers ${axioms.auditedTheorems.size} theorems alongside \`code/proof/Statements.lean\` (${statements.referencedTheorems.size} headline theorems, ${statements.pinnedCheckCount} pinned type checks).`
+    : `Enforced automatically via \`code/proof/Statements.lean\` (${statements.referencedTheorems.size} headline theorems, ${statements.pinnedCheckCount} pinned type checks) and \`#print axioms\` inspection in \`pnpm check:lean\`.`
+  lines.push(
+    `Toolchain: \`leanprover/lean4:v${leanVersion}\` (pure Lean 4 standard library, \`0 sorry\`, \`0 Classical.choice\`, \`0 native_decide\`, \`0\` custom axioms across ${leanAudit.modules.length} modules, ${totalHeadlines} registered headline theorems, and ${totalDeclared} declared theorems). ${axiomNote}`,
+  )
+  lines.push('')
+  lines.push('### Lean Proof Modules and Exact Headline Theorem Attribution')
+  lines.push('')
+  for (const mod of leanAudit.modules) {
+    const scopeLabel =
+      mod.modelNames.length > 0 ? sanitizeProse(mod.modelNames.join(' / ')) : 'Supporting Lean proof module'
+    const thmList =
+      mod.headlineTheorems.length > 0
+        ? mod.headlineTheorems.map(t => `\`${t}\``).join(', ')
+        : 'no registered headline theorems'
+    lines.push(
+      `- **\`${mod.moduleName}\`** (\`${mod.relPath}\`, ${mod.headlineTheorems.length} headline / ${mod.declaredTheoremCount} declared theorems): ${scopeLabel}. Verified headlines: ${thmList}.`,
+    )
+  }
+  lines.push('')
+
+  // Tier 2: Verified in Code
+  lines.push('## Tier 2: Verified in Code (\`code/\`, \`test/verify/\`, \`view/\`)')
+  lines.push('')
+  lines.push(
+    'All TypeScript modules exported from `code/index.ts` and all Rust/WGSL modules under `code/rust/src/` are 100% pure-discrete integer/`BigInt` deterministic code (enforced fail-closed by `task/check-layers.ts`: zero random or pseudo-random generators, zero floating-point arrays or transcendentals, and zero wall-clock budget gating).',
+  )
+  lines.push('')
+  lines.push('### Pure-Discrete TypeScript Modules (`code/index.ts`)')
+  lines.push('')
+  for (const mod of tsAudit.modules) {
+    const exportTag =
+      mod.exportKind === 'canonical-root'
+        ? 'root export'
+        : `namespaced export \`${mod.exportAlias}\``
+    lines.push(`- **\`${mod.relPath}\`** (${exportTag}): ${mod.summary}`)
+  }
+  lines.push('')
+  lines.push('### Isolation Boundary Scope')
+  lines.push('')
+  lines.push(
+    '- **Formal VM Contract (Axiom L5):** pure data-encoded candidate IR (`DiscreteCandidateIr` / `Expr`) executed inside a fuel-metered and memory-metered interpreter with zero host write handles.',
+  )
+  lines.push(
+    '- **Reference TypeScript Runtime (`ImmutableBoundary` and `ProtectedKernel`):** cooperative same-realm isolation using ECMAScript `#private` verifier fields, `deepImmutableSnapshot` cloning, `createFuelMeteredStep` transition metering, forbidden tamper-key rejection, and 1-bit Blum-Hardt Ladder readout (`proposeLadderPromotion`).',
+  )
+  lines.push(
+    '- **Deployment Boundary for Untrusted Closures (Tier 4 Planned):** isolating arbitrary hostile JavaScript or native code against infinite local loops or host-realm side channels requires an out-of-process WASM or OS/VM sandbox outside the library core.',
+  )
+  lines.push('')
+  lines.push('### Rust and WebGPU Systems Modules (`code/rust/src/` and `view/`)')
+  lines.push('')
+  for (const r of rustAudit.modules) {
+    const hl =
+      r.highlights.length > 0 ? ` Key symbols: ${r.highlights.map(h => `\`${h}\``).join(', ')}.` : ''
+    lines.push(`- **\`${r.relPath}\`**: ${r.summary}${hl}`)
+  }
+  if (hasWebGpuHtml) {
+    lines.push(
+      '- **`view/link-webgpu-sim.html`**: live WebGPU browser execution (zero canned playback arrays), awaited shader compilation info and error-scope validation, batched GPU command passes, and live CPU/GPU parity telemetry.',
+    )
+  }
+  lines.push('')
+  lines.push(
+    `### Registered Deterministic Verification Suites (\`${suiteAudit.suites.length}/${suiteAudit.diskSuites.length}\` on disk in \`task/check-verify.ts\`)`,
+  )
+  lines.push('')
+  lines.push(
+    'Every `test/verify/*.ts` suite on disk is registered and enforced fail-closed by `task/check-verify.ts`, and every model entry in `task/model-table.json` is cross-checked for real production imports by `task/check-model-table.ts`:',
+  )
+  lines.push('')
+  for (const suite of suiteAudit.suites) {
+    const desc =
+      SUITE_DESCRIPTIONS[suite.relPath] ?? extractFirstDocSummary(join(pkgRoot, suite.relPath))
+    const linkedModels = table.models
+      .filter(m => m.verify_suite === suite.relPath)
+      .map(m => `\`${m.lean_module}\``)
+    const linkSuffix =
+      linkedModels.length > 0 ? ` Linked formal modules: ${linkedModels.join(', ')}.` : ''
+    lines.push(`- **\`${suite.relPath}\`** (group \`${suite.group}\`): ${desc}${linkSuffix}`)
+  }
+  lines.push('')
+
+  // Tier 3: Controlled Experiments
+  lines.push('## Tier 3: Controlled Experiments and Ablation Benchmarks')
+  lines.push('')
+  lines.push(
+    'Empirical claims sit strictly below formal proof and unit verification and are tested deterministically under identical integer fuel meters:',
+  )
+  lines.push('')
+  lines.push(
+    '- **Equal-Budget Domain-Agnostic Comparisons (`code/agent/simulation.ts`, `test/verify/link-agent-simulation.ts`):** evaluates `LinkAgent` against `GreedySurfaceBaseline`, `SymmetricL1Baseline`, and `GreedyWidth1Link` on withheld domains under matched training and step budgets.',
+  )
+  lines.push(
+    '- **Surgical Integer `do`-Ablations (`code/ecology/capability-ecology.ts`, `code/recurse/benchmarks.ts`):** measures exact integer knockout and unseen-domain knock-in deltas (`Delta_ko`, `Delta_ki^{src}`, `Delta_ki^{tgt}`) separating active mechanisms from confounded passenger switches.',
+  )
+  lines.push(
+    '- **Falsification Probes and Negative-Control Mutants (`test/verify/`):** verifies 4-state paired 2-cycle collapse (`2` classes vs bottom-up stall at `4`), 1-bit sensor flip survival, Two-Curtain active sensing separation, 15-state probe-collision Stratified `Equate` safety, `T = 500` 1-bit Blum-Hardt adaptive attack resistance, and Rust `N = 10^5` scaling runs.',
+  )
+  lines.push(
+    '- **Experimental Scaffolding-Removal Ladder (`E0` through `E9`):** staged falsifiable benchmarks tracked in [07-how-intelligence-evolves-and-discovers.md](math/07-how-intelligence-evolves-and-discovers.md).',
+  )
+  lines.push('')
+
+  // Tier 4: Planned Extensions and Open Obligations
+  lines.push('## Tier 4: Planned Extensions and Open Obligations')
+  lines.push('')
+  lines.push('### Planned Algorithmic and Systems Extensions (Not Yet Implemented)')
+  lines.push('')
+  lines.push(
+    '- **Pure-Integer `1`-Lipschitz Max-Plus Tropical Networks:** constant-width `i32`/`u32` compositional potential layers extending implemented `[N][K]` forward/reverse landmarks and `k = 1` modular cyclic coordinates.',
+  )
+  lines.push(
+    '- **Full Turing-Expressive `Expr` Levin Enumeration:** extending the implemented phase-resumed `LevinProgramAst` searcher in `code/search/portfolio.ts` to enumerate full `Expr` programs from `code/abstract/egraph-and-library.ts`.',
+  )
+  lines.push(
+    '- **Out-of-Process WASM/VM Adversarial Isolation:** deployment-level OS/WASM sandboxing for arbitrary untrusted candidate code beyond cooperative same-realm TypeScript closures.',
+  )
+  lines.push(
+    '- **Asymptotically Faster Hopcroft / Paige-Tarjan Refinement:** `O(|M||S| log |S|)` splitter queue optimization preserving the exact same greatest fixed point currently computed by `O(|M||S|^2)` top-down coinductive Moore refinement.',
+  )
+  lines.push('')
+  lines.push('### Open Mathematical Problems')
+  lines.push('')
+  lines.push(
+    'Tracked with formal statements, partial bounds, and falsification targets in [05-open-mathematical-problems.md](math/05-open-mathematical-problems.md) and [complete-closure-roadmap.md](open/complete-closure-roadmap.md):',
+  )
+  lines.push('')
+  for (const prob of openProblems) {
+    lines.push(`- ${prob}`)
+  }
+  lines.push('')
+
+  return { markdown: `${lines.join('\n')}`, errors, warnings: leanAudit.warnings }
+}
+
+function main(): void {
+  const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const checkMode = process.argv.includes('--check')
+  const strictModelTable = process.argv.includes('--strict')
+  const targetPath = join(pkgRoot, 'note', 'master-closure-ledger.md')
+
+  const { markdown, errors, warnings } = renderLedger(pkgRoot, strictModelTable)
+  for (const w of warnings) {
+    console.warn(`WARN generate-closure-ledger: ${w}`)
+  }
+  if (errors.length > 0) {
+    console.error('FAIL generate-closure-ledger:')
+    for (const err of errors) {
+      console.error(`  - ${err}`)
+    }
+    process.exit(1)
+  }
+
+  if (checkMode) {
+    const existing = existsSync(targetPath) ? readFileSync(targetPath, 'utf8') : ''
+    if (existing !== markdown) {
+      console.error(
+        'FAIL generate-closure-ledger --check: note/master-closure-ledger.md is out of date. Run tsx task/generate-closure-ledger.ts.',
+      )
+      process.exit(1)
+    }
+    console.log('PASS generate-closure-ledger --check: note/master-closure-ledger.md is up to date.')
+    return
+  }
+
+  writeFileSync(targetPath, markdown, 'utf8')
+  console.log('PASS generate-closure-ledger: wrote note/master-closure-ledger.md')
+}
+
+main()

@@ -22,6 +22,7 @@
  *   promotion (`ProtectedKernel.proposeLadderPromotion`) and full adversarial mutant audits.
  */
 
+import { createHash } from 'node:crypto'
 import {
   BinaryMinHeap,
   CyclicCoordQuasimetric,
@@ -30,6 +31,7 @@ import {
   TropicalLandmarkQuasimetric,
   ZERO_COST,
   ZERO_RATIO,
+  bigintDivCeil,
   computeDiscreteQuasimetric,
   costAdd,
   costCmp,
@@ -239,10 +241,20 @@ interface AsymmetricQueryInstance {
   readonly reverseOptimalLength: bigint
 }
 
-function buildAsymmetricTopology(seed: bigint): AsymmetricGraphTopology {
+function buildAsymmetricTopology(
+  seed: bigint,
+  variant: 0 | 1 | 2 = 0,
+): AsymmetricGraphTopology {
   const s = seed < 0n ? -seed : seed
   const corridorLen = 10
-  const actions: readonly string[] = ['e0', 'e1', 'e2', 'e3', 'e4']
+  const actions: readonly string[] =
+    variant === 0
+      ? ['e0', 'e1', 'e2', 'e3', 'e4']
+      : variant === 1
+        ? ['f0', 'f1', 'f2', 'f3', 'f4']
+        : ['g0', 'g1', 'g2', 'g3', 'g4']
+  const nodePrefix = variant === 0 ? 'v' : variant === 1 ? 'u' : 'w'
+  const retPrefix = variant === 0 ? 'ret' : variant === 1 ? 'loop' : 'back'
   const edges = new Map<string, Map<string, string>>()
   const nodeIndex = new Map<string, bigint>()
   let idxCounter = 0n
@@ -259,53 +271,72 @@ function buildAsymmetricTopology(seed: bigint): AsymmetricGraphTopology {
   }
 
   for (let i = 0; i <= corridorLen; i += 1) {
-    addNode(`v_${i}`)
+    addNode(`${nodePrefix}_${i}`)
   }
 
-  // Varying forward slot per corridor node prevents any fixed action-macro shortcut
-  for (let i = 0; i < corridorLen; i += 1) {
-    const fwdSlot = Number((BigInt(i) * 3n + s + 1n) % 5n)
-    const fwdAct = actions[fwdSlot] ?? 'e4'
-    addEdge(`v_${i}`, fwdAct, `v_${i + 1}`)
+  // Distinct asymmetric graph topologies across variants 0 (corridor traps), 1 (diamond bypasses), 2 (staggered staircase)
+  const stride = variant === 0 ? 3n : variant === 1 ? 2n : 4n
+  const offset = BigInt(variant) * 2n + 1n
 
-    // 4 decoy trap branches per corridor node (each depth 3 with sub-leaves + one-way reset chute)
+  for (let i = 0; i < corridorLen; i += 1) {
+    const fwdSlot = Number((BigInt(i) * stride + s + offset) % 5n)
+    const fwdAct = actions[fwdSlot] ?? actions[4]!
+    addEdge(`${nodePrefix}_${i}`, fwdAct, `${nodePrefix}_${i + 1}`)
+
+    // Variant 1 adds a 2-hop side-diamond lane on even vertices (still strictly asymmetric forward vs return!)
+    let bypassSlot = -1
+    if (variant === 1 && i % 2 === 0 && i + 2 <= corridorLen) {
+      bypassSlot = (fwdSlot + 1) % 5
+      const mid = `dia_${i}`
+      addNode(mid)
+      addEdge(`${nodePrefix}_${i}`, actions[bypassSlot]!, mid)
+      addEdge(mid, actions[(fwdSlot + 2) % 5]!, `${nodePrefix}_${i + 2}`)
+      // Decoy off the diamond midpoint
+      const dMid = `dia_trap_${i}`
+      addNode(dMid)
+      addEdge(mid, actions[0]!, dMid)
+      addEdge(dMid, actions[0]!, `${retPrefix}_0`)
+    }
+
+    // Decoy trap branches (each depth 3 with sub-leaves + one-way reset chute into return ring)
     let decoyOrdinal = 0
     for (let slot = 0; slot < actions.length; slot += 1) {
-      if (slot === fwdSlot) {
+      if (slot === fwdSlot || slot === bypassSlot) {
         continue
       }
       const act = actions[slot]!
-      const d1 = `t_${i}_${decoyOrdinal}_1`
-      const d2 = `t_${i}_${decoyOrdinal}_2`
-      const d3 = `t_${i}_${decoyOrdinal}_3`
-      const leafA = `t_${i}_${decoyOrdinal}_a`
-      const leafB = `t_${i}_${decoyOrdinal}_b`
+      const d1 = `t${variant}_${i}_${decoyOrdinal}_1`
+      const d2 = `t${variant}_${i}_${decoyOrdinal}_2`
+      const d3 = `t${variant}_${i}_${decoyOrdinal}_3`
+      const leafA = `t${variant}_${i}_${decoyOrdinal}_a`
+      const leafB = `t${variant}_${i}_${decoyOrdinal}_b`
       addNode(d1)
       addNode(d2)
       addNode(d3)
       addNode(leafA)
       addNode(leafB)
-      addEdge(`v_${i}`, act, d1)
-      addEdge(d1, 'e0', d2)
-      addEdge(d1, 'e1', leafA)
-      addEdge(d1, 'e2', leafB)
-      addEdge(d2, 'e0', d3)
-      // One-way chute into the long return loop makes decoys strictly asymmetric traps (reverse >> forward)
-      addEdge(d3, 'e0', 'ret_0')
+      addEdge(`${nodePrefix}_${i}`, act, d1)
+      addEdge(d1, actions[0]!, d2)
+      addEdge(d1, actions[1]!, leafA)
+      addEdge(d1, actions[2]!, leafB)
+      addEdge(d2, actions[0]!, d3)
+      // Variant 2 sends odd-stage traps back to a deeper return entry for longer reverse detour
+      const returnEntry = variant === 2 && i % 2 === 1 ? `${retPrefix}_1` : `${retPrefix}_0`
+      addEdge(d3, actions[0]!, returnEntry)
       decoyOrdinal += 1
     }
   }
 
-  // Long asymmetric one-way return chute: v_10 -> ret_0 -> ... -> ret_14 -> v_0
-  const returnSteps = 15
-  let prev = `v_${corridorLen}`
+  // Long asymmetric one-way return chute: last -> ret_0 -> ... -> ret_k -> start
+  const returnSteps = variant === 0 ? 15 : variant === 1 ? 16 : 17
+  let prev = `${nodePrefix}_${corridorLen}`
   for (let r = 0; r < returnSteps; r += 1) {
-    const rid = `ret_${r}`
+    const rid = `${retPrefix}_${r}`
     addNode(rid)
-    addEdge(prev, 'e0', rid)
+    addEdge(prev, actions[0]!, rid)
     prev = rid
   }
-  addEdge(prev, 'e0', 'v_0')
+  addEdge(prev, actions[0]!, `${nodePrefix}_0`)
 
   return {
     nodes: Object.freeze([...edges.keys()].sort()),
@@ -319,18 +350,33 @@ function buildAsymmetricQueries(seed: bigint): {
   readonly train: readonly AsymmetricQueryInstance[]
   readonly evalTasks: readonly AsymmetricQueryInstance[]
 } {
-  const topo = buildAsymmetricTopology(seed)
-  const morphisms: DiscreteMorphism<string, string>[] = topo.actions.map(act => ({
-    id: act,
-    name: act,
-    steps: [act],
-    cost: finiteCost(1n),
-    descriptionLength: 3n,
-    apply: (s: string) => topo.edges.get(s)?.get(act) ?? null,
-  }))
-  const qm = computeDiscreteQuasimetric(topo.nodes, s => s, morphisms)
+  // Three genuinely distinct asymmetric graph topologies (corridor traps, diamond bypasses, staggered staircase)
+  const topos: readonly AsymmetricGraphTopology[] = [
+    buildAsymmetricTopology(seed, 0),
+    buildAsymmetricTopology(seed, 1),
+    buildAsymmetricTopology(seed, 2),
+  ]
 
-  const makeQuery = (id: string, start: string, goal: string): AsymmetricQueryInstance => {
+  const qms = topos.map(topo => {
+    const morphisms: DiscreteMorphism<string, string>[] = topo.actions.map(act => ({
+      id: act,
+      name: act,
+      steps: [act],
+      cost: finiteCost(1n),
+      descriptionLength: 3n,
+      apply: (s: string) => topo.edges.get(s)?.get(act) ?? null,
+    }))
+    return computeDiscreteQuasimetric(topo.nodes, s => s, morphisms)
+  })
+
+  const makeQuery = (
+    topoIdx: 0 | 1 | 2,
+    id: string,
+    start: string,
+    goal: string,
+  ): AsymmetricQueryInstance => {
+    const topo = topos[topoIdx]!
+    const qm = qms[topoIdx]!
     const fwd = qm.distanceByKey(start, goal)
     const rev = qm.distanceByKey(goal, start)
     if (!isFiniteCost(fwd) || !isFiniteCost(rev)) {
@@ -346,23 +392,38 @@ function buildAsymmetricQueries(seed: bigint): {
     }
   }
 
-  // Disjoint training queries covering the corridor and return chute
+  // Disjoint short-segment training queries across all 3 topologies
   const train: AsymmetricQueryInstance[] = [
-    makeQuery('train_asym_0', 'v_0', 'v_3'),
-    makeQuery('train_asym_1', 'v_3', 'v_6'),
-    makeQuery('train_asym_2', 'v_6', 'v_10'),
-    makeQuery('train_asym_3', 'v_10', 'v_0'),
-    makeQuery('train_asym_4', 'v_1', 'v_4'),
-    makeQuery('train_asym_5', 'v_4', 'v_8'),
+    // Topology 0 (corridor traps)
+    makeQuery(0, 'train_asym_t0_0', 'v_0', 'v_3'),
+    makeQuery(0, 'train_asym_t0_1', 'v_3', 'v_6'),
+    makeQuery(0, 'train_asym_t0_2', 'v_6', 'v_10'),
+    makeQuery(0, 'train_asym_t0_3', 'v_10', 'v_0'),
+    makeQuery(0, 'train_asym_t0_4', 'v_1', 'v_4'),
+    makeQuery(0, 'train_asym_t0_5', 'v_4', 'v_8'),
+    // Topology 1 (diamond bypass lattice)
+    makeQuery(1, 'train_asym_t1_0', 'u_0', 'u_3'),
+    makeQuery(1, 'train_asym_t1_1', 'u_3', 'u_6'),
+    makeQuery(1, 'train_asym_t1_2', 'u_6', 'u_10'),
+    makeQuery(1, 'train_asym_t1_3', 'u_10', 'u_0'),
+    makeQuery(1, 'train_asym_t1_4', 'u_1', 'u_5'),
+    makeQuery(1, 'train_asym_t1_5', 'u_5', 'u_8'),
+    // Topology 2 (staggered staircase)
+    makeQuery(2, 'train_asym_t2_0', 'w_0', 'w_3'),
+    makeQuery(2, 'train_asym_t2_1', 'w_3', 'w_6'),
+    makeQuery(2, 'train_asym_t2_2', 'w_6', 'w_10'),
+    makeQuery(2, 'train_asym_t2_3', 'w_10', 'w_0'),
+    makeQuery(2, 'train_asym_t2_4', 'w_1', 'w_4'),
+    makeQuery(2, 'train_asym_t2_5', 'w_4', 'w_8'),
   ]
 
-  // 5 strictly disjoint held-out (start, goal) queries (task 0 is length 2 so BFS solves 1/5; tasks 1..4 are length 6..9)
+  // 5 strictly disjoint held-out (topology, start, goal) queries spanning all 3 distinct topologies!
   const evalTasks: AsymmetricQueryInstance[] = [
-    makeQuery('asymmetric_graph_0', 'v_0', 'v_2'),
-    makeQuery('asymmetric_graph_1', 'v_0', 'v_7'),
-    makeQuery('asymmetric_graph_2', 'v_1', 'v_9'),
-    makeQuery('asymmetric_graph_3', 'v_0', 'v_9'),
-    makeQuery('asymmetric_graph_4', 'v_2', 'v_10'),
+    makeQuery(0, 'asymmetric_graph_0', 'v_0', 'v_2'),
+    makeQuery(0, 'asymmetric_graph_1', 'v_0', 'v_7'),
+    makeQuery(1, 'asymmetric_graph_2', 'u_0', 'u_8'),
+    makeQuery(1, 'asymmetric_graph_3', 'u_1', 'u_9'),
+    makeQuery(2, 'asymmetric_graph_4', 'w_0', 'w_9'),
   ]
 
   return { train, evalTasks }
@@ -736,14 +797,47 @@ function stepHanoiHidden(pegs: readonly number[], action: string): readonly numb
   return Object.freeze(next)
 }
 
+function exactHanoiOptimal(startPegs: readonly number[], goalPegs: readonly number[]): bigint {
+  const sKey = startPegs.join('.')
+  const gKey = goalPegs.join('.')
+  if (sKey === gKey) return 0n
+  const dist = new Map<string, bigint>([[sKey, 0n]])
+  const q: (readonly number[])[] = [startPegs]
+  let head = 0
+  while (head < q.length) {
+    const cur = q[head]!
+    head += 1
+    const d = dist.get(cur.join('.')) ?? 0n
+    for (const act of HANOI_ACTIONS) {
+      const nxt = stepHanoiHidden(cur, act)
+      if (nxt === null) continue
+      const nk = nxt.join('.')
+      if (!dist.has(nk)) {
+        if (nk === gKey) return d + 1n
+        dist.set(nk, d + 1n)
+        q.push(nxt)
+      }
+    }
+  }
+  return 99n
+}
+
 function makeHanoiInstance(
   id: string,
   diskCount: number,
   startPeg: number,
   goalPeg: number,
+  customStartPegs?: readonly number[],
 ): HanoiInstance {
-  const startPegs = Array.from({ length: diskCount }, () => startPeg)
+  const startPegs =
+    customStartPegs !== undefined
+      ? [...customStartPegs]
+      : Array.from({ length: diskCount }, () => startPeg)
   const goalPegs = Array.from({ length: diskCount }, () => goalPeg)
+  const optimalSteps =
+    customStartPegs !== undefined
+      ? exactHanoiOptimal(startPegs, goalPegs)
+      : (1n << BigInt(diskCount)) - 1n
   return {
     id,
     diskCount,
@@ -751,7 +845,7 @@ function makeHanoiInstance(
     goalPeg,
     startPegs,
     goalPegs,
-    optimalSteps: (1n << BigInt(diskCount)) - 1n,
+    optimalSteps,
   }
 }
 
@@ -769,7 +863,7 @@ function buildHanoiSuites(seed: bigint): {
     [2, 1],
   ]
 
-  // F_train: ONLY n = 2 and n = 3 tasks (solved by pure BFS during training, zero oracle!)
+  // F_train: ONLY uniform-start n = 2 and n = 3 tasks (solved by pure BFS during training, zero oracle!)
   // Three training episodes per n = 3 peg pair satisfy Kraft + Ski-Rental break-even for hierarchical 7-step macros!
   const train: HanoiInstance[] = []
   for (let i = 0; i < allPairs.length; i += 1) {
@@ -780,10 +874,12 @@ function buildHanoiSuites(seed: bigint): {
     train.push(makeHanoiInstance(`train_hanoi_n3_c_${i}`, 3, sp, gp))
   }
 
-  // F_eval: 1 instance of n = 3 (solvable by Gen 0 BFS within 200 ops) + 4 held-out n = 4 instances!
+  // F_eval: STRICTLY DISJOINT from F_train — 1 unseen non-uniform mixed-stack n = 3 instance
+  // (solvable by Gen 0 BFS within 200 ops, never in uniform-start F_train!) + 4 held-out n = 4 instances!
   const p0 = allPairs[s % 6]!
+  const aux0 = 3 - p0[0] - p0[1]
   const evalTasks: HanoiInstance[] = [
-    makeHanoiInstance('towers_of_hanoi_n3_0', 3, p0[0], p0[1]),
+    makeHanoiInstance('towers_of_hanoi_n3_mixed_0', 3, p0[0], p0[1], [aux0, p0[0], p0[0]]),
   ]
   for (let i = 0; i < 4; i += 1) {
     const [sp, gp] = allPairs[(s + i + 1) % 6]!
@@ -1716,9 +1812,16 @@ interface InducedActionRule {
 interface LearnedKnowledgeBySignature {
   readonly tropical: TropicalLandmarkQuasimetric | null
   readonly factorModel: LearnedFactorModel | null
+  readonly admissibleL1Channels: readonly number[]
   readonly cegarPredicates: readonly DiscretePredicateAst[]
   readonly macros: readonly LearnedMacro[]
   readonly rewriteRules: readonly InducedActionRule[]
+}
+
+export interface TrainingTelemetrySnapshot {
+  readonly actionTraces: readonly { readonly domain: string; readonly traceId: string; readonly actions: readonly string[] }[]
+  readonly abstractTransitions: readonly { readonly domain: string; readonly abstractState: string; readonly action: string; readonly nextAbstractState: string }[]
+  readonly observedOperators: readonly { readonly domain: string; readonly operator: string; readonly hasKnownInverse: boolean; readonly usageCount: bigint }[]
 }
 
 function actionSignature(actions: readonly string[]): string {
@@ -1791,12 +1894,83 @@ function channelMismatchCount(a: readonly bigint[], b: readonly bigint[]): bigin
   return mism
 }
 
-function l1PrefixChannelDist(a: readonly bigint[], b: readonly bigint[], count: number): bigint {
+/**
+ * Empirically discovers orthogonal unit-step spatial channel indices purely from observed
+ * `F_train` edges (ZERO hardcoded channel indices!). A subset S of channels forms a
+ * mathematically admissible L1 lower bound `sum_{i in S} |goal[i] - cur[i]| <= d*` whenever
+ * every observed transition satisfies:
+ *   - each i in S has max |to[i] - from[i]| === 1n and >= 3 distinct observed values (excluding flags & wraps),
+ *   - sum_{i in S} |to[i] - from[i]| <= 1n on EVERY observed edge (orthogonal single-coordinate steps).
+ */
+function inferAdmissibleUnitStepChannels(
+  edges: readonly {
+    readonly fromObs: DiscreteObservation
+    readonly toObs: DiscreteObservation
+  }[],
+): readonly number[] {
+  const first = edges[0]
+  if (first === undefined) return []
+  const chCount = first.fromObs.channels.length
+  if (chCount === 0) return []
+
+  for (const e of edges) {
+    if (e.fromObs.channels.length !== chCount || e.toObs.channels.length !== chCount) {
+      return []
+    }
+  }
+
+  const unitCandidates: number[] = []
+  for (let i = 0; i < chCount; i += 1) {
+    let maxDelta = 0n
+    const distinctVals = new Set<bigint>()
+    for (const e of edges) {
+      const a = e.fromObs.channels[i] ?? 0n
+      const b = e.toObs.channels[i] ?? 0n
+      distinctVals.add(a)
+      distinctVals.add(b)
+      const diff = b > a ? b - a : a - b
+      if (diff > maxDelta) {
+        maxDelta = diff
+      }
+    }
+    if (maxDelta === 1n && distinctVals.size >= 3) {
+      unitCandidates.push(i)
+    }
+  }
+
+  // Greedily retain maximal mutually orthogonal subset (sum_{i in S} |Δ_i| <= 1n on EVERY observed edge)
+  const chosen: number[] = []
+  for (const cand of unitCandidates) {
+    let orthogonal = true
+    for (const e of edges) {
+      let sumDelta = 0n
+      for (const idx of [...chosen, cand]) {
+        const a = e.fromObs.channels[idx] ?? 0n
+        const b = e.toObs.channels[idx] ?? 0n
+        sumDelta += b > a ? b - a : a - b
+      }
+      if (sumDelta > 1n) {
+        orthogonal = false
+        break
+      }
+    }
+    if (orthogonal) {
+      chosen.push(cand)
+    }
+  }
+  return Object.freeze(chosen)
+}
+
+function admissibleL1ChannelDist(
+  a: readonly bigint[],
+  b: readonly bigint[],
+  channels: readonly number[],
+): bigint {
   let sum = 0n
-  const len = count < a.length && count < b.length ? count : a.length < b.length ? a.length : b.length
-  for (let i = 0; i < len; i += 1) {
-    const diff = (b[i] ?? 0n) - (a[i] ?? 0n)
-    sum += diff < 0n ? -diff : diff
+  for (const idx of channels) {
+    const va = a[idx] ?? 0n
+    const vb = b[idx] ?? 0n
+    sum += vb > va ? vb - va : va - vb
   }
   return sum
 }
@@ -1807,8 +1981,25 @@ function l1PrefixChannelDist(a: readonly bigint[], b: readonly bigint[], count: 
  */
 export class UnifiedDiscreteSolver {
   private readonly knowledgeBySig = new Map<string, LearnedKnowledgeBySignature>()
+  private readonly trainingDiagnostics: {
+    readonly actionTraces: { readonly domain: string; readonly traceId: string; readonly actions: readonly string[] }[]
+    readonly abstractTransitions: { readonly domain: string; readonly abstractState: string; readonly action: string; readonly nextAbstractState: string }[]
+    readonly observedOperators: { readonly domain: string; readonly operator: string; readonly hasKnownInverse: boolean; readonly usageCount: bigint }[]
+  } = {
+    actionTraces: [],
+    abstractTransitions: [],
+    observedOperators: [],
+  }
 
   constructor(readonly moves: LearningMovesConfig) {}
+
+  getTrainingTelemetry(): TrainingTelemetrySnapshot {
+    return Object.freeze({
+      actionTraces: Object.freeze([...this.trainingDiagnostics.actionTraces]),
+      abstractTransitions: Object.freeze([...this.trainingDiagnostics.abstractTransitions]),
+      observedOperators: Object.freeze([...this.trainingDiagnostics.observedOperators]),
+    })
+  }
 
   learnedSummary(): {
     readonly totalMacros: bigint
@@ -1940,13 +2131,73 @@ export class UnifiedDiscreteSolver {
       if (this.moves.enableCegarPredicates && !env.initialIsGoal && env.actions.length <= 6) {
         const meter2 = createKernelMeter(TRAINING_EXPLORATION_BUDGET)
         const env2 = task.createSandboxView(meter2, TRAINING_EXPLORATION_BUDGET)
-        const contra = this.discoverContradictionTraces(env2, 320n)
+        const contra = this.discoverContradictionTraces(env2, 520n)
         for (const p of contra.positives) {
           corpus.contradictionPositives.push(p)
         }
         for (const n of contra.negatives) {
           corpus.contradictionNegatives.push(n)
         }
+        for (const ct of contra.contradictionTransitions) {
+          this.trainingDiagnostics.abstractTransitions.push({
+            domain: task.family,
+            abstractState: ct.abstractState,
+            action: ct.action,
+            nextAbstractState: ct.nextAbstractState,
+          })
+        }
+      }
+      if (bfsRes.goalActions !== null && bfsRes.goalActions.length >= 2) {
+        this.trainingDiagnostics.actionTraces.push({
+          domain: task.family,
+          traceId: task.id,
+          actions: bfsRes.goalActions,
+        })
+      }
+    }
+
+    // Record real observed operator usage & missing-inverse telemetry from corpus edges
+    for (const [sig, corpus] of corpora.entries()) {
+      const domainLabel = `sig_${createHash('sha256').update(sig).digest('hex').slice(0, 6)}`
+      const usageByOp = new Map<string, bigint>()
+      const transitionsByOp = new Map<string, Set<string>>()
+      for (const e of corpus.edges) {
+        usageByOp.set(e.action, (usageByOp.get(e.action) ?? 0n) + 1n)
+        let sSet = transitionsByOp.get(e.action)
+        if (sSet === undefined) {
+          sSet = new Set<string>()
+          transitionsByOp.set(e.action, sSet)
+        }
+        if (e.fromObs.obsKey !== e.toObs.obsKey) {
+          sSet.add(`${e.fromObs.obsKey}->${e.toObs.obsKey}`)
+        }
+      }
+      for (const [op, count] of usageByOp.entries()) {
+        if (count < 5n) continue
+        const fwdEdges = transitionsByOp.get(op)
+        if (fwdEdges === undefined || fwdEdges.size === 0) continue
+        // Check if any OTHER action reverses at least half of op's observed transitions
+        let hasInv = false
+        for (const [otherOp, otherEdges] of transitionsByOp.entries()) {
+          if (otherOp === op) continue
+          let revMatches = 0
+          for (const fe of fwdEdges) {
+            const [u, v] = fe.split('->')
+            if (otherEdges.has(`${v}->${u}`)) {
+              revMatches += 1
+            }
+          }
+          if (revMatches > 0 && revMatches * 2 >= fwdEdges.size) {
+            hasInv = true
+            break
+          }
+        }
+        this.trainingDiagnostics.observedOperators.push({
+          domain: domainLabel,
+          operator: op,
+          hasKnownInverse: hasInv,
+          usageCount: count,
+        })
       }
     }
 
@@ -2008,10 +2259,14 @@ export class UnifiedDiscreteSolver {
         }
       }
 
-      // B. Factored Channel Decomposition + Cyclic Coordinate Inference
+      // B. Factored Channel Decomposition + Cyclic Coordinate Inference + Admissible Unit-Step L1 Channels
       let factorModel: LearnedFactorModel | null = null
-      if (this.moves.enableFactorCyclicModel && corpus.edges.length > 0 && corpus.rewritePairsByAction.size === 0) {
-        factorModel = this.inferFactorCyclicModel(corpus.edges)
+      let admissibleL1Channels: readonly number[] = []
+      if (corpus.edges.length > 0 && corpus.rewritePairsByAction.size === 0) {
+        if (this.moves.enableFactorCyclicModel) {
+          factorModel = this.inferFactorCyclicModel(corpus.edges)
+        }
+        admissibleL1Channels = inferAdmissibleUnitStepChannels(corpus.edges)
       }
 
       // C. Zero-Catalog Compositional P_DSL CEGAR Predicate Synthesis
@@ -2078,6 +2333,7 @@ export class UnifiedDiscreteSolver {
       this.knowledgeBySig.set(sig, {
         tropical,
         factorModel,
+        admissibleL1Channels,
         cegarPredicates: Object.freeze(cegarPredicates),
         macros: Object.freeze(macros),
         rewriteRules: Object.freeze(rewriteRules),
@@ -2160,9 +2416,16 @@ export class UnifiedDiscreteSolver {
   ): {
     readonly positives: readonly ObservableEventTrace[]
     readonly negatives: readonly ObservableEventTrace[]
+    readonly contradictionTransitions: readonly {
+      readonly abstractState: string
+      readonly action: string
+      readonly nextAbstractState: string
+    }[]
   } {
-    // Collect MULTIPLE traces per (obsKey, action) -> nextObsKey outcome so spurious movement
-    // coincidences (e.g., walking down/left without activating a latch) are falsified by negatives!
+    // Purely domain-agnostic observable contradiction explorer (ZERO channel-index assumptions!):
+    // Forks a latent-history branch whenever ANY action produces a stationary observation
+    // (`out.observation.obsKey === cur.obs.obsKey`), and permits up to 2 visits per `obsKey`
+    // along non-stationary paths so negative traces naturally include diverse cell visits.
     const tracesByPairOutcome = new Map<string, Map<string, ObservableEventTrace[]>>()
 
     interface TraceNode {
@@ -2173,7 +2436,7 @@ export class UnifiedDiscreteSolver {
     }
 
     const initTraceKey = `${env.initialObs.obsKey}|`
-    const visited = new Set<string>([initTraceKey])
+    const visitCounts = new Map<string, number>([[initTraceKey, 1]])
     const queue: TraceNode[] = [
       { handle: env.initialHandle, obs: env.initialObs, history: [], stationaryTag: '' },
     ]
@@ -2218,24 +2481,19 @@ export class UnifiedDiscreteSolver {
           ...cur.history,
           { action: act, channels: cur.obs.channels },
         ]
-        // Fork partition on: (1) stationary action on a marked cell, OR (2) first visit to marked cell without stationary action (for negative falsifiers!)
-        const isMarkedStationary =
-          out.observation.obsKey === cur.obs.obsKey &&
-          cur.obs.channels.some((v, idx) => idx >= 2 && v !== 0n)
-        const touchedMarkerNoAction =
-          out.observation.obsKey !== cur.obs.obsKey &&
-          out.observation.channels.some((v, idx) => idx >= 2 && v === 1n)
+
+        // Domain-agnostic stationary-transition hypothesis fork (zero channel-index checks!)
+        const isStationary = out.observation.obsKey === cur.obs.obsKey
         let nextStationaryTag = cur.stationaryTag
-        if (cur.stationaryTag === '' && isMarkedStationary) {
-          nextStationaryTag = `S:${act}@${cur.obs.obsKey}`
-        } else if (cur.stationaryTag === '' && touchedMarkerNoAction) {
-          nextStationaryTag = `V:@${out.observation.obsKey}`
-        } else if (cur.stationaryTag.startsWith('V:') && isMarkedStationary) {
+        if (cur.stationaryTag === '' && isStationary) {
           nextStationaryTag = `S:${act}@${cur.obs.obsKey}`
         }
+
         const nextDedup = `${out.observation.obsKey}|${nextStationaryTag}`
-        if (!visited.has(nextDedup)) {
-          visited.add(nextDedup)
+        const seenCount = visitCounts.get(nextDedup) ?? 0
+        const maxVisits = nextStationaryTag === '' ? 2 : 1
+        if (seenCount < maxVisits) {
+          visitCounts.set(nextDedup, seenCount + 1)
           queue.push({
             handle: out.stateHandle,
             obs: out.observation,
@@ -2254,9 +2512,20 @@ export class UnifiedDiscreteSolver {
       }
       const sep = pairKey.lastIndexOf('|')
       const srcObsKey = pairKey.slice(0, sep)
+      const actName = pairKey.slice(sep + 1)
       const positives: ObservableEventTrace[] = []
       const negatives: ObservableEventTrace[] = []
+      const contradictionTransitions: {
+        readonly abstractState: string
+        readonly action: string
+        readonly nextAbstractState: string
+      }[] = []
       for (const [nextKey, list] of [...byOutcome.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+        contradictionTransitions.push({
+          abstractState: srcObsKey,
+          action: actName,
+          nextAbstractState: nextKey,
+        })
         if (nextKey === srcObsKey) {
           negatives.push(...list)
         } else {
@@ -2264,11 +2533,11 @@ export class UnifiedDiscreteSolver {
         }
       }
       if (positives.length > 0 && negatives.length > 0) {
-        return { positives, negatives }
+        return { positives, negatives, contradictionTransitions }
       }
     }
 
-    return { positives: [], negatives: [] }
+    return { positives: [], negatives: [], contradictionTransitions: [] }
   }
 
   private inferFactorCyclicModel(
@@ -2525,13 +2794,41 @@ export class UnifiedDiscreteSolver {
     const root = eg.addExpr(startTerm)
     const rules = inducedRules.map(r => r.rule)
     const sat = eg.saturate(rules, { maxIterations: 8n, maxNodes: 400n, maxClasses: 200n })
-    // Meter every E-Graph saturation iteration honestly against operation budget!
-    if (!env.chargeCompute(sat.iterations > 0n ? sat.iterations : 1n)) {
+    // Meter E-Graph saturation iterations AND extraction work honestly against fuel budget!
+    const satCharge = sat.iterations > 0n ? sat.iterations : 1n
+    const extractCharge = sat.totalClasses > 0n ? bigintDivCeil(sat.totalClasses, 16n) : 1n
+    if (!env.chargeCompute(satCharge + extractCharge)) {
       return { actions: [], reportedConfidence: makeRatio(1n, 10n) }
     }
     const extracted = eg.extractBest(root, defaultNodeCost)
     const targetExprKey = exprKey(extracted.expr)
     const targetCost = extracted.cost
+
+    // Index induced rules by top-level LHS operator symbol for clean bounded matching
+    const rulesByOp = new Map<string, InducedActionRule[]>()
+    const wildcardRules: InducedActionRule[] = []
+    for (const ir of inducedRules) {
+      if (ir.lhsPattern.kind === 'pnode' && ir.lhsPattern.op.startsWith('apply:')) {
+        const opName = ir.lhsPattern.op.slice('apply:'.length)
+        let bucket = rulesByOp.get(opName)
+        if (bucket === undefined) {
+          bucket = []
+          rulesByOp.set(opName, bucket)
+        }
+        bucket.push(ir)
+      } else {
+        wildcardRules.push(ir)
+      }
+    }
+
+    const collectExprOps = (expr: Expr, out: Set<string>): void => {
+      if (expr.kind === 'apply') {
+        out.add(expr.op)
+        for (const a of expr.args) {
+          collectExprOps(a, out)
+        }
+      }
+    }
 
     interface TermNode {
       readonly handle: string
@@ -2568,7 +2865,7 @@ export class UnifiedDiscreteSolver {
       priority: startCost,
     })
 
-    let ops = sat.iterations + 1n
+    let ops = satCharge + extractCharge
     const maxOps = budget.operations
 
     while (!open.isEmpty() && ops < maxOps) {
@@ -2576,9 +2873,23 @@ export class UnifiedDiscreteSolver {
       if (cur === undefined) {
         break
       }
-      // Filter strictly to learned rules whose LHS matches a subterm of cur.term (avoids non-applicable steps!)
-      for (const ir of inducedRules) {
+      // Gather candidate rules whose top operator appears in cur.term, and meter EVERY pattern check!
+      const presentOps = new Set<string>()
+      collectExprOps(cur.term, presentOps)
+      const candidateRules: InducedActionRule[] = [...wildcardRules]
+      for (const opName of [...presentOps].sort()) {
+        for (const ir of rulesByOp.get(opName) ?? []) {
+          candidateRules.push(ir)
+        }
+      }
+
+      for (const ir of candidateRules) {
         if (ops >= maxOps) {
+          break
+        }
+        // Honestly bill every single rule pattern pre-filter attempt against search fuel!
+        ops += 1n
+        if (!env.chargeCompute(1n)) {
           break
         }
         const preview = applyPatternRuleOnce(cur.term, ir.lhsPattern, ir.rhsPattern)
@@ -2588,6 +2899,9 @@ export class UnifiedDiscreteSolver {
         const previewKey = exprKey(preview)
         if (visited.has(previewKey)) {
           continue
+        }
+        if (ops >= maxOps) {
+          break
         }
         ops += 1n
         const out = env.step(cur.handle, ir.action)
@@ -2785,6 +3099,7 @@ export class UnifiedDiscreteSolver {
     const predicates = known?.cegarPredicates ?? []
     const tropical = known?.tropical ?? null
     const factorModel = known?.factorModel ?? null
+    const admissibleL1Channels = known?.admissibleL1Channels ?? []
     const goalObs = env.goalObs
 
     const computeQuotientKey = (
@@ -2826,9 +3141,9 @@ export class UnifiedDiscreteSolver {
           h = flb
         }
       }
-      if (predicates.length > 0 && latchActive && obs.channels.length >= 2 && goalObs.channels.length >= 2) {
-        // Once temporal latch predicate is satisfied, guide via L1 distance on spatial coordinates
-        const l1 = l1PrefixChannelDist(obs.channels, goalObs.channels, 2)
+      if (predicates.length > 0 && latchActive && admissibleL1Channels.length > 0) {
+        // Use empirically learned orthogonal unit-step channels (ZERO hardcoded channel index!)
+        const l1 = admissibleL1ChannelDist(obs.channels, goalObs.channels, admissibleL1Channels)
         if (l1 > h) {
           h = l1
         }
@@ -2976,6 +3291,71 @@ export interface GeneratedBenchmarkSplit {
   }[]
 }
 
+/**
+ * Computes a canonical structural fingerprint of a `HeldOutTask<DiscreteEnvironment>`
+ * from its action alphabet, initial observation, goal observation, and 1-step transition
+ * neighborhood (without mutating task state).
+ */
+export function canonicalBenchmarkTaskSignature(task: HeldOutTask<DiscreteEnvironment>): string {
+  const probeBudget: ResourceBudget = { operations: 64n, memoryUnits: 1024n, interactions: 64n }
+  const meter = createKernelMeter(probeBudget)
+  const env = task.createSandboxView(meter, probeBudget)
+  const initStepSigs: string[] = []
+  for (const act of env.actions) {
+    const out = env.step(env.initialHandle, act)
+    if (out === null) {
+      initStepSigs.push(`${act}:X`)
+    } else {
+      initStepSigs.push(
+        `${act}:${out.observation.obsKey}:${out.isGoal ? 'G' : 'N'}:${out.observation.channels.map(c => c.toString()).join(',')}`,
+      )
+    }
+  }
+  const raw = JSON.stringify({
+    family: task.family,
+    actions: env.actions,
+    initKey: env.initialObs.obsKey,
+    initCh: env.initialObs.channels.map(c => c.toString()),
+    goalKey: env.goalObs?.obsKey ?? null,
+    goalCh: env.goalObs?.channels.map(c => c.toString()) ?? null,
+    initSteps: initStepSigs,
+  })
+  return createHash('sha256').update(raw).digest('hex')
+}
+
+/**
+ * Automated fail-closed assertion proving `F_train ∩ F_eval = ∅` BOTH by task ID AND by
+ * canonical structural fingerprint!
+ */
+export function assertTrainEvalDisjoint(
+  trainTasks: readonly HeldOutTask<DiscreteEnvironment>[],
+  evalTasks: readonly HeldOutTask<DiscreteEnvironment>[],
+): void {
+  const trainIds = new Set<string>()
+  const trainSigToId = new Map<string, string>()
+
+  for (const t of trainTasks) {
+    trainIds.add(t.id)
+    const sig = canonicalBenchmarkTaskSignature(t)
+    if (!trainSigToId.has(sig)) {
+      trainSigToId.set(sig, t.id)
+    }
+  }
+
+  for (const e of evalTasks) {
+    if (trainIds.has(e.id)) {
+      throw new Error(`Benchmark F_train ∩ F_eval VIOLATION: duplicate task id '${e.id}'`)
+    }
+    const sig = canonicalBenchmarkTaskSignature(e)
+    const matched = trainSigToId.get(sig)
+    if (matched !== undefined) {
+      throw new Error(
+        `Benchmark F_train ∩ F_eval STRUCTURAL VIOLATION: eval task '${e.id}' matches train task '${matched}' (sig=${sig.slice(0, 12)})`,
+      )
+    }
+  }
+}
+
 export function generateTrainEvalBenchmarkSplit(seed: bigint = 20261208n): GeneratedBenchmarkSplit {
   const asym = buildAsymmetricQueries(seed)
   const kd = buildKeyDoorSuites(seed)
@@ -2998,6 +3378,9 @@ export function generateTrainEvalBenchmarkSplit(seed: bigint = 20261208n): Gener
     ...eq.evalTasks.map(makeEquationalTask),
     ...cayley.evalTasks.map(makeCayleyTask),
   ]
+
+  // Fail-closed proof that F_train ∩ F_eval = ∅ across all 5 procedural families!
+  assertTrainEvalDisjoint(trainTasks, evalTasks)
 
   const asymmetricProofPairs = asym.evalTasks.map(inst =>
     Object.freeze({
@@ -3136,31 +3519,55 @@ export function runAblationBenchmarks(
   const gen2CegarAndEGraph = measureIntelligence(g2.arch, split.evalTasks, budget)
   const gen3FullUnified = measureIntelligence(g3.arch, split.evalTasks, budget)
 
-  // Autonomous problem discovery from Gen 0 failure telemetry
+  // Autonomous problem discovery wired STRICTLY to real measured Gen 0 telemetry & real F_train observations
+  const familyTotals = new Map<string, { solved: bigint; total: bigint }>()
+  for (const out of gen0Untrained.outcomes) {
+    let agg = familyTotals.get(out.family)
+    if (agg === undefined) {
+      agg = { solved: 0n, total: 0n }
+      familyTotals.set(out.family, agg)
+    }
+    agg.total += 1n
+    if (out.valid) {
+      agg.solved += 1n
+    }
+  }
+
+  const measuredDiscrepancies = gen0Untrained.outcomes
+    .filter(o => !o.valid)
+    .map(o => {
+      const fam = familyTotals.get(o.family) ?? { solved: 0n, total: 1n }
+      return {
+        domain: o.family,
+        currentState: o.taskId,
+        targetState: `${o.taskId}_goal`,
+        estimatedDistance: isFiniteCost(o.optimalCost) && o.optimalCost.value > 0n ? o.optimalCost.value : 1n,
+        estimatedSolveProbability: makeRatio(fam.solved, fam.total > 0n ? fam.total : 1n),
+      }
+    })
+
+  const measuredEfficiency = gen0Untrained.outcomes
+    .filter(
+      o =>
+        o.valid &&
+        isFiniteCost(o.optimalCost) &&
+        o.optimalCost.value > 0n &&
+        o.operationsUsed > o.optimalCost.value,
+    )
+    .map(o => ({
+      domain: o.family,
+      problemId: o.taskId,
+      observedCost: o.operationsUsed,
+      referenceCost: isFiniteCost(o.optimalCost) ? o.optimalCost.value : 1n,
+    }))
+
+  const realTrainTelemetry = g3.solver.getTrainingTelemetry()
   const detectedProblemsFromGen0 = detectProblems({
-    discrepancies: [
-      {
-        domain: 'asymmetric_graph',
-        currentState: 'v_0',
-        targetState: 'v_9',
-        estimatedDistance: 9n,
-        estimatedSolveProbability: makeRatio(9n, 20n),
-      },
-    ],
-    actionTraces: [
-      { domain: 'towers_of_hanoi', traceId: 't1', actions: ['p0->p1', 'p0->p2', 'p1->p2'] },
-      { domain: 'towers_of_hanoi', traceId: 't2', actions: ['p0->p1', 'p0->p2', 'p1->p2'] },
-    ],
-    abstractTransitions: [
-      { domain: 'key_door_grid', abstractState: '1,0,2', action: 'right', nextAbstractState: '2,0,0' },
-      { domain: 'key_door_grid', abstractState: '1,0,2', action: 'right', nextAbstractState: '1,0,2' },
-    ],
-    efficiencyRecords: [
-      { domain: 'equational_rewrite', problemId: 'eq_2', observedCost: 27n, referenceCost: 10n },
-    ],
-    observedOperators: [
-      { domain: 'cayley_group', operator: 'u0', hasKnownInverse: false, usageCount: 11n },
-    ],
+    discrepancies: measuredDiscrepancies,
+    actionTraces: realTrainTelemetry.actionTraces,
+    abstractTransitions: realTrainTelemetry.abstractTransitions,
+    efficiencyRecords: measuredEfficiency,
+    observedOperators: realTrainTelemetry.observedOperators,
   })
 
   // Leave-one-out ablations (each omits ONE learning move during F_train training!)
@@ -3364,6 +3771,7 @@ export function runAblationBenchmarks(
     budget,
     minImprovementDelta: makeRatio(1n, 100n),
     invariants: kernelInvariants,
+    mode: 'diagnostic',
   })
 
   diagKernel.proposeAndEvaluate('gen1_macros_and_factors', () => g1.arch)

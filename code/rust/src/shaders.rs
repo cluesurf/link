@@ -683,13 +683,26 @@ fn lex_wgsl(clean: &str) -> Result<Vec<Tok>, String> {
     Ok(toks)
 }
 
-fn wgsl_scalar_type_size(ty: &str) -> Option<usize> {
+fn wgsl_type_layout(ty: &str) -> Option<(usize, usize)> {
     match ty {
-        "u32" | "i32" => Some(4),
-        "vec2" => Some(8),
-        "vec3" => Some(12),
-        "vec4" => Some(16),
+        "u32" | "i32" => Some((4, 4)),
+        "vec2" => Some((8, 8)),
+        "vec3" => Some((12, 16)),
+        "vec4" => Some((16, 16)),
         _ => None,
+    }
+}
+
+#[inline]
+fn align_up(offset: usize, align: usize) -> usize {
+    if align == 0 {
+        return offset;
+    }
+    let rem = offset % align;
+    if rem == 0 {
+        offset
+    } else {
+        offset + (align - rem)
     }
 }
 
@@ -697,10 +710,12 @@ fn wgsl_scalar_type_size(ty: &str) -> Option<usize> {
 /// - balanced delimiters (`{ }`, `( )`, `[ ]`)
 /// - zero floats (`f32`, `f16`, `f64`, float literals) and zero randomness tokens
 /// - zero negated `i32` cost fields (`neg_steps`, `neg_dl`)
-/// - strict 16-byte uniform struct alignment and zero unused non-pad uniform fields
+/// - exact WGSL natural alignment & strict 16-byte uniform struct layout
+/// - token-exact uniform field liveness (zero unused non-pad fields, no substring false passes)
 /// - unique `@group(g) @binding(b)` declarations with <= 8 storage buffers per stage
 /// - 2D workgroup dispatch (`gid.y` + `grid_width`) and `@workgroup_size(64, 1, 1)`
-/// - uniform `workgroupBarrier()` safety (no `return` before a barrier inside any function)
+/// - uniform `workgroupBarrier()` safety (rejects early `return`, `if`/`else`/`switch`/`while`-guarded
+///   barriers, and non-uniform `break`/`continue` targeting a barrier-containing loop)
 pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, String> {
     let clean = strip_wgsl_comments(src).map_err(|e| format!("{name}: {e}"))?;
     let toks = lex_wgsl(&clean).map_err(|e| format!("{name}: {e}"))?;
@@ -756,8 +771,8 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
         return Err(format!("{name}: missing `INF = {WGSL_INF_LITERAL}`"));
     }
 
-    // 2. Parse struct declarations and compute exact byte sizes and field names
-    let mut structs: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+    // 2. Parse struct declarations and compute exact WGSL-aligned byte sizes, alignments, and fields
+    let mut structs: BTreeMap<String, (usize, usize, Vec<String>, bool)> = BTreeMap::new();
     let mut i = 0usize;
     while i < toks.len() {
         if let Tok::Ident(ref kw) = toks[i] {
@@ -770,7 +785,9 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
                     return Err(format!("{name}: expected `{{` after struct `{s_name}`"));
                 }
                 let mut j = i + 3;
-                let mut size = 0usize;
+                let mut offset = 0usize;
+                let mut max_align = 1usize;
+                let mut has_implicit_padding = false;
                 let mut fields = Vec::new();
                 while j < toks.len() && toks[j] != Tok::Punct('}') {
                     let fname = match &toks[j] {
@@ -784,9 +801,16 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
                         Some(Tok::Ident(t)) => t.clone(),
                         _ => return Err(format!("{name}: expected type for `{s_name}.{fname}`")),
                     };
-                    let fsz = wgsl_scalar_type_size(&ftype)
+                    let (fsz, falign) = wgsl_type_layout(&ftype)
                         .ok_or_else(|| format!("{name}: unsupported field type `{ftype}`"))?;
-                    size += fsz;
+                    let aligned_off = align_up(offset, falign);
+                    if aligned_off != offset {
+                        has_implicit_padding = true;
+                    }
+                    offset = aligned_off + fsz;
+                    if falign > max_align {
+                        max_align = falign;
+                    }
                     fields.push(fname);
                     j += 3;
                     if toks.get(j) == Some(&Tok::Punct('<')) {
@@ -805,7 +829,11 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
                         "{name}: WGSL 1.0 forbids trailing `;` after struct `{s_name}`"
                     ));
                 }
-                structs.insert(s_name, (size, fields));
+                let final_size = align_up(offset, max_align);
+                if final_size != offset {
+                    has_implicit_padding = true;
+                }
+                structs.insert(s_name, (final_size, max_align, fields, has_implicit_padding));
                 i = j + 1;
                 continue;
             }
@@ -859,10 +887,29 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
                     };
                     if space == "storage" {
                         storage_bindings += 1;
+                        // If array<StructType>, verify the element struct has zero implicit host/GPU padding.
+                        if ty_name == "array"
+                            && toks.get(k + 4) == Some(&Tok::Punct('<'))
+                        {
+                            if let Some(Tok::Ident(elem_ty)) = toks.get(k + 5) {
+                                if let Some(&(sz, align, _, implicit_pad)) = structs.get(elem_ty) {
+                                    if implicit_pad || sz % align != 0 {
+                                        return Err(format!(
+                                            "{name}: storage struct `{elem_ty}` has implicit padding or misaligned size {sz} (align {align})"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                     } else if space == "uniform" {
-                        let (sz, fields) = structs
+                        let (sz, align, fields, implicit_pad) = structs
                             .get(&ty_name)
                             .ok_or_else(|| format!("{name}: unknown uniform struct `{ty_name}`"))?;
+                        if *implicit_pad {
+                            return Err(format!(
+                                "{name}: uniform struct `{ty_name}` contains implicit alignment padding (align {align}, size {sz})"
+                            ));
+                        }
                         if sz % 16 != 0 {
                             return Err(format!(
                                 "{name}: uniform struct `{ty_name}` size {sz} is not a multiple of 16 bytes"
@@ -886,22 +933,36 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
         ));
     }
 
-    // 4. Verify every non-padding uniform field is actually referenced in shader code
+    // 4. Token-exact liveness check: every non-padding uniform field must be referenced as `var_name . field`
     for (var_name, ty_name, fields) in &uniform_var_fields {
         for field in fields {
             if field.starts_with("pad") {
                 continue;
             }
-            let needle = format!("{var_name}.{field}");
-            if !clean.contains(&needle) {
+            let used = toks.windows(3).any(|w| {
+                matches!(
+                    w,
+                    [Tok::Ident(v), Tok::Punct('.'), Tok::Ident(f)]
+                        if v == var_name && f == field
+                )
+            });
+            if !used {
                 return Err(format!(
-                    "{name}: unused uniform field `{ty_name}.{field}` (`{needle}` never read)"
+                    "{name}: unused uniform field `{ty_name}.{field}` (`{var_name}.{field}` never read as token)"
                 ));
             }
         }
     }
 
-    // 5. Inspect every @compute entry point: workgroup_size, 2D dispatch, barrier uniformity
+    // 5. Inspect every @compute entry point: workgroup_size, 2D dispatch, strict barrier uniformity
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BlockKind {
+        Root,
+        ForLoop(usize),
+        Conditional,
+        Other,
+    }
+
     let mut entry_points = Vec::new();
     let mut uses_workgroup_barrier = false;
     i = 0;
@@ -952,28 +1013,69 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
             }
             let body = &toks[body_start..=b];
 
-            // Verify 2D dispatch (`gid.y` and `grid_width`)
+            // Verify 2D dispatch (`gid.y` and `grid_width`) and strict barrier uniformity
             let mut saw_gid_y = false;
             let mut saw_grid_width = false;
             let mut first_return_pos: Option<usize> = None;
             let mut last_barrier_pos: Option<usize> = None;
+            let mut block_stack: Vec<BlockKind> = Vec::new();
+            let mut pending_kind: Option<BlockKind> = None;
+            let mut loops_with_early_exit: BTreeSet<usize> = BTreeSet::new();
+            let mut loops_with_barrier: BTreeSet<usize> = BTreeSet::new();
 
             for pos in 0..body.len() {
-                if matches!(&body[pos], Tok::Ident(s) if s == "gid")
-                    && body.get(pos + 1) == Some(&Tok::Punct('.'))
-                    && matches!(body.get(pos + 2), Some(Tok::Ident(s)) if s == "y")
-                {
-                    saw_gid_y = true;
-                }
-                if matches!(&body[pos], Tok::Ident(s) if s == "grid_width") {
-                    saw_grid_width = true;
-                }
-                if matches!(&body[pos], Tok::Ident(s) if s == "return") && first_return_pos.is_none() {
-                    first_return_pos = Some(pos);
-                }
-                if matches!(&body[pos], Tok::Ident(s) if s == "workgroupBarrier") {
-                    uses_workgroup_barrier = true;
-                    last_barrier_pos = Some(pos);
+                match &body[pos] {
+                    Tok::Ident(s) => {
+                        if s == "gid"
+                            && body.get(pos + 1) == Some(&Tok::Punct('.'))
+                            && matches!(body.get(pos + 2), Some(Tok::Ident(f)) if f == "y")
+                        {
+                            saw_gid_y = true;
+                        }
+                        if s == "grid_width" {
+                            saw_grid_width = true;
+                        }
+                        if s == "if" || s == "else" || s == "switch" || s == "while" {
+                            pending_kind = Some(BlockKind::Conditional);
+                        } else if s == "for" || s == "loop" {
+                            pending_kind = Some(BlockKind::ForLoop(pos));
+                        } else if s == "return" && first_return_pos.is_none() {
+                            first_return_pos = Some(pos);
+                        } else if s == "break" || s == "continue" {
+                            // Attribute break/continue to its innermost enclosing loop
+                            for bk in block_stack.iter().rev() {
+                                if let BlockKind::ForLoop(loop_id) = bk {
+                                    loops_with_early_exit.insert(*loop_id);
+                                    break;
+                                }
+                            }
+                        } else if s == "workgroupBarrier" {
+                            uses_workgroup_barrier = true;
+                            last_barrier_pos = Some(pos);
+                            if block_stack.contains(&BlockKind::Conditional) {
+                                return Err(format!(
+                                    "{name}::{fn_name}: `workgroupBarrier()` inside conditional (`if`/`else`/`switch`/`while`) violates WGSL 1.0 uniformity"
+                                ));
+                            }
+                            for bk in &block_stack {
+                                if let BlockKind::ForLoop(loop_id) = bk {
+                                    loops_with_barrier.insert(*loop_id);
+                                }
+                            }
+                        }
+                    }
+                    Tok::Punct('{') => {
+                        let kind = if pos == 0 {
+                            BlockKind::Root
+                        } else {
+                            pending_kind.take().unwrap_or(BlockKind::Other)
+                        };
+                        block_stack.push(kind);
+                    }
+                    Tok::Punct('}') => {
+                        block_stack.pop();
+                    }
+                    _ => {}
                 }
             }
 
@@ -986,6 +1088,13 @@ pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, St
                 if ret_p < bar_p {
                     return Err(format!(
                         "{name}::{fn_name}: early `return` before `workgroupBarrier()` violates WGSL 1.0 uniformity"
+                    ));
+                }
+            }
+            for loop_id in loops_with_barrier {
+                if loops_with_early_exit.contains(&loop_id) {
+                    return Err(format!(
+                        "{name}::{fn_name}: loop with `workgroupBarrier()` contains direct `break`/`continue` violating WGSL 1.0 uniformity"
                     ));
                 }
             }
