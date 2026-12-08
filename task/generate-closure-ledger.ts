@@ -76,7 +76,7 @@ interface RustModuleSummary {
 
 const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   'code/base/minimal-kernel.ts':
-    'Single canonical discrete base (`DiscreteCost`, `ExactRatio`, viability-collapsed `LexParetoCost` with absorbing top `T`, `paretoAntichainMin`, `paretoAntichainUnion`, and `paretoAntichainMinkowskiAdd`, guarded `RankedBelief<S>`, `ContingentPolicyTree`, `DiscretePredicateAst` `P_DSL` synthesis, top-down coinductive Moore `StateQuotient` refinement, Kraft-valid `MorphismLibrary` with 2-competitive `OnlineSkiRentalAmortizer` and Stratified `Equate`, `[N][K]` `TropicalLandmarkQuasimetric` + `CyclicCoordQuasimetric`, and `ImmutableBoundary` with branded `createDataIrAgent` and 1-bit Blum-Hardt Ladder).',
+    'Single canonical discrete base (`DiscreteCost`, `ExactRatio`, viability-collapsed `LexParetoCost` with absorbing top `T`, `paretoAntichainMin`, `paretoAntichainUnion`, and `paretoAntichainMinkowskiAdd`, guarded `RankedBelief<S>`, `ContingentPolicyTree`, `DiscretePredicateAst` `P_DSL` synthesis, top-down coinductive Moore `StateQuotient` refinement, Kraft-valid `MorphismLibrary` with 2-competitive `OnlineSkiRentalAmortizer` and Stratified `Equate`, `[N][K]` `TropicalLandmarkQuasimetric` + `CyclicCoordQuasimetric`, and `ImmutableBoundary` with kernel-owned IR execution and 1-bit Blum-Hardt Ladder).',
   'code/base/problem-space.ts':
     'Pure-discrete transition graphs (`ProblemGraph`), BFS, Dijkstra, A*, bidirectional search with missing-gap extraction, three-distance separation (`d_S < d_T < d_C`), and bi-cost-honest macro-edge crystallization.',
   'code/base/associative-memory.ts':

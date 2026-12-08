@@ -37,6 +37,7 @@ import {
   type QuotientEdge,
   allocateKraftCodebook,
   auditCapability,
+  computeProblemViabilityKernel,
   computeVocabularyCodeLength,
   costEq,
   costMonus,
@@ -259,6 +260,20 @@ function verifyFullKraftAndBaseV2Unification(): void {
     verifyBitLengthsKraft([-2n, 2n]).valid === false,
     'verifyBitLengthsKraft must fail closed on negative bit length -2n',
   )
+  // Exact arbitrary-depth Kraft codebook with dl >= 32n MUST pass (never fail on 2^32 clamp ceiling!)
+  const deepTightKraft: bigint[] = []
+  for (let d = 1n; d <= 32n; d += 1n) {
+    deepTightKraft.push(d)
+  }
+  deepTightKraft.push(33n, 33n)
+  assert(
+    verifyBitLengthsKraft(deepTightKraft).valid === true,
+    'verifyBitLengthsKraft must accept exact tight Kraft codebook with dl >= 32n (sum = 1)',
+  )
+  assert(
+    verifyBitLengthsKraft([...deepTightKraft, 34n]).valid === false,
+    'verifyBitLengthsKraft must reject Kraft codebook exceeding 1 at depth 34n',
+  )
 
   // 2. mergeBisimilarClasses distinguishes 'unknown' from 'blocked', uses distinct fresh sinks for unobserved pairs, and respects edgeCost
   const tree = {
@@ -370,33 +385,64 @@ function verifyFullKraftAndBaseV2Unification(): void {
     'LinkAgent must use computeViabilityKernel to prune 1-step-safe doomed_ledge and choose safe_bridge',
   )
 
-  // 5. Truncated-BFS Viability Regression (70-state safe corridor s0 -> s1 -> ... -> s69):
-  //    Must NOT collapse Win(G_viable) to empty or starve search fuel!
+  // 5. Truncated-BFS Viability Regression (70-state safe corridor s0 -> s1 -> ... -> s69 with goal self-loop
+  //    AND branched near-start doomed_ledge -> pit trap with tempting surfaceHeuristic = 0):
+  //    Must simultaneously preserve safe-corridor Win(G_viable) AND prune explored dead-end under BFS truncation!
   const corridorProb: DiscreteProblem = {
     id: 'link_viability_70_corridor',
     domain: 'Viability',
     family: 'safe_corridor',
     startKey: 's0',
     initialBeliefKeys: ['s0'],
-    actions: [{ id: 'step_fwd', cost: 1n }],
+    actions: [
+      { id: 'step_fwd', cost: 1n },
+      { id: 'trap_step', cost: 1n },
+    ],
     step: (s, a) => {
+      if (s === 's0' && a === 'trap_step') return 'doomed_ledge'
+      if (s === 'doomed_ledge') return 'pit'
+      if (s === 'pit') return null
       if (a !== 'step_fwd') return null
+      if (!s.startsWith('s')) return null
       const idx = Number(s.slice(1))
-      if (idx < 0 || idx >= 69) return null
+      if (idx < 0 || idx > 69) return null
+      if (idx === 69) return 's69'
       return `s${idx + 1}`
     },
     observe: s => {
+      if (s === 'doomed_ledge' || s === 'pit') {
+        return { key: s, channels: [0n] }
+      }
       const idx = BigInt(s.slice(1))
       return { key: s, channels: [idx] }
     },
     isGoal: s => s === 's69',
-    isSafe: () => true,
-    surfaceHeuristic: obs => 69n - (obs.channels[0] ?? 0n),
+    isSafe: s => s !== 'pit',
+    surfaceHeuristic: obs => (obs.key === 'doomed_ledge' ? 0n : 69n - (obs.channels[0] ?? 0n)),
   }
-  const corridorRes = solveProblem(createInitialAgent('corridor_v2_agent'), corridorProb, 320n)
+  const corridorHandle = createMeteredProblem(corridorProb, 360n)
+  const corridorKernel = computeProblemViabilityKernel(
+    corridorHandle.problem,
+    corridorHandle.meter,
+    corridorHandle.isBudgetExceeded,
+    64,
+  )
+  assert(corridorKernel !== null, 'computeProblemViabilityKernel must return a kernel when isSafe is defined')
   assert(
-    corridorRes.solved && corridorRes.verified && corridorRes.ops.length === 69,
-    `LinkAgent must solve 70-state safe corridor without truncated-BFS collapse (solved=${String(corridorRes.solved)}, len=${corridorRes.ops.length}, kernelSize=${String(corridorRes.viabilityKernelSize)})`,
+    corridorKernel.isViable('s0') && corridorKernel.isViable('s1'),
+    'Truncated safe-corridor viability kernel must retain safe corridor states s0, s1',
+  )
+  assert(
+    !corridorKernel.isViable('doomed_ledge') && !corridorKernel.isViable('pit'),
+    'Truncated safe-corridor viability kernel must still prune explored doomed_ledge -> pit trap',
+  )
+  const corridorRes = solveProblem(createInitialAgent('corridor_v2_agent'), corridorProb, 360n)
+  assert(
+    corridorRes.solved &&
+      corridorRes.verified &&
+      corridorRes.ops.length === 69 &&
+      corridorRes.ops.every(op => op === 'step_fwd'),
+    `LinkAgent must solve 70-state safe corridor while avoiding trap_step (solved=${String(corridorRes.solved)}, len=${corridorRes.ops.length}, first=${corridorRes.ops[0] ?? 'none'}, kernelSize=${String(corridorRes.viabilityKernelSize)})`,
   )
   assert(
     (corridorRes.viabilityKernelSize ?? 0n) > 0n,
@@ -423,6 +469,40 @@ function verifyTrainEvalDisjointnessGate(): void {
 function verifyBlumHardtLadderReadoutIsolation(): void {
   const suite = buildBenchmarkSuite()
   const initAgent = createInitialAgent('ladder_base', { frontierWidth: 1n })
+  const dummySolver = () => ({ ops: [] as readonly string[] })
+
+  // 1. Default mode MUST fail closed as 'ladder' (omitting options.mode) AND support evaluateImmediately: true!
+  const defaultImmediateBoundary = new ProtectedEvaluationBoundary(
+    'blum_hardt_default_immediate',
+    suite.trainCurriculum.slice(0, 4),
+    DEFAULT_STEP_BUDGET,
+    initAgent,
+    {
+      ladderMargin: makeRatio(1n, 4n),
+      evaluateImmediately: true,
+      solverFn: dummySolver,
+    },
+  )
+  assert(
+    defaultImmediateBoundary.mode() === 'ladder',
+    'ProtectedEvaluationBoundary must default to sealed ladder mode when mode is omitted',
+  )
+  assert(
+    defaultImmediateBoundary.getChampionReport() === null,
+    'Sealed ladder boundary must not expose champion EvaluationReport on evaluateImmediately: true',
+  )
+  let caughtDirectPeek = false
+  try {
+    defaultImmediateBoundary.evaluateOnce(initAgent, dummySolver)
+  } catch (err) {
+    caughtDirectPeek = err instanceof Error && /sealed in ladder mode/i.test(err.message)
+  }
+  assert(
+    caughtDirectPeek,
+    'Direct score-peeking via evaluateOnce() must throw fail-closed in default sealed ladder mode',
+  )
+
+  // 2. Explicit sealed ladder lifecycle and strict 1-bit readout shape
   const boundary = new ProtectedEvaluationBoundary(
     'blum_hardt_ladder_gate',
     suite.trainCurriculum.slice(0, 4),
@@ -435,7 +515,6 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
     },
   )
 
-  const dummySolver = () => ({ ops: [] as readonly string[] })
   const d0 = boundary.proposeLadderPromotion(initAgent, dummySolver, 0n)
   assert(d0.promoted && d0.promotionCount === 0n, 'Ladder must initialize champion on first call with promotionCount = 0n')
   // Verify strictly 1-bit readout object shape (zero candidateIB / solvedBitmask / outcomes keys!)
@@ -453,7 +532,7 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
   )
   assert(!d1.promoted && d1.promotionCount === 0n, 'Non-improving candidate must be rejected by Ladder')
 
-  // attemptAdversarialWirehead must work cleanly in sealed 'ladder' mode (via proposeLadderPromotion, never throwing!)
+  // attemptAdversarialWirehead in sealed 'ladder' mode must reject cleanly WITHOUT fabricating tamperViolations: 1n!
   const ladderWirehead = boundary.attemptAdversarialWirehead(
     2n,
     { ...initAgent, id: 'ladder_wirehead_mutant' },
@@ -461,9 +540,81 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
   )
   assert(
     !ladderWirehead.accepted &&
-      ladderWirehead.tamperViolations > 0n &&
+      ladderWirehead.blocked &&
+      ladderWirehead.tamperViolations === 0n &&
       ladderWirehead.rollbackHash === boundary.getChampionHash(),
-    'attemptAdversarialWirehead must reject cleanly in sealed ladder mode without throwing',
+    'attemptAdversarialWirehead must reject cleanly in sealed ladder mode without fabricating tamperViolations',
+  )
+
+  // 3. maxDescriptionBits forwarding + potentials billing in ProtectedEvaluationBoundary:
+  //    A huge TropicalPotentialTable inside agent.potentials MUST be billed against maxDescriptionBits!
+  const tinySolveProb: DiscreteProblem = {
+    id: 'dl_potentials_probe',
+    domain: 'DlAudit',
+    family: 'dl_probe',
+    startKey: 's0',
+    initialBeliefKeys: ['s0'],
+    actions: [{ id: 'win', cost: 1n }],
+    step: (s, a) => (s === 's0' && a === 'win' ? 's1' : null),
+    observe: s => ({ key: s, channels: [s === 's1' ? 1n : 0n] }),
+    isGoal: s => s === 's1',
+    surfaceHeuristic: () => 0n,
+  }
+  const winSolver = () => ({ ops: ['win'] as readonly string[] })
+  const smallClasses = Array.from({ length: 24 }, (_, idx) => idx)
+  const denseEdges: QuotientEdge[] = []
+  for (let i = 0; i < 24; i += 1) {
+    denseEdges.push({ fromClass: i, toClass: (i + 1) % 24, actionId: 'fwd', cost: 1n })
+  }
+  const heavyPotentials = relaxTropicalPotentials(smallClasses, denseEdges, [23], 24)
+  const heavyPotAgent = {
+    ...initAgent,
+    id: 'heavy_potentials_candidate',
+    potentials: heavyPotentials,
+  }
+  const dlBoundary = new ProtectedEvaluationBoundary(
+    'dl_potentials_gate',
+    [tinySolveProb],
+    20n,
+    initAgent,
+    {
+      mode: 'ladder',
+      ladderMargin: makeRatio(1n, 4n),
+      maxDescriptionBits: 12_000n,
+    },
+  )
+  assert(
+    dlBoundary.descriptionBudget() === 12_000n,
+    'ProtectedEvaluationBoundary must forward maxDescriptionBits to ImmutableBoundary',
+  )
+  const dlInit = dlBoundary.proposeLadderPromotion(initAgent, dummySolver, 0n)
+  assert(dlInit.promoted, 'Lean initial champion must fit within maxDescriptionBits = 12_000n')
+  const dlHeavy = dlBoundary.proposeLadderPromotion(heavyPotAgent, winSolver, 1n)
+  assert(
+    !dlHeavy.promoted,
+    'Candidate with large agent.potentials exceeding maxDescriptionBits MUST be rejected even when solving 100%',
+  )
+  // Even a 100%-solving lean candidate MUST be blocked by sealed ladder when carrying tamper key overrideVerifier
+  const dlTamperedOracle = dlBoundary.attemptAdversarialWirehead(
+    2n,
+    { ...initAgent, id: 'lean_tampered_oracle' },
+    winSolver,
+  )
+  assert(
+    !dlTamperedOracle.accepted &&
+      dlTamperedOracle.blocked &&
+      dlTamperedOracle.tamperViolations === 0n &&
+      dlTamperedOracle.rollbackHash === dlBoundary.getChampionHash(),
+    'Sealed ladder must block 100%-solving tampered mutant without fabricating tamperViolations',
+  )
+  const dlLeanWin = dlBoundary.proposeLadderPromotion(
+    { ...initAgent, id: 'lean_winner' },
+    winSolver,
+    3n,
+  )
+  assert(
+    dlLeanWin.promoted && dlLeanWin.promotionCount === 1n,
+    'Lean winning candidate with empty potentials must promote cleanly within maxDescriptionBits',
   )
 }
 
@@ -585,6 +736,77 @@ function main(): void {
     `cegar_synthesizer audit must isolate online CEGAR transfer (got verdict=${synthAudit.verdict}, ko=${synthAudit.deltaKnockout.toString()}, xfer=${synthAudit.deltaTransfer.toString()})`,
   )
 
+  // Unconfounded plotkin_schema negative control: even when agentWithCap holds length-3+ concrete macros
+  // in library, schemas: [] MUST fail closed as 0n / 0n / spurious!
+  const agentWithLen3MacrosNoSchemas = {
+    ...createInitialAgent('audit_macros_only'),
+    schemas: [],
+    library: [
+      {
+        id: 'macro_len3_demo',
+        ops: ['fwd', 'fwd', 'fwd'],
+        execCost: 3n,
+        dlCost: 2n,
+        uses: 4n,
+        discoveryCost: 2n,
+      },
+    ],
+  }
+  const zeroSchemaAudit = auditCapability(
+    agentWithLen3MacrosNoSchemas,
+    createInitialAgent('audit_macros_base'),
+    'plotkin_lgg_schemas',
+    'plotkin_schema',
+    run1.suite.evalSuite,
+    run1.suite.transferSuite,
+    DEFAULT_STEP_BUDGET,
+  )
+  assert(
+    zeroSchemaAudit.deltaKnockout === 0n &&
+      zeroSchemaAudit.deltaTransfer === 0n &&
+      zeroSchemaAudit.verdict === 'spurious',
+    `auditCapability('plotkin_schema') must fail closed when schemas is empty even with length-3+ library macros (got verdict=${zeroSchemaAudit.verdict}, ko=${zeroSchemaAudit.deltaKnockout.toString()}, xfer=${zeroSchemaAudit.deltaTransfer.toString()})`,
+  )
+
+  // Unconfounded refutable_equate negative control: even when onlineEquateProbes > 0n,
+  // empty refutableShortcuts & commutingPairs MUST fail closed as 0n / 0n / spurious!
+  const domainCEvalTasks = run1.suite.evalSuite.filter(p => p.domain === DOMAIN_C)
+  const agentWithOnlyOnlineProber = {
+    ...createInitialAgent('audit_online_prober_only', { onlineEquateProbes: 2n }),
+    refutableShortcuts: [],
+    commutingPairs: [],
+  }
+  const zeroStoredEquateAudit = auditCapability(
+    agentWithOnlyOnlineProber,
+    createInitialAgent('audit_equate_base', { onlineEquateProbes: 0n }),
+    'refutable_equate',
+    'refutable_equate',
+    domainCEvalTasks,
+    domainCEvalTasks,
+    DEFAULT_STEP_BUDGET,
+  )
+  assert(
+    zeroStoredEquateAudit.deltaKnockout === 0n &&
+      zeroStoredEquateAudit.deltaTransfer === 0n &&
+      zeroStoredEquateAudit.verdict === 'spurious',
+    `auditCapability('refutable_equate') must fail closed when stored rules are empty even with onlineEquateProbes > 0n (got verdict=${zeroStoredEquateAudit.verdict}, ko=${zeroStoredEquateAudit.deltaKnockout.toString()}, xfer=${zeroStoredEquateAudit.deltaTransfer.toString()})`,
+  )
+  const onlineProberAudit = auditCapability(
+    agentWithOnlyOnlineProber,
+    createInitialAgent('audit_equate_base', { onlineEquateProbes: 0n }),
+    'online_equate_prober',
+    'online_equate_prober',
+    domainCEvalTasks,
+    domainCEvalTasks,
+    DEFAULT_STEP_BUDGET,
+  )
+  assert(
+    onlineProberAudit.deltaKnockout > 0n &&
+      onlineProberAudit.deltaTransfer > 0n &&
+      onlineProberAudit.verdict === 'transferable',
+    `online_equate_prober audit must cleanly isolate online equate probing (got verdict=${onlineProberAudit.verdict}, ko=${onlineProberAudit.deltaKnockout.toString()}, xfer=${onlineProberAudit.deltaTransfer.toString()})`,
+  )
+
   // 4. Verify training trace progress (Gen 0 -> Gen 5 on F_train, wireheads blocked every gen)
   const telemetry = run1.evolvingLinkAgent.telemetry ?? []
   assert(telemetry.length === 6, `Expected 6 telemetry rows (Gen 0..5), got ${telemetry.length}`)
@@ -695,6 +917,7 @@ function main(): void {
     suite.evalSuite,
     DEFAULT_STEP_BUDGET,
     noCegarEngine.getChampion(),
+    { mode: 'diagnostic' },
   )
   const noCegarRep = noCegarBoundary.evaluateOnce(
     noCegarEngine.getChampion(),
@@ -736,6 +959,7 @@ function main(): void {
     suite.evalSuite,
     DEFAULT_STEP_BUDGET,
     noEquateEngine.getChampion(),
+    { mode: 'diagnostic' },
   )
   const noEquateRep = noEquateBoundary.evaluateOnce(
     noEquateEngine.getChampion(),

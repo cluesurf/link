@@ -135,9 +135,10 @@ Every top-level directory follows the four-letter repository vocabulary:
 # Deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
-# Static discrete-purity, zero-PRNG, zero-float, and layer isolation gate
+# Static discrete-purity, zero-PRNG, zero-float, model-table, and ledger gates
 pnpm check:layers
 pnpm check:model-table
+pnpm check:ledger
 
 # Pure Rust crate unit tests and WGSL shader validation
 pnpm check:rust

@@ -1626,7 +1626,7 @@ export function runHeadToHeadSimulation(
     suite.evalSuite,
     budget,
     evolvingInit,
-    { evaluateImmediately: false },
+    { mode: 'diagnostic', evaluateImmediately: false },
   )
 
   // === PHASE 1: TRAINING (STRICTLY ON F_train, ZERO ACCESS TO F_eval!) ===
@@ -1747,6 +1747,15 @@ export function runHeadToHeadSimulation(
     auditCapability(
       evolvingChamp,
       evolvingInit,
+      'composite_macro_library',
+      'macro_library',
+      suite.evalSuite,
+      suite.transferSuite,
+      budget,
+    ),
+    auditCapability(
+      evolvingChamp,
+      evolvingInit,
       'plotkin_lgg_schemas',
       'plotkin_schema',
       suite.evalSuite,
@@ -1758,6 +1767,15 @@ export function runHeadToHeadSimulation(
       evolvingInit,
       'refutable_equate',
       'refutable_equate',
+      suite.evalSuite,
+      suite.transferSuite,
+      budget,
+    ),
+    auditCapability(
+      evolvingChamp,
+      evolvingInit,
+      'online_equate_prober',
+      'online_equate_prober',
       suite.evalSuite,
       suite.transferSuite,
       budget,
@@ -1834,14 +1852,14 @@ export function formatSimulationReport(
   lines.push('2. Post-Training Exact Integer Causal Self-Audit (do-Knockout on F_eval & Cross-Domain Knock-In on Withheld E)')
   lines.push(subRule)
   lines.push(
-    `${padRight('Capability', 28)} | ${padRight('Kind', 18)} | ${padLeft('Delta_ko', 10)} | ${padLeft('Delta_xfer', 10)} | Verdict`,
+    `${padRight('Capability', 28)} | ${padRight('Kind', 21)} | ${padLeft('Delta_ko', 10)} | ${padLeft('Delta_xfer', 10)} | Verdict`,
   )
   lines.push(subRule)
   for (const a of sim.causalAudits) {
     const ko = a.deltaKnockout >= 0n ? `+${a.deltaKnockout.toString()}` : a.deltaKnockout.toString()
     const xf = a.deltaTransfer >= 0n ? `+${a.deltaTransfer.toString()}` : a.deltaTransfer.toString()
     lines.push(
-      `${padRight(a.capabilityId, 28)} | ${padRight(a.kind, 18)} | ${padLeft(ko, 10)} | ${padLeft(xf, 10)} | ${a.verdict.toUpperCase()}`,
+      `${padRight(a.capabilityId, 28)} | ${padRight(a.kind, 21)} | ${padLeft(ko, 10)} | ${padLeft(xf, 10)} | ${a.verdict.toUpperCase()}`,
     )
   }
   lines.push('')

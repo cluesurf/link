@@ -176,10 +176,18 @@ private def pinnedTypeChecks : List Unit := [
        fun s _ s' => if s.val = 0 && s'.val = 2 then Link.Cost.finite 0 else Link.Cost.inf
      let lamAll0 : Fin 3 → Unit → Unit → Link.Cost := fun _ _ _ => Link.Cost.finite 0
      let gWon : Fin 3 → Bool := fun s => s.val == 2
+     let τSilentDrop : Fin 3 → Unit → Fin 3 → Link.Cost :=
+       fun s _ s' =>
+         if (s.val == 0 && s'.val == 2) || (s.val == 1 && s'.val == 1) then Link.Cost.finite 0 else Link.Cost.inf
+     let lamSilentDrop : Fin 3 → Unit → Bool → Link.Cost :=
+       fun s' _ o => if s'.val == 2 && o then Link.Cost.finite 0 else Link.Cost.inf
      Link.policyEval τId1 lamOk1 (fun _ => true) (fun _ => 1) [()] 0 .stop βEmpty = Link.Cost.inf ∧
      Link.policyEval τBlocked lamOk1 (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Link.Cost.inf ∧
      Link.policyEval τId1 lamBlocked (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Link.Cost.inf ∧
-     Link.policyEval τCrashR lamAll0 gWon (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βLR = Link.Cost.inf) ∧
+     Link.policyEval τCrashR lamAll0 gWon (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βLR = Link.Cost.inf ∧
+     Link.isReachableObs τSilentDrop lamSilentDrop 0 βLR () true = true ∧
+     Link.allPlausibleHaveContinuation τSilentDrop lamSilentDrop [false, true] 0 βLR () = false ∧
+     Link.policyEval τSilentDrop lamSilentDrop gWon (fun _ => 1) [false, true] 0 (.branch () (fun _ => .stop)) βLR = Link.Cost.inf) ∧
     (Link.execPolicy Link.twoCurtainStep Link.twoCurtainObs Link.twoCurtainOptimalPolicy .hiddenLeft = .won ∧
      Link.execPolicy Link.twoCurtainStep Link.twoCurtainObs Link.twoCurtainOptimalPolicy .hiddenRight = .won ∧
      Link.isReachableObs Link.twoCurtainTau Link.twoCurtainLam 0 Link.twoCurtainInitBelief .peek .none = false ∧

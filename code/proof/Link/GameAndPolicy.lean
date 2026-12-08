@@ -45,25 +45,32 @@ def remainingBudget (r : Nat) (minRaw : Cost) : Nat :=
   | .finite m => r - m
   | .inf => 0
 
+/-- Check whether `B_r(β)` is NON-EMPTY (`∃ s, β(s) ≤ r`). -/
+def allPlausibleNonEmpty {n : Nat} (r : Nat) (β : Fin n → Cost) : Bool :=
+  (List.finRange n).any (fun s => costLeNat (β s) r)
+
 /-- Check whether `B_r(β)` is NON-EMPTY and every `r`-plausible state in belief `β` satisfies goal predicate `G`. -/
 def allPlausibleGoal {n : Nat} (G : Fin n → Bool) (r : Nat) (β : Fin n → Cost) : Bool :=
-  (List.finRange n).any (fun s => costLeNat (β s) r) &&
+  allPlausibleNonEmpty r β &&
   (List.finRange n).all (fun s => !costLeNat (β s) r || G s)
 
 /-- Check whether `B_r(β)` is NON-EMPTY and every `r`-plausible state `s ∈ B_r(β)` has at least one
-    `≤ r`-plausible continuation `s'` under action `a` (`β(s) + τ(s, a, s') ≤ r`). -/
-def allPlausibleHaveContinuation {n : Nat} {A : Type}
-    (τ : Fin n → A → Fin n → Cost) (r : Nat) (β : Fin n → Cost) (a : A) : Bool :=
-  (List.finRange n).any (fun s => costLeNat (β s) r) &&
-  (List.finRange n).all (fun s =>
+    `≤ r`-plausible continuation `(s', o)` under action `a` (`β(s) + τ(s, a, s') + λ(s', a, o) ≤ r`). -/
+def allPlausibleHaveContinuation {n : Nat} {A O : Type}
+    (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost) (allObs : List O)
+    (r : Nat) (β : Fin n → Cost) (a : A) : Bool :=
+  allPlausibleNonEmpty r β &&
+  (List.finRange n).all fun s =>
     !costLeNat (β s) r ||
-    (List.finRange n).any (fun s' => costLeNat (Cost.add (β s) (τ s a s')) r))
+      (List.finRange n).any fun s' =>
+        allObs.any fun o =>
+          costLeNat (Cost.add (Cost.add (β s) (τ s a s')) (lam s' a o)) r
 
 /-- Contingent policy tree `r`-plausible minimax evaluation `c_r(π, β) ∈ Cost`:
     - At `.stop`, returns `Cost.finite 0` iff `B_r(β) ≠ ∅` and every `r`-plausible state is a goal (`allPlausibleGoal`), else `Cost.inf`.
-    - At `.branch a cont`, returns `Cost.inf` if `B_r(β) = ∅`, if some `s ∈ B_r(β)` lacks a `≤ r`-plausible transition continuation under `a`,
-      or if `reachable` is empty; otherwise adds `stepCost a` to the maximum of `c_{r_rem}(cont o, β'_o)` quantified ONLY over
-      observations `o ∈ allObs` with `min_u β̃'_o(u) ≤ r`, passing the cumulative decremented fault budget `r_rem = r - min_u β̃'_o(u)`. -/
+    - At `.branch a cont`, returns `Cost.inf` if `B_r(β) = ∅`, if some `s ∈ B_r(β)` lacks a `≤ r`-plausible `(s', o)` continuation under `a`
+      (`β(s) + τ(s, a, s') + λ(s', a, o) ≤ r`), or if `reachable` is empty; otherwise adds `stepCost a` to the maximum of `c_{r_rem}(cont o, β'_o)`
+      quantified ONLY over observations `o ∈ allObs` with `min_u β̃'_o(u) ≤ r`, passing the cumulative decremented fault budget `r_rem = r - min_u β̃'_o(u)`. -/
 def policyEval {n : Nat} {A O : Type}
     (τ : Fin n → A → Fin n → Cost) (lam : Fin n → A → O → Cost)
     (G : Fin n → Bool) (stepCost : A → Nat) (allObs : List O) :
@@ -71,7 +78,7 @@ def policyEval {n : Nat} {A O : Type}
   | r, .stop, β =>
     if allPlausibleGoal G r β then Cost.finite 0 else Cost.inf
   | r, .branch a cont, β =>
-    if !allPlausibleHaveContinuation τ r β a then
+    if !allPlausibleHaveContinuation τ lam allObs r β a then
       Cost.inf
     else
       let reachable := allObs.filter (fun o => isReachableObs τ lam r β a o)
@@ -225,7 +232,7 @@ private theorem policyEval_sound {n : Nat} {A O : Type}
           omega
     have hSub := ih o rRem (viterbiUpdate β τ lam a o) s' hNextDisc
     dsimp only [policyEval]
-    cases hApp : allPlausibleHaveContinuation τ r β a with
+    cases hApp : allPlausibleHaveContinuation τ lam allObs r β a with
     | false =>
       simp only [Bool.not_false, ↓reduceIte]
       exact ⟨Cost.le_inf _, fun hNe => False.elim (hNe rfl)⟩
@@ -374,10 +381,11 @@ private theorem twoCurtain_lost_absorbing (γ : List TwoCurtainAction) :
 2. Unnormalized vs normalized pruning AND cumulative budget decrement witness:
    - On a `λ = 2 > r = 1` glitch, normalized `minAnomaly (viterbiUpdate ...) = 0 ≤ 1`, yet `isReachableObs` checks unnormalized `minAnomaly (viterbiRaw ...) = 2 > 1` and prunes (`false`).
    - With `1`-cost glitch (`λ = 1`) and budget `r = 1`, taking a first glitch decrements `r_rem = 1 - 1 = 0`, pruning a second glitch branch so `policyEval` evaluates to `Cost.finite 2` (whereas `r = 2` retains the second glitch branch at `Cost.finite 3`).
-3. Non-vacuity guards against empty beliefs, blocked actions on unsolvable `G = ∅`, and partial-domain crash actions:
+3. Non-vacuity guards against empty beliefs, blocked actions on unsolvable `G = ∅`, partial-domain crash actions, and 3-state silent-drop actions:
    - `.stop` on empty belief `β ≡ Cost.inf` evaluates to `Cost.inf`.
    - Blocked transition (`τ ≡ Cost.inf`) and blocked observation (`lam ≡ Cost.inf`, `reachable = []`) on unsolvable `G = ∅` BOTH evaluate to `Cost.inf`.
    - Partial-domain crash action on `{L, R}` (defined `L → won`, undefined on `R`) evaluates to `Cost.inf`.
+   - 3-state silent-drop action on `{0 = L, 1 = R, 2 = won}` (`τ(0, (), 2) = 0`, `τ(1, (), 1) = 0`, `λ(2, (), true) = 0`, `λ(1, (), _) = ∞`, `r = 0`) has reachable observation `true`, yet fails `allPlausibleHaveContinuation` and evaluates to `Cost.inf`.
 4. Two-Curtain strict separation and action-conditioned `.wait` witness:
    - `twoCurtainOptimalPolicy` solves both `{hiddenLeft, hiddenRight}`, prunes unreachable `.none` after `.peek`, and evaluates to exact cost `Cost.finite 2`.
    - Non-peeking `.wait` reaches `.none`, prunes `.seeLeft`/`.seeRight`, leaves `{hiddenLeft, hiddenRight}` at rank `0`, and `wait` followed by `twoCurtainOptimalPolicy` evaluates to `Cost.finite 3`.
@@ -418,10 +426,18 @@ theorem active_sensing_two_curtain_separation :
        fun s _ s' => if s.val = 0 && s'.val = 2 then Cost.finite 0 else Cost.inf
      let lamAll0 : Fin 3 → Unit → Unit → Cost := fun _ _ _ => Cost.finite 0
      let gWon : Fin 3 → Bool := fun s => s.val == 2
+     let τSilentDrop : Fin 3 → Unit → Fin 3 → Cost :=
+       fun s _ s' =>
+         if (s.val == 0 && s'.val == 2) || (s.val == 1 && s'.val == 1) then Cost.finite 0 else Cost.inf
+     let lamSilentDrop : Fin 3 → Unit → Bool → Cost :=
+       fun s' _ o => if s'.val == 2 && o then Cost.finite 0 else Cost.inf
      policyEval τId1 lamOk1 (fun _ => true) (fun _ => 1) [()] 0 .stop βEmpty = Cost.inf ∧
      policyEval τBlocked lamOk1 (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Cost.inf ∧
      policyEval τId1 lamBlocked (fun _ => false) (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βSingle = Cost.inf ∧
-     policyEval τCrashR lamAll0 gWon (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βLR = Cost.inf) ∧
+     policyEval τCrashR lamAll0 gWon (fun _ => 1) [()] 0 (.branch () (fun _ => .stop)) βLR = Cost.inf ∧
+     isReachableObs τSilentDrop lamSilentDrop 0 βLR () true = true ∧
+     allPlausibleHaveContinuation τSilentDrop lamSilentDrop [false, true] 0 βLR () = false ∧
+     policyEval τSilentDrop lamSilentDrop gWon (fun _ => 1) [false, true] 0 (.branch () (fun _ => .stop)) βLR = Cost.inf) ∧
     (execPolicy twoCurtainStep twoCurtainObs twoCurtainOptimalPolicy .hiddenLeft = .won ∧
      execPolicy twoCurtainStep twoCurtainObs twoCurtainOptimalPolicy .hiddenRight = .won ∧
      isReachableObs twoCurtainTau twoCurtainLam 0 twoCurtainInitBelief .peek .none = false ∧
@@ -440,7 +456,7 @@ theorem active_sensing_two_curtain_separation :
   refine ⟨fun T obs τ lam G stepCost allObs r hComp π β s hDisc =>
       policyEval_sound T obs τ lam G stepCost allObs hComp π r β s hDisc,
     ⟨rfl, rfl, rfl, rfl, rfl⟩,
-    ⟨rfl, rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro γ
   induction γ with

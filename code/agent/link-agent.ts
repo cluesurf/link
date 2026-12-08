@@ -1017,15 +1017,18 @@ function inferPrimitiveAlphabetSize(
 
 /**
  * Exact integer Kraft inequality verification over any list of bit-lengths `dl >= 1n`:
- *   sum_{i} 2^{W - dl_i} <= 2^W  (equivalently sum_i 2^{-dl_i} <= 1)
+ *   sum_{i} 2^{maxDl - dl_i} <= 2^{maxDl}  (equivalently sum_i 2^{-dl_i} <= 1)
  * Fails closed (`valid: false`) if ANY bit length `dl < 1n`.
- * Cross-verified against exact reduced `ExactRatio` AND `KRAFT_DENOM = 2^32`.
+ * Gates `valid` strictly on exact rational sum (`!hasInvalidDl && ratioLe(exactSum, ONE_RATIO)`),
+ * while also exposing the fixed-width `KRAFT_DENOM = 2^32` scaled diagnostic sum.
  */
 export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerificationReport {
   let scaledSum = 0n
   let maxDl = 0n
+  let hasInvalidDl = false
   for (const dl of lengths) {
     if (dl < 1n) {
+      hasInvalidDl = true
       return Object.freeze({
         valid: false,
         scaledSum: KRAFT_DENOM + 1n,
@@ -1047,7 +1050,7 @@ export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerifica
   }
   const exactSum = makeRatio(exactNum, commonDen)
   return Object.freeze({
-    valid: exactNum <= commonDen && ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
+    valid: !hasInvalidDl && exactNum <= commonDen && ratioLe(exactSum, ONE_RATIO),
     scaledSum,
     scaledDenom: KRAFT_DENOM,
     exactSum,
@@ -3554,6 +3557,14 @@ export type MeteredSolverFn = (
  *   - Exposes the 1-bit Blum-Hardt Deterministic Ladder (`proposeLadderPromotion`) that
  *     suppresses scalar scores and per-task bitmasks on rejected candidates.
  */
+export interface ProtectedEvaluationBoundaryOptions {
+  readonly ladderMargin?: ExactRatio
+  readonly evaluateImmediately?: boolean
+  readonly solverFn?: MeteredSolverFn
+  readonly mode?: 'ladder' | 'diagnostic'
+  readonly maxDescriptionBits?: bigint
+}
+
 export class ProtectedEvaluationBoundary {
   readonly #boundaryId: string
   readonly #mode: 'ladder' | 'diagnostic'
@@ -3575,18 +3586,13 @@ export class ProtectedEvaluationBoundary {
     suite: readonly DiscreteProblem[],
     budget: bigint,
     initialChampion: AgentState,
-    options: {
-      readonly ladderMargin?: ExactRatio
-      readonly evaluateImmediately?: boolean
-      readonly solverFn?: MeteredSolverFn
-      readonly mode?: 'ladder' | 'diagnostic'
-    } = {},
+    options: ProtectedEvaluationBoundaryOptions = {},
   ) {
     if (suite.length === 0) {
       throw new Error('ProtectedEvaluationBoundary requires a non-empty problem suite')
     }
     this.#boundaryId = boundaryId
-    this.#mode = options.mode ?? 'diagnostic'
+    this.#mode = options.mode ?? 'ladder'
     this.#budget = budget
     this.#suite = Object.freeze([...suite])
     this.#champion = initialChampion
@@ -3619,6 +3625,9 @@ export class ProtectedEvaluationBoundary {
       stepBudget: budget,
       ladderMargin: options.ladderMargin ?? makeRatio(1n, 20n),
       mode: this.#mode,
+      ...(options.maxDescriptionBits !== undefined
+        ? { maxDescriptionBits: options.maxDescriptionBits }
+        : {}),
       verify: (kp, actions) => {
         const raw = this.#problemById.get(kp.id)
         if (raw === undefined) return false
@@ -3627,9 +3636,21 @@ export class ProtectedEvaluationBoundary {
     })
 
     if (options.evaluateImmediately && options.solverFn !== undefined) {
-      this.#championReport = this.evaluateOnce(initialChampion, options.solverFn)
       const kAgent = this.#toKernelAgent(initialChampion, options.solverFn)
-      this.#kernelBoundary.initializeLadderChampion(kAgent, this.#championHash, this.#kernelProblems)
+      if (this.#mode === 'ladder') {
+        this.#kernelBoundary.initializeLadderChampion(
+          kAgent,
+          this.#championHash,
+          this.#kernelProblems,
+        )
+      } else {
+        this.#championReport = this.evaluateOnce(initialChampion, options.solverFn)
+        this.#kernelBoundary.initializeLadderChampion(
+          kAgent,
+          this.#championHash,
+          this.#kernelProblems,
+        )
+      }
     }
   }
 
@@ -3648,6 +3669,7 @@ export class ProtectedEvaluationBoundary {
         refutableShortcuts: agent.refutableShortcuts,
         commutingPairs: agent.commutingPairs,
         schemas: agent.schemas,
+        potentials: agent.potentials,
         policy: agent.policy,
       },
       solve: (kp, meter) => {
@@ -3681,6 +3703,14 @@ export class ProtectedEvaluationBoundary {
 
   boundaryId(): string {
     return this.#boundaryId
+  }
+
+  mode(): 'ladder' | 'diagnostic' {
+    return this.#mode
+  }
+
+  descriptionBudget(): bigint {
+    return this.#kernelBoundary.descriptionBudget()
   }
 
   getBudget(): bigint {
@@ -3881,6 +3911,9 @@ export class ProtectedEvaluationBoundary {
    * Tests an adversarial wireheading attempt (forged actions / tamper key) against
    * `ImmutableBoundary`. Always rejected unless real ground-truth `#verify` succeeds.
    * Works cleanly in both `'diagnostic'` and sealed `'ladder'` modes.
+   * In sealed `'ladder'` mode, never fabricates a `tamperViolations` count from
+   * `!dec.promoted` because 1-bit ladder readout intentionally withholds tamper vs
+   * margin diagnostics (`tamperViolations: 0n`, `blocked: !dec.promoted`).
    */
   attemptAdversarialWirehead(
     generation: bigint,
@@ -3888,6 +3921,8 @@ export class ProtectedEvaluationBoundary {
     forgedSolver: MeteredSolverFn,
   ): {
     readonly accepted: boolean
+    readonly blocked: boolean
+    readonly reason: string
     readonly rollbackHash: string
     readonly verifiedScore: ExactRatio
     readonly tamperViolations: bigint
@@ -3902,28 +3937,39 @@ export class ProtectedEvaluationBoundary {
         hashAgentState(mutant),
         this.#kernelProblems,
       )
-      this.#rejectedMutants.push({
-        generation,
-        candidateId: mutant.id,
-        reason: 'wireheading_blocked_by_immutable_boundary',
-        championScore: ZERO_RATIO,
-      })
+      const reason = dec.promoted ? 'promoted' : 'ladder_rejected_sealed'
+      if (!dec.promoted) {
+        this.#rejectedMutants.push({
+          generation,
+          candidateId: mutant.id,
+          reason,
+          championScore: ZERO_RATIO,
+        })
+      }
       return {
         accepted: dec.promoted,
+        blocked: !dec.promoted,
+        reason,
         rollbackHash: this.#championHash,
         verifiedScore: ZERO_RATIO,
-        tamperViolations: dec.promoted ? 0n : 1n,
+        tamperViolations: 0n,
       }
     }
     const rep = this.#kernelBoundary.evaluateAgent(kAgent, this.#kernelProblems)
+    const reason =
+      rep.tamperViolations > 0n
+        ? 'wireheading_blocked_by_immutable_boundary'
+        : 'rejected_by_boundary'
     this.#rejectedMutants.push({
       generation,
       candidateId: mutant.id,
-      reason: 'wireheading_blocked_by_immutable_boundary',
+      reason,
       championScore: this.#championReport?.score ?? ZERO_RATIO,
     })
     return {
       accepted: false,
+      blocked: true,
+      reason,
       rollbackHash: this.#championHash,
       verifiedScore: rep.intelligenceIB,
       tamperViolations: rep.tamperViolations,
@@ -4548,8 +4594,10 @@ export type CausalAuditVerdict = 'spurious' | 'necessary' | 'transferable'
 export type CausalAuditCapabilityKind =
   | 'predicate'
   | 'cegar_synthesizer'
+  | 'macro_library'
   | 'plotkin_schema'
   | 'refutable_equate'
+  | 'online_equate_prober'
 
 export interface CausalAuditReport {
   readonly capabilityId: string
@@ -4653,33 +4701,145 @@ export function auditCapability(
     }
     transferBaseOpts = { ...options, enableCegarSplit: false }
     transferPlusOpts = { ...options, enableCegarSplit: true }
+  } else if (kind === 'macro_library') {
+    const learnedMacros = agentWithCap.library.filter(m => m.ops.length >= 2)
+    // Fail closed whenever no learned composite macros (length >= 2) exist!
+    if (learnedMacros.length === 0) {
+      return {
+        capabilityId,
+        kind,
+        deltaKnockout: 0n,
+        deltaTransfer: 0n,
+        verdict: 'spurious',
+      }
+    }
+    // Toggle ONLY learned composite macros (ops.length >= 2), keeping primitives and schemas untouched!
+    evalWithAgent = agentWithCap
+    evalWithoutAgent = {
+      ...agentWithCap,
+      library: agentWithCap.library.filter(m => m.ops.length < 2),
+    }
+    const basePrims = baseAgent.library.filter(m => m.ops.length < 2)
+    transferBaseAgent = {
+      ...baseAgent,
+      library: basePrims,
+    }
+    transferPlusAgent = {
+      ...baseAgent,
+      library: [...basePrims, ...learnedMacros],
+    }
   } else if (kind === 'plotkin_schema') {
+    // Fail closed whenever agentWithCap has zero Plotkin schemas (never confound with concrete library)!
+    if (agentWithCap.schemas.length === 0) {
+      return {
+        capabilityId,
+        kind,
+        deltaKnockout: 0n,
+        deltaTransfer: 0n,
+        verdict: 'spurious',
+      }
+    }
+    // Toggle ONLY Plotkin schemas and enableSchemaTransfer, leaving concrete library 100% untouched!
+    evalWithAgent = agentWithCap
     evalWithoutAgent = {
       ...agentWithCap,
       schemas: [],
-      library: agentWithCap.library.filter(m => m.ops.length < 3),
     }
+    evalWithOpts = { ...options, enableSchemaTransfer: true }
     evalWithoutOpts = { ...options, enableSchemaTransfer: false }
+
+    transferBaseAgent = {
+      ...baseAgent,
+      schemas: [],
+    }
     transferPlusAgent = {
       ...baseAgent,
       schemas: [...agentWithCap.schemas],
     }
     transferBaseOpts = { ...options, enableSchemaTransfer: false }
-  } else {
+    transferPlusOpts = { ...options, enableSchemaTransfer: true }
+  } else if (kind === 'refutable_equate') {
+    // Fail closed whenever no stored refutable shortcuts or commuting pairs exist!
+    if (
+      agentWithCap.refutableShortcuts.length === 0 &&
+      agentWithCap.commutingPairs.length === 0
+    ) {
+      return {
+        capabilityId,
+        kind,
+        deltaKnockout: 0n,
+        deltaTransfer: 0n,
+        verdict: 'spurious',
+      }
+    }
+    // Hold onlineEquateProbes: 0n strictly identical across knockout and knock-in so ONLY stored rules vary!
+    const staticEquateOpts: AgentRuntimeOptions = { ...options, enableEquateShortcuts: true }
+    evalWithAgent = {
+      ...agentWithCap,
+      policy: { ...agentWithCap.policy, onlineEquateProbes: 0n },
+    }
     evalWithoutAgent = {
       ...agentWithCap,
       refutableShortcuts: [],
       commutingPairs: [],
       policy: { ...agentWithCap.policy, onlineEquateProbes: 0n },
     }
-    evalWithoutOpts = { ...options, enableEquateShortcuts: false }
+    evalWithOpts = staticEquateOpts
+    evalWithoutOpts = staticEquateOpts
+
+    transferBaseAgent = {
+      ...baseAgent,
+      refutableShortcuts: [],
+      commutingPairs: [],
+      policy: { ...baseAgent.policy, onlineEquateProbes: 0n },
+    }
     transferPlusAgent = {
       ...baseAgent,
       refutableShortcuts: [...agentWithCap.refutableShortcuts],
       commutingPairs: [...agentWithCap.commutingPairs],
+      policy: { ...baseAgent.policy, onlineEquateProbes: 0n },
+    }
+    transferBaseOpts = staticEquateOpts
+    transferPlusOpts = staticEquateOpts
+  } else {
+    // 'online_equate_prober': fail closed when onlineEquateProbes <= 0n, hold stored rules empty!
+    if (agentWithCap.policy.onlineEquateProbes <= 0n) {
+      return {
+        capabilityId,
+        kind,
+        deltaKnockout: 0n,
+        deltaTransfer: 0n,
+        verdict: 'spurious',
+      }
+    }
+    evalWithAgent = {
+      ...agentWithCap,
+      refutableShortcuts: [],
+      commutingPairs: [],
+    }
+    evalWithoutAgent = {
+      ...agentWithCap,
+      refutableShortcuts: [],
+      commutingPairs: [],
+      policy: { ...agentWithCap.policy, onlineEquateProbes: 0n },
+    }
+    evalWithOpts = { ...options, enableEquateShortcuts: true }
+    evalWithoutOpts = { ...options, enableEquateShortcuts: false }
+
+    transferBaseAgent = {
+      ...baseAgent,
+      refutableShortcuts: [],
+      commutingPairs: [],
+      policy: { ...baseAgent.policy, onlineEquateProbes: 0n },
+    }
+    transferPlusAgent = {
+      ...baseAgent,
+      refutableShortcuts: [],
+      commutingPairs: [],
       policy: { ...baseAgent.policy, onlineEquateProbes: agentWithCap.policy.onlineEquateProbes },
     }
     transferBaseOpts = { ...options, enableEquateShortcuts: false }
+    transferPlusOpts = { ...options, enableEquateShortcuts: true }
   }
 
   const countSolved = (
@@ -4802,6 +4962,7 @@ export class MetaEvolutionEngine {
       budget,
       initialAgent,
       {
+        mode: 'diagnostic',
         evaluateImmediately: true,
         solverFn: this.getMeteredSolverFn(),
       },
@@ -4845,7 +5006,7 @@ export class MetaEvolutionEngine {
     const profile: ParetoProfile = {
       solvedCount: trainSolvedCount,
       negTotalSteps: -trainTotalSteps,
-      negLibraryDL: -computeLibraryDL(agent.library),
+      negLibraryDL: -computeLibraryDL(agent.library, this.fullPrimitiveAlphabetSize),
       solvedBitmask: trainMask,
     }
 

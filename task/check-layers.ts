@@ -361,14 +361,16 @@ const FORBIDDEN_RANDOMNESS_RULES: readonly ForbiddenRule[] = [
 ]
 
 const FORBIDDEN_TS_DISCRETE_AND_CLOCK_RULES: readonly ForbiddenRule[] = [
+  { label: 'Float16Array', pattern: /\bFloat16Array\b/ },
   { label: 'Float32Array', pattern: /\bFloat32Array\b/ },
   { label: 'Float64Array', pattern: /\bFloat64Array\b/ },
+  { label: 'parseFloat', pattern: /\bparseFloat\b/ },
   { label: 'Math.*', pattern: /\bMath\.[A-Za-z_][A-Za-z0-9_]*/ },
-  { label: 'decimal float literal', pattern: /\b\d+\.\d+\b/ },
-  { label: 'leading-dot float literal', pattern: /(?<![A-Za-z0-9_.])\.\d+(?:[eE][+-]?\d+)?\b/ },
-  { label: 'scientific float literal', pattern: /\b\d+(?:\.\d+)?[eE][+-]?\d+\b/ },
+  { label: 'decimal float literal', pattern: /\b\d+(?:_\d+)*\.\d+(?:_\d+)*\b/ },
+  { label: 'leading-dot float literal', pattern: /(?<![A-Za-z0-9_.])\.\d+(?:_\d+)*(?:[eE][+-]?\d+(?:_\d+)*)?\b/ },
+  { label: 'scientific float literal', pattern: /\b\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?[eE][+-]?\d+(?:_\d+)*\b/ },
   { label: 'NaN', pattern: /\bNaN\b/ },
-  { label: 'Infinity', pattern: /\bInfinity\b/ },
+  { label: 'Infinity', pattern: /\b(?:Infinity|POSITIVE_INFINITY|NEGATIVE_INFINITY)\b/ },
   { label: 'performance.now', pattern: /\bperformance\.now\s*\(/ },
   { label: 'Date.now', pattern: /\bDate\.now\s*\(/ },
   { label: 'new Date', pattern: /\bnew\s+Date\b/ },
@@ -379,8 +381,10 @@ const FORBIDDEN_RUST_RULES: readonly ForbiddenRule[] = [
   { label: 'Rust f16', pattern: /\bf16\b/ },
   { label: 'Rust f32', pattern: /\bf32\b/ },
   { label: 'Rust f64', pattern: /\bf64\b/ },
-  { label: 'Rust decimal float literal', pattern: /\b\d+\.\d+(?:[eE][+-]?\d+)?\b/ },
-  { label: 'Rust scientific float literal', pattern: /\b\d+[eE][+-]?\d+\b/ },
+  { label: 'Rust suffixed float literal', pattern: /\b\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+(?:_\d+)*)?_?f(?:32|64)\b/ },
+  { label: 'Rust decimal float literal', pattern: /\b\d+(?:_\d+)*\.\d+(?:_\d+)*(?:[eE][+-]?\d+(?:_\d+)*)?\b/ },
+  { label: 'Rust trailing-dot float literal', pattern: /(?<![A-Za-z0-9_.])\d+(?:_\d+)*\.(?![.\dA-Za-z_])/ },
+  { label: 'Rust scientific float literal', pattern: /\b\d+(?:_\d+)*[eE][+-]?\d+(?:_\d+)*\b/ },
   { label: 'Rust rand crate', pattern: /\brand::/ },
   { label: 'Rust rng', pattern: /\b(?:thread_rng|SmallRng|StdRng)\b/ },
   { label: 'Rust prng', pattern: /\b[a-z0-9_]*(?:xorshift|mulberry32|splitmix|prng)[a-z0-9_]*\b/i },
@@ -390,6 +394,7 @@ const FORBIDDEN_WGSL_RULES: readonly ForbiddenRule[] = [
   { label: 'WGSL f16', pattern: /\bf16\b/ },
   { label: 'WGSL f32', pattern: /\bf32\b/ },
   { label: 'WGSL f64', pattern: /\bf64\b/ },
+  { label: 'WGSL hex float literal', pattern: /\b0[xX](?:[0-9a-fA-F]+\.[0-9a-fA-F]*|\.[0-9a-fA-F]+|[0-9a-fA-F]+)[pP][+-]?\d+[fh]?\b/ },
   { label: 'WGSL decimal float literal', pattern: /\b\d+\.\d+(?:[eE][+-]?\d+)?[fh]?\b/ },
   { label: 'WGSL leading-dot float literal', pattern: /(?<![A-Za-z0-9_.])\.\d+(?:[eE][+-]?\d+)?[fh]?\b/ },
   { label: 'WGSL scientific float literal', pattern: /\b\d+[eE][+-]?\d+[fh]?\b/ },
@@ -513,11 +518,18 @@ function main(): void {
     }
   }
 
-  // 4. Scan <script> JS in view/link-webgpu-sim.html for Math.* / float literals / clock calls
-  const webgpuViewAbs = join(pkgRoot, 'view', 'link-webgpu-sim.html')
+  // 4. Scan <script> JS in pure-discrete HTML views for Math.* / float literals / clock calls
+  const pureHtmlViews: readonly string[] = [
+    'view/link-webgpu-sim.html',
+    'view/discovery-lab.html',
+  ]
   let htmlScriptsScanned = 0
-  if (existsSync(webgpuViewAbs)) {
-    const html = readFileSync(webgpuViewAbs, 'utf8')
+  for (const relView of pureHtmlViews) {
+    const viewAbs = join(pkgRoot, relView)
+    if (!existsSync(viewAbs)) {
+      continue
+    }
+    const html = readFileSync(viewAbs, 'utf8')
     const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi
     let sm: RegExpExecArray | null
     while ((sm = scriptRe.exec(html)) !== null) {
@@ -528,7 +540,7 @@ function main(): void {
         const hit = rule.pattern.exec(cleanJs)
         if (hit !== null) {
           violations.push(
-            `View randomness/PRNG violation in view/link-webgpu-sim.html (${rule.label}: '${hit[0]}')`,
+            `View randomness/PRNG violation in ${relView} (${rule.label}: '${hit[0]}')`,
           )
         }
       }
@@ -536,11 +548,11 @@ function main(): void {
         const hit = rule.pattern.exec(cleanJs)
         if (hit !== null) {
           violations.push(
-            `View discrete purity violation in view/link-webgpu-sim.html (${rule.label}: '${hit[0]}')`,
+            `View discrete purity violation in ${relView} (${rule.label}: '${hit[0]}')`,
           )
         }
       }
-      // Also audit embedded WGSL template strings inside view/link-webgpu-sim.html
+      // Also audit embedded WGSL template strings inside HTML view scripts
       const wgslTmplRe = /`([\s\S]*?@compute[\s\S]*?)`/g
       let wm: RegExpExecArray | null
       while ((wm = wgslTmplRe.exec(scriptBody)) !== null) {
@@ -549,7 +561,7 @@ function main(): void {
           const hit = rule.pattern.exec(cleanWgsl)
           if (hit !== null) {
             violations.push(
-              `View WGSL discrete purity violation in view/link-webgpu-sim.html (${rule.label}: '${hit[0]}')`,
+              `View WGSL discrete purity violation in ${relView} (${rule.label}: '${hit[0]}')`,
             )
           }
         }
