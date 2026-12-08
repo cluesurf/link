@@ -860,7 +860,7 @@ private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
   induction fuel with
   | zero =>
     intro st _ _ hFuel
-    omega
+    exact Nat.not_succ_le_zero _ hFuel
   | succ k ih =>
     intro st hInv hNoGoal hFuel
     dsimp only [astarLoop]

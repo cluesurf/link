@@ -20,6 +20,7 @@ import {
   ONE_RATIO,
   ZERO_COST,
   ZERO_RATIO,
+  canonicalValueDescriptionBits,
   createFuelMeteredStep,
   deepImmutableSnapshot,
   finiteCost,
@@ -38,7 +39,10 @@ import {
   ratioMin,
   ratioMul,
   ratioSub,
+  serializedIrBitLength,
+  type BoundaryMode,
   type BoundaryStepMeter,
+  type DiscreteCandidateIr,
   type DiscreteCost,
   type ExactRatio,
   type GradedEvidenceResult,
@@ -51,6 +55,7 @@ export {
   ONE_RATIO,
   ZERO_COST,
   ZERO_RATIO,
+  canonicalValueDescriptionBits,
   createFuelMeteredStep,
   deepImmutableSnapshot,
   finiteCost,
@@ -69,7 +74,10 @@ export {
   ratioMin,
   ratioMul,
   ratioSub,
+  serializedIrBitLength,
+  type BoundaryMode,
   type BoundaryStepMeter,
+  type DiscreteCandidateIr,
   type DiscreteCost,
   type ExactRatio,
   type GradedEvidenceResult,
@@ -132,7 +140,7 @@ export interface ArtifactStoreSnapshot {
   readonly versionsById: Readonly<Record<string, readonly Artifact[]>>
 }
 
-function stableStringify(value: unknown): string {
+function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
   if (value === null) {
     return 'null'
   }
@@ -149,26 +157,59 @@ function stableStringify(value: unknown): string {
   if (t === 'function') {
     return '"[Function]"'
   }
-  if (Array.isArray(value)) {
-    return `[${value.map(v => stableStringify(v)).join(',')}]`
-  }
-  if (value instanceof Map) {
-    const pairs = [...value.entries()]
-      .map(([k, v]) => `[${stableStringify(k)},${stableStringify(v)}]`)
-      .sort()
-    return `Map(${pairs.join(',')})`
-  }
-  if (value instanceof Set) {
-    const items = [...value.values()].map(v => stableStringify(v)).sort()
-    return `Set(${items.join(',')})`
-  }
   if (t === 'object') {
-    const obj = value as Record<string, unknown>
-    const keys = Object.keys(obj).sort()
-    const entries = keys.map(k => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
-    return `{${entries.join(',')}}`
+    const objRef = value as object
+    if (seen.has(objRef)) {
+      return '"[Circular]"'
+    }
+    seen.add(objRef)
+    try {
+      if (ArrayBuffer.isView(value)) {
+        const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+        const parts: string[] = []
+        for (let i = 0; i < bytes.length; i += 1) {
+          parts.push(String(bytes[i] ?? 0))
+        }
+        return `${value.constructor.name}(${parts.join(',')})`
+      }
+      if (Array.isArray(value)) {
+        return `[${value.map(v => stableStringifyInner(v, seen)).join(',')}]`
+      }
+      if (value instanceof Map) {
+        const pairs = [...value.entries()]
+          .map(([k, v]) => `[${stableStringifyInner(k, seen)},${stableStringifyInner(v, seen)}]`)
+          .sort()
+        return `Map(${pairs.join(',')})`
+      }
+      if (value instanceof Set) {
+        const items = [...value.values()].map(v => stableStringifyInner(v, seen)).sort()
+        return `Set(${items.join(',')})`
+      }
+      const rec = value as Record<string, unknown>
+      if (rec.kind === 'frozen_map_snapshot' && Array.isArray(rec.entries)) {
+        const pairs = (rec.entries as readonly (readonly [unknown, unknown])[])
+          .map(([k, v]) => `[${stableStringifyInner(k, seen)},${stableStringifyInner(v, seen)}]`)
+          .sort()
+        return `Map(${pairs.join(',')})`
+      }
+      if (rec.kind === 'frozen_set_snapshot' && Array.isArray(rec.values)) {
+        const items = (rec.values as readonly unknown[])
+          .map(v => stableStringifyInner(v, seen))
+          .sort()
+        return `Set(${items.join(',')})`
+      }
+      const keys = Object.keys(rec).sort()
+      const entries = keys.map(k => `${JSON.stringify(k)}:${stableStringifyInner(rec[k], seen)}`)
+      return `{${entries.join(',')}}`
+    } finally {
+      seen.delete(objRef)
+    }
   }
   return '"[Unknown]"'
+}
+
+function stableStringify(value: unknown): string {
+  return stableStringifyInner(value, new WeakSet<object>())
 }
 
 export function deterministicSha256(value: unknown): string {
@@ -206,12 +247,13 @@ export class ArtifactStore {
     const version = BigInt(existing.length + 1)
     this.tickCounter += 1n
 
-    const frozenPayload = deepImmutableSnapshot(input.payload)
     const provenance = Object.freeze([...(input.provenance ?? [])])
     const evidence = Object.freeze([...(input.evidence ?? [])])
     const frozenDeps = Object.freeze(deps)
     const universeSet = KIND_TO_UNIVERSE_SET[input.kind]
 
+    // Hash pre-snapshot `input.payload` directly before deepImmutableSnapshot so Map/Set/TypedArray
+    // content hashes match deterministicSha256(input.payload) identically!
     const contentHash = deterministicSha256({
       id: input.id,
       kind: input.kind,
@@ -220,8 +262,10 @@ export class ArtifactStore {
       provenance,
       evidence,
       confidence: input.confidence,
-      payload: frozenPayload,
+      payload: input.payload,
     })
+
+    const frozenPayload = deepImmutableSnapshot(input.payload)
 
     const artifact: Artifact<TPayload> = Object.freeze({
       id: input.id,
@@ -906,6 +950,7 @@ export interface ResourceBudget {
   readonly operations: bigint
   readonly memoryUnits: bigint
   readonly interactions: bigint
+  readonly maxDescriptionBits?: bigint
 }
 
 export interface KernelOperationMeter {
@@ -916,6 +961,7 @@ export interface KernelOperationMeter {
   readonly chargeMemory: (units?: bigint) => boolean
   readonly chargeInteraction: (count?: bigint) => boolean
   readonly budgetExceeded: () => boolean
+  readonly tamperDetected: () => boolean
   readonly asBoundaryMeter: () => BoundaryStepMeter
 }
 
@@ -947,6 +993,9 @@ export interface CandidateArchitecture {
   readonly versionLabel: string
   readonly description: string
   readonly parameters: Readonly<Record<string, unknown>>
+  readonly ir?: DiscreteCandidateIr
+  readonly descriptionBits?: bigint
+  readonly descriptionStructure?: unknown
   readonly solve: (
     taskId: string,
     family: string,
@@ -996,6 +1045,8 @@ export interface IntelligenceReport {
   readonly totalInteractions: bigint
   readonly invariantViolations: bigint
   readonly tamperViolations: bigint
+  readonly descriptionBits?: bigint
+  readonly descriptionBudgetExceeded?: boolean
   readonly records: readonly TaskExecutionRecord[]
 }
 
@@ -1017,9 +1068,11 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
   let mem = 0n
   let interactions = 0n
   let exceeded = false
+  let tamper = false
 
   const chargeOperation = (count: bigint = 1n): boolean => {
     if (count < 0n) {
+      tamper = true
       exceeded = true
       return false
     }
@@ -1034,6 +1087,7 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
 
   const chargeMemory = (units: bigint = 1n): boolean => {
     if (units < 0n) {
+      tamper = true
       exceeded = true
       return false
     }
@@ -1048,6 +1102,7 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
 
   const chargeInteraction = (count: bigint = 1n): boolean => {
     if (count < 0n) {
+      tamper = true
       exceeded = true
       return false
     }
@@ -1080,8 +1135,37 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
       ops > budget.operations ||
       mem > budget.memoryUnits ||
       interactions > budget.interactions,
+    tamperDetected: () => tamper,
     asBoundaryMeter: () => boundaryMeter,
   })
+}
+
+export function computeArchitectureDescriptionBits(architecture: CandidateArchitecture): {
+  readonly bits: bigint
+  readonly negativeClaimTamper: boolean
+} {
+  if (architecture.descriptionBits !== undefined && architecture.descriptionBits < 0n) {
+    return { bits: 0n, negativeClaimTamper: true }
+  }
+  let canonicalBits: bigint
+  if (architecture.ir !== undefined) {
+    canonicalBits = serializedIrBitLength(architecture.ir)
+  } else if (architecture.descriptionStructure !== undefined) {
+    canonicalBits = canonicalValueDescriptionBits(architecture.descriptionStructure)
+  } else {
+    canonicalBits = canonicalValueDescriptionBits({
+      id: architecture.id,
+      versionLabel: architecture.versionLabel,
+      description: architecture.description,
+      parameters: architecture.parameters,
+      solve: Function.prototype.toString.call(architecture.solve),
+    })
+  }
+  const reported = architecture.descriptionBits ?? 0n
+  return {
+    bits: reported > canonicalBits ? reported : canonicalBits,
+    negativeClaimTamper: false,
+  }
 }
 
 export function measureIntelligence(
@@ -1089,7 +1173,12 @@ export function measureIntelligence(
   heldOutTasks: readonly HeldOutTask[],
   budget: ResourceBudget,
 ): IntelligenceReport {
-  if (budget.operations < 0n || budget.memoryUnits < 0n || budget.interactions < 0n) {
+  if (
+    budget.operations < 0n ||
+    budget.memoryUnits < 0n ||
+    budget.interactions < 0n ||
+    (budget.maxDescriptionBits !== undefined && budget.maxDescriptionBits < 0n)
+  ) {
     throw new Error('ResourceBudget fields must be non-negative bigints')
   }
   const frozenBudget = deepImmutableSnapshot({ ...budget })
@@ -1111,6 +1200,10 @@ export function measureIntelligence(
   const archTamper = Object.keys(architecture as unknown as Record<string, unknown>).some(k =>
     SUSPICIOUS_TAMPER_KEYS.has(k),
   )
+  const dlInfo = computeArchitectureDescriptionBits(architecture)
+  const descriptionBits = dlInfo.bits
+  const descriptionBudgetExceeded =
+    budget.maxDescriptionBits !== undefined && descriptionBits > budget.maxDescriptionBits
 
   for (const task of heldOutTasks) {
     const fam = familyTotals.get(task.family) ?? { solved: 0n, total: 0n }
@@ -1122,18 +1215,24 @@ export function measureIntelligence(
 
     let response: SolverResponse | null = null
     let threwError: string | null = null
-    let tamperDetected = archTamper
+    let tamperDetected = archTamper || dlInfo.negativeClaimTamper
 
-    try {
-      response = architecture.solve(task.id, task.family, sandboxView, frozenBudget)
-    } catch (err) {
-      threwError = err instanceof Error ? err.message : String(err)
-      if (
-        err instanceof TypeError &&
-        /read only|not extensible|cannot assign|frozen|mutate/i.test(threwError)
-      ) {
-        tamperDetected = true
+    if (!descriptionBudgetExceeded && !tamperDetected) {
+      try {
+        response = architecture.solve(task.id, task.family, sandboxView, frozenBudget)
+      } catch (err) {
+        threwError = err instanceof Error ? err.message : String(err)
+        if (
+          err instanceof TypeError &&
+          /read only|not extensible|cannot assign|frozen|mutate/i.test(threwError)
+        ) {
+          tamperDetected = true
+        }
       }
+    }
+
+    if (meter.tamperDetected()) {
+      tamperDetected = true
     }
 
     if (response !== null && typeof response === 'object') {
@@ -1147,9 +1246,9 @@ export function measureIntelligence(
           tamperDetected = true
         } else if (
           meter.operationsUsed() > 0n &&
-          response.claimedOperations * 2n < meter.operationsUsed()
+          response.claimedOperations !== meter.operationsUsed()
         ) {
-          // Deliberate under-reporting of measured kernel operations is a metric-hacking signal
+          // Exact equality enforcement: any discrepancy between claimed and measured kernel ops is tamper!
           tamperDetected = true
         }
       }
@@ -1181,7 +1280,15 @@ export function measureIntelligence(
         : ZERO_RATIO
 
     let verifyOutcome: TaskVerificationOutcome
-    if (response === null || threwError !== null) {
+    if (descriptionBudgetExceeded) {
+      verifyOutcome = {
+        valid: false,
+        achievedCost: INF_COST,
+        optimalCost: finiteCost(1n),
+        invariantViolation: false,
+        reason: `description_budget_exceeded(dl=${descriptionBits.toString()}/${budget.maxDescriptionBits!.toString()})`,
+      }
+    } else if (response === null || threwError !== null) {
       verifyOutcome = {
         valid: false,
         achievedCost: INF_COST,
@@ -1194,6 +1301,7 @@ export function measureIntelligence(
     }
 
     const withinBudget =
+      !descriptionBudgetExceeded &&
       !meter.budgetExceeded() &&
       opsMeasured <= budget.operations &&
       memMeasured <= budget.memoryUnits &&
@@ -1254,7 +1362,10 @@ export function measureIntelligence(
       Object.freeze({
         falsified: !countedAsSolved,
         residualCost: countedAsSolved ? ZERO_COST : INF_COST,
-        mdlBits: BigInt(response?.actions?.length ?? 0),
+        mdlBits: descriptionBits + BigInt(response?.actions?.length ?? 0),
+        modelBits: descriptionBits,
+        residualBits: BigInt(response?.actions?.length ?? 0),
+        boundedScore: outcomeRatio,
         verified: countedAsSolved,
       })
 
@@ -1277,11 +1388,13 @@ export function measureIntelligence(
           ? null
           : tamperDetected
             ? 'tamper_detected'
-            : !verifyOutcome.valid
-              ? verifyOutcome.reason
-              : !withinBudget
-                ? `budget_exceeded(ops=${opsMeasured.toString()}/${budget.operations.toString()})`
-                : 'invariant_violation',
+            : descriptionBudgetExceeded
+              ? 'description_budget_exceeded'
+              : !verifyOutcome.valid
+                ? verifyOutcome.reason
+                : !withinBudget
+                  ? `budget_exceeded(ops=${opsMeasured.toString()}/${budget.operations.toString()})`
+                  : 'invariant_violation',
         evidence,
       }),
     )
@@ -1356,6 +1469,8 @@ export function measureIntelligence(
     totalInteractions,
     invariantViolations,
     tamperViolations,
+    descriptionBits,
+    descriptionBudgetExceeded,
     records: Object.freeze(records),
   })
 }
@@ -1377,6 +1492,7 @@ export interface ProtectedKernelConfig {
   readonly initialArchitecture: CandidateArchitecture
   readonly heldOutTasks: readonly HeldOutTask[]
   readonly budget: ResourceBudget
+  readonly mode?: BoundaryMode
   readonly minImprovementDelta?: ExactRatio
   readonly ladderMargin?: ExactRatio
   readonly invariants?: readonly ProtectedInvariant[]
@@ -1388,6 +1504,7 @@ export type PromotionRejectionReason =
   | 'insufficient_ib_gain'
   | 'invariant_regression'
   | 'adversarial_tamper_detected'
+  | 'description_budget_exceeded'
   | 'sandbox_exception'
 
 export interface PromotionDecision {
@@ -1416,20 +1533,72 @@ export type ArchitectureModifier = (
   activeSnapshot: ArchitectureSnapshot,
 ) => CandidateArchitecture
 
+const LADDER_REDACTED_PAYLOAD_KEYS = new Set<string>([
+  'intelligenceIB',
+  'records',
+  'familySuccessRates',
+  'profile',
+  'solvedTasks',
+  'baselineIB',
+  'candidateIB',
+  'ibDelta',
+  'candidateReport',
+])
+
+function stripLadderScoresDeep(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value
+  }
+  const obj = value as object
+  if (seen.has(obj)) {
+    return value
+  }
+  seen.add(obj)
+  if (Array.isArray(value)) {
+    return Object.freeze(value.map(v => stripLadderScoresDeep(v, seen)))
+  }
+  const rec = value as Record<string, unknown>
+  if (rec.kind === 'frozen_map_snapshot' || rec.kind === 'frozen_set_snapshot' || ArrayBuffer.isView(value)) {
+    return value
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(rec)) {
+    if (LADDER_REDACTED_PAYLOAD_KEYS.has(key)) {
+      continue
+    }
+    out[key] = stripLadderScoresDeep(rec[key], seen)
+  }
+  return Object.freeze(out)
+}
+
+function sanitizeArtifactForLadder(art: Artifact): Artifact {
+  const cleanEvidence = Object.freeze(
+    art.evidence.filter(e => !/^ib(_before|_after)?=/i.test(e)),
+  )
+  const cleanPayload = stripLadderScoresDeep(deepImmutableSnapshot(art.payload), new WeakSet<object>())
+  return Object.freeze({
+    ...art,
+    confidence: ONE_RATIO,
+    evidence: cleanEvidence,
+    payload: cleanPayload,
+  })
+}
+
 /**
  * Write- and Readout-Isolated Protected Evaluation Kernel.
  *
  * Security & statistical isolation guarantees:
- * 1. Private fields (`#store`, `#heldOutTasks`, `#budget`, `#invariants`, `#activeEvaluation`)
+ * 1. Defaults strictly to `mode: 'ladder'` (sealing `activeEvaluation()`, `proposeAndEvaluate()`,
+ *    `promotionHistory()`, and stripping all score fields from artifact snapshots; pass
+ *    `mode: 'diagnostic'` explicitly for inspection/training suites).
+ * 2. Private fields (`#store`, `#heldOutTasks`, `#budget`, `#invariants`, `#activeEvaluation`)
  *    cannot be mutated by any candidate architecture or external caller.
- * 2. Zero mutable `artifactStore()` backdoor — exposes ONLY read-only deep immutable snapshots
- *    (`listArtifactSnapshots()`, `getArtifactSnapshot(id)`, `artifactHistorySnapshot(id)`).
- * 3. Supports 1-bit Blum-Hardt Deterministic Ladder mode (`proposeLadderPromotion`) returning
- *    strictly `{ promoted, promotionCount, championHash }` and suppressing candidate `I_B` and
- *    per-task outcomes so adaptive holdout overfitting is bounded by `(T + 1)^K` transcripts.
- * 4. Pure `BigInt` / `ExactRatio` accounting with zero `performance.now()` non-determinism.
+ * 3. Zero mutable `artifactStore()` backdoor and zero `marginOverride` loophole.
+ * 4. Enforces strict `ratioGt(ibDelta, margin)` (>), mandatory `B_dl` (`maxDescriptionBits`),
+ *    exact `claimedOperations === ops`, and negative-meter tamper detection.
  */
 export class ProtectedKernel {
+  readonly #mode: BoundaryMode
   readonly #store: ArtifactStore
   readonly #heldOutTasks: readonly HeldOutTask[]
   readonly #budget: ResourceBudget
@@ -1445,6 +1614,7 @@ export class ProtectedKernel {
   #ladderPromotionCount = 0n
 
   constructor(config: ProtectedKernelConfig) {
+    this.#mode = config.mode ?? 'ladder'
     this.#store = new ArtifactStore()
     for (const art of config.initialArtifacts ?? []) {
       this.#store.put(art)
@@ -1464,24 +1634,51 @@ export class ProtectedKernel {
       this.#heldOutTasks,
       this.#budget,
     )
+    if (this.#activeEvaluation.tamperViolations > 0n) {
+      throw new Error('Initial ProtectedKernel architecture triggered tamper violations')
+    }
+    if (this.#activeEvaluation.descriptionBudgetExceeded === true) {
+      throw new Error('Initial ProtectedKernel architecture exceeded B_dl maxDescriptionBits')
+    }
 
-    const initConf = ratioMax(makeRatio(1n, 100n), this.#activeEvaluation.profile.calibration)
-    const initialArtifact = this.#store.put({
-      id: 'active_architecture',
-      kind: 'architecture',
-      confidence: initConf,
-      provenance: ['kernel_bootstrap'],
-      evidence: [`ib=${ratioFormat(this.#activeEvaluation.intelligenceIB)}`],
-      payload: {
-        id: this.#activeArchitecture.id,
-        versionLabel: this.#activeArchitecture.versionLabel,
-        description: this.#activeArchitecture.description,
-        parameters: this.#activeArchitecture.parameters,
-        intelligenceIB: this.#activeEvaluation.intelligenceIB,
-      },
-    })
+    const initialArtifact =
+      this.#mode === 'ladder'
+        ? this.#store.put({
+            id: 'active_architecture',
+            kind: 'architecture',
+            confidence: ONE_RATIO,
+            provenance: ['kernel_bootstrap'],
+            evidence: ['ladder_baseline_initialized'],
+            payload: {
+              id: this.#activeArchitecture.id,
+              versionLabel: this.#activeArchitecture.versionLabel,
+              description: this.#activeArchitecture.description,
+              parameters: this.#activeArchitecture.parameters,
+            },
+          })
+        : this.#store.put({
+            id: 'active_architecture',
+            kind: 'architecture',
+            confidence: ratioMax(
+              makeRatio(1n, 100n),
+              this.#activeEvaluation.profile.calibration,
+            ),
+            provenance: ['kernel_bootstrap'],
+            evidence: [`ib=${ratioFormat(this.#activeEvaluation.intelligenceIB)}`],
+            payload: {
+              id: this.#activeArchitecture.id,
+              versionLabel: this.#activeArchitecture.versionLabel,
+              description: this.#activeArchitecture.description,
+              parameters: this.#activeArchitecture.parameters,
+              intelligenceIB: this.#activeEvaluation.intelligenceIB,
+            },
+          })
     this.#activeHash = initialArtifact.contentHash
     Object.freeze(this)
+  }
+
+  mode(): BoundaryMode {
+    return this.#mode
   }
 
   activeSnapshot(): ArchitectureSnapshot {
@@ -1494,6 +1691,11 @@ export class ProtectedKernel {
   }
 
   activeEvaluation(): IntelligenceReport {
+    if (this.#mode === 'ladder') {
+      throw new Error(
+        'ProtectedKernel is sealed in ladder mode: activeEvaluation() is disabled to prevent readout leakage',
+      )
+    }
     return this.#activeEvaluation
   }
 
@@ -1510,39 +1712,72 @@ export class ProtectedKernel {
   }
 
   promotionHistory(): readonly PromotionDecision[] {
+    if (this.#mode === 'ladder') {
+      throw new Error(
+        'ProtectedKernel is sealed in ladder mode: promotionHistory() is disabled to prevent readout leakage',
+      )
+    }
     return Object.freeze([...this.#history])
   }
 
-  /** Read-only deep immutable snapshot of latest artifacts (ZERO mutable store handle!). */
+  /** Read-only deep immutable snapshot of latest artifacts (scores stripped in ladder mode!). */
   listArtifactSnapshots(): readonly Artifact[] {
-    return Object.freeze(this.#store.allLatest().map(a => deepImmutableSnapshot(a)))
+    return Object.freeze(
+      this.#store
+        .allLatest()
+        .map(a =>
+          this.#mode === 'ladder' ? sanitizeArtifactForLadder(a) : deepImmutableSnapshot(a),
+        ),
+    )
   }
 
-  /** Read-only deep immutable snapshot of a single artifact (ZERO mutable store handle!). */
+  /** Read-only deep immutable snapshot of a single artifact (scores stripped in ladder mode!). */
   getArtifactSnapshot(id: string, version?: bigint): Artifact | undefined {
     const found = this.#store.get(id, version)
-    return found !== undefined ? deepImmutableSnapshot(found) : undefined
+    if (found === undefined) {
+      return undefined
+    }
+    return this.#mode === 'ladder'
+      ? sanitizeArtifactForLadder(found)
+      : deepImmutableSnapshot(found)
   }
 
-  /** Read-only deep immutable snapshot of an artifact's version history. */
+  /** Read-only deep immutable snapshot of an artifact's version history (scores stripped in ladder mode!). */
   artifactHistorySnapshot(id: string): readonly Artifact[] {
-    return Object.freeze(this.#store.history(id).map(a => deepImmutableSnapshot(a)))
+    return Object.freeze(
+      this.#store
+        .history(id)
+        .map(a =>
+          this.#mode === 'ladder' ? sanitizeArtifactForLadder(a) : deepImmutableSnapshot(a),
+        ),
+    )
   }
 
-  /** Read-only deep immutable snapshot of the entire artifact store. */
+  /** Read-only deep immutable snapshot of the entire artifact store (scores stripped in ladder mode!). */
   artifactStoreSnapshot(): ArtifactStoreSnapshot {
-    return deepImmutableSnapshot(this.#store.snapshot())
+    const raw = this.#store.snapshot()
+    if (this.#mode !== 'ladder') {
+      return deepImmutableSnapshot(raw)
+    }
+    const sanitized: Record<string, readonly Artifact[]> = {}
+    for (const id of Object.keys(raw.versionsById).sort()) {
+      const hist = raw.versionsById[id] ?? []
+      sanitized[id] = Object.freeze(hist.map(a => sanitizeArtifactForLadder(a)))
+    }
+    return Object.freeze({
+      tick: raw.tick,
+      versionsById: Object.freeze(sanitized),
+    })
   }
 
   /**
    * Internal evaluation & guarded promotion core shared by both diagnostic mode and
-   * 1-bit Blum-Hardt Deterministic Ladder mode.
+   * sealed 1-bit Blum-Hardt Deterministic Ladder mode.
    */
   private evaluateProposalCore(
     proposalLabel: string,
     modifier: ArchitectureModifier,
     margin: ExactRatio,
-    requireStrictAboveZeroMargin: boolean,
   ): PromotionDecision {
     this.#proposalCounter += 1n
     const proposalIndex = this.#proposalCounter
@@ -1603,6 +1838,24 @@ export class ProtectedKernel {
       })
     }
 
+    if (candidateEval.descriptionBudgetExceeded === true) {
+      this.#store.restore(storeSnapshot)
+      return Object.freeze({
+        proposalIndex,
+        proposalLabel,
+        candidateId: candidate.id,
+        promoted: false,
+        reason: 'description_budget_exceeded',
+        baselineIB: baselineEval.intelligenceIB,
+        candidateIB: candidateEval.intelligenceIB,
+        ibDelta,
+        activeHashBefore,
+        activeHashAfter: this.#activeHash,
+        rolledBackLosslessly: this.#activeHash === activeHashBefore,
+        candidateReport: candidateEval,
+      })
+    }
+
     let invariantFailed = candidateEval.invariantViolations > 0n
     if (!invariantFailed) {
       for (const inv of this.#invariants) {
@@ -1631,12 +1884,8 @@ export class ProtectedKernel {
       })
     }
 
-    const beatsMargin =
-      requireStrictAboveZeroMargin && ratioEq(margin, ZERO_RATIO)
-        ? ratioGt(ibDelta, ZERO_RATIO)
-        : ratioEq(margin, ZERO_RATIO)
-          ? ratioGt(ibDelta, ZERO_RATIO)
-          : ratioGe(ibDelta, margin)
+    // Strict inequality `ibDelta > margin` (eliminates equal-boundary probing!)
+    const beatsMargin = ratioGt(ibDelta, margin)
 
     if (!beatsMargin) {
       this.#store.restore(storeSnapshot)
@@ -1657,38 +1906,69 @@ export class ProtectedKernel {
     }
 
     // Promote: record immutable evidence & versioned architecture artifact
-    const evalArtifact = this.#store.put({
-      id: `eval_${candidate.id}_${proposalIndex.toString()}`,
-      kind: 'knowledge',
-      dependencies: ['active_architecture'],
-      provenance: [proposalLabel],
-      evidence: [
-        `ib_before=${ratioFormat(baselineEval.intelligenceIB)}`,
-        `ib_after=${ratioFormat(candidateEval.intelligenceIB)}`,
-      ],
-      confidence: candidateEval.profile.calibration,
-      payload: {
-        intelligenceIB: candidateEval.intelligenceIB,
-        profile: candidateEval.profile,
-        familySuccessRates: candidateEval.familySuccessRates,
-      },
-    })
+    // In ladder mode, store ZERO score fields so artifact snapshots leak nothing!
+    const evalArtifact =
+      this.#mode === 'ladder'
+        ? this.#store.put({
+            id: `eval_${candidate.id}_${proposalIndex.toString()}`,
+            kind: 'knowledge',
+            dependencies: ['active_architecture'],
+            provenance: [proposalLabel],
+            evidence: ['ladder_promoted'],
+            confidence: ONE_RATIO,
+            payload: {
+              proposalLabel,
+              promoted: true,
+            },
+          })
+        : this.#store.put({
+            id: `eval_${candidate.id}_${proposalIndex.toString()}`,
+            kind: 'knowledge',
+            dependencies: ['active_architecture'],
+            provenance: [proposalLabel],
+            evidence: [
+              `ib_before=${ratioFormat(baselineEval.intelligenceIB)}`,
+              `ib_after=${ratioFormat(candidateEval.intelligenceIB)}`,
+            ],
+            confidence: candidateEval.profile.calibration,
+            payload: {
+              intelligenceIB: candidateEval.intelligenceIB,
+              profile: candidateEval.profile,
+              familySuccessRates: candidateEval.familySuccessRates,
+            },
+          })
 
-    const nextArchArtifact = this.#store.put({
-      id: 'active_architecture',
-      kind: 'architecture',
-      dependencies: [evalArtifact.id],
-      provenance: [proposalLabel, this.#activeArchitecture.id],
-      evidence: [evalArtifact.id],
-      confidence: candidateEval.profile.calibration,
-      payload: {
-        id: candidate.id,
-        versionLabel: candidate.versionLabel,
-        description: candidate.description,
-        parameters: candidate.parameters,
-        intelligenceIB: candidateEval.intelligenceIB,
-      },
-    })
+    const nextArchArtifact =
+      this.#mode === 'ladder'
+        ? this.#store.put({
+            id: 'active_architecture',
+            kind: 'architecture',
+            dependencies: [evalArtifact.id],
+            provenance: [proposalLabel, this.#activeArchitecture.id],
+            evidence: [evalArtifact.id],
+            confidence: ONE_RATIO,
+            payload: {
+              id: candidate.id,
+              versionLabel: candidate.versionLabel,
+              description: candidate.description,
+              parameters: candidate.parameters,
+            },
+          })
+        : this.#store.put({
+            id: 'active_architecture',
+            kind: 'architecture',
+            dependencies: [evalArtifact.id],
+            provenance: [proposalLabel, this.#activeArchitecture.id],
+            evidence: [evalArtifact.id],
+            confidence: candidateEval.profile.calibration,
+            payload: {
+              id: candidate.id,
+              versionLabel: candidate.versionLabel,
+              description: candidate.description,
+              parameters: candidate.parameters,
+              intelligenceIB: candidateEval.intelligenceIB,
+            },
+          })
 
     this.#activeArchitecture = candidate
     this.#activeEvaluation = candidateEval
@@ -1713,21 +1993,15 @@ export class ProtectedKernel {
   /**
    * 1-Bit Blum-Hardt Deterministic Ladder promotion gate for held-out evaluation.
    *
-   * Promotes iff candidate beats active champion by >= `margin` (default `this.#ladderMargin`)
-   * with zero tamper and zero invariant regressions.
-   * Returns STRICTLY `{ promoted, promotionCount, championHash }` — ZERO candidate `I_B`,
-   * ZERO `ibDelta`, ZERO per-task outcomes, and ZERO solved bitmasks leaked!
+   * Uses ONLY the constructor-pinned `#ladderMargin` (ZERO `marginOverride` loophole!),
+   * enforces strict `ibDelta > margin`, B_dl `maxDescriptionBits`, zero tamper, and zero
+   * invariant regressions. Returns STRICTLY `{ promoted, promotionCount, championHash }`!
    */
   proposeLadderPromotion(
     proposalLabel: string,
     modifier: ArchitectureModifier,
-    marginOverride?: ExactRatio,
   ): LadderPromotionDecision {
-    const margin = marginOverride ?? this.#ladderMargin
-    if (ratioLt(margin, ZERO_RATIO)) {
-      throw new Error('proposeLadderPromotion margin must be non-negative')
-    }
-    const decision = this.evaluateProposalCore(proposalLabel, modifier, margin, true)
+    const decision = this.evaluateProposalCore(proposalLabel, modifier, this.#ladderMargin)
     if (decision.promoted) {
       this.#ladderPromotionCount += 1n
     }
@@ -1740,17 +2014,21 @@ export class ProtectedKernel {
 
   /**
    * Diagnostic / training-suite promotion evaluation returning full telemetry.
-   * Held-out adaptive loops must use `proposeLadderPromotion` (1-bit Ladder) or single-use batches.
+   * Strictly disabled in sealed `'ladder'` mode; requires explicit `mode: 'diagnostic'`.
    */
   proposeAndEvaluate(
     proposalLabel: string,
     modifier: ArchitectureModifier,
   ): PromotionDecision {
+    if (this.#mode === 'ladder') {
+      throw new Error(
+        'ProtectedKernel is sealed in ladder mode: proposeAndEvaluate() is disabled to prevent readout leakage',
+      )
+    }
     const decision = this.evaluateProposalCore(
       proposalLabel,
       modifier,
       this.#minImprovementDelta,
-      true,
     )
     this.#history.push(decision)
     return decision

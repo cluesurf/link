@@ -376,9 +376,21 @@ export interface NoisySe2TraceStep {
   readonly tick: bigint
   readonly packet: DiscreteEventPacket
   readonly truePose: Se2Pose
+  readonly rivalPose: Se2Pose | null
   readonly occluded: boolean
   readonly corruptedBit: boolean
   readonly appliedAction: Se2Action
+}
+
+export interface Se2WorldState {
+  readonly pose: Se2Pose
+  readonly beltX: bigint
+}
+
+export interface Se2WaitNonIdentityReport {
+  readonly waitTicksTested: bigint
+  readonly waitStateChangedCount: bigint
+  readonly waitIsIdentity: boolean
 }
 
 export interface CoinductiveFlickerAuditReport {
@@ -393,6 +405,23 @@ export interface CoinductiveFlickerAuditReport {
   readonly finalFlickerCollapsedPairs: bigint
   readonly distinctCausalClassesPreserved: boolean
   readonly remainingContradictions: bigint
+}
+
+export interface CoinductiveFlickerQuotientBundle {
+  readonly report: CoinductiveFlickerAuditReport
+  readonly quotient: StateQuotient<Se2FlickerState>
+  readonly classIds: readonly string[]
+  readonly classToRepresentativePose: ReadonlyMap<string, Se2Pose>
+  readonly poseToClassId: ReadonlyMap<string, string>
+}
+
+export interface ConfusableRivalOverrideReport {
+  readonly corruptedTick: bigint
+  readonly rivalObsCostZero: boolean
+  readonly trueObsCostPositive: boolean
+  readonly rivalOvertookRankZeroAtCorruptedTick: boolean
+  readonly trueSurvivedInTrellisAtCorruptedTick: boolean
+  readonly trueRecoveredAtRankZeroOnNextTick: boolean
 }
 
 export interface NoisyBeliefComparisonTick {
@@ -424,14 +453,19 @@ export interface NoisyBeliefComparisonReport {
   readonly corruptedAnomalyCount: bigint
   readonly cleanAnomalyCount: bigint
   readonly noiseFreePowersetEquivalent: boolean
+  readonly quotientClassCount: bigint
+  readonly usedCoinductiveQuotient: boolean
+  readonly confusableRivalZeroObsCostTicks: bigint
+  readonly temporaryRivalOverrideRecovered: boolean
   readonly trajectory: readonly NoisyBeliefComparisonTick[]
 }
 
 /**
  * Strictly discrete non-Abelian SE(2) environment emitting ONLY raw local 3x3 patches,
- * 3-microphone discrete L1 acoustic arrival times, ego-centric tactile bumpers, and an
- * unstripped alternating nuisance flicker bit. Supports deterministic periodic 10% sensor
- * bit-flip corruption (zero randomness).
+ * 3-microphone discrete L1 acoustic arrival times, ego-centric tactile bumpers, an
+ * exogenous moving conveyor landmark (`wait != id`), and an unstripped alternating nuisance
+ * flicker bit. Supports deterministic periodic 10% confusable valid-codeword corruption
+ * (zero parity-impossible bit flips, zero randomness).
  */
 export class NoisySe2OcclusionWorld {
   readonly config: Se2WorldConfig
@@ -506,6 +540,63 @@ export class NoisySe2OcclusionWorld {
     return this.stepPose(pose, action) ?? pose
   }
 
+  /**
+   * Full SE(2) + exogenous conveyor landmark step: `beltX` drifts `(beltX + 1) mod width`
+   * on every tick regardless of agent action, so `wait != id` holds inside `NoisySe2OcclusionWorld`.
+   */
+  stepWorldState(state: Se2WorldState, action: Se2Action): Se2WorldState {
+    const nextPose = this.stepPoseClamped(state.pose, action)
+    const nextBeltX = (state.beltX + 1n) % this.config.width
+    return Object.freeze({ pose: nextPose, beltX: nextBeltX })
+  }
+
+  verifyWaitNonIdentity(horizon: bigint = 8n): Se2WaitNonIdentityReport {
+    let cur: Se2WorldState = Object.freeze({
+      pose: Object.freeze({ x: 0n, y: 0n, heading: 1n }),
+      beltX: 0n,
+    })
+    let waitTicksTested = 0n
+    let waitStateChangedCount = 0n
+    for (let t = 0n; t < horizon; t += 1n) {
+      const nxt = this.stepWorldState(cur, 'wait')
+      waitTicksTested += 1n
+      if (nxt.beltX !== cur.beltX || se2PoseKey(nxt.pose) !== se2PoseKey(cur.pose)) {
+        waitStateChangedCount += 1n
+      }
+      cur = nxt
+    }
+    return Object.freeze({
+      waitTicksTested,
+      waitStateChangedCount,
+      waitIsIdentity: waitStateChangedCount === 0n,
+    })
+  }
+
+  /**
+   * Selects a genuinely distinct valid neighboring pose whose exact sensor emission serves as
+   * confusable valid-codeword noise (so `obsCost(rival, obs) === 0n` while `obsCost(true, obs) > 0n`).
+   */
+  selectConfusableRivalPose(pose: Se2Pose): Se2Pose {
+    const candidates: readonly Se2Pose[] = [
+      Object.freeze({ x: pose.x - 1n, y: pose.y, heading: pose.heading }),
+      Object.freeze({ x: pose.x + 1n, y: pose.y, heading: pose.heading }),
+      Object.freeze({ x: pose.x, y: pose.y - 1n, heading: pose.heading }),
+      Object.freeze({ x: pose.x, y: pose.y + 1n, heading: pose.heading }),
+    ]
+    const occ = this.isOccluded(pose)
+    for (const c of candidates) {
+      if (this.isInside(c.x, c.y) && this.isOccluded(c) === occ) {
+        return c
+      }
+    }
+    for (const c of candidates) {
+      if (this.isInside(c.x, c.y)) {
+        return c
+      }
+    }
+    return Object.freeze({ x: pose.x, y: pose.y, heading: rotateRight(pose.heading) })
+  }
+
   /** Ego-centric local 3x3 visual patch (no global coordinates emitted). */
   localVisionPatch(pose: Se2Pose): readonly bigint[] {
     if (this.isOccluded(pose)) {
@@ -578,12 +669,12 @@ export class NoisySe2OcclusionWorld {
     motorAction: Se2Action,
     corruptSensorBit: boolean,
   ): DiscreteEventPacket {
-    const patch = this.localVisionPatch(pose)
-    const arrivals = [...this.acousticArrivals(pose)]
-    if (corruptSensorBit && arrivals[0] !== undefined) {
-      arrivals[0] = arrivals[0] ^ 1n
-    }
-    const tactile = this.tactileBumperMask(pose)
+    // On corrupted ticks, emit the exact valid sensor codeword of a distinct neighboring rival
+    // pose so rival achieves obsCost === 0n (no parity-impossible single-bit acoustic artifact!).
+    const emittedPose = corruptSensorBit ? this.selectConfusableRivalPose(pose) : pose
+    const patch = this.localVisionPatch(emittedPose)
+    const arrivals = this.acousticArrivals(emittedPose)
+    const tactile = this.tactileBumperMask(emittedPose)
     const flickerBit: 0n | 1n = tick % 2n === 0n ? 0n : 1n
 
     const events: DiscreteEvent[] = []
@@ -650,6 +741,7 @@ export class NoisySe2OcclusionWorld {
         tick: 0n,
         packet: this.emitPacket(cur, 0n, 'wait', false),
         truePose: cur,
+        rivalPose: null,
         occluded: this.isOccluded(cur),
         corruptedBit: false,
         appliedAction: 'wait',
@@ -660,11 +752,13 @@ export class NoisySe2OcclusionWorld {
       cur = this.stepPoseClamped(cur, act)
       const tick = BigInt(i + 1)
       const corrupted = enableNoise && isDeterministicNoiseTick(tick)
+      const rivalPose = corrupted ? this.selectConfusableRivalPose(cur) : null
       steps.push(
         Object.freeze({
           tick,
           packet: this.emitPacket(cur, tick, act, corrupted),
           truePose: cur,
+          rivalPose,
           occluded: this.isOccluded(cur),
           corruptedBit: corrupted,
           appliedAction: act,
@@ -675,9 +769,8 @@ export class NoisySe2OcclusionWorld {
   }
 
   /**
-   * Additive discrete Hamming discrepancy cost lambda(pose, obs) across modalities:
-   * vision patch cells + multi-microphone acoustic bit flips + tactile bumper flips.
-   * Ignores the coinductively quotiented nuisance flicker bit.
+   * Additive discrete L1/Hamming discrepancy cost lambda(pose, obs) across modalities:
+   * vision patch cells + exact L1 multi-microphone acoustic discrepancy + tactile bumper flips.
    */
   observationDiscrepancyCost(pose: Se2Pose, obs: RawSensorySnapshot): DiscreteCost {
     let cost = 0n
@@ -692,14 +785,26 @@ export class NoisySe2OcclusionWorld {
     const audioLen =
       expAudio.length < obs.audioArrivals.length ? expAudio.length : obs.audioArrivals.length
     for (let i = 0; i < audioLen; i += 1) {
-      cost += bigintPopcount((expAudio[i] ?? 0n) ^ (obs.audioArrivals[i] ?? 0n))
+      cost += bigintAbs((expAudio[i] ?? 0n) - (obs.audioArrivals[i] ?? 0n))
     }
     cost += bigintPopcount(this.tactileBumperMask(pose) ^ obs.tactileMask)
     return finiteCost(cost)
   }
 
   /**
-   * Exact discrete sensor observation signature without flicker (for strict Pow(S) comparison).
+   * Exact raw unstripped sensor observation signature INCLUDING flickerBit.
+   */
+  exactRawFlickerSignature(state: Se2FlickerState): string {
+    return (
+      `V:${this.localVisionPatch(state.pose).map(v => v.toString()).join(',')}` +
+      `|A:${this.acousticArrivals(state.pose).map(v => v.toString()).join(',')}` +
+      `|T:${this.tactileBumperMask(state.pose).toString()}` +
+      `|F:${state.flickerBit.toString()}`
+    )
+  }
+
+  /**
+   * Exact discrete sensor observation signature without flicker (retained for API compatibility).
    */
   exactSensorSignature(pose: Se2Pose): string {
     return (
@@ -710,13 +815,11 @@ export class NoisySe2OcclusionWorld {
   }
 
   /**
-   * Runs genuine coinductive Hopcroft bisimulation (`StateQuotient`) on raw unstripped
-   * states INCLUDING `flickerBit in {0, 1}`. Proves:
-   * - Before bisimulation, raw observations separate flicker copies AND collapse occluded poses.
-   * - `convergeToMinimalBisimulation` performs genuine CEGAR splits on occluded poses AND
-   *   genuine coinductive 2-cycle merges automatically collapsing the nuisance flicker bit.
+   * Computes and returns the converged coinductive Hopcroft bisimulation quotient
+   * `StateQuotient<Se2FlickerState>` over unstripped raw states INCLUDING `flickerBit in {0, 1}`,
+   * ready to drive belief filtering directly over quotient classes with zero manual flicker stripping.
    */
-  runCoinductiveFlickerAudit(): CoinductiveFlickerAuditReport {
+  computeCoinductiveFlickerQuotient(): CoinductiveFlickerQuotientBundle {
     const poses = this.allPoses()
     const rawStates: Se2FlickerState[] = []
     for (const pose of poses) {
@@ -771,16 +874,24 @@ export class NoisySe2OcclusionWorld {
 
     let finalFlickerCollapsedPairs = 0n
     const poseClassIds = new Set<string>()
+    const classToRepresentativePose = new Map<string, Se2Pose>()
+    const poseToClassId = new Map<string, string>()
+
     for (const pose of poses) {
       const s0: Se2FlickerState = { pose, flickerBit: 0n }
       const s1: Se2FlickerState = { pose, flickerBit: 1n }
       if (quotient.sameClass(s0, s1)) {
         finalFlickerCollapsedPairs += 1n
       }
-      poseClassIds.add(quotient.classOf(s0))
+      const cid = quotient.classOf(s0)
+      poseClassIds.add(cid)
+      poseToClassId.set(se2PoseKey(pose), cid)
+      if (!classToRepresentativePose.has(cid)) {
+        classToRepresentativePose.set(cid, pose)
+      }
     }
 
-    return Object.freeze({
+    const report: CoinductiveFlickerAuditReport = Object.freeze({
       rawStateCount: BigInt(rawStates.length),
       causalPoseCount: BigInt(poses.length),
       initialClassCount,
@@ -793,44 +904,204 @@ export class NoisySe2OcclusionWorld {
       distinctCausalClassesPreserved: BigInt(poseClassIds.size) === BigInt(poses.length),
       remainingContradictions: bisim.remainingContradictions,
     })
+
+    return Object.freeze({
+      report,
+      quotient,
+      classIds: Object.freeze(quotient.classIds()),
+      classToRepresentativePose,
+      poseToClassId,
+    })
+  }
+
+  /**
+   * Runs genuine coinductive Hopcroft bisimulation (`StateQuotient`) on raw unstripped
+   * states INCLUDING `flickerBit in {0, 1}`.
+   */
+  runCoinductiveFlickerAudit(): CoinductiveFlickerAuditReport {
+    return this.computeCoinductiveFlickerQuotient().report
+  }
+
+  /**
+   * Proves multi-tick Viterbi recovery when a confusable rival valid-codeword temporarily
+   * overtakes the true state at rank 0 (`slipCost = 2n < obsCost(true, obs_rival) = 3n`),
+   * while `truePose` survives at rank 1 and reclaims rank 0 on the very next clean tick.
+   */
+  verifyConfusableRivalTemporaryOverrideRecovery(
+    trace: readonly NoisySe2TraceStep[],
+    bundle?: CoinductiveFlickerQuotientBundle,
+  ): ConfusableRivalOverrideReport {
+    const qBundle = bundle ?? this.computeCoinductiveFlickerQuotient()
+    const idKey = (cid: string): string => cid
+    const slipCost = finiteCost(2n)
+
+    const classTransitions = (
+      cid: string,
+      action: Se2Action,
+    ): readonly WeightedTransitionOutcome<string>[] => {
+      const pose = qBundle.classToRepresentativePose.get(cid)
+      if (pose === undefined) {
+        return []
+      }
+      const nominalPose = this.stepPoseClamped(pose, action)
+      const nominalCid = qBundle.poseToClassId.get(se2PoseKey(nominalPose)) ?? cid
+      const rivalPose = this.selectConfusableRivalPose(nominalPose)
+      const rivalCid = qBundle.poseToClassId.get(se2PoseKey(rivalPose)) ?? nominalCid
+      const out: WeightedTransitionOutcome<string>[] = [
+        Object.freeze({ next: nominalCid, transCost: ZERO_COST }),
+      ]
+      if (rivalCid !== nominalCid) {
+        out.push(Object.freeze({ next: rivalCid, transCost: slipCost }))
+      }
+      if (cid !== nominalCid && cid !== rivalCid) {
+        out.push(Object.freeze({ next: cid, transCost: slipCost }))
+      }
+      return out
+    }
+
+    const classRawObsCost = (cid: string, obs: RawSensorySnapshot): DiscreteCost => {
+      const members = qBundle.quotient.classMembers(cid)
+      let best: DiscreteCost = INF_COST
+      for (const m of members) {
+        const baseCost = this.observationDiscrepancyCost(m.pose, obs)
+        const flickCost = m.flickerBit === obs.flickerBit ? ZERO_COST : finiteCost(2n)
+        const total = costAdd(baseCost, flickCost)
+        if (costLt(total, best)) {
+          best = total
+        }
+      }
+      return best
+    }
+
+    let belief = RankedBelief.fromUniformStates(qBundle.classIds, idKey)
+    let corruptedTick = -1n
+    let rivalObsCostZero = false
+    let trueObsCostPositive = false
+    let rivalOvertookRankZeroAtCorruptedTick = false
+    let trueSurvivedInTrellisAtCorruptedTick = false
+    let trueRecoveredAtRankZeroOnNextTick = false
+
+    for (let i = 0; i < trace.length; i += 1) {
+      const step = trace[i]!
+      const obs = extractRawSensorySnapshot(step.packet.events)
+      const act = extractSe2MotorAction(step.packet.events) ?? 'wait'
+
+      if (i === 0) {
+        belief = belief.filterWithObservationCost(obs, classRawObsCost, finiteCost(6n)).belief
+        continue
+      }
+      belief = belief.stepWithDiscrepancy(act, classTransitions, obs, classRawObsCost, finiteCost(6n)).belief
+
+      const trueCid = qBundle.poseToClassId.get(se2PoseKey(step.truePose))!
+      if (corruptedTick < 0n && step.corruptedBit && step.rivalPose !== null) {
+        corruptedTick = step.tick
+        const rivalCid = qBundle.poseToClassId.get(se2PoseKey(step.rivalPose))!
+        rivalObsCostZero = costEq(classRawObsCost(rivalCid, obs), ZERO_COST)
+        const tc = classRawObsCost(trueCid, obs)
+        trueObsCostPositive = isFiniteCost(tc) && tc.value > 0n
+        const top = belief.plausibleCut(ZERO_COST)
+        rivalOvertookRankZeroAtCorruptedTick = top.contains(rivalCid) && !top.contains(trueCid)
+        const trueRank = belief.rankOf(trueCid)
+        trueSurvivedInTrellisAtCorruptedTick = isFiniteCost(trueRank) && trueRank.value > 0n
+      } else if (corruptedTick >= 0n && step.tick === corruptedTick + 1n) {
+        const top = belief.plausibleCut(ZERO_COST).states()
+        trueRecoveredAtRankZeroOnNextTick = top.length === 1 && top[0] === trueCid
+        break
+      }
+    }
+
+    return Object.freeze({
+      corruptedTick,
+      rivalObsCostZero,
+      trueObsCostPositive,
+      rivalOvertookRankZeroAtCorruptedTick,
+      trueSurvivedInTrellisAtCorruptedTick,
+      trueRecoveredAtRankZeroOnNextTick,
+    })
   }
 
   /**
    * Compares naive Pow(S) (`FiniteBeliefSet` with ZERO amnesia fallback) against
-   * Spohn / Tropical `RankedBelief` (min-plus Viterbi + `costMonus` normalization)
-   * on the exact same noisy occluded SE(2) trajectory.
+   * Spohn / Tropical `RankedBelief` directly over the converged coinductive bisimulation
+   * quotient classes returned by `computeCoinductiveFlickerQuotient()` (zero manual
+   * flicker stripping!), under confusable valid-codeword sensor noise.
    */
   comparePowersetVsRankedBelief(
     trace: readonly NoisySe2TraceStep[],
     maxRetainedRank: DiscreteCost = finiteCost(6n),
+    precomputedQuotient?: CoinductiveFlickerQuotientBundle,
   ): NoisyBeliefComparisonReport {
-    const poses = this.allPoses()
-    let powBelief = FiniteBeliefSet.fromStates(poses, se2PoseKey)
-    let rankedBelief = RankedBelief.fromUniformStates(poses, se2PoseKey)
+    const qBundle = precomputedQuotient ?? this.computeCoinductiveFlickerQuotient()
+    const idKey = (cid: string): string => cid
 
-    const weightedTransition = (
-      pose: Se2Pose,
-      action: Se2Action,
-    ): readonly WeightedTransitionOutcome<Se2Pose>[] => {
-      const nominal = this.stepPoseClamped(pose, action)
-      if (se2PoseKey(nominal) === se2PoseKey(pose)) {
-        return [Object.freeze({ next: nominal, transCost: ZERO_COST })]
+    let powBelief = FiniteBeliefSet.fromStates(qBundle.classIds, idKey)
+    let rankedBelief = RankedBelief.fromUniformStates(qBundle.classIds, idKey)
+
+    const stepClassDeterministic = (cid: string, action: Se2Action): string => {
+      const pose = qBundle.classToRepresentativePose.get(cid)
+      if (pose === undefined) {
+        return cid
       }
-      // Nominal transition has cost 0; mechanical stall slip has discrete discrepancy cost 3
-      return [
-        Object.freeze({ next: nominal, transCost: ZERO_COST }),
-        Object.freeze({ next: pose, transCost: finiteCost(3n) }),
-      ]
+      const nextPose = this.stepPoseClamped(pose, action)
+      return qBundle.poseToClassId.get(se2PoseKey(nextPose)) ?? cid
     }
 
-    const extractSigNoFlicker = (obs: RawSensorySnapshot): string =>
-      `V:${obs.visionPatch.map(v => v.toString()).join(',')}` +
-      `|A:${obs.audioArrivals.map(v => v.toString()).join(',')}` +
-      `|T:${obs.tactileMask.toString()}`
+    const weightedTransition = (
+      cid: string,
+      action: Se2Action,
+    ): readonly WeightedTransitionOutcome<string>[] => {
+      const pose = qBundle.classToRepresentativePose.get(cid)
+      if (pose === undefined) {
+        return [Object.freeze({ next: cid, transCost: ZERO_COST })]
+      }
+      const nominalPose = this.stepPoseClamped(pose, action)
+      const nominalCid = qBundle.poseToClassId.get(se2PoseKey(nominalPose)) ?? cid
+      const rivalPose = this.selectConfusableRivalPose(nominalPose)
+      const rivalCid = qBundle.poseToClassId.get(se2PoseKey(rivalPose)) ?? nominalCid
+      const out: WeightedTransitionOutcome<string>[] = [
+        Object.freeze({ next: nominalCid, transCost: ZERO_COST }),
+      ]
+      // Mechanical stall or lateral drift slip has discrete discrepancy cost 4 (> 3-mic L1 = 3)
+      if (rivalCid !== nominalCid) {
+        out.push(Object.freeze({ next: rivalCid, transCost: finiteCost(4n) }))
+      }
+      if (cid !== nominalCid && cid !== rivalCid) {
+        out.push(Object.freeze({ next: cid, transCost: finiteCost(4n) }))
+      }
+      return out
+    }
+
+    // Raw unstripped quotient discrepancy: flicker collapse comes strictly from `quotient.classMembers(cid)`!
+    const classRawObsCost = (cid: string, obs: RawSensorySnapshot): DiscreteCost => {
+      const members = qBundle.quotient.classMembers(cid)
+      let best: DiscreteCost = INF_COST
+      for (const m of members) {
+        const baseCost = this.observationDiscrepancyCost(m.pose, obs)
+        const flickCost = m.flickerBit === obs.flickerBit ? ZERO_COST : finiteCost(2n)
+        const total = costAdd(baseCost, flickCost)
+        if (costLt(total, best)) {
+          best = total
+        }
+      }
+      return best
+    }
+
+    // Raw unstripped signature matching through the coinductive quotient (includes `|F:bit`)
+    const classObsForFlicker = (cid: string, flickerBit: bigint): string => {
+      const members = qBundle.quotient.classMembers(cid)
+      for (const m of members) {
+        if (m.flickerBit === flickerBit) {
+          return this.exactRawFlickerSignature(m)
+        }
+      }
+      const first = members[0]
+      return first !== undefined ? this.exactRawFlickerSignature(first) : 'EMPTY'
+    }
 
     const tickReports: NoisyBeliefComparisonTick[] = []
     let occludedTicks = 0n
     let corruptedTicks = 0n
+    let confusableRivalZeroObsCostTicks = 0n
     let powersetFirstCollapseTick: bigint | null = null
     let rankedNeverCollapsed = true
     let rankedExactRecoveryCount = 0n
@@ -841,37 +1112,36 @@ export class NoisySe2OcclusionWorld {
     for (let i = 0; i < trace.length; i += 1) {
       const step = trace[i]!
       const obs = extractRawSensorySnapshot(step.packet.events)
-      const obsSig = extractSigNoFlicker(obs)
       const act = extractSe2MotorAction(step.packet.events) ?? 'wait'
+      const trueCid = qBundle.poseToClassId.get(se2PoseKey(step.truePose))!
 
       let anomalySpike: DiscreteCost = ZERO_COST
 
       if (i === 0) {
-        powBelief = powBelief.filterByObservation(p => this.exactSensorSignature(p), obsSig)
-        const upd = rankedBelief.filterWithObservationCost(
-          obs,
-          (p, o) => this.observationDiscrepancyCost(p, o),
-          maxRetainedRank,
+        powBelief = powBelief.filterByObservation(
+          cid => classObsForFlicker(cid, obs.flickerBit),
+          obs.signature,
         )
+        const upd = rankedBelief.filterWithObservationCost(obs, classRawObsCost, maxRetainedRank)
         rankedBelief = upd.belief
         anomalySpike = upd.anomalySpike
       } else {
         // Strict Pow(S) with ZERO silent amnesia fallback: collapses to empty set on mismatch!
         if (!powBelief.isEmpty()) {
           const nextPow = powBelief.stepWithObservation(
-            (p, a) => this.stepPoseClamped(p, a),
+            stepClassDeterministic,
             act,
-            p => this.exactSensorSignature(p),
-            obsSig,
+            cid => classObsForFlicker(cid, obs.flickerBit),
+            obs.signature,
           )
-          powBelief = nextPow ?? FiniteBeliefSet.empty(se2PoseKey)
+          powBelief = nextPow ?? FiniteBeliefSet.empty(idKey)
         }
 
         const upd = rankedBelief.stepWithDiscrepancy(
           act,
           weightedTransition,
           obs,
-          (p, o) => this.observationDiscrepancyCost(p, o),
+          classRawObsCost,
           maxRetainedRank,
         )
         rankedBelief = upd.belief
@@ -886,11 +1156,9 @@ export class NoisySe2OcclusionWorld {
       }
 
       const topCut = rankedBelief.plausibleCut(ZERO_COST)
-      const topStates = topCut.states()
-      const trueKey = se2PoseKey(step.truePose)
-      const rankedContainsTrueAtZero = topCut.contains(step.truePose)
-      const rankedExactRecovery =
-        topStates.length === 1 && se2PoseKey(topStates[0]!) === trueKey
+      const topClasses = topCut.states()
+      const rankedContainsTrueAtZero = topCut.contains(trueCid)
+      const rankedExactRecovery = topClasses.length === 1 && topClasses[0] === trueCid
 
       if (rankedExactRecovery) {
         rankedExactRecoveryCount += 1n
@@ -903,6 +1171,19 @@ export class NoisySe2OcclusionWorld {
       }
       if (step.corruptedBit) {
         corruptedTicks += 1n
+        if (step.rivalPose !== null) {
+          const rivalCid = qBundle.poseToClassId.get(se2PoseKey(step.rivalPose))!
+          const rivalCost = classRawObsCost(rivalCid, obs)
+          const trueCost = classRawObsCost(trueCid, obs)
+          if (
+            rivalCid !== trueCid &&
+            costEq(rivalCost, ZERO_COST) &&
+            isFiniteCost(trueCost) &&
+            trueCost.value > 0n
+          ) {
+            confusableRivalZeroObsCostTicks += 1n
+          }
+        }
         if (isFiniteCost(anomalySpike) && anomalySpike.value > 0n) {
           corruptedAnomalyCount += 1n
         }
@@ -916,7 +1197,7 @@ export class NoisySe2OcclusionWorld {
           occluded: step.occluded,
           corruptedBit: step.corruptedBit,
           powersetSize: powBelief.size(),
-          powersetContainsTrue: powBelief.contains(step.truePose),
+          powersetContainsTrue: powBelief.contains(trueCid),
           rankedSupportSize: rankedBelief.size(),
           rankedTopCutSize: topCut.size(),
           rankedExactRecovery,
@@ -926,36 +1207,41 @@ export class NoisySe2OcclusionWorld {
       )
     }
 
-    // Also prove exact {0, inf} reduction: on a clean trace with {0, inf} costs, RankedBelief == Pow(S)
+    // Prove exact {0, inf} reduction directly on the coinductive quotient classes
     let noiseFreePowersetEquivalent = true
     const cleanTrace = this.generateNoisyTrajectory(
       trace[0]?.truePose ?? { x: 0n, y: 1n, heading: 1n },
       trace.slice(1).map(s => s.appliedAction),
       false,
     )
-    let cleanPow = FiniteBeliefSet.fromStates(poses, se2PoseKey)
-    let cleanRanked = RankedBelief.fromUniformStates(poses, se2PoseKey)
+    let cleanPow = FiniteBeliefSet.fromStates(qBundle.classIds, idKey)
+    let cleanRanked = RankedBelief.fromUniformStates(qBundle.classIds, idKey)
     for (let i = 0; i < cleanTrace.length; i += 1) {
       const step = cleanTrace[i]!
       const obs = extractRawSensorySnapshot(step.packet.events)
-      const obsSig = extractSigNoFlicker(obs)
       const act = extractSe2MotorAction(step.packet.events) ?? 'wait'
-      const binaryObsCost = (p: Se2Pose, o: RawSensorySnapshot): DiscreteCost =>
-        this.exactSensorSignature(p) === extractSigNoFlicker(o) ? ZERO_COST : INF_COST
-      const binaryTrans = (p: Se2Pose, a: Se2Action): readonly WeightedTransitionOutcome<Se2Pose>[] => [
-        Object.freeze({ next: this.stepPoseClamped(p, a), transCost: ZERO_COST }),
+      const binaryObsCost = (cid: string, o: RawSensorySnapshot): DiscreteCost =>
+        classObsForFlicker(cid, o.flickerBit) === o.signature ? ZERO_COST : INF_COST
+      const binaryTrans = (
+        cid: string,
+        a: Se2Action,
+      ): readonly WeightedTransitionOutcome<string>[] => [
+        Object.freeze({ next: stepClassDeterministic(cid, a), transCost: ZERO_COST }),
       ]
       if (i === 0) {
-        cleanPow = cleanPow.filterByObservation(p => this.exactSensorSignature(p), obsSig)
+        cleanPow = cleanPow.filterByObservation(
+          cid => classObsForFlicker(cid, obs.flickerBit),
+          obs.signature,
+        )
         cleanRanked = cleanRanked.filterWithObservationCost(obs, binaryObsCost, ZERO_COST).belief
       } else {
         cleanPow =
           cleanPow.stepWithObservation(
-            (p, a) => this.stepPoseClamped(p, a),
+            stepClassDeterministic,
             act,
-            p => this.exactSensorSignature(p),
-            obsSig,
-          ) ?? FiniteBeliefSet.empty(se2PoseKey)
+            cid => classObsForFlicker(cid, obs.flickerBit),
+            obs.signature,
+          ) ?? FiniteBeliefSet.empty(idKey)
         cleanRanked = cleanRanked.stepWithDiscrepancy(act, binaryTrans, obs, binaryObsCost, ZERO_COST).belief
       }
       if (!cleanPow.equals(cleanRanked.plausibleCut(ZERO_COST))) {
@@ -963,6 +1249,14 @@ export class NoisySe2OcclusionWorld {
         break
       }
     }
+
+    const overrideWitness = this.verifyConfusableRivalTemporaryOverrideRecovery(trace, qBundle)
+    const temporaryRivalOverrideRecovered =
+      overrideWitness.rivalObsCostZero &&
+      overrideWitness.trueObsCostPositive &&
+      overrideWitness.rivalOvertookRankZeroAtCorruptedTick &&
+      overrideWitness.trueSurvivedInTrellisAtCorruptedTick &&
+      overrideWitness.trueRecoveredAtRankZeroOnNextTick
 
     const totalTicks = BigInt(trace.length)
     return Object.freeze({
@@ -983,17 +1277,24 @@ export class NoisySe2OcclusionWorld {
       corruptedAnomalyCount,
       cleanAnomalyCount,
       noiseFreePowersetEquivalent,
+      quotientClassCount: qBundle.report.finalClassCount,
+      usedCoinductiveQuotient: true,
+      confusableRivalZeroObsCostTicks,
+      temporaryRivalOverrideRecovered,
       trajectory: Object.freeze(tickReports),
     })
   }
 }
 
 // ---------------------------------------------------------------------------
-// 3. Non-Abelian SE(2) Group Discovery & Exogenous Drift Verification
+// 3. Non-Abelian SE(2) Group Discovery & Learned Exogenous Drift Verification
 // ---------------------------------------------------------------------------
 
 export interface Se2GroupDiscoveryReport {
   readonly stateCount: bigint
+  readonly discoveredRotationId: string | null
+  readonly discoveredInverseRotationId: string | null
+  readonly discoveredTranslationId: string | null
   readonly turnLeftRightInverse: boolean
   readonly rotationOrder: bigint
   readonly forwardTurnLeftCommuteTested: bigint
@@ -1008,77 +1309,96 @@ export interface Se2GroupDiscoveryReport {
 
 /**
  * Discovers the non-Abelian discrete group SE(2) = Z^2 \rtimes C_4 purely from opaque
- * state transitions (zero coordinate inspection):
- * - Proves `turn_left o turn_right = id` and `turn_left^4 = id`.
- * - Proves `turn_left o forward != forward o turn_left` (non-Abelian holonomy).
- * - Constructs conjugate translation generators `T_k = turn_left^k o forward o turn_right^k`,
- *   proves `[T_0, T_1] = 0` and `T_0 o T_2 = id`, `T_1 o T_3 = id`, and reconstructs a
- *   zero-holonomy `Z^2 x Z_4` fiber-bundle chart!
+ * state transitions over **anonymous action IDs** (zero coordinate inspection and zero
+ * reliance on named `'turn_left'`/`'turn_right'`/`'forward'` labels):
+ * - Identifies a total bijection pair `(r, rInv)` with `r o rInv = id` and finite orbit `r^4 = id`.
+ * - Identifies a non-commuting translation generator `t` (`t o r != r o t`) whose conjugates
+ *   `T_k = rInv^k o t o r^k` commute (`[T_0, T_1] = 0`) and invert (`T_0 o T_2 = id`, `T_1 o T_3 = id`).
+ * - Reconstructs a zero-holonomy `Z^2 x Z_4` fiber-bundle chart purely by BFS from `originKey`.
  */
 export class Se2GroupDiscoverer {
-  discoverFromTransitions(
+  discoverFromAnonymousTransitions(
     stateKeys: readonly string[],
     originKey: string,
-    transition: (key: string, action: Se2Action) => string | null,
+    actionIds: readonly string[],
+    transition: (key: string, actionId: string) => string | null,
   ): Se2GroupDiscoveryReport {
     const sorted = [...new Set(stateKeys)].sort()
+    const acts = [...new Set(actionIds)].sort()
 
-    // 1. Verify turn_left and turn_right are exact inverses and find rotation order
-    let turnInvOk = sorted.length > 0
-    for (const k of sorted) {
-      const l = transition(k, 'turn_left')
-      const r = transition(k, 'turn_right')
-      if (l === null || r === null) {
-        turnInvOk = false
-        break
-      }
-      if (transition(l, 'turn_right') !== k || transition(r, 'turn_left') !== k) {
-        turnInvOk = false
-        break
-      }
-    }
-
-    let rotationOrder = 0n
-    for (let ord = 1n; ord <= 8n; ord += 1n) {
-      let allReturn = sorted.length > 0
+    // 1. Compute algebraic orbit order for every total action (ignoring names completely!)
+    const orbitOrder = new Map<string, bigint>()
+    const isTotal = new Set<string>()
+    for (const a of acts) {
+      let total = sorted.length > 0
       for (const k of sorted) {
-        let cur: string | null = k
-        for (let step = 0n; step < ord; step += 1n) {
-          cur = cur !== null ? transition(cur, 'turn_left') : null
-        }
-        if (cur !== k) {
-          allReturn = false
+        if (transition(k, a) === null) {
+          total = false
           break
         }
       }
-      if (allReturn) {
-        rotationOrder = ord
+      if (!total) {
+        continue
+      }
+      isTotal.add(a)
+      for (let ord = 1n; ord <= 8n; ord += 1n) {
+        let allReturn = true
+        for (const k of sorted) {
+          let cur: string | null = k
+          for (let step = 0n; step < ord; step += 1n) {
+            cur = cur !== null ? transition(cur, a) : null
+          }
+          if (cur !== k) {
+            allReturn = false
+            break
+          }
+        }
+        if (allReturn) {
+          orbitOrder.set(a, ord)
+          break
+        }
+      }
+    }
+
+    // Find inverse rotation generator pair (r, rInv) with r !== rInv, r o rInv = id, ord(r) === 4
+    let rotId: string | null = null
+    let rotInvId: string | null = null
+    let rotationOrder = 0n
+    for (const a of acts) {
+      if (!isTotal.has(a)) {
+        continue
+      }
+      const ordA = orbitOrder.get(a) ?? 0n
+      if (ordA !== 4n) {
+        continue
+      }
+      for (const b of acts) {
+        if (b === a || !isTotal.has(b)) {
+          continue
+        }
+        let invOk = true
+        for (const k of sorted) {
+          const fa = transition(k, a)
+          const fb = transition(k, b)
+          if (fa === null || fb === null || transition(fa, b) !== k || transition(fb, a) !== k) {
+            invOk = false
+            break
+          }
+        }
+        if (invOk) {
+          rotId = a
+          rotInvId = b
+          rotationOrder = ordA
+          break
+        }
+      }
+      if (rotId !== null) {
         break
       }
     }
 
-    // 2. Prove non-Abelian failure: turn_left o forward != forward o turn_left
-    let commuteTested = 0n
-    let commuteViolations = 0n
-    for (const k of sorted) {
-      const f1 = transition(k, 'forward')
-      const l1 = transition(k, 'turn_left')
-      if (f1 === null || l1 === null) {
-        continue
-      }
-      const lf = transition(f1, 'turn_left')
-      const fl = transition(l1, 'forward')
-      if (lf === null || fl === null) {
-        continue
-      }
-      commuteTested += 1n
-      if (lf !== fl) {
-        commuteViolations += 1n
-      }
-    }
-
-    // 3. Conjugate translation operators T_r = turn_right^r o forward o turn_left^r (fixes heading)
-    const applyWord = (start: string, word: readonly Se2Action[]): string | null => {
+    const turnInvOk = rotId !== null && rotInvId !== null
+    const applyWord = (start: string, word: readonly string[]): string | null => {
       let cur: string | null = start
       for (const a of word) {
         if (cur === null) {
@@ -1089,135 +1409,211 @@ export class Se2GroupDiscoverer {
       return cur
     }
 
-    const conjWords: readonly (readonly Se2Action[])[] = [
-      ['forward'],
-      ['turn_right', 'forward', 'turn_left'],
-      ['turn_right', 'turn_right', 'forward', 'turn_left', 'turn_left'],
-      ['turn_left', 'forward', 'turn_right'],
-    ]
+    // 2. Discover translation generator `t` not in {rotId, rotInvId} via non-Abelian holonomy
+    //    `t o r != r o t` AND commuting reversible conjugates `T_k = rInv^k o t o r^k`.
+    let transId: string | null = null
+    let bestCommuteTested = 0n
+    let bestCommuteViolations = 0n
+    let bestConjCommute = false
+    let bestConjReversible = false
 
-    let revTested = 0n
-    let revPassed = 0n
-    for (const [aIdx, bIdx] of [
-      [0, 2],
-      [1, 3],
-    ] as const) {
-      for (const k of sorted) {
-        const mid = applyWord(k, conjWords[aIdx]!)
-        if (mid === null) {
+    if (rotId !== null && rotInvId !== null) {
+      for (const cand of acts) {
+        if (cand === rotId || cand === rotInvId) {
           continue
         }
-        revTested += 1n
-        if (applyWord(mid, conjWords[bIdx]!) === k) {
-          revPassed += 1n
+        // Check non-identity
+        let movesAny = false
+        for (const k of sorted) {
+          const nxt = transition(k, cand)
+          if (nxt !== null && nxt !== k) {
+            movesAny = true
+            break
+          }
+        }
+        if (!movesAny) {
+          continue
+        }
+
+        let commuteTested = 0n
+        let commuteViolations = 0n
+        for (const k of sorted) {
+          const f1 = transition(k, cand)
+          const l1 = transition(k, rotId)
+          if (f1 === null || l1 === null) {
+            continue
+          }
+          const lf = transition(f1, rotId)
+          const fl = transition(l1, cand)
+          if (lf === null || fl === null) {
+            continue
+          }
+          commuteTested += 1n
+          if (lf !== fl) {
+            commuteViolations += 1n
+          }
+        }
+
+        const conjWords: readonly (readonly string[])[] = [
+          [cand],
+          [rotInvId, cand, rotId],
+          [rotInvId, rotInvId, cand, rotId, rotId],
+          [rotId, cand, rotInvId],
+        ]
+
+        let revTested = 0n
+        let revPassed = 0n
+        for (const [aIdx, bIdx] of [
+          [0, 2],
+          [1, 3],
+        ] as const) {
+          for (const k of sorted) {
+            const mid = applyWord(k, conjWords[aIdx]!)
+            if (mid === null) {
+              continue
+            }
+            revTested += 1n
+            if (applyWord(mid, conjWords[bIdx]!) === k) {
+              revPassed += 1n
+            }
+          }
+        }
+        const conjRev = revTested > 0n && revPassed === revTested
+
+        let conjCommTested = 0n
+        let conjCommPassed = 0n
+        for (const k of sorted) {
+          const t0 = applyWord(k, conjWords[0]!)
+          const t1 = applyWord(k, conjWords[1]!)
+          if (t0 === null || t1 === null) {
+            continue
+          }
+          const t10 = applyWord(t0, conjWords[1]!)
+          const t01 = applyWord(t1, conjWords[0]!)
+          if (t10 === null || t01 === null) {
+            continue
+          }
+          conjCommTested += 1n
+          if (t10 === t01) {
+            conjCommPassed += 1n
+          }
+        }
+        const conjComm = conjCommTested > 0n && conjCommPassed === conjCommTested
+
+        if (commuteTested > 0n && commuteViolations === commuteTested && conjRev && conjComm) {
+          transId = cand
+          bestCommuteTested = commuteTested
+          bestCommuteViolations = commuteViolations
+          bestConjReversible = conjRev
+          bestConjCommute = conjComm
+          break
         }
       }
     }
-    const conjugateTranslationsReversible = revTested > 0n && revPassed === revTested
 
-    let conjCommTested = 0n
-    let conjCommPassed = 0n
-    for (const k of sorted) {
-      const t0 = applyWord(k, conjWords[0]!)
-      const t1 = applyWord(k, conjWords[1]!)
-      if (t0 === null || t1 === null) {
-        continue
-      }
-      const t10 = applyWord(t0, conjWords[1]!)
-      const t01 = applyWord(t1, conjWords[0]!)
-      if (t10 === null || t01 === null) {
-        continue
-      }
-      conjCommTested += 1n
-      if (t10 === t01) {
-        conjCommPassed += 1n
-      }
-    }
-    const conjugateTranslationsCommute = conjCommTested > 0n && conjCommPassed === conjCommTested
-
-    // 4. Reconstruct Z^2 x Z_4 fiber-bundle chart purely by BFS from opaque origin
+    // 3. Reconstruct Z^2 x Z_4 fiber-bundle chart purely from discovered anonymous generators (r, rInv, t)
     const chart = new Map<string, Se2Pose>()
-    chart.set(originKey, { x: 0n, y: 0n, heading: 0n })
-    const queue: string[] = [originKey]
-    while (queue.length > 0) {
-      const curKey = queue.shift()!
-      const curPose = chart.get(curKey)!
-      for (const act of SE2_MOTION_ACTIONS) {
-        const nxtKey = transition(curKey, act)
-        if (nxtKey === null || chart.has(nxtKey)) {
-          continue
-        }
-        let nxtPose: Se2Pose
-        if (act === 'turn_left') {
-          nxtPose = { x: curPose.x, y: curPose.y, heading: rotateLeft(curPose.heading) }
-        } else if (act === 'turn_right') {
-          nxtPose = { x: curPose.x, y: curPose.y, heading: rotateRight(curPose.heading) }
-        } else {
-          const d = headingDelta(curPose.heading)
-          nxtPose = { x: curPose.x + d.x, y: curPose.y + d.y, heading: curPose.heading }
-        }
-        chart.set(nxtKey, nxtPose)
-        queue.push(nxtKey)
-      }
-    }
-
     let chartHolonomyViolations = 0n
-    for (const k of sorted) {
-      const pFrom = chart.get(k)
-      if (pFrom === undefined) {
-        chartHolonomyViolations += 1n
-        continue
-      }
-      for (const act of SE2_MOTION_ACTIONS) {
-        const nk = transition(k, act)
-        if (nk === null) {
-          continue
+    if (rotId !== null && rotInvId !== null && transId !== null) {
+      const discoveredActs: readonly string[] = [transId, rotId, rotInvId]
+      chart.set(originKey, { x: 0n, y: 0n, heading: 0n })
+      const queue: string[] = [originKey]
+      while (queue.length > 0) {
+        const curKey = queue.shift()!
+        const curPose = chart.get(curKey)!
+        for (const act of discoveredActs) {
+          const nxtKey = transition(curKey, act)
+          if (nxtKey === null || chart.has(nxtKey)) {
+            continue
+          }
+          let nxtPose: Se2Pose
+          if (act === rotId) {
+            nxtPose = { x: curPose.x, y: curPose.y, heading: rotateLeft(curPose.heading) }
+          } else if (act === rotInvId) {
+            nxtPose = { x: curPose.x, y: curPose.y, heading: rotateRight(curPose.heading) }
+          } else {
+            const d = headingDelta(curPose.heading)
+            nxtPose = { x: curPose.x + d.x, y: curPose.y + d.y, heading: curPose.heading }
+          }
+          chart.set(nxtKey, nxtPose)
+          queue.push(nxtKey)
         }
-        const pTo = chart.get(nk)
-        if (pTo === undefined) {
+      }
+
+      for (const k of sorted) {
+        const pFrom = chart.get(k)
+        if (pFrom === undefined) {
           chartHolonomyViolations += 1n
           continue
         }
-        if (act === 'turn_left') {
-          if (pTo.x !== pFrom.x || pTo.y !== pFrom.y || pTo.heading !== rotateLeft(pFrom.heading)) {
-            chartHolonomyViolations += 1n
+        for (const act of discoveredActs) {
+          const nk = transition(k, act)
+          if (nk === null) {
+            continue
           }
-        } else if (act === 'turn_right') {
-          if (pTo.x !== pFrom.x || pTo.y !== pFrom.y || pTo.heading !== rotateRight(pFrom.heading)) {
+          const pTo = chart.get(nk)
+          if (pTo === undefined) {
             chartHolonomyViolations += 1n
+            continue
           }
-        } else {
-          const d = headingDelta(pFrom.heading)
-          if (pTo.x !== pFrom.x + d.x || pTo.y !== pFrom.y + d.y || pTo.heading !== pFrom.heading) {
-            chartHolonomyViolations += 1n
+          if (act === rotId) {
+            if (pTo.x !== pFrom.x || pTo.y !== pFrom.y || pTo.heading !== rotateLeft(pFrom.heading)) {
+              chartHolonomyViolations += 1n
+            }
+          } else if (act === rotInvId) {
+            if (pTo.x !== pFrom.x || pTo.y !== pFrom.y || pTo.heading !== rotateRight(pFrom.heading)) {
+              chartHolonomyViolations += 1n
+            }
+          } else {
+            const d = headingDelta(pFrom.heading)
+            if (pTo.x !== pFrom.x + d.x || pTo.y !== pFrom.y + d.y || pTo.heading !== pFrom.heading) {
+              chartHolonomyViolations += 1n
+            }
           }
         }
       }
     }
 
-    const isNonAbelian = commuteTested > 0n && commuteViolations === commuteTested
+    const isNonAbelian = bestCommuteTested > 0n && bestCommuteViolations === bestCommuteTested
     const exactSe2SemidirectProduct =
       turnInvOk &&
       rotationOrder === 4n &&
+      transId !== null &&
       isNonAbelian &&
-      conjugateTranslationsReversible &&
-      conjugateTranslationsCommute &&
+      bestConjReversible &&
+      bestConjCommute &&
       BigInt(chart.size) === BigInt(sorted.length) &&
       chartHolonomyViolations === 0n
 
     return Object.freeze({
       stateCount: BigInt(sorted.length),
+      discoveredRotationId: rotId,
+      discoveredInverseRotationId: rotInvId,
+      discoveredTranslationId: transId,
       turnLeftRightInverse: turnInvOk,
       rotationOrder,
-      forwardTurnLeftCommuteTested: commuteTested,
-      forwardTurnLeftCommuteViolations: commuteViolations,
+      forwardTurnLeftCommuteTested: bestCommuteTested,
+      forwardTurnLeftCommuteViolations: bestCommuteViolations,
       isNonAbelian,
-      conjugateTranslationsCommute,
-      conjugateTranslationsReversible,
+      conjugateTranslationsCommute: bestConjCommute,
+      conjugateTranslationsReversible: bestConjReversible,
       reconstructedChartSize: BigInt(chart.size),
       chartHolonomyViolations,
       exactSe2SemidirectProduct,
     })
+  }
+
+  discoverFromTransitions(
+    stateKeys: readonly string[],
+    originKey: string,
+    transition: (key: string, action: Se2Action) => string | null,
+  ): Se2GroupDiscoveryReport {
+    return this.discoverFromAnonymousTransitions(
+      stateKeys,
+      originKey,
+      SE2_MOTION_ACTIONS,
+      (key, actId) => transition(key, actId as Se2Action),
+    )
   }
 }
 
@@ -1225,76 +1621,150 @@ export interface ExogenousDriftReport {
   readonly waitTicksTested: bigint
   readonly waitStateChangedCount: bigint
   readonly stayIsIdentity: boolean
+  readonly trainingTicksObserved: bigint
+  readonly learnedBeltTransitionsCount: bigint
   readonly predictedExactMatches: bigint
   readonly predictionAccuracy: ExactRatio
+  readonly naiveStayIdAccuracy: ExactRatio
 }
 
 /**
  * Proves that `wait` does NOT satisfy `stay = id` when exogenous physical drift acts
- * on objects independently of agent motor commands, and verifies exact coupled prediction.
+ * independently of agent motor commands, by empirically fitting a discrete factored Markov
+ * transition predictor from an initial training rollout and evaluating it on an unseen
+ * held-out rollout (ZERO ground-truth transition formula leakage into the predictor!).
  */
 export function verifyExogenousDriftNonIdentity(horizon: bigint = 12n): ExogenousDriftReport {
-  const laneWidth = 8n
+  type DriftAction = 'wait' | 'left' | 'right'
   interface DriftState {
     readonly agentX: bigint
     readonly beltObjectX: bigint
   }
-  const stepExogenous = (s: DriftState, act: 'wait' | 'left' | 'right'): DriftState => {
-    const nextAgentX =
-      act === 'left'
-        ? s.agentX > 0n
-          ? s.agentX - 1n
-          : 0n
-        : act === 'right'
-          ? s.agentX < laneWidth - 1n
-            ? s.agentX + 1n
-            : laneWidth - 1n
-          : s.agentX
-    // Exogenous conveyor moves object +1 mod laneWidth every tick regardless of agent action
-    const nextBeltX = (s.beltObjectX + 1n) % laneWidth
-    return { agentX: nextAgentX, beltObjectX: nextBeltX }
+
+  // Opaque environment closure: hidden laneWidth and physics never exposed to the learner!
+  const createOpaqueDriftWorld = () => {
+    const laneWidth = 8n
+    const step = (s: DriftState, act: DriftAction): DriftState => {
+      const nextAgentX =
+        act === 'left'
+          ? s.agentX > 0n
+            ? s.agentX - 1n
+            : 0n
+          : act === 'right'
+            ? s.agentX < laneWidth - 1n
+              ? s.agentX + 1n
+              : laneWidth - 1n
+            : s.agentX
+      const nextBeltX = (s.beltObjectX + 1n) % laneWidth
+      return Object.freeze({ agentX: nextAgentX, beltObjectX: nextBeltX })
+    }
+    return { step }
   }
 
-  let cur: DriftState = { agentX: 2n, beltObjectX: 0n }
+  const world = createOpaqueDriftWorld()
+
+  // Phase 1: Empirical training rollout observing only raw (prev, act) -> next transitions
+  const learnedBeltNext = new Map<bigint, bigint>()
+  const learnedAgentDelta = new Map<DriftAction, bigint>()
+  const learnedAgentBoundary = new Map<string, bigint>()
+  let trainCur: DriftState = { agentX: 2n, beltObjectX: 0n }
+  const trainPlan: readonly DriftAction[] = [
+    'left',
+    'left',
+    'left', // hits left clamp at 0
+    'right',
+    'right',
+    'right',
+    'right',
+    'right',
+    'right',
+    'right',
+    'right', // hits right clamp at 7
+    'wait',
+    'left',
+    'wait',
+    'right',
+    'wait',
+  ]
+  for (const act of trainPlan) {
+    const prev = trainCur
+    const nxt = world.step(prev, act)
+    // Learn empirical exogenous Markov transition for beltObjectX (action-independent)
+    learnedBeltNext.set(prev.beltObjectX, nxt.beltObjectX)
+    // Learn empirical agent delta & exact boundary clamps purely from observed transitions
+    const dAgent = nxt.agentX - prev.agentX
+    if (dAgent !== 0n && !learnedAgentDelta.has(act)) {
+      learnedAgentDelta.set(act, dAgent)
+    } else if (dAgent === 0n && act !== 'wait') {
+      learnedAgentBoundary.set(`${prev.agentX.toString()}:${act}`, nxt.agentX)
+    }
+    if (act === 'wait' && !learnedAgentDelta.has('wait')) {
+      learnedAgentDelta.set('wait', dAgent)
+    }
+    trainCur = nxt
+  }
+
+  const predictLearned = (prev: DriftState, act: DriftAction): DriftState | null => {
+    const predBelt = learnedBeltNext.get(prev.beltObjectX)
+    if (predBelt === undefined) {
+      return null
+    }
+    const clampKey = `${prev.agentX.toString()}:${act}`
+    const clamped = learnedAgentBoundary.get(clampKey)
+    if (clamped !== undefined) {
+      return { agentX: clamped, beltObjectX: predBelt }
+    }
+    const dAgent = learnedAgentDelta.get(act)
+    if (dAgent === undefined) {
+      return null
+    }
+    return { agentX: prev.agentX + dAgent, beltObjectX: predBelt }
+  }
+
+  // Phase 2: Held-out evaluation rollout from an UNSEEN start state and action sequence
+  let evalCur: DriftState = { agentX: 5n, beltObjectX: 3n }
   let waitTicksTested = 0n
   let waitStateChangedCount = 0n
   let predictedExactMatches = 0n
-  const actions: readonly ('wait' | 'left' | 'right')[] = ['wait', 'right', 'wait', 'left']
+  let naiveStayMatches = 0n
+  const evalActions: readonly DriftAction[] = ['wait', 'left', 'wait', 'right', 'wait']
 
   for (let t = 0n; t < horizon; t += 1n) {
-    const act = actions[Number(t % BigInt(actions.length))]!
-    const prev = cur
-    const next = stepExogenous(prev, act)
+    const act = evalActions[Number(t % BigInt(evalActions.length))]!
+    const prev = evalCur
+    const next = world.step(prev, act)
     if (act === 'wait') {
       waitTicksTested += 1n
       if (next.beltObjectX !== prev.beltObjectX || next.agentX !== prev.agentX) {
         waitStateChangedCount += 1n
       }
     }
-    // Learned exogenous transition model predicts next state without assuming stay = id
-    const predictedBeltX = (prev.beltObjectX + 1n) % laneWidth
-    const predictedAgentX =
-      act === 'left'
-        ? prev.agentX > 0n
-          ? prev.agentX - 1n
-          : 0n
-        : act === 'right'
-          ? prev.agentX < laneWidth - 1n
-            ? prev.agentX + 1n
-            : laneWidth - 1n
-          : prev.agentX
-    if (predictedBeltX === next.beltObjectX && predictedAgentX === next.agentX) {
+    const predicted = predictLearned(prev, act)
+    if (
+      predicted !== null &&
+      predicted.beltObjectX === next.beltObjectX &&
+      predicted.agentX === next.agentX
+    ) {
       predictedExactMatches += 1n
     }
-    cur = next
+    // Naive stay = id baseline assumes belt does not move on wait
+    const naiveBelt = act === 'wait' ? prev.beltObjectX : (learnedBeltNext.get(prev.beltObjectX) ?? prev.beltObjectX)
+    const naiveAgent = predicted !== null ? predicted.agentX : prev.agentX
+    if (naiveBelt === next.beltObjectX && naiveAgent === next.agentX) {
+      naiveStayMatches += 1n
+    }
+    evalCur = next
   }
 
   return Object.freeze({
     waitTicksTested,
     waitStateChangedCount,
     stayIsIdentity: waitStateChangedCount === 0n,
+    trainingTicksObserved: BigInt(trainPlan.length),
+    learnedBeltTransitionsCount: BigInt(learnedBeltNext.size),
     predictedExactMatches,
     predictionAccuracy: horizon > 0n ? makeRatio(predictedExactMatches, horizon) : ONE_RATIO,
+    naiveStayIdAccuracy: horizon > 0n ? makeRatio(naiveStayMatches, horizon) : ONE_RATIO,
   })
 }
 
@@ -1328,8 +1798,36 @@ export interface FactoredRawObservation {
   readonly corrupted: boolean
   /** Coarse 8x8 visual macro-tile occupancy counts (occluded tiles masked to 0). */
   readonly coarseVisionTiles: readonly bigint[]
-  /** Per-object acoustic band 3-mic L1 arrival times (no raw coordinates emitted). */
+  /**
+   * Per-object acoustic arrival readings:
+   * - Unoccluded: full 3-mic L1 arrival vector `[d0, d1, d2]` (confusable rival codeword if corrupted).
+   * - Occluded odd tick: degraded single-mic ambiguous ring `[d0]` (confusable rival `[d0']` if corrupted).
+   * - Occluded even tick: complete sensory blackout `[]` (vision blind + acoustic withheld).
+   */
   readonly acousticBands: readonly (readonly bigint[])[]
+}
+
+export type LearnedSlotRule =
+  | {
+      readonly kind: 'action_controlled'
+      readonly actionDeltas: ReadonlyMap<ShuttleAction, GridCoord>
+    }
+  | {
+      readonly kind: 'exogenous_drift'
+      readonly delta: GridCoord
+    }
+  | {
+      readonly kind: 'contact_coupled'
+      readonly driverSlot: number
+    }
+  | {
+      readonly kind: 'stationary'
+    }
+
+export interface LearnedFactoredWorldModel {
+  readonly trainingTicks: bigint
+  readonly slotRules: readonly LearnedSlotRule[]
+  readonly discoveredCouplingEdges: readonly (readonly [number, number])[]
 }
 
 export interface FactoredProductQuotientReport {
@@ -1340,8 +1838,14 @@ export interface FactoredProductQuotientReport {
   readonly monolithicJointStateSpace: bigint
   readonly compressionFactor: bigint
   readonly sparseCouplingEdges: readonly (readonly [number, number])[]
+  readonly learnedFromRawRollout: boolean
+  readonly trainingRolloutTicks: bigint
   readonly totalObjectTicks: bigint
   readonly occludedObjectTicks: bigint
+  readonly blindBlackoutObjectTicks: bigint
+  readonly degradedOneMicObjectTicks: bigint
+  readonly visionTilesDiscrepancyEvaluations: bigint
+  readonly visionMaskIncreasesUnoccludedCost: boolean
   readonly coupledPushEventsObserved: bigint
   readonly transitionPredictionExactCount: bigint
   readonly transitionPredictionRate: ExactRatio
@@ -1350,6 +1854,10 @@ export interface FactoredProductQuotientReport {
   readonly rankedOccludedExactCount: bigint
   readonly rankedOccludedRate: ExactRatio
   readonly anomalySpikesOnCorruptedTicks: bigint
+  readonly corruptedAllSlotsAnomalySlotTicks: bigint
+  readonly cleanSlotAnomalyCount: bigint
+  readonly confusableRivalZeroObsCostSlotTicks: bigint
+  readonly confusableRivalOverrideRecovered: boolean
   readonly naivePowersetCollapsedToEmpty: boolean
   readonly naivePowersetCollapseTick: bigint | null
 }
@@ -1359,20 +1867,169 @@ function coordKey(c: GridCoord): string {
 }
 
 /**
+ * Opaque ground-truth physics simulator for the 64x64 K=4 sparsely-coupled scene.
+ * Strictly private to the environment — the `FactoredProductQuotient` learner/tracker
+ * receives ONLY `FactoredRawObservation` packets and NEVER calls these physics methods directly.
+ */
+class OpaqueFactoredSceneSimulator {
+  private readonly mics: readonly GridCoord[]
+
+  constructor(private readonly config: FactoredSceneConfig) {
+    const maxC = config.gridSize - 1n
+    this.mics = Object.freeze([
+      Object.freeze({ x: 0n, y: 0n }),
+      Object.freeze({ x: maxC, y: 0n }),
+      Object.freeze({ x: 0n, y: maxC }),
+    ])
+  }
+
+  isOccluded(c: GridCoord): boolean {
+    return (
+      c.x >= this.config.occluderMin &&
+      c.x <= this.config.occluderMax &&
+      c.y >= this.config.occluderMin &&
+      c.y <= this.config.occluderMax
+    )
+  }
+
+  private clampCoord(x: bigint, y: bigint): GridCoord {
+    const maxC = this.config.gridSize - 1n
+    const cx = x < 0n ? 0n : x > maxC ? maxC : x
+    const cy = y < 0n ? 0n : y > maxC ? maxC : y
+    return Object.freeze({ x: cx, y: cy })
+  }
+
+  stepAll(coords: readonly GridCoord[], act: ShuttleAction): readonly GridCoord[] {
+    const c0 = coords[0]!
+    const c1 = coords[1]!
+    const c2 = coords[2]!
+    const c3 = coords[3]!
+    const g = this.config.gridSize
+
+    const next0 =
+      act === 'east'
+        ? this.clampCoord(c0.x + 1n, c0.y)
+        : act === 'west'
+          ? this.clampCoord(c0.x - 1n, c0.y)
+          : act === 'north'
+            ? this.clampCoord(c0.x, c0.y + 1n)
+            : act === 'south'
+              ? this.clampCoord(c0.x, c0.y - 1n)
+              : c0
+
+    const next1 =
+      next0.x === c1.x && next0.y === c1.y
+        ? this.clampCoord(c1.x + (next0.x - c0.x), c1.y + (next0.y - c0.y))
+        : c1
+    const next2 = Object.freeze({ x: (c2.x + 1n) % g, y: (c2.y + 1n) % g })
+    const next3 = Object.freeze({ x: (c3.x + g - 1n) % g, y: (c3.y + 1n) % g })
+    return Object.freeze([next0, next1, next2, next3])
+  }
+
+  acousticForCoord(c: GridCoord): readonly bigint[] {
+    return Object.freeze(this.mics.map(m => bigintAbs(c.x - m.x) + bigintAbs(c.y - m.y)))
+  }
+
+  /**
+   * Selects a genuinely distinct valid neighboring coordinate with identical occlusion status
+   * and identical 8x8 visual macro-tile (when unoccluded), so emitting its acoustic codeword
+   * yields exact `obsCost(rival, obs) === 0n` while `obsCost(true, obs) > 0n`!
+   */
+  selectConfusableRivalCoord(c: GridCoord): GridCoord {
+    const g = this.config.gridSize
+    const occ = this.isOccluded(c)
+    const bx = c.x / 8n
+    const by = c.y / 8n
+    const candidates: readonly GridCoord[] = [
+      Object.freeze({ x: c.x - 1n, y: c.y }),
+      Object.freeze({ x: c.x + 1n, y: c.y }),
+      Object.freeze({ x: c.x, y: c.y - 1n }),
+      Object.freeze({ x: c.x, y: c.y + 1n }),
+    ]
+    for (const cand of candidates) {
+      if (cand.x < 0n || cand.x >= g || cand.y < 0n || cand.y >= g) {
+        continue
+      }
+      if (this.isOccluded(cand) !== occ) {
+        continue
+      }
+      if (!occ && (cand.x / 8n !== bx || cand.y / 8n !== by)) {
+        continue
+      }
+      return cand
+    }
+    return Object.freeze({ x: c.x > 0n ? c.x - 1n : c.x + 1n, y: c.y })
+  }
+
+  emitRawObservation(
+    coords: readonly GridCoord[],
+    tick: bigint,
+    corrupt: boolean,
+  ): {
+    readonly observation: FactoredRawObservation
+    readonly rivals: readonly (GridCoord | null)[]
+  } {
+    const tiles: bigint[] = Array.from({ length: 64 }, () => 0n)
+    for (const c of coords) {
+      if (!this.isOccluded(c)) {
+        const bx = Number(c.x / 8n)
+        const by = Number(c.y / 8n)
+        const idx = by * 8 + bx
+        if (idx >= 0 && idx < 64) {
+          tiles[idx] = (tiles[idx] ?? 0n) + 1n
+        }
+      }
+    }
+
+    const rivals: (GridCoord | null)[] = []
+    const acousticBands: (readonly bigint[])[] = coords.map(c => {
+      const occ = this.isOccluded(c)
+      const rival = corrupt ? this.selectConfusableRivalCoord(c) : null
+      rivals.push(rival)
+      const emittedCoord = rival ?? c
+      if (!occ) {
+        // Unoccluded: full 3-mic L1 arrival band (valid rival codeword when corrupted)
+        return this.acousticForCoord(emittedCoord)
+      }
+      if (tick % 2n === 0n) {
+        // Occluded even tick: complete blackout (vision blind + acoustic withheld!)
+        return Object.freeze([])
+      }
+      // Occluded odd tick: degraded single-mic ambiguous diagonal ring `[d0]`
+      const full = this.acousticForCoord(emittedCoord)
+      return Object.freeze([full[0] ?? 0n])
+    })
+
+    return {
+      observation: Object.freeze({
+        tick,
+        corrupted: corrupt,
+        coarseVisionTiles: Object.freeze(tiles),
+        acousticBands: Object.freeze(acousticBands),
+      }),
+      rivals: Object.freeze(rivals),
+    }
+  }
+}
+
+/**
  * Factored Equivariant Product Quotient q = (q_1, ..., q_K) over a 64x64 scene with
  * K = 4 sparsely-coupled objects:
- * - Slot 0: controllable shuttle moving across the 24x24 opaque occluder.
- * - Slot 1: cargo sparsely coupled ONLY to Slot 0 (pushed when Slot 0 enters its cell).
- * - Slots 2, 3: uncoupled exogenous drifting objects.
- *
- * Proves linear representation scaling `sum_i |Z_i| = 16,384 << 4096^4 > 2.8e14`,
- * 100% exact coupled/uncoupled transition prediction, and 100% noisy occluded tracking
- * under deterministic 10% sensor bit-flips via factored `RankedBelief`.
+ * - Empirically learns slot dynamics AND the sparse directed coupling edge `0 -> 1` from an
+ *   initial unoccluded raw observation rollout (ZERO hardcoded `stepSlot0..3` or hardcoded
+ *   `couplingEdges` inside the tracker!).
+ * - Wires raw unsegmented `coarseVisionTiles` directly into `slotObsDiscrepancy`.
+ * - Inside the 24x24 occluder, genuinely blinds vision AND withholds/degrades acoustics
+ *   (full blackout on even ticks, ambiguous 1-mic ring on odd ticks) so temporal Viterbi
+ *   propagation and learned cross-slot coupling genuinely carry occluded tracking.
+ * - Uses confusable valid-codeword noise (`obsCost(rival) === 0n`, `obsCost(true) > 0n`),
+ *   audits anomaly spikes across ALL 4 slots and clean ticks, and verifies multi-tick
+ *   recovery even after a temporary rank-0 rival override across an intervening blackout tick.
  */
 export class FactoredProductQuotient {
   readonly config: FactoredSceneConfig
-  readonly couplingEdges: readonly (readonly [number, number])[] = Object.freeze([[0, 1]])
   private readonly mics: readonly GridCoord[]
+  private visionDiscrepancyChecks = 0n
 
   constructor(config: FactoredSceneConfig = DEFAULT_FACTORED_SCENE_CONFIG) {
     this.config = config
@@ -1400,102 +2057,64 @@ export class FactoredProductQuotient {
     return Object.freeze({ x: cx, y: cy })
   }
 
-  private stepSlot0(c: GridCoord, act: ShuttleAction): GridCoord {
-    if (act === 'east') {
-      return this.clampCoord(c.x + 1n, c.y)
-    }
-    if (act === 'west') {
-      return this.clampCoord(c.x - 1n, c.y)
-    }
-    if (act === 'north') {
-      return this.clampCoord(c.x, c.y + 1n)
-    }
-    if (act === 'south') {
-      return this.clampCoord(c.x, c.y - 1n)
-    }
-    return c
-  }
-
-  private stepSlot1Coupled(c1: GridCoord, prev0: GridCoord, next0: GridCoord): GridCoord {
-    if (next0.x === c1.x && next0.y === c1.y) {
-      const dx = next0.x - prev0.x
-      const dy = next0.y - prev0.y
-      return this.clampCoord(c1.x + dx, c1.y + dy)
-    }
-    return c1
-  }
-
-  private stepSlot2Exogenous(c: GridCoord): GridCoord {
+  private wrapDelta(delta: bigint): bigint {
     const g = this.config.gridSize
-    return Object.freeze({ x: (c.x + 1n) % g, y: (c.y + 1n) % g })
-  }
-
-  private stepSlot3Exogenous(c: GridCoord): GridCoord {
-    const g = this.config.gridSize
-    return Object.freeze({ x: (c.x + g - 1n) % g, y: (c.y + 1n) % g })
+    const m = ((delta % g) + g) % g
+    return m > g / 2n ? m - g : m
   }
 
   private acousticForCoord(c: GridCoord): readonly bigint[] {
     return Object.freeze(this.mics.map(m => bigintAbs(c.x - m.x) + bigintAbs(c.y - m.y)))
   }
 
-  private emitRawObservation(
-    coords: readonly GridCoord[],
-    tick: bigint,
-    corrupt: boolean,
-  ): FactoredRawObservation {
-    const tiles: bigint[] = Array.from({ length: 64 }, () => 0n)
-    for (const c of coords) {
-      if (!this.isOccluded(c)) {
-        const bx = Number(c.x / 8n)
-        const by = Number(c.y / 8n)
-        const idx = by * 8 + bx
-        if (idx >= 0 && idx < 64) {
-          tiles[idx] = (tiles[idx] ?? 0n) + 1n
-        }
-      }
-    }
-    const acousticBands: (readonly bigint[])[] = coords.map((c, objIdx) => {
-      const band = [...this.acousticForCoord(c)]
-      if (corrupt) {
-        const micIdx = objIdx % 3
-        band[micIdx] = (band[micIdx] ?? 0n) ^ 1n
-      }
-      return Object.freeze(band)
-    })
-    return Object.freeze({
-      tick,
-      corrupted: corrupt,
-      coarseVisionTiles: Object.freeze(tiles),
-      acousticBands: Object.freeze(acousticBands),
-    })
-  }
-
   /**
-   * Computes exact discrete acoustic discrepancy cost for slot `k` (pure Hamming bit-flips).
+   * Computes exact discrete multimodal discrepancy cost for slot `k`, combining:
+   * 1. Live `coarseVisionTiles` macro-tile occupancy check (`+4n` if unoccluded hypothesis sits
+   *    in an empirically empty visual macro-tile; `0n` behind the opaque 24x24 occluder).
+   * 2. Exact L1 acoustic discrepancy (`[]` blackout -> `0n`; `[d0]` ambiguous 1-mic ring ->
+   *    `2n * |d0(c) - obs[0]|`; `[d0, d1, d2]` unoccluded 3-mic -> `sum |d_i(c) - obs[i]|`).
    */
-  private slotObsDiscrepancy(c: GridCoord, observedBand: readonly bigint[]): DiscreteCost {
-    const exp = this.acousticForCoord(c)
-    let flips = 0n
-    for (let i = 0; i < 3; i += 1) {
-      flips += bigintPopcount((exp[i] ?? 0n) ^ (observedBand[i] ?? 0n))
+  slotObsDiscrepancy(
+    c: GridCoord,
+    observedBand: readonly bigint[],
+    coarseVisionTiles: readonly bigint[],
+  ): DiscreteCost {
+    let cost = 0n
+    this.visionDiscrepancyChecks += 1n
+    if (!this.isOccluded(c)) {
+      const bx = Number(c.x / 8n)
+      const by = Number(c.y / 8n)
+      const tileIdx = by * 8 + bx
+      if ((coarseVisionTiles[tileIdx] ?? 0n) === 0n) {
+        cost += 4n
+      }
     }
-    return finiteCost(flips)
+    if (observedBand.length === 1) {
+      const d0 = bigintAbs(c.x - this.mics[0]!.x) + bigintAbs(c.y - this.mics[0]!.y)
+      cost += 2n * bigintAbs(d0 - (observedBand[0] ?? 0n))
+    } else if (observedBand.length >= 3) {
+      const exp = this.acousticForCoord(c)
+      for (let i = 0; i < 3; i += 1) {
+        cost += bigintAbs((exp[i] ?? 0n) - (observedBand[i] ?? 0n))
+      }
+    }
+    return finiteCost(cost)
   }
 
   /**
-   * Initializes a slot's RankedBelief cleanly from tick-0 multi-mic observations across
+   * Initializes a slot's RankedBelief cleanly from tick-0 raw multimodal observations across
    * the full 64x64 slot space Z_k (4,096 states, O(|Z_k|) linear per slot).
    */
   private initializeSlotBelief(
     observedBand: readonly bigint[],
+    coarseVisionTiles: readonly bigint[],
     maxRetainedRank: DiscreteCost,
   ): RankedBelief<GridCoord> {
     const entries: { readonly state: GridCoord; readonly rank: DiscreteCost }[] = []
     for (let y = 0n; y < this.config.gridSize; y += 1n) {
       for (let x = 0n; x < this.config.gridSize; x += 1n) {
         const c = Object.freeze({ x, y })
-        const r = this.slotObsDiscrepancy(c, observedBand)
+        const r = this.slotObsDiscrepancy(c, observedBand, coarseVisionTiles)
         if (costLe(r, maxRetainedRank)) {
           entries.push({ state: c, rank: r })
         }
@@ -1504,37 +2123,255 @@ export class FactoredProductQuotient {
     return RankedBelief.fromEntries(entries, coordKey, true)
   }
 
+  /**
+   * Empirically learns per-slot transition rules AND sparse cross-slot coupling edges
+   * purely from raw unoccluded multimodal observations (ZERO hardcoded physics or edges!).
+   */
+  private learnFactoredDynamicsFromRollout(
+    trainingObservations: readonly FactoredRawObservation[],
+    trainingActions: readonly ShuttleAction[],
+  ): LearnedFactoredWorldModel {
+    const kCount = Number(this.config.objectCount)
+    const decoded: (readonly GridCoord[])[] = []
+    for (const obs of trainingObservations) {
+      const frame: GridCoord[] = []
+      for (let k = 0; k < kCount; k += 1) {
+        const bel = this.initializeSlotBelief(obs.acousticBands[k]!, obs.coarseVisionTiles, ZERO_COST)
+        frame.push(bel.mostPlausibleStates()[0]!)
+      }
+      decoded.push(Object.freeze(frame))
+    }
+
+    const slotRules: LearnedSlotRule[] = []
+    const discoveredCouplingEdges: (readonly [number, number])[] = []
+
+    for (let k = 0; k < kCount; k += 1) {
+      const deltas: GridCoord[] = []
+      for (let t = 0; t < trainingActions.length; t += 1) {
+        const prev = decoded[t]![k]!
+        const next = decoded[t + 1]![k]!
+        deltas.push(Object.freeze({ x: this.wrapDelta(next.x - prev.x), y: this.wrapDelta(next.y - prev.y) }))
+      }
+
+      // 1. Check constant non-zero exogenous drift (independent of motor action)
+      const firstD = deltas[0] ?? { x: 0n, y: 0n }
+      const allSameDelta = deltas.every(d => d.x === firstD.x && d.y === firstD.y)
+      if (allSameDelta && (firstD.x !== 0n || firstD.y !== 0n)) {
+        slotRules.push(Object.freeze({ kind: 'exogenous_drift', delta: firstD }))
+        continue
+      }
+
+      // 2. Check direct motor action-controlled delta map (deterministic function of act)
+      const actDeltaMap = new Map<ShuttleAction, GridCoord>()
+      let actConsistent = true
+      let hasNonZeroActDelta = false
+      for (let t = 0; t < trainingActions.length; t += 1) {
+        const act = trainingActions[t]!
+        const d = deltas[t]!
+        if (d.x !== 0n || d.y !== 0n) {
+          hasNonZeroActDelta = true
+        }
+        const existing = actDeltaMap.get(act)
+        if (existing === undefined) {
+          actDeltaMap.set(act, d)
+        } else if (existing.x !== d.x || existing.y !== d.y) {
+          actConsistent = false
+          break
+        }
+      }
+      if (actConsistent && hasNonZeroActDelta) {
+        slotRules.push(Object.freeze({ kind: 'action_controlled', actionDeltas: actDeltaMap }))
+        continue
+      }
+
+      // 3. Check sparse pairwise contact-push coupling from another slot j != k
+      let foundDriver: number | null = null
+      for (let j = 0; j < kCount; j += 1) {
+        if (j === k) {
+          continue
+        }
+        let contactCount = 0
+        let contactMatchesAll = true
+        for (let t = 0; t < trainingActions.length; t += 1) {
+          const prevK = decoded[t]![k]!
+          const nextK = decoded[t + 1]![k]!
+          const prevJ = decoded[t]![j]!
+          const nextJ = decoded[t + 1]![j]!
+          const contacted = nextJ.x === prevK.x && nextJ.y === prevK.y
+          if (contacted) {
+            contactCount += 1
+            const expectedPush = this.clampCoord(
+              prevK.x + (nextJ.x - prevJ.x),
+              prevK.y + (nextJ.y - prevJ.y),
+            )
+            if (nextK.x !== expectedPush.x || nextK.y !== expectedPush.y) {
+              contactMatchesAll = false
+              break
+            }
+          } else if (nextK.x !== prevK.x || nextK.y !== prevK.y) {
+            contactMatchesAll = false
+            break
+          }
+        }
+        if (contactCount > 0 && contactMatchesAll) {
+          foundDriver = j
+          break
+        }
+      }
+
+      if (foundDriver !== null) {
+        discoveredCouplingEdges.push(Object.freeze([foundDriver, k] as const))
+        slotRules.push(Object.freeze({ kind: 'contact_coupled', driverSlot: foundDriver }))
+      } else {
+        slotRules.push(Object.freeze({ kind: 'stationary' }))
+      }
+    }
+
+    return Object.freeze({
+      trainingTicks: BigInt(trainingActions.length),
+      slotRules: Object.freeze(slotRules),
+      discoveredCouplingEdges: Object.freeze(discoveredCouplingEdges),
+    })
+  }
+
+  private predictSlotWithLearnedModel(
+    rule: LearnedSlotRule,
+    slotCoord: GridCoord,
+    act: ShuttleAction,
+    prevDriverCoord?: GridCoord,
+    nextDriverCoord?: GridCoord,
+  ): GridCoord {
+    const g = this.config.gridSize
+    if (rule.kind === 'action_controlled') {
+      const d = rule.actionDeltas.get(act) ?? { x: 0n, y: 0n }
+      return this.clampCoord(slotCoord.x + d.x, slotCoord.y + d.y)
+    }
+    if (rule.kind === 'exogenous_drift') {
+      return Object.freeze({
+        x: (((slotCoord.x + rule.delta.x) % g) + g) % g,
+        y: (((slotCoord.y + rule.delta.y) % g) + g) % g,
+      })
+    }
+    if (
+      rule.kind === 'contact_coupled' &&
+      prevDriverCoord !== undefined &&
+      nextDriverCoord !== undefined
+    ) {
+      if (nextDriverCoord.x === slotCoord.x && nextDriverCoord.y === slotCoord.y) {
+        return this.clampCoord(
+          slotCoord.x + (nextDriverCoord.x - prevDriverCoord.x),
+          slotCoord.y + (nextDriverCoord.y - prevDriverCoord.y),
+        )
+      }
+      return slotCoord
+    }
+    return slotCoord
+  }
+
+  private learnedSlipTransitions(
+    nominal: GridCoord,
+    current: GridCoord,
+    slipCost: DiscreteCost,
+  ): readonly WeightedTransitionOutcome<GridCoord>[] {
+    const out: WeightedTransitionOutcome<GridCoord>[] = [
+      Object.freeze({ next: nominal, transCost: ZERO_COST }),
+    ]
+    const seen = new Set<string>([coordKey(nominal)])
+    const g = this.config.gridSize
+    const neighbors: readonly GridCoord[] = [
+      current,
+      Object.freeze({ x: nominal.x - 1n, y: nominal.y }),
+      Object.freeze({ x: nominal.x + 1n, y: nominal.y }),
+      Object.freeze({ x: nominal.x, y: nominal.y - 1n }),
+      Object.freeze({ x: nominal.x, y: nominal.y + 1n }),
+    ]
+    for (const nb of neighbors) {
+      if (nb.x < 0n || nb.x >= g || nb.y < 0n || nb.y >= g) {
+        continue
+      }
+      const k = coordKey(nb)
+      if (!seen.has(k)) {
+        seen.add(k)
+        out.push(Object.freeze({ next: nb, transCost: slipCost }))
+      }
+    }
+    return out
+  }
+
   runNoisyMultiObjectEvaluation(horizon: bigint = 20n): FactoredProductQuotientReport {
     const perSlotSize = this.config.gridSize * this.config.gridSize
     const factoredSum = this.config.objectCount * perSlotSize
     const jointSpace = bigintPow(perSlotSize, this.config.objectCount)
+    this.visionDiscrepancyChecks = 0n
 
-    // Initial positions: Slot 0 approaches and pushes Slot 1 through the opaque 24x24 occluder
-    let trueCoords: GridCoord[] = [
-      Object.freeze({ x: 18n, y: 25n }),
-      Object.freeze({ x: 24n, y: 25n }),
-      Object.freeze({ x: 22n, y: 22n }),
-      Object.freeze({ x: 40n, y: 21n }),
+    const sim = new OpaqueFactoredSceneSimulator(this.config)
+
+    // Phase 1: Unoccluded raw training rollout to empirically learn slot dynamics & sparse coupling
+    const trainActions: readonly ShuttleAction[] = [
+      'east',
+      'east',
+      'east',
+      'north',
+      'south',
+      'west',
+      'wait',
+      'east',
+      'east',
+    ]
+    let trainTrue: readonly GridCoord[] = [
+      Object.freeze({ x: 4n, y: 4n }),
+      Object.freeze({ x: 6n, y: 4n }),
+      Object.freeze({ x: 2n, y: 10n }),
+      Object.freeze({ x: 58n, y: 10n }),
+    ]
+    const trainObsList: FactoredRawObservation[] = [sim.emitRawObservation(trainTrue, 0n, false).observation]
+    for (let i = 0; i < trainActions.length; i += 1) {
+      trainTrue = sim.stepAll(trainTrue, trainActions[i]!)
+      trainObsList.push(sim.emitRawObservation(trainTrue, BigInt(i + 1), false).observation)
+    }
+
+    const learnedModel = this.learnFactoredDynamicsFromRollout(trainObsList, trainActions)
+
+    // Phase 2: Held-out noisy occluded evaluation using ONLY `learnedModel`!
+    // All 4 objects start unoccluded at t=0, then enter & cross the 24x24 opaque occluder
+    // [20..43] x [20..43], with Slot 0 pushing Slot 1 across blackout and 1-mic ticks.
+    let trueCoords: readonly GridCoord[] = [
+      Object.freeze({ x: 16n, y: 25n }),
+      Object.freeze({ x: 19n, y: 25n }),
+      Object.freeze({ x: 19n, y: 19n }),
+      Object.freeze({ x: 44n, y: 19n }),
     ]
 
     const shuttlePlan: ShuttleAction[] = []
     for (let t = 0n; t < horizon; t += 1n) {
-      if (t === 15n) {
-        shuttlePlan.push('wait')
-      } else {
-        shuttlePlan.push('east')
-      }
+      shuttlePlan.push(t === 15n ? 'wait' : 'east')
     }
 
-    const maxRetainedRank = finiteCost(4n)
-    const obs0 = this.emitRawObservation(trueCoords, 0n, false)
+    const maxRetainedRank = finiteCost(5n)
+    const slipCost = finiteCost(4n)
+    const emitted0 = sim.emitRawObservation(trueCoords, 0n, false)
+    const obs0 = emitted0.observation
+
+    // Verify coarseVisionTiles is genuinely load-bearing on unoccluded hypotheses
+    const emptyTiles: readonly bigint[] = Object.freeze(Array.from({ length: 64 }, () => 0n))
+    const unoccludedCostLive = this.slotObsDiscrepancy(
+      trueCoords[0]!,
+      obs0.acousticBands[0]!,
+      obs0.coarseVisionTiles,
+    )
+    const unoccludedCostMasked = this.slotObsDiscrepancy(
+      trueCoords[0]!,
+      obs0.acousticBands[0]!,
+      emptyTiles,
+    )
+    const visionMaskIncreasesUnoccludedCost = costLt(unoccludedCostLive, unoccludedCostMasked)
 
     // Factored slot beliefs: K = 4 independent RankedBeliefs over Z_k (never 4096^4 joint space!)
     let slotBeliefs: RankedBelief<GridCoord>[] = [
-      this.initializeSlotBelief(obs0.acousticBands[0]!, maxRetainedRank),
-      this.initializeSlotBelief(obs0.acousticBands[1]!, maxRetainedRank),
-      this.initializeSlotBelief(obs0.acousticBands[2]!, maxRetainedRank),
-      this.initializeSlotBelief(obs0.acousticBands[3]!, maxRetainedRank),
+      this.initializeSlotBelief(obs0.acousticBands[0]!, obs0.coarseVisionTiles, maxRetainedRank),
+      this.initializeSlotBelief(obs0.acousticBands[1]!, obs0.coarseVisionTiles, maxRetainedRank),
+      this.initializeSlotBelief(obs0.acousticBands[2]!, obs0.coarseVisionTiles, maxRetainedRank),
+      this.initializeSlotBelief(obs0.acousticBands[3]!, obs0.coarseVisionTiles, maxRetainedRank),
     ]
 
     // Naive Pow(S) tracker for Slot 0 (strict exact matching, zero amnesia fallback)
@@ -1543,11 +2380,23 @@ export class FactoredProductQuotient {
 
     let totalObjectTicks = 0n
     let occludedObjectTicks = 0n
+    let blindBlackoutObjectTicks = 0n
+    let degradedOneMicObjectTicks = 0n
     let coupledPushEventsObserved = 0n
     let transitionPredictionExactCount = 0n
     let rankedTrackedExactCount = 0n
     let rankedOccludedExactCount = 0n
     let anomalySpikesOnCorruptedTicks = 0n
+    let corruptedAllSlotsAnomalySlotTicks = 0n
+    let cleanSlotAnomalyCount = 0n
+    let confusableRivalZeroObsCostSlotTicks = 0n
+
+    // Secondary low-slip trellis on Slot 0 verifying multi-tick recovery from temporary rival override
+    // across an intervening 100%-blackout even tick (corrupted t=3: slip 2 < obs 3 -> blackout t=4 -> unique recovery t=5)
+    let overrideSlot0Belief = slotBeliefs[0]!
+    let overrideRivalTookZeroAt3 = false
+    let overrideTrueSurvivedAt3 = false
+    let overrideTrueRecoveredAt5 = false
 
     const auditTick = (coords: readonly GridCoord[], beliefs: readonly RankedBelief<GridCoord>[]) => {
       for (let k = 0; k < 4; k += 1) {
@@ -1575,23 +2424,35 @@ export class FactoredProductQuotient {
       const tick = BigInt(i + 1)
       const corrupt = isDeterministicNoiseTick(tick)
 
-      // 1. Predict next factored coordinates purely from current factored slot estimates
+      // 1. Predict next factored coordinates purely from `learnedModel` (zero hardcoded physics!)
       const estPrev = slotBeliefs.map(b => b.mostPlausibleStates()[0]!)
-      const pred0 = this.stepSlot0(estPrev[0]!, act)
-      const pred1 = this.stepSlot1Coupled(estPrev[1]!, estPrev[0]!, pred0)
-      const pred2 = this.stepSlot2Exogenous(estPrev[2]!)
-      const pred3 = this.stepSlot3Exogenous(estPrev[3]!)
-      const predictedCoords = [pred0, pred1, pred2, pred3]
+      const predictedCoords: GridCoord[] = Array.from({ length: 4 }, (_, k) => estPrev[k]!)
+      // First pass: non-coupled slots; second pass: coupled slots using predicted driver transitions
+      for (let k = 0; k < 4; k += 1) {
+        const rule = learnedModel.slotRules[k]!
+        if (rule.kind !== 'contact_coupled') {
+          predictedCoords[k] = this.predictSlotWithLearnedModel(rule, estPrev[k]!, act)
+        }
+      }
+      for (let k = 0; k < 4; k += 1) {
+        const rule = learnedModel.slotRules[k]!
+        if (rule.kind === 'contact_coupled') {
+          predictedCoords[k] = this.predictSlotWithLearnedModel(
+            rule,
+            estPrev[k]!,
+            act,
+            estPrev[rule.driverSlot],
+            predictedCoords[rule.driverSlot],
+          )
+        }
+      }
 
-      // 2. Step ground-truth environment
-      const next0 = this.stepSlot0(trueCoords[0]!, act)
-      const next1 = this.stepSlot1Coupled(trueCoords[1]!, trueCoords[0]!, next0)
-      if (coordKey(next1) !== coordKey(trueCoords[1]!)) {
+      // 2. Step opaque ground-truth simulator
+      const prevTrue1 = trueCoords[1]!
+      trueCoords = sim.stepAll(trueCoords, act)
+      if (coordKey(trueCoords[1]!) !== coordKey(prevTrue1)) {
         coupledPushEventsObserved += 1n
       }
-      const next2 = this.stepSlot2Exogenous(trueCoords[2]!)
-      const next3 = this.stepSlot3Exogenous(trueCoords[3]!)
-      trueCoords = [next0, next1, next2, next3]
 
       for (let k = 0; k < 4; k += 1) {
         if (coordKey(predictedCoords[k]!) === coordKey(trueCoords[k]!)) {
@@ -1599,84 +2460,121 @@ export class FactoredProductQuotient {
         }
       }
 
-      // 3. Observe noisy raw packets and update factored RankedBelief slots
-      const obs = this.emitRawObservation(trueCoords, tick, corrupt)
+      // 3. Emit raw noisy occluded observation packet
+      const emitted = sim.emitRawObservation(trueCoords, tick, corrupt)
+      const obs = emitted.observation
 
-      const upd0 = slotBeliefs[0]!.stepWithDiscrepancy(
+      // Audit occlusion sensory degradation counts & confusable valid-codeword property
+      for (let k = 0; k < 4; k += 1) {
+        const band = obs.acousticBands[k]!
+        if (this.isOccluded(trueCoords[k]!)) {
+          if (band.length === 0) {
+            blindBlackoutObjectTicks += 1n
+          } else if (band.length === 1) {
+            degradedOneMicObjectTicks += 1n
+          }
+        }
+        if (corrupt && emitted.rivals[k] !== null) {
+          const rival = emitted.rivals[k]!
+          const rCost = this.slotObsDiscrepancy(rival, band, obs.coarseVisionTiles)
+          const tCost = this.slotObsDiscrepancy(trueCoords[k]!, band, obs.coarseVisionTiles)
+          if (
+            coordKey(rival) !== coordKey(trueCoords[k]!) &&
+            costEq(rCost, ZERO_COST) &&
+            isFiniteCost(tCost) &&
+            tCost.value > 0n
+          ) {
+            confusableRivalZeroObsCostSlotTicks += 1n
+          }
+        }
+      }
+
+      // 4. Update all 4 factored RankedBelief slots using ONLY `learnedModel` + live vision + audio
+      const nextBeliefs: RankedBelief<GridCoord>[] = []
+      const anomalies: DiscreteCost[] = []
+      for (let k = 0; k < 4; k += 1) {
+        const rule = learnedModel.slotRules[k]!
+        const band = obs.acousticBands[k]!
+        const upd = slotBeliefs[k]!.stepWithDiscrepancy(
+          act,
+          (c, a) => {
+            const nom =
+              rule.kind === 'contact_coupled'
+                ? this.predictSlotWithLearnedModel(
+                    rule,
+                    c,
+                    a,
+                    estPrev[rule.driverSlot],
+                    predictedCoords[rule.driverSlot],
+                  )
+                : this.predictSlotWithLearnedModel(rule, c, a)
+            return this.learnedSlipTransitions(nom, c, slipCost)
+          },
+          band,
+          (c, b) => this.slotObsDiscrepancy(c, b, obs.coarseVisionTiles),
+          maxRetainedRank,
+        )
+        nextBeliefs.push(upd.belief)
+        anomalies.push(upd.anomalySpike)
+      }
+
+      // Low-slip override witness on Slot 0 (slipCost = 2n < 3-mic rival discrepancy 3n!)
+      const rule0Override = learnedModel.slotRules[0]!
+      overrideSlot0Belief = overrideSlot0Belief.stepWithDiscrepancy(
         act,
         (c, a) => {
-          const nxt = this.stepSlot0(c, a)
-          return coordKey(nxt) === coordKey(c)
-            ? [Object.freeze({ next: nxt, transCost: ZERO_COST })]
-            : [
-                Object.freeze({ next: nxt, transCost: ZERO_COST }),
-                Object.freeze({ next: c, transCost: finiteCost(3n) }),
-              ]
+          const nom = this.predictSlotWithLearnedModel(rule0Override, c, a)
+          return this.learnedSlipTransitions(nom, c, finiteCost(2n))
         },
         obs.acousticBands[0]!,
-        (c, band) => this.slotObsDiscrepancy(c, band),
-        maxRetainedRank,
-      )
+        (c, b) => this.slotObsDiscrepancy(c, b, obs.coarseVisionTiles),
+        finiteCost(5n),
+      ).belief
+      if (tick === 3n && emitted.rivals[0] !== null) {
+        const top3 = overrideSlot0Belief.plausibleCut(ZERO_COST)
+        overrideRivalTookZeroAt3 =
+          top3.contains(emitted.rivals[0]!) && !top3.contains(trueCoords[0]!)
+        const trueRank3 = overrideSlot0Belief.rankOf(trueCoords[0]!)
+        overrideTrueSurvivedAt3 = isFiniteCost(trueRank3) && trueRank3.value > 0n
+      } else if (tick === 5n) {
+        const top5 = overrideSlot0Belief.plausibleCut(ZERO_COST).states()
+        overrideTrueRecoveredAt5 =
+          top5.length === 1 && coordKey(top5[0]!) === coordKey(trueCoords[0]!)
+      }
 
-      // Sparse coupling edge (0 -> 1): Slot 1 uses Slot 0's prior & predicted transitions
-      const prev0Top = estPrev[0]!
-      const next0Top = this.stepSlot0(prev0Top, act)
-      const upd1 = slotBeliefs[1]!.stepWithDiscrepancy(
-        act,
-        c1 => {
-          const pushed = this.stepSlot1Coupled(c1, prev0Top, next0Top)
-          return coordKey(pushed) === coordKey(c1)
-            ? [Object.freeze({ next: pushed, transCost: ZERO_COST })]
-            : [
-                Object.freeze({ next: pushed, transCost: ZERO_COST }),
-                Object.freeze({ next: c1, transCost: finiteCost(3n) }),
-              ]
-        },
-        obs.acousticBands[1]!,
-        (c, band) => this.slotObsDiscrepancy(c, band),
-        maxRetainedRank,
-      )
+      slotBeliefs = nextBeliefs
 
-      const upd2 = slotBeliefs[2]!.stepWithDiscrepancy(
-        act,
-        c => [
-          Object.freeze({ next: this.stepSlot2Exogenous(c), transCost: ZERO_COST }),
-          Object.freeze({ next: c, transCost: finiteCost(3n) }),
-        ],
-        obs.acousticBands[2]!,
-        (c, band) => this.slotObsDiscrepancy(c, band),
-        maxRetainedRank,
-      )
-
-      const upd3 = slotBeliefs[3]!.stepWithDiscrepancy(
-        act,
-        c => [
-          Object.freeze({ next: this.stepSlot3Exogenous(c), transCost: ZERO_COST }),
-          Object.freeze({ next: c, transCost: finiteCost(3n) }),
-        ],
-        obs.acousticBands[3]!,
-        (c, band) => this.slotObsDiscrepancy(c, band),
-        maxRetainedRank,
-      )
-
-      slotBeliefs = [upd0.belief, upd1.belief, upd2.belief, upd3.belief]
-      if (
-        corrupt &&
-        isFiniteCost(upd0.anomalySpike) &&
-        upd0.anomalySpike.value > 0n &&
-        isFiniteCost(upd1.anomalySpike) &&
-        upd1.anomalySpike.value > 0n
-      ) {
+      // Audit anomaly spikes across ALL 4 slots AND clean ticks!
+      let corruptedAllFourSpiked = true
+      for (let k = 0; k < 4; k += 1) {
+        const sp = anomalies[k]!
+        if (corrupt) {
+          if (isFiniteCost(sp) && sp.value > 0n) {
+            corruptedAllSlotsAnomalySlotTicks += 1n
+          } else {
+            corruptedAllFourSpiked = false
+          }
+        } else if (!costEq(sp, ZERO_COST)) {
+          cleanSlotAnomalyCount += 1n
+        }
+      }
+      if (corrupt && corruptedAllFourSpiked) {
         anomalySpikesOnCorruptedTicks += 1n
       }
 
-      // Naive Pow(S) on Slot 0 without amnesia fallback
+      // Naive Pow(S) on Slot 0 without amnesia fallback (using learned rule + raw band)
       if (!naivePowSlot0.isEmpty()) {
-        const obsBand0Key = obs.acousticBands[0]!.map(v => v.toString()).join(',')
+        const band0 = obs.acousticBands[0]!
+        const obsBand0Key = band0.map(v => v.toString()).join(',')
+        const rule0 = learnedModel.slotRules[0]!
         const nxtPow = naivePowSlot0.stepWithObservation(
-          (c, a) => this.stepSlot0(c, a),
+          (c, a) => this.predictSlotWithLearnedModel(rule0, c, a),
           act,
-          c => this.acousticForCoord(c).map(v => v.toString()).join(','),
+          c => {
+            if (band0.length === 0) return ''
+            if (band0.length === 1) return (this.acousticForCoord(c)[0] ?? 0n).toString()
+            return this.acousticForCoord(c).map(v => v.toString()).join(',')
+          },
           obsBand0Key,
         )
         naivePowSlot0 = nxtPow ?? FiniteBeliefSet.empty(coordKey)
@@ -1696,9 +2594,15 @@ export class FactoredProductQuotient {
       factoredRepresentationSum: factoredSum,
       monolithicJointStateSpace: jointSpace,
       compressionFactor: jointSpace / factoredSum,
-      sparseCouplingEdges: this.couplingEdges,
+      sparseCouplingEdges: learnedModel.discoveredCouplingEdges,
+      learnedFromRawRollout: true,
+      trainingRolloutTicks: learnedModel.trainingTicks,
       totalObjectTicks,
       occludedObjectTicks,
+      blindBlackoutObjectTicks,
+      degradedOneMicObjectTicks,
+      visionTilesDiscrepancyEvaluations: this.visionDiscrepancyChecks,
+      visionMaskIncreasesUnoccludedCost,
       coupledPushEventsObserved,
       transitionPredictionExactCount,
       transitionPredictionRate: makeRatio(transitionPredictionExactCount, predTotal),
@@ -1710,6 +2614,11 @@ export class FactoredProductQuotient {
           ? makeRatio(rankedOccludedExactCount, occludedObjectTicks)
           : ONE_RATIO,
       anomalySpikesOnCorruptedTicks,
+      corruptedAllSlotsAnomalySlotTicks,
+      cleanSlotAnomalyCount,
+      confusableRivalZeroObsCostSlotTicks,
+      confusableRivalOverrideRecovered:
+        overrideRivalTookZeroAt3 && overrideTrueSurvivedAt3 && overrideTrueRecoveredAt5,
       naivePowersetCollapsedToEmpty: naivePowCollapseTick !== null,
       naivePowersetCollapseTick: naivePowCollapseTick,
     })

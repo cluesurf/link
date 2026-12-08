@@ -782,11 +782,11 @@ structure LadderState where
 def hammingWeight (b : List Bool) : Nat :=
   (b.filter id).length
 
-/-- Exhaustive constructive enumeration of all `2^T` bitstrings of length `T`. -/
-def allBitStrings : Nat → List (List Bool)
+/-- Exhaustive constructive enumeration of all `2^T` 1-bit ladder transcripts of length `T`. -/
+def allTranscriptBits : Nat → List (List Bool)
   | 0 => [[]]
   | t + 1 =>
-    let prev := allBitStrings t
+    let prev := allTranscriptBits t
     prev.map (fun b => false :: b) ++ prev.map (fun b => true :: b)
 
 /-- One deterministic 1-bit ladder readout step: accepts `candScore` iff `candScore ≤ maxScore`
@@ -810,31 +810,31 @@ def runAdaptiveLadder (maxScore delta : Nat) (propose : List Bool → Nat) :
     let st' := runAdaptiveLadder maxScore delta propose t st
     ladderStep maxScore delta st' (propose st'.transcript)
 
-private theorem allBitStrings_length (T : Nat) : (allBitStrings T).length = 2 ^ T := by
+private theorem allTranscriptBits_length (T : Nat) : (allTranscriptBits T).length = 2 ^ T := by
   induction T with
   | zero => rfl
   | succ t ih =>
-    simp only [allBitStrings, List.length_append, List.length_map, ih, Nat.pow_succ, Nat.mul_two]
+    simp only [allTranscriptBits, List.length_append, List.length_map, ih, Nat.pow_succ, Nat.mul_two]
 
-private theorem mem_allBitStrings_of_length : ∀ (T : Nat) (b : List Bool),
-    b.length = T → b ∈ allBitStrings T
+private theorem mem_allTranscriptBits_of_length : ∀ (T : Nat) (b : List Bool),
+    b.length = T → b ∈ allTranscriptBits T
   | 0, [], _ => List.Mem.head _
   | 0, _ :: _, h => by cases h
   | t + 1, [], h => by cases h
   | t + 1, false :: rest, h =>
-    List.mem_append_left _ (List.mem_map.mpr ⟨rest, mem_allBitStrings_of_length t rest (Nat.succ.inj h), rfl⟩)
+    List.mem_append_left _ (List.mem_map.mpr ⟨rest, mem_allTranscriptBits_of_length t rest (Nat.succ.inj h), rfl⟩)
   | t + 1, true :: rest, h =>
-    List.mem_append_right _ (List.mem_map.mpr ⟨rest, mem_allBitStrings_of_length t rest (Nat.succ.inj h), rfl⟩)
+    List.mem_append_right _ (List.mem_map.mpr ⟨rest, mem_allTranscriptBits_of_length t rest (Nat.succ.inj h), rfl⟩)
 
-private theorem allBitStrings_nodup (T : Nat) : (allBitStrings T).Nodup := by
+private theorem allTranscriptBits_nodup (T : Nat) : (allTranscriptBits T).Nodup := by
   induction T with
   | zero =>
     exact List.nodup_cons.mpr ⟨fun h => (by cases h), List.nodup_nil⟩
   | succ t ih =>
-    dsimp only [allBitStrings]
-    have hMapF : ((allBitStrings t).map (fun b => false :: b)).Nodup :=
+    dsimp only [allTranscriptBits]
+    have hMapF : ((allTranscriptBits t).map (fun b => false :: b)).Nodup :=
       ih.map (fun b => false :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
-    have hMapT : ((allBitStrings t).map (fun b => true :: b)).Nodup :=
+    have hMapT : ((allTranscriptBits t).map (fun b => true :: b)).Nodup :=
       ih.map (fun b => true :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
     refine List.nodup_append.mpr ⟨hMapF, hMapT, ?_⟩
     intro x hxF y hyT hEq
@@ -887,11 +887,11 @@ private theorem pow_add_pred_le_succ_pow (a K : Nat) :
     exact Nat.le_trans (hL ▸ hMul) hR
 
 private theorem bounded_transcript_cardinality_bound : ∀ (T K : Nat),
-    ((allBitStrings T).filter (fun b => decide (hammingWeight b ≤ K))).length ≤ (T + 1) ^ K
+    ((allTranscriptBits T).filter (fun b => decide (hammingWeight b ≤ K))).length ≤ (T + 1) ^ K
   | 0, K => by
-    simp [allBitStrings, hammingWeight]
+    simp [allTranscriptBits, hammingWeight]
   | t + 1, 0 => by
-    dsimp only [allBitStrings]
+    dsimp only [allTranscriptBits]
     rw [List.filter_append, List.length_append, filter_true_prefix_zero, Nat.add_zero]
     rw [filter_map_length]
     have hEq : (fun b : List Bool => decide (hammingWeight (false :: b) ≤ 0)) =
@@ -902,7 +902,7 @@ private theorem bounded_transcript_cardinality_bound : ∀ (T K : Nat),
     simp only [Nat.pow_zero] at hPrev ⊢
     exact hPrev
   | t + 1, k + 1 => by
-    dsimp only [allBitStrings]
+    dsimp only [allTranscriptBits]
     rw [List.filter_append, List.length_append, filter_map_length, filter_map_length]
     have hF : (fun b : List Bool => decide (hammingWeight (false :: b) ≤ k + 1)) =
         (fun b : List Bool => decide (hammingWeight b ≤ k + 1)) := by
@@ -923,8 +923,8 @@ private theorem bounded_transcript_cardinality_bound : ∀ (T K : Nat),
     exact Nat.le_trans (Nat.add_le_add h1 h2) (pow_add_pred_le_succ_pow (t + 1) k)
 
 /-- Blum-Hardt 1-bit Deterministic Ladder Adaptive Promotion and Constructive Transcript Cardinality Bound:
-1. For ANY adaptive proposer `propose : List Bool → Nat` running `T` rounds with ceiling `maxScore`, initial score `s0 ≤ maxScore`, and strict promotion margin `delta > 0` (`candScore > bestScore + delta`), the final state satisfies `promotions ≤ (maxScore - s0) / delta`, exact Hamming weight `hammingWeight transcript = promotions`, exact length `T`, and membership in the duplicate-free bounded-weight transcript pool `(allBitStrings T).filter (hammingWeight ≤ (maxScore - s0) / delta)`.
-2. Constructive transcript cardinality bound: for ALL `T K : Nat`, `allBitStrings T` is a duplicate-free enumeration of all `2^T` bitstrings of length `T` whose Hamming-weight `≤ K` subset has cardinality `≤ (T + 1) ^ K`. -/
+1. For ANY adaptive proposer `propose : List Bool → Nat` running `T` rounds with ceiling `maxScore`, initial score `s0 ≤ maxScore`, and strict promotion margin `delta > 0` (`candScore > bestScore + delta`), the final state satisfies `promotions ≤ (maxScore - s0) / delta`, exact Hamming weight `hammingWeight transcript = promotions`, exact length `T`, and membership in the duplicate-free bounded-weight transcript pool `(allTranscriptBits T).filter (hammingWeight ≤ (maxScore - s0) / delta)`.
+2. Constructive transcript cardinality bound: for ALL `T K : Nat`, `allTranscriptBits T` is a duplicate-free enumeration of all `2^T` bitstrings of length `T` whose Hamming-weight `≤ K` subset has cardinality `≤ (T + 1) ^ K`. -/
 theorem blum_hardt_ladder_promotion_bound (maxScore delta s0 : Nat)
     (hDelta : 0 < delta) (hs0 : s0 ≤ maxScore)
     (propose : List Bool → Nat) (T : Nat) :
@@ -937,12 +937,12 @@ theorem blum_hardt_ladder_promotion_bound (maxScore delta s0 : Nat)
     stF.promotions ≤ K ∧
     hammingWeight stF.transcript = stF.promotions ∧
     stF.transcript.length = T ∧
-    stF.transcript ∈ (allBitStrings T).filter (fun b => decide (hammingWeight b ≤ K)) ∧
-    (allBitStrings T).length = 2 ^ T ∧
-    (allBitStrings T).Nodup ∧
-    ((allBitStrings T).filter (fun b => decide (hammingWeight b ≤ K))).length ≤ (T + 1) ^ K ∧
+    stF.transcript ∈ (allTranscriptBits T).filter (fun b => decide (hammingWeight b ≤ K)) ∧
+    (allTranscriptBits T).length = 2 ^ T ∧
+    (allTranscriptBits T).Nodup ∧
+    ((allTranscriptBits T).filter (fun b => decide (hammingWeight b ≤ K))).length ≤ (T + 1) ^ K ∧
     (∀ T' K' : Nat,
-      ((allBitStrings T').filter (fun b => decide (hammingWeight b ≤ K'))).length ≤ (T' + 1) ^ K') := by
+      ((allTranscriptBits T').filter (fun b => decide (hammingWeight b ≤ K'))).length ≤ (T' + 1) ^ K') := by
   have hInv : ∀ (t : Nat),
       let stF := runAdaptiveLadder maxScore delta propose t ⟨s0, 0, []⟩
       stF.bestScore ≤ maxScore ∧
@@ -982,11 +982,11 @@ theorem blum_hardt_ladder_promotion_bound (maxScore delta s0 : Nat)
   have hDiv : (runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩).promotions ≤ (maxScore - s0) / delta :=
     (Nat.le_div_iff_mul_le hDelta).mpr hProd
   have hMem : (runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩).transcript ∈
-      (allBitStrings T).filter (fun b => decide (hammingWeight b ≤ (maxScore - s0) / delta)) := by
-    refine List.mem_filter.mpr ⟨mem_allBitStrings_of_length T _ hLen, ?_⟩
+      (allTranscriptBits T).filter (fun b => decide (hammingWeight b ≤ (maxScore - s0) / delta)) := by
+    refine List.mem_filter.mpr ⟨mem_allTranscriptBits_of_length T _ hLen, ?_⟩
     rw [hHam]
     exact decide_eq_true hDiv
-  exact ⟨hMax, hMono, hProd, hDiv, hHam, hLen, hMem, allBitStrings_length T, allBitStrings_nodup T,
+  exact ⟨hMax, hMono, hProd, hDiv, hHam, hLen, hMem, allTranscriptBits_length T, allTranscriptBits_nodup T,
     bounded_transcript_cardinality_bound T ((maxScore - s0) / delta),
     bounded_transcript_cardinality_bound⟩
 

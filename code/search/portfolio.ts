@@ -1846,17 +1846,81 @@ export function formatLevinProgram(prog: LevinProgramAst): string {
 }
 
 /**
- * Computes exact floor(log2(B / t)) — the strict Levin universal search regime bound
- * DL(p*) <= floor(log2(B / t(p*))). Returns -1n when B < t or t <= 0n.
+ * Computes exact floor(log2(B / t)) - 1 — the strict Levin universal search regime bound
+ * accounting for cumulative phase overhead 2 * t * 2^{DL(p*)} <= B:
+ *   DL(p*) <= floor(log2(B / t(p*))) - 1.
+ * Returns -1n when B < 2 * t or t <= 0n.
  */
 export function levinMaxDescriptionLength(
   budgetOperations: bigint,
   runtimeSteps: bigint,
 ): bigint {
-  if (runtimeSteps <= 0n || budgetOperations < runtimeSteps) {
+  if (runtimeSteps <= 0n || budgetOperations < 2n * runtimeSteps) {
     return -1n
   }
-  return bigintIntLog2Floor(budgetOperations / runtimeSteps)
+  return bigintIntLog2Floor(budgetOperations / runtimeSteps) - 1n
+}
+
+/**
+ * Deterministic 3-color DFS acyclicity verifier for Levin library macros.
+ * Throws fail-closed if any direct or mutual macro recursion cycle exists.
+ */
+export function validateAcyclicLevinMacros(
+  libraryMacros: readonly { readonly name: string; readonly program: LevinProgramAst }[],
+  baseOpCount: number,
+): void {
+  const m = libraryMacros.length
+  if (m === 0) {
+    return
+  }
+  const collectDeps = (node: LevinProgramAst, out: Set<number>): void => {
+    switch (node.kind) {
+      case 'prim': {
+        const idx = node.opIndex - baseOpCount
+        if (idx >= 0 && idx < m) {
+          out.add(idx)
+        }
+        return
+      }
+      case 'seq':
+        collectDeps(node.first, out)
+        collectDeps(node.second, out)
+        return
+      case 'loop':
+      case 'repeat':
+        collectDeps(node.body, out)
+        return
+    }
+  }
+
+  const adj: number[][] = Array.from({ length: m }, (_, i) => {
+    const deps = new Set<number>()
+    collectDeps(libraryMacros[i]!.program, deps)
+    return [...deps].sort((a, b) => a - b)
+  })
+
+  // 0 = unvisited, 1 = visiting, 2 = visited
+  const color = new Int8Array(m)
+  const dfs = (u: number): void => {
+    color[u] = 1
+    for (const v of adj[u] ?? []) {
+      if (color[v] === 1) {
+        const uName = libraryMacros[u]?.name ?? `macro_${u}`
+        const vName = libraryMacros[v]?.name ?? `macro_${v}`
+        throw new Error(`Cyclic Levin library macro detected: '${uName}' -> '${vName}'`)
+      }
+      if (color[v] === 0) {
+        dfs(v)
+      }
+    }
+    color[u] = 2
+  }
+
+  for (let i = 0; i < m; i += 1) {
+    if (color[i] === 0) {
+      dfs(i)
+    }
+  }
 }
 
 /**
@@ -2035,6 +2099,7 @@ export function solveLevinEnumeration<S, A>(
         ? options.maxBranching
         : initialOps.length
   const libraryMacros = options.libraryMacros ?? []
+  validateAcyclicLevinMacros(libraryMacros, baseOpCount)
   const symbolCount = baseOpCount + libraryMacros.length
 
   if (symbolCount === 0) {
@@ -2056,6 +2121,10 @@ export function solveLevinEnumeration<S, A>(
       const frame = vm.stack.pop()
       if (frame === undefined) {
         break
+      }
+      // Unbypassable operation metering on EVERY AST frame pop (seq/loop/repeat/macro/prim)
+      if (!tracker.consumeOperation()) {
+        return 'budget_exhausted'
       }
       if (frame.kind === 'repeat_rem') {
         if (frame.remaining > 0n) {
@@ -2096,10 +2165,6 @@ export function solveLevinEnumeration<S, A>(
         }
         vm.stack.push({ kind: 'ast', node: macro.program })
         continue
-      }
-
-      if (!tracker.consumeOperation()) {
-        return 'budget_exhausted'
       }
 
       const action =

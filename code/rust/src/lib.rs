@@ -325,7 +325,7 @@ impl ProblemGraph {
         let mut best_meet: Option<usize> = None;
         let mut states_expanded = 0usize;
 
-        let mut consider_meet = |m: usize,
+        let consider_meet = |m: usize,
                                  cand_total: u64,
                                  cand_hops: u32,
                                  best_cost: &mut u64,

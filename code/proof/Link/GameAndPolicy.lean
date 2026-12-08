@@ -249,7 +249,7 @@ def allTwoCurtainObs : List TwoCurtainObs :=
 
 /-- Spohn transition cost `τ` for the Two-Curtain POMDP on `Fin 4`. -/
 def twoCurtainTau (s : Fin 4) (a : TwoCurtainAction) (s' : Fin 4) : Cost :=
-  if twoCurtainToFin (twoCurtainStep (finToTwoCurtain s) a) == s' then Cost.finite 0 else Cost.inf
+  if (twoCurtainToFin (twoCurtainStep (finToTwoCurtain s) a)).val == s'.val then Cost.finite 0 else Cost.inf
 
 /-- Spohn observation cost `λ` for the Two-Curtain POMDP on `Fin 4` (emitting `seeLeft`/`seeRight` only on `hiddenLeft`/`hiddenRight`). -/
 def twoCurtainLam (s' : Fin 4) (o : TwoCurtainObs) : Cost :=
@@ -584,9 +584,10 @@ private theorem argMinFin_spec {n : Nat} (hn : 0 < n) (f : Fin n → Int) :
   exact (hStep (List.finRange n) ⟨0, hn⟩).2 j (List.mem_finRange j)
 
 private theorem argMinFin_eq_finMinInt {n : Nat} (hn : 0 < n) (f : Fin n → Int) :
-    f (argMinFin hn f) = finMinInt hn f :=
-  Int.le_antisymm (le_finMinInt hn f (f (argMinFin hn f)) (argMinFin_spec hn f))
-    (finMinInt_le hn f (argMinFin hn f))
+    f (argMinFin hn f) = finMinInt hn f := by
+  have h1 := le_finMinInt hn f (f (argMinFin hn f)) (argMinFin_spec hn f)
+  have h2 := finMinInt_le hn f (argMinFin hn f)
+  omega
 
 /-- General Finite `Fin m × Fin n` Zero-Sum Saddle-Free Minimax Obstruction:
 1. Weak minimax duality: `pureMaximin ≤ pureMinimax` for every finite payoff matrix `U : Fin m → Fin n → Int`.
@@ -632,7 +633,10 @@ theorem finite_game_saddle_free_minimax_obstruction {m n : Nat} (hm : 0 < m) (hn
   have hCum : adaptiveCumulativePayoff U π adv T ≤ (T : Int) * pureMaximin hm hn U := by
     induction T with
     | zero =>
-      simp [adaptiveCumulativePayoff]
+      dsimp only [adaptiveCumulativePayoff]
+      change (0 : Int) ≤ (0 : Int) * pureMaximin hm hn U
+      rw [Int.zero_mul]
+      exact Int.le_refl 0
     | succ t ih =>
       dsimp only [adaptiveCumulativePayoff]
       have hRt := hRound t

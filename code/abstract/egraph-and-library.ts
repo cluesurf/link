@@ -2309,9 +2309,6 @@ export function exactUniformCodeBits(vocabSize: bigint): bigint {
 }
 
 /**
- * Exact integer Kraft inequality verifier over an arbitrary map of symbol code lengths:
- *   sum_{s in S} 2^{-dl(s)} <= 1
-/**
  * Exact integer Kraft inequality audit over ALL active primitive operators A,
  * all promoted macros M_lib, AND the mandatory self-delimiting stop token `⊥`:
  *   sum_{e in A u M_lib} 2^{W - dl(e)} + 2^{W - dl(⊥)} <= 2^W
@@ -2567,6 +2564,35 @@ export function computeHuffmanCodeLengths(
   return result
 }
 
+/**
+ * Huffman prefix-code rebalancer that ALWAYS reserves the self-delimiting stop token `⊥`
+ * and includes every active primitive operator in `activePrimitives`, guaranteeing
+ *   sum_{e in A u M_lib} 2^{-dl(e)} + 2^{-dl(⊥)} <= 1
+ * so `sum_{p in L*} 2^{-DL_L(p)} <= 1` converges strictly (never diverges at |L| = 2^k).
+ */
+export function rebalanceCodeLengthsHuffman(
+  symbolWeights: ReadonlyMap<string, bigint>,
+  activePrimitives: readonly string[] = [],
+  stopTokenWeight: bigint = 1n,
+): Map<string, bigint> {
+  const weights = new Map<string, bigint>()
+  for (const prim of activePrimitives) {
+    weights.set(prim, 1n)
+  }
+  for (const [sym, w] of symbolWeights.entries()) {
+    const safeW = w < 1n ? 1n : w
+    weights.set(sym, safeW)
+  }
+  const existingStop = weights.get(LIBRARY_STOP_TOKEN)
+  const stopW = existingStop !== undefined && existingStop >= 1n
+    ? existingStop
+    : stopTokenWeight < 1n
+      ? 1n
+      : stopTokenWeight
+  weights.set(LIBRARY_STOP_TOKEN, stopW)
+  return computeHuffmanCodeLengths(weights)
+}
+
 export function compressOperatorLibrary(
   traces: readonly VerifiedTrace[],
   options: LibraryCompressionOptions = {},
@@ -2611,7 +2637,9 @@ export function compressOperatorLibrary(
         weights.set(tok, (weights.get(tok) ?? 1n) + 1n)
       }
     }
-    return computeHuffmanCodeLengths(weights)
+    // Always reserve dedicated stop token `⊥` with exact program-count weight alongside A u M_lib
+    const stopWeight = seqs.length > 0 ? BigInt(seqs.length) : 1n
+    return rebalanceCodeLengthsHuffman(weights, sortedBaseVocab, stopWeight)
   }
 
   const computeLibraryDL = (
@@ -2619,7 +2647,7 @@ export function compressOperatorLibrary(
     codes: ReadonlyMap<string, bigint>,
   ): bigint => {
     let bits = baseVocabSize * 2n
-    const fallbackBits = exactUniformCodeBits(baseVocabSize + BigInt(macros.length))
+    const fallbackBits = exactUniformCodeBits(baseVocabSize + BigInt(macros.length) + 1n)
     for (const m of macros) {
       bits += headerBitsPerMacro
       for (const tok of m.body) {
@@ -2634,10 +2662,11 @@ export function compressOperatorLibrary(
     codes: ReadonlyMap<string, bigint>,
     vocabSize: bigint,
   ): bigint => {
-    const fallbackBits = exactUniformCodeBits(vocabSize)
+    const fallbackBits = exactUniformCodeBits(vocabSize + 1n)
+    const stopBits = codes.get(LIBRARY_STOP_TOKEN) ?? fallbackBits
     let total = 0n
     for (const s of seqs) {
-      total += 1n
+      total += stopBits
       for (const tok of s) {
         total += codes.get(tok) ?? fallbackBits
       }
@@ -2769,7 +2798,7 @@ export function compressOperatorLibrary(
       const trialMacros = [...learnedMacros, draftMacro]
       const trialSeqs = currentSeqs.map(seq => rewriteSequenceWithMacros(seq, [draftMacro]))
       const trialCodes = buildCodeLengths(trialMacros, trialSeqs)
-      const trialKraft = verifySymbolKraftInequality(trialCodes)
+      const trialKraft = verifySymbolKraftInequality(trialCodes, sortedBaseVocab)
       if (!trialKraft.valid) {
         continue
       }
@@ -2900,7 +2929,7 @@ export function compressOperatorLibrary(
 
   const finalVocab = baseVocabSize + BigInt(learnedMacros.length)
   const symbolCodeLengths = buildCodeLengths(learnedMacros, currentSeqs)
-  const kraftReport = verifySymbolKraftInequality(symbolCodeLengths)
+  const kraftReport = verifySymbolKraftInequality(symbolCodeLengths, sortedBaseVocab)
   if (!kraftReport.valid) {
     throw new Error('Library compression violated Kraft prefix-code inequality')
   }

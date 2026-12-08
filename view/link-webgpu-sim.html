@@ -376,7 +376,7 @@
 
   .bitmask-bar {
     display: grid;
-    grid-template-columns: repeat(17, 1fr);
+    grid-template-columns: repeat(20, 1fr);
     gap: 2px;
     margin-bottom: 6px;
   }
@@ -569,10 +569,10 @@
     </div>
     <div id="frontierGrid" class="frontier-grid"></div>
     <div class="legend-row">
-      <span><span class="legend-swatch" style="background: var(--violet);"></span>Cyclic Key-Door (0..3)</span>
-      <span><span class="legend-swatch" style="background: var(--blue);"></span>3-Peg Hanoi (4..8)</span>
-      <span><span class="legend-swatch" style="background: var(--emerald);"></span>IntEGraph AST (9..12)</span>
-      <span><span class="legend-swatch" style="background: #e4e4e7;"></span>Spohn Partial-Obs (13..16)</span>
+      <span><span class="legend-swatch" style="background: var(--violet);"></span>Cyclic &amp; Directed (0..3)</span>
+      <span><span class="legend-swatch" style="background: var(--blue);"></span>Opaque Hanoi (4..11)</span>
+      <span><span class="legend-swatch" style="background: var(--emerald);"></span>IntEGraph AST (12..15)</span>
+      <span><span class="legend-swatch" style="background: #e4e4e7;"></span>Spohn Partial-Obs (16..19)</span>
     </div>
   </div>
 
@@ -600,14 +600,24 @@ const THRESH_BIAS = 536870912;
 const MAX_WG_PER_DIM = 65535;
 const WG_SIZE_X = 64;
 
+function u32DivCeil(a, b) {
+  const ba = BigInt(a);
+  const bb = BigInt(b);
+  return Number((ba + bb - 1n) / bb);
+}
+
+function u32DivFloor(a, b) {
+  return Number(BigInt(a) / BigInt(b));
+}
+
 function computeDispatch2D(totalInvocations) {
   if (totalInvocations <= 0) return { dx: 0, dy: 0, gridWidth: 0 };
-  const totalWgs = Math.ceil(totalInvocations / WG_SIZE_X);
+  const totalWgs = u32DivCeil(totalInvocations, WG_SIZE_X);
   if (totalWgs <= MAX_WG_PER_DIM) {
     return { dx: totalWgs, dy: 1, gridWidth: (totalWgs * WG_SIZE_X) >>> 0 };
   }
   const dx = MAX_WG_PER_DIM;
-  const dy = Math.ceil(totalWgs / MAX_WG_PER_DIM);
+  const dy = u32DivCeil(totalWgs, MAX_WG_PER_DIM);
   return { dx, dy, gridWidth: (dx * WG_SIZE_X) >>> 0 };
 }
 
@@ -1038,19 +1048,32 @@ function cyclicDistU32(srcCoord, dstCoord, modulus, scale) {
   const td = (dstCoord >>> 0) % (modulus >>> 0);
   const delta = td >= ts ? (td - ts) : ((modulus - ts) + td);
   if (scale === 1) return delta >>> 0;
-  const maxDelta = Math.floor((INF - 1) / scale);
+  const maxDelta = u32DivFloor(INF - 1, scale);
   if (delta > maxDelta) return (INF - 1) >>> 0;
   return (delta * scale) >>> 0;
+}
+
+function checkedMaxPathBound(numNodes, maxEdgeWeight) {
+  const span = numNodes > 1 ? BigInt(numNodes - 1) : 0n;
+  const bound = span * BigInt(maxEdgeWeight >>> 0);
+  if (bound >= BigInt(INF)) {
+    throw new Error(`Lawvere u32 overflow hazard: (N-1)*max_w = ${bound} >= INF`);
+  }
+  return Number(bound);
 }
 
 function buildCsr(numNodes, edges) {
   const sorted = edges.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]));
   const dedup = [];
+  let maxEdgeWeight = 0;
   for (let i = 0; i < sorted.length; i++) {
     const e = sorted[i];
+    if ((e[2] >>> 0) >= INF) throw new Error("CSR edge weight must be strictly less than INF");
     if (dedup.length > 0 && dedup[dedup.length - 1][0] === e[0] && dedup[dedup.length - 1][1] === e[1]) continue;
+    if ((e[2] >>> 0) > maxEdgeWeight) maxEdgeWeight = e[2] >>> 0;
     dedup.push(e);
   }
+  checkedMaxPathBound(numNodes, maxEdgeWeight);
   const counts = new Uint32Array(numNodes);
   for (let i = 0; i < dedup.length; i++) counts[dedup[i][0]]++;
   const rowOffsets = new Uint32Array(numNodes + 1);
@@ -1066,7 +1089,7 @@ function buildCsr(numNodes, edges) {
     colIndices[i] = dedup[i][1] >>> 0;
     weights[i] = dedup[i][2] >>> 0;
   }
-  return { numNodes, numEdges: dedup.length, rowOffsets, colIndices, weights };
+  return { numNodes, numEdges: dedup.length, rowOffsets, colIndices, weights, maxEdgeWeight };
 }
 
 function reverseEdges(edges) {
@@ -1175,10 +1198,15 @@ function spohnBeliefCpu(sparseCsr, curRanks, actionForBelief, obsFaults) {
   return { nextRanks: next, minAnomalies: mins };
 }
 
+function lastWordMaskForTasks(numTasks, wordsPerMask) {
+  if (wordsPerMask === 0 || numTasks === 0) return 0;
+  const rem = numTasks % 32;
+  return rem === 0 ? (0xFFFFFFFF >>> 0) : (((1 << rem) - 1) >>> 0);
+}
+
 function paretoWideCpu(profiles, flatBitmasks, wordsPerMask, numTasks) {
   const m = profiles.length;
-  const rem = numTasks % 32;
-  const lwm = rem === 0 ? 0xFFFFFFFF >>> 0 : (((1 << rem) - 1) >>> 0);
+  const lwm = lastWordMaskForTasks(numTasks, wordsPerMask);
   const keep = new Uint32Array(m);
 
   for (let i = 0; i < m; i++) {

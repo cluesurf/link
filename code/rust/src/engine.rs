@@ -3091,12 +3091,13 @@ struct InternalTask {
 }
 
 /// Candidate solution artifact returned by an agent for independent kernel verification.
+/// Note: opaque `ActionSequence` carries NO self-reported `search_steps` — the kernel enforces
+/// its own authoritative `KernelMeteredEnv` probe counter!
 #[derive(Clone, Debug)]
 enum CandidateSolution {
     ActionSequence {
         primitive_ops: Vec<usize>,
         claimed_exec_cost: u32,
-        search_steps: u32,
     },
     NodePath {
         nodes: Vec<usize>,
@@ -3207,7 +3208,6 @@ fn solve_cyclic_opaque(
                 CandidateSolution::ActionSequence {
                     primitive_ops: ops,
                     claimed_exec_cost: cost,
-                    search_steps: steps.max(1),
                 },
                 transitions,
             );
@@ -3306,7 +3306,6 @@ fn solve_cyclic_opaque(
                 CandidateSolution::ActionSequence {
                     primitive_ops: ops,
                     claimed_exec_cost: total_cost,
-                    search_steps: probe_steps.saturating_add(expanded).max(1),
                 },
                 transitions,
             );
@@ -3593,15 +3592,16 @@ fn solve_directed_graph(
     }
 }
 
-/// Truly opaque metered Hanoi / sequential-macro solver interacting EXCLUSIVELY through
+/// Truly opaque metered sequential-macro solver interacting EXCLUSIVELY through
 /// `&dyn OpaqueProblemEnv` (wrapped in `KernelMeteredEnv` by the caller).
 /// - ZERO `HanoiEnv::h_admissible()` analytical oracle!
 /// - ZERO `SearchFocus` lockouts!
 /// - When `agent.mined_macros` is empty, reduces identically to uninformed opaque BFS.
-/// - When genuine Ski-Rental macros are present, runs domain-agnostic hierarchical macro-priority
-///   search `(raw_primitive_moves ASC, macro_uses DESC, total_cost ASC)`, exploring macro-connected
-///   skeleton states first while caching legal 1-step transitions so illegal macro prefixes cost
-///   zero extra probes.
+/// - When genuine Ski-Rental macros are present, runs 100% domain-agnostic **Macro-Subsumption
+///   Hierarchical Search**: any primitive action `a` that initiates a legal applicable macro at
+///   state `s` is deferred to fallback tier `1`, while macro transitions and unsubsumed bridge
+///   actions explore the compressed macro skeleton at tier `0` (preserving full completeness if
+///   a goal lies inside an interior sub-problem).
 fn solve_hanoi_opaque(
     agent: &LinkAgentState,
     env_proto: &dyn OpaqueProblemEnv,
@@ -3615,17 +3615,15 @@ fn solve_hanoi_opaque(
 
     #[derive(Clone, Eq, PartialEq)]
     struct OpaqueMacroItem {
-        raw_prim: u32,
-        macro_count: u32,
+        tier: u8, // 0 = macro skeleton (macros + unsubsumed bridges), 1 = subsumed interior fallback
         g_cost: u32,
         obs: Vec<i32>,
     }
     impl Ord for OpaqueMacroItem {
         fn cmp(&self, other: &Self) -> CmpOrdering {
             other
-                .raw_prim
-                .cmp(&self.raw_prim)
-                .then_with(|| self.macro_count.cmp(&other.macro_count))
+                .tier
+                .cmp(&self.tier)
                 .then_with(|| other.g_cost.cmp(&self.g_cost))
                 .then_with(|| other.obs.cmp(&self.obs))
         }
@@ -3642,11 +3640,10 @@ fn solve_hanoi_opaque(
         return CandidateSolution::ActionSequence {
             primitive_ops: Vec::new(),
             claimed_exec_cost: 0,
-            search_steps: 1,
         };
     }
 
-    let mut best_rank: BTreeMap<Vec<i32>, (u32, u32)> = BTreeMap::new(); // obs -> (g_cost, raw_prim)
+    let mut best_rank: BTreeMap<Vec<i32>, (u8, u32)> = BTreeMap::new(); // obs -> (tier, g_cost)
     let mut state_store: BTreeMap<Vec<i32>, (Box<dyn OpaqueProblemEnv>, Vec<usize>)> =
         BTreeMap::new();
     let mut heap = BinaryHeap::new();
@@ -3654,8 +3651,7 @@ fn solve_hanoi_opaque(
     best_rank.insert(start_obs.clone(), (0, 0));
     state_store.insert(start_obs.clone(), (start_env, Vec::new()));
     heap.push(OpaqueMacroItem {
-        raw_prim: 0,
-        macro_count: 0,
+        tier: 0,
         g_cost: 0,
         obs: start_obs,
     });
@@ -3663,10 +3659,10 @@ fn solve_hanoi_opaque(
     let mut probes: u32 = 0;
 
     while let Some(item) = heap.pop() {
-        let Some(&(cur_g, cur_rp)) = best_rank.get(&item.obs) else {
+        let Some(&(cur_tier, cur_g)) = best_rank.get(&item.obs) else {
             continue;
         };
-        if (item.g_cost, item.raw_prim) > (cur_g, cur_rp) {
+        if (item.tier, item.g_cost) > (cur_tier, cur_g) {
             continue;
         }
         let (cur_env_box, ops) = {
@@ -3677,13 +3673,13 @@ fn solve_hanoi_opaque(
             return CandidateSolution::ActionSequence {
                 primitive_ops: ops,
                 claimed_exec_cost: cur_g,
-                search_steps: probes.max(1),
             };
         }
 
         // 1. Probe primitive actions once; cache legal 1-step successors for macro prefix reuse.
         let mut legal_first: Vec<Option<(u32, Box<dyn OpaqueProblemEnv>)>> =
             (0..n_act).map(|_| None).collect();
+        let mut subsumed = vec![false; n_act];
         let mut budget_hit = false;
 
         for a in 0..n_act {
@@ -3694,32 +3690,13 @@ fn solve_hanoi_opaque(
             let mut nxt = cur_env_box.clone_boxed();
             probes += 1;
             if let Some(c) = nxt.step_metered(a) {
-                let nobs = nxt.observe();
-                let ng = cost_add_u32(cur_g, c);
-                let nrp = cur_rp + 1;
                 if nxt.is_goal() {
                     let mut goal_ops = ops.clone();
                     goal_ops.push(a);
                     return CandidateSolution::ActionSequence {
                         primitive_ops: goal_ops,
-                        claimed_exec_cost: ng,
-                        search_steps: probes.max(1),
+                        claimed_exec_cost: cost_add_u32(cur_g, c),
                     };
-                }
-                if best_rank
-                    .get(&nobs)
-                    .map_or(true, |&prev| (ng, nrp) < prev)
-                {
-                    best_rank.insert(nobs.clone(), (ng, nrp));
-                    let mut nops = ops.clone();
-                    nops.push(a);
-                    state_store.insert(nobs.clone(), (nxt.clone_boxed(), nops));
-                    heap.push(OpaqueMacroItem {
-                        raw_prim: nrp,
-                        macro_count: item.macro_count,
-                        g_cost: ng,
-                        obs: nobs,
-                    });
                 }
                 legal_first[a] = Some((c, nxt));
             }
@@ -3762,33 +3739,53 @@ fn solve_hanoi_opaque(
                 };
             }
             if ok {
+                subsumed[first_op] = true;
                 let nobs = cur_m.observe();
                 let ng = cost_add_u32(cur_g, m.claimed_exec_cost);
-                let nrp = cur_rp; // macro step does not consume raw_prim priority!
                 if cur_m.is_goal() {
                     let mut goal_ops = ops.clone();
                     goal_ops.extend_from_slice(&m.ops);
                     return CandidateSolution::ActionSequence {
                         primitive_ops: goal_ops,
                         claimed_exec_cost: ng,
-                        search_steps: probes.max(1),
                     };
                 }
+                let nt = cur_tier;
                 if best_rank
                     .get(&nobs)
-                    .map_or(true, |&prev| (ng, nrp) < prev)
+                    .map_or(true, |&prev| (nt, ng) < prev)
                 {
-                    best_rank.insert(nobs.clone(), (ng, nrp));
+                    best_rank.insert(nobs.clone(), (nt, ng));
                     let mut nops = ops.clone();
                     nops.extend_from_slice(&m.ops);
                     state_store.insert(nobs.clone(), (cur_m, nops));
                     heap.push(OpaqueMacroItem {
-                        raw_prim: nrp,
-                        macro_count: item.macro_count + 1,
+                        tier: nt,
                         g_cost: ng,
                         obs: nobs,
                     });
                 }
+            }
+        }
+
+        // 3. Enqueue unsubsumed bridge actions at current tier; defer subsumed interior steps to tier 1.
+        for (a, slot) in legal_first.into_iter().enumerate() {
+            let Some((c, nxt)) = slot else {
+                continue;
+            };
+            let nobs = nxt.observe();
+            let ng = cost_add_u32(cur_g, c);
+            let nt = if subsumed[a] { 1u8 } else { cur_tier };
+            if best_rank.get(&nobs).map_or(true, |&prev| (nt, ng) < prev) {
+                best_rank.insert(nobs.clone(), (nt, ng));
+                let mut nops = ops.clone();
+                nops.push(a);
+                state_store.insert(nobs.clone(), (nxt, nops));
+                heap.push(OpaqueMacroItem {
+                    tier: nt,
+                    g_cost: ng,
+                    obs: nobs,
+                });
             }
         }
     }
@@ -5662,6 +5659,75 @@ mod tests {
     }
 
     #[test]
+    fn test_contingent_policy_cycle_ancestor_does_not_poison_memo_fail() {
+        // Adversarial AND-OR belief graph where visiting B=(state 3) under ancestor A=(state 2)
+        // hits a cycle (B -> A) on a failing branch of Start's Action 0 (whose sibling branch o2
+        // lands in Trap=6). Without `hit_cycle` guarding `memo_fail`, (B, rem=2) is poisoned and
+        // Start's winning Action 1 (Start -> E=4 -> B=3 -> A=2 -> Goal=5) is falsely rejected!
+        //
+        // States: 0=Start_o1, 1=Start_o2, 2=A, 3=B, 4=E, 5=Goal, 6=Trap
+        // Actions: 0 and 1
+        let num_states = 7usize;
+        let num_actions = 2usize;
+        let trans = vec![
+            // Action 0: Start_o1 -> A(2), Start_o2 -> Trap(6), A -> B(3), B -> A(2), E -> B(3), Goal -> Goal, Trap -> Trap
+            (0, 0, 2, 0),
+            (0, 1, 6, 0),
+            (0, 2, 3, 0),
+            (0, 3, 2, 0),
+            (0, 4, 3, 0),
+            (0, 5, 5, 0),
+            (0, 6, 6, 0),
+            // Action 1: Start_o1 -> E(4), Start_o2 -> E(4), A -> Goal(5), B -> Trap(6), E -> Trap(6), Goal -> Goal, Trap -> Trap
+            (1, 0, 4, 0),
+            (1, 1, 4, 0),
+            (1, 2, 5, 0),
+            (1, 3, 6, 0),
+            (1, 4, 6, 0),
+            (1, 5, 5, 0),
+            (1, 6, 6, 0),
+        ];
+        let nominal_obs: Vec<u32> = vec![0, 0, 1, 2, 3, 4, 5];
+        let goal_states = vec![false, false, false, false, false, true, false];
+        let all_obs_ids: Vec<u32> = (0..6u32).collect();
+        let mut obs_fault_table = BTreeMap::new();
+        for &o in &all_obs_ids {
+            let mut f = vec![INF; num_states];
+            for s in 0..num_states {
+                if nominal_obs[s] == o {
+                    f[s] = 0;
+                }
+            }
+            obs_fault_table.insert(o, f);
+        }
+        let model = PartialObsModel {
+            filter: SpohnBeliefFilter::new(SparseActionCsr::from_transitions(
+                num_states,
+                num_actions,
+                &trans,
+            )),
+            goal_states,
+            nominal_obs,
+            all_obs_ids,
+            obs_fault_table,
+            action_costs: vec![1, 1],
+        };
+        let mut init = vec![INF; num_states];
+        init[0] = 0;
+        init[1] = 0;
+
+        let (pol, _) = model
+            .synthesize_contingent_policy(&init, 4, 0, false)
+            .expect("cycle-ancestor hit must NOT poison memo_fail and block winning branch");
+        for &st in &[0usize, 1usize] {
+            let (won, ops, _, _) =
+                model.execute_policy_online(&pol, &init, st, false, |_, s| model.nominal_obs[s]);
+            assert!(won);
+            assert_eq!(ops, vec![1, 0, 0, 1]);
+        }
+    }
+
+    #[test]
     fn test_f_train_eval_strict_disjointness() {
         let (n_train, n_eval) =
             assert_f_train_eval_disjoint().expect("F_train and F_eval must be 100% disjoint");
@@ -6201,11 +6267,10 @@ mod tests {
             mac_probes < prim_probes,
             "organically mined Ski-Rental macros must strictly cut kernel-metered opaque probes (prim={prim_probes}, macro={mac_probes})"
         );
-        // Verify kernel rejects self-reported low search_steps when kernel_metered_probes exceeds budget!
+        // Verify kernel rejects over-budget solutions strictly via kernel_metered_probes!
         let fake_low = CandidateSolution::ActionSequence {
             primitive_ops: vec![],
             claimed_exec_cost: 0,
-            search_steps: 1,
         };
         let task = InternalTask {
             family: TaskFamily::HanoiMacro,
