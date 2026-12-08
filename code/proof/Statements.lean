@@ -70,12 +70,22 @@ private def manifest_RecursiveKernel : List Unit := [
   checkHeadline (@Link.unprotected_verifier_goodhart_collapse)
 ]
 
-/-- Total headline theorem manifest across all Link modules (32 headline theorems). -/
+/-- `Link.MinimalKernel` (5 headline theorems). -/
+private def manifest_MinimalKernel : List Unit := [
+  checkHeadline (@Link.break_even_abstraction_exact),
+  checkHeadline (@Link.greedy_width_one_trapped_vs_frontier_two),
+  checkHeadline (@Link.finite_no_free_lunch_conservation),
+  checkHeadline (@Link.morphism_equate_strict_execution_shortcut),
+  checkHeadline (@Link.meta_category_lawvere_self_application)
+]
+
+/-- Total headline theorem manifest across all Link modules (37 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
   manifest_LawvereQuasimetric,
-  manifest_RecursiveKernel
+  manifest_RecursiveKernel,
+  manifest_MinimalKernel
 ]

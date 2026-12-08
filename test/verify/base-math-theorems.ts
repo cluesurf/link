@@ -33,7 +33,7 @@ class DeterministicRng {
   }
 }
 
-function assertCondition(condition: boolean, message: string): void {
+function assertCondition(condition: boolean, message: string): asserts condition {
   if (!condition) {
     throw new Error(`Verification failed: ${message}`)
   }
@@ -1366,19 +1366,19 @@ function verifyBisimulationAntiCollapseAndCegar(): SuiteResult {
     `unsolvable key-door CEGAR failed: ${JSON.stringify(unsolvableRes)}`,
   )
 
-  // 6C. Tight n-1 splits witness: n=8 chain 0->1->2->3->4->5->6 (7 is isolated goal),
-  // starting from single trivial block {0..7}
+  // 6C. Exact tight n-1 splits witness: n=8 chain with 0 isolated and 1->2->3->4->5->6->7 (goal=7),
+  // starting from single trivial block {0..7}. Peels off 7, 6, 5, 4, 3, 2, 1 one per round (7 = n-1 splits)!
   const tightChain: Lts = {
     n: 8,
     actions: ['step'],
     isGoal: (s) => s === 7,
-    transition: (s, _a) => (s < 6 ? s + 1 : null),
+    transition: (s, _a) => (s >= 1 && s < 7 ? s + 1 : null),
   }
   const trivialInit = Array<number>(8).fill(0)
   const tightRes = runCegar(tightChain, 0, trivialInit)
   assertCondition(
-    tightRes.status === 'unreachable' && tightRes.splits <= 7 && tightRes.splits >= 1,
-    `tight chain CEGAR unexpected: ${JSON.stringify(tightRes)}`,
+    tightRes.status === 'unreachable' && tightRes.splits === 7 && tightRes.finalBlocks === 8,
+    `tight chain CEGAR did not hit exact n-1=7 splits: ${JSON.stringify(tightRes)}`,
   )
 
   // Negative-control mutant: merge non-bisimilar states 6 and 7 in twinLts (6->8 via 'a', 7->6 via 'a')
@@ -1394,7 +1394,7 @@ function verifyBisimulationAntiCollapseAndCegar(): SuiteResult {
   return {
     name: 'Suite 6: Minimal Bisimulation, Anti-Collapse & Finite CEGAR',
     passed: true,
-    summary: `10->6 minimal bisim (H=${hBisim.toFixed(3)}), simplex tr(Σ)=${traceCov.toFixed(3)} exact; key-door CEGAR solved (${solvableRes.splits} splits, ${solvableRes.plan.length} steps) & unreachable (${unsolvableRes.splits} splits)`,
+    summary: `10->6 minimal bisim (H=${hBisim.toFixed(3)}), simplex tr(Σ)=${traceCov.toFixed(3)} exact; key-door CEGAR solved (${solvableRes.splits} splits, ${solvableRes.plan.length} steps) & unreachable (${unsolvableRes.splits} splits); tight chain hit exact ${tightRes.splits}=n-1 splits`,
     mutant_caught: mutantCaught,
   }
 }

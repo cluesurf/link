@@ -33,7 +33,7 @@ which proves that `DL_L` defines a valid prefix-free code over the entire space 
 
 The library-relative description length of a primitive path `γ ∈ Path(G)` is defined by minimizing over all valid macro factorizations:
 
-$$DL_L(\gamma) := \min \bigl\{ DL_L(p) \mid p \in \mathrm{Path}(L),\; \mathrm{exp}(p) = \gamma \bigr\}$$
+$$DL_L(\gamma) := \min \bigl\{ DL_L(p) \mid p \in \mathrm{Path}(L),\, \mathrm{exp}(p) = \gamma \bigr\}$$
 
 ## Three-Way Shortcut Separation Theorem
 

@@ -99,6 +99,22 @@
       ],
       "verify_suite": "test/verify/cegar-autonomous-solver.ts",
       "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "minimal_kernel",
+      "name": "Minimal Kernel of Intelligence and Self-Application",
+      "group": "minimal-kernel",
+      "verdict": "proved",
+      "lean_module": "Link.MinimalKernel",
+      "lean_theorems": [
+        "Link.break_even_abstraction_exact",
+        "Link.greedy_width_one_trapped_vs_frontier_two",
+        "Link.finite_no_free_lunch_conservation",
+        "Link.morphism_equate_strict_execution_shortcut",
+        "Link.meta_category_lawvere_self_application"
+      ],
+      "verify_suite": "test/verify/abstraction-and-recursion.ts",
+      "rust_module": "code/rust/src/lib.rs"
     }
   ]
 }

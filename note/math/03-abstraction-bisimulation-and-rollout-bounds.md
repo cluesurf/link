@@ -6,7 +6,7 @@ Solving large state-space problems requires replacing concrete states with compr
 
 Every state encoder `E : S → Z` induces a kernel equivalence relation `ker(E)` on `S` defined by `x ker(E) y` if and only if `E(x) = E(y)`. Let `Part(S)` denote the collection of all equivalence relations on `S`, ordered by refinement:
 
-$${\equiv_1} \le {\equiv_2} \iff \forall x, y \in S,\; \bigl(x \equiv_1 y \implies x \equiv_2 y\bigr)$$
+$${\equiv_1} \le {\equiv_2} \iff \forall x, y \in S,\, \bigl(x \equiv_1 y \implies x \equiv_2 y\bigr)$$
 
 Under refinement order, a smaller relation is finer (preserves more distinctions) and a larger relation is coarser (compresses more states together). The discrete equality relation `⊥` is the minimum element and the single-block relation `⊤` is the maximum element.
 
@@ -15,9 +15,9 @@ Under refinement order, a smaller relation is finer (preserves more distinctions
 1. **Lattice Structure.** `(Part(S), ≤)` is a complete lattice in which the meet `⋀_i ≡_i` is set-theoretic intersection `⋂_i ≡_i` and the join `⋁_i ≡_i` is the transitive closure `(⋃_i ≡_i)^*` of the union.
 2. **Predicate Galois Connection.** For any predicate family `Π ⊆ 2^S` and any partition `≡ ∈ Part(S)`, define the induced kernel `Ker(Π) ∈ Part(S)` and the saturated predicate algebra `Sat(≡) ⊆ 2^S` by
 
-$$x \mathrel{\mathrm{Ker}(\Pi)} y \iff \forall p \in \Pi,\; (x \in p \iff y \in p)$$
+$$x \mathrel{\mathrm{Ker}(\Pi)} y \iff \forall p \in \Pi,\, (x \in p \iff y \in p)$$
 
-$$\mathrm{Sat}(\equiv) := \bigl\{ p \subseteq S \mid \forall x, y \in S,\; x \equiv y \implies (x \in p \iff y \in p) \bigr\}$$
+$$\mathrm{Sat}(\equiv) := \bigl\{ p \subseteq S \mid \forall x, y \in S,\, x \equiv y \implies (x \in p \iff y \in p) \bigr\}$$
 
 Then `(Ker, Sat)` forms an exact antitone Galois connection between `(2^{2^S}, ⊆)` and `(Part(S), ≤)`:
 
@@ -48,7 +48,7 @@ $$|E(S)| \ge \bigl|S / {\sim_{\mathrm{bisim}}}\bigr|, \qquad H\bigl(E(S)\bigr) \
 
 3. **Stochastic Causal-State Extension.** For a stochastic transducer or POMDP with history space `H` and action-conditioned future observation law `P(O_future | h, a_future)` (with goal status observable in `O`), causal equivalence
 
-$$h_1 \sim_\varepsilon h_2 \iff \forall a_{\mathrm{future}},\; P(O_{\mathrm{future}} \mid h_1, a_{\mathrm{future}}) = P(O_{\mathrm{future}} \mid h_2, a_{\mathrm{future}})$$
+$$h_1 \sim_\varepsilon h_2 \iff \forall a_{\mathrm{future}},\, P(O_{\mathrm{future}} \mid h_1, a_{\mathrm{future}}) = P(O_{\mathrm{future}} \mid h_2, a_{\mathrm{future}})$$
 
 defines the unique minimal predictive sufficient statistic (Crutchfield causal states `ε(h)`). Every causally sufficient representation `E(h)` refines `∼_ε` and obeys the statistical complexity lower bound `H(E(H)) ≥ H(ε(H)) = C_μ`, collapsing identically to `∼_bisim` in the deterministic limit.
 
@@ -66,9 +66,9 @@ When exact bisimulation is unknown upfront, Counterexample-Guided Abstraction Re
 
 For any partition `≡_r` with blocks `Z_r = S / ≡_r`, define the existential (over-approximating) abstract transition relation and abstract goal predicate:
 
-$$B \xrightarrow{a}_r B' \iff \exists u \in B,\; a \in \mathrm{dom}(u) \text{ and } T(u, a) \in B'$$
+$$B \xrightarrow{a}_r B' \iff \exists u \in B,\, a \in \mathrm{dom}(u) \text{ and } T(u, a) \in B'$$
 
-$$\bar{G}_r(B) = 1 \iff \exists u \in B,\; G(u) = 1$$
+$$\bar{G}_r(B) = 1 \iff \exists u \in B,\, G(u) = 1$$
 
 **Theorem 3.3 (Tight Finite CEGAR Termination Bound).** Let `(S, A, T, G)` be a finite transition system with `|S| = n ≥ 1` and initial state `s_0 ∈ S`.
 
@@ -83,7 +83,7 @@ For Part 2, simulate `(a_1, ..., a_L)` concretely from `s_0`. If simulation succ
 - If concrete simulation fails at step `k ∈ {1, ..., L}` (`a_k ∉ dom(s_{k−1})` or `T(s_{k−1}, a_k) ∉ B_k`), then `s_{k−1} ∈ B_{k−1}` does not transition under `a_k` into `B_k`. Because `B_{k−1} →^{a_k}_r B_k` is an existential edge, there exists a witness `u ∈ B_{k−1}` with `T(u, a_k) ∈ B_k`. Splitting `B_{k−1}` into `{v ∈ B_{k−1} | T(v, a_k) ∈ B_k}` (containing `u`) and its complement in `B_{k−1}` (containing `s_{k−1}`) produces two nonempty blocks.
 - If concrete simulation reaches `s_L ∈ B_L` with `G(s_L) = 0`, then `Ḡ_r(B_L) = 1` yields a witness `u ∈ B_L` with `G(u) = 1`. Splitting `B_L` into `B_L ∩ G` and `B_L \ G` produces two nonempty blocks.
 
-In both cases, `|S / ≡_{r+1}| ≥ |S / ≡_r| + 1`. Since `|S / ≡_r| ≤ n` cannot exceed `n`, at most `n − |S / ≡_0| ≤ n − 1` splits can occur before termination. Tightness is achieved when `≡_0 = ⊤` (`|S / ≡_0| = 1`) on an `n`-state chain where each spurious counterexample isolates exactly one concrete state per split until all `n` states are singleton blocks. QED.
+In both cases, `|S / ≡_{r+1}| ≥ |S / ≡_r| + 1`. Since `|S / ≡_r| ≤ n` cannot exceed `n`, at most `n − |S / ≡_0| ≤ n − 1` splits can occur before termination. Tightness is achieved explicitly on `S = {0, 1, ..., n − 1}` with `s_0 = 0`, single action `a`, goal `G = {n − 1}`, `T(0, a)` undefined, and `T(k, a) = k + 1` for every `1 ≤ k ≤ n − 2`, initialized at `≡_0 = ⊤`. Round `0` fails goal validation at `0` and peels off `{n − 1}`. Each subsequent round `r = 1, ..., n − 2` proposes the abstract path `{0, ..., n − 1 − r} → {n − r} → ... → {n − 1}`, fails immediately at `T(0, a)`, and peels off the unique witness `{n − 1 − r}`. After exact `n − 1` splits, `{0}` becomes an isolated singleton block with no outgoing edge and CEGAR certifies unreachability. QED.
 
 ## Discrete Gronwall Rollout Error and Skill-JEPA Horizon Compression
 
@@ -91,7 +91,7 @@ Real-world predictive abstractions rarely commute with zero error. Instead, an e
 
 $$\sup_{s \in S,\, a \in A} d_Z\bigl(E(T(s, a)),\, F(E(s), a)\bigr) \le \delta$$
 
-$$\forall z_1, z_2 \in Z,\; a \in A,\qquad d_Z\bigl(F(z_1, a),\, F(z_2, a)\bigr) \le L_F \, d_Z(z_1, z_2)$$
+$$\forall z_1, z_2 \in Z,\, a \in A,\qquad d_Z\bigl(F(z_1, a),\, F(z_2, a)\bigr) \le L_F \, d_Z(z_1, z_2)$$
 
 Starting from `ẑ_0 = E(s_0)`, an open-loop `H`-step latent rollout evolves by `ẑ_{t+1} = F(ẑ_t, a_t)` alongside true concrete states `s_{t+1} = T(s_t, a_t)`.
 

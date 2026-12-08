@@ -170,7 +170,7 @@ If every coupling places positive mass on at least one pair with `d(x, y) = ∞`
 1. **Lawvere Structure.** `(Δ(S), W_d)` is a Lawvere metric space, and the Dirac embedding `x ↦ δ_x` is an exact isometry (`W_d(δ_x, δ_y) = d(x, y)`).
 2. **Exact Directed Kantorovich-Rubinstein Duality.** For all `μ, ν ∈ Δ(S)`, including unreachable belief pairs with `W_d(μ, ν) = ∞`,
 
-$$W_d(\mu, \nu) = \sup_{\substack{f : S \to \mathbb{R} \\ \forall x, y,\; f(y) - f(x) \le d(x, y)}} \bigl( \mathbb{E}_\nu[f] - \mathbb{E}_\mu[f] \bigr)$$
+$$W_d(\mu, \nu) = \sup_{\substack{f : S \to \mathbb{R} \\ \forall x, y,\, f(y) - f(x) \le d(x, y)}} \bigl( \mathbb{E}_\nu[f] - \mathbb{E}_\mu[f] \bigr)$$
 
 **Proof.** For Part 1, nonnegativity is immediate, and the diagonal coupling `π_id(x, y) = μ(x) 1[x = y]` yields `W_d(μ, μ) = 0`. For `δ_x` and `δ_y`, `Π(δ_x, δ_y)` is the singleton `{δ_{(x, y)}}`, giving `W_d(δ_x, δ_y) = d(x, y)`. For the directed triangle inequality `W_d(μ, ρ) ≤ W_d(μ, ν) + W_d(ν, ρ)`, assume both right-hand distances are finite (else the bound is trivial). By compactness of `Π(μ, ν)` and `Π(ν, ρ)`, optimal finite-cost couplings `π_1` and `π_2` exist. Define the glued three-way coupling `γ` on `S³` by
 

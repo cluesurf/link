@@ -57,9 +57,12 @@ Every mathematical claim in this directory is classified under three strict epis
 
 ## Chapter Index
 
+- [00-minimal-kernel.md](00-minimal-kernel.md) distills the discrete deterministic kernel into three primitive structures, two dual moves, and one recursion principle.
 - [01-lawvere-problem-geometry.md](01-lawvere-problem-geometry.md) develops `L1`, exact Lawvere-Yoneda universality with `∞`, the additive `L₁` zero-curl obstruction, tropical `L_∞` and smooth `L_p` universality, functorial heuristics, and directed optimal transport on belief space.
 - [02-bicost-compression-and-shortcuts.md](02-bicost-compression-and-shortcuts.md) develops `L2`, the bi-cost path category, the three-way shortcut separation theorem, the exact Kraft bloat tax, Levin compression amplification, and finite No-Free-Lunch conservation.
 - [03-abstraction-bisimulation-and-rollout-bounds.md](03-abstraction-bisimulation-and-rollout-bounds.md) develops `L3`, the partition lattice and Galois connection, unique minimal sound quotients and Crutchfield causal states, tight finite CEGAR termination, exact `δ`-commuting Gronwall rollout bounds, Skill-JEPA horizon compression, and anti-collapse bounds.
 - [04-recursive-closure-and-incompleteness.md](04-recursive-closure-and-incompleteness.md) develops `L4` and `L5`, the resource-bounded capability frontier, the Anti-Goodhart Verifier-Isolation theorem, protected monotone promotion, Rice and Gödel obstructions, and the reversible ternary bijection bridge.
 - [05-open-mathematical-problems.md](05-open-mathematical-problems.md) catalogs ten open mathematical problems with formal statements, known partial bounds, and falsification criteria.
+- [06-computational-ecology-and-evolution.md](06-computational-ecology-and-evolution.md) develops capability ecology, Pareto stepping-stone retention, co-evolving challenge matrices, and open-ended framework expansion.
+- [07-how-intelligence-evolves-and-discovers.md](07-how-intelligence-evolves-and-discovers.md) maps scientific discovery methodology and evolutionary mechanisms onto Link's operators.
 - [recursive-intelligence-architecture.md](../recursive-intelligence-architecture.md) aligns these foundations with the operational subsystems of `@cluesurf/link`.
