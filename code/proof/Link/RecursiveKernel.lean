@@ -234,48 +234,85 @@ def BinCodeTree.depth : BinCodeTree → Nat
   | .leaf => 0
   | .node l r => Nat.max l.depth r.depth + 1
 
-/-- Exact integer scaled Kraft sum `∑_{leaf d} 2^(maxD - d)` for a binary prefix tree. -/
+/-- Exact list of leaf depths in a binary prefix-free code tree. -/
+def leafDepths : BinCodeTree → List Nat
+  | .empty => []
+  | .leaf => [0]
+  | .node l r => (leafDepths l).map (· + 1) ++ (leafDepths r).map (· + 1)
+
+/-- Exact integer scaled Kraft sum `∑_{leaf d} 2^(maxD - d)` for a binary prefix tree (exact whenever `t.depth ≤ maxD`). -/
 def kraftScaledSum : Nat → BinCodeTree → Nat
   | _, .empty => 0
   | maxD, .leaf => 2 ^ maxD
   | 0, .node _ _ => 0
   | maxD + 1, .node l r => kraftScaledSum maxD l + kraftScaledSum maxD r
 
-private theorem kraftScaledSum_le_pow (maxD : Nat) (t : BinCodeTree) :
+private theorem kraftScaledSum_eq_leafDepths (maxD : Nat) (t : BinCodeTree)
+    (hDepth : t.depth ≤ maxD) :
+    kraftScaledSum maxD t = ((leafDepths t).map (fun d => 2 ^ (maxD - d))).sum := by
+  induction t generalizing maxD with
+  | empty =>
+    cases maxD <;> rfl
+  | leaf =>
+    cases maxD <;> simp [kraftScaledSum, leafDepths]
+  | node l r ihl ihr =>
+    cases maxD with
+    | zero =>
+      simp only [BinCodeTree.depth] at hDepth
+      omega
+    | succ d =>
+      simp only [BinCodeTree.depth] at hDepth
+      have hMax : Nat.max l.depth r.depth ≤ d := Nat.le_of_succ_le_succ hDepth
+      have hLR : l.depth ≤ d ∧ r.depth ≤ d := Nat.max_le.mp hMax
+      simp only [kraftScaledSum, leafDepths, List.map_append, List.sum_append, List.map_map]
+      have hFun : ((fun dep => 2 ^ (d + 1 - dep)) ∘ (· + 1)) = (fun dep => 2 ^ (d - dep)) := by
+        funext dep
+        show 2 ^ (d + 1 - (dep + 1)) = 2 ^ (d - dep)
+        rw [Nat.succ_sub_succ]
+      rw [hFun, ihl d hLR.1, ihr d hLR.2]
+
+private theorem kraftScaledSum_le_pow (maxD : Nat) (t : BinCodeTree)
+    (hDepth : t.depth ≤ maxD) :
     kraftScaledSum maxD t ≤ 2 ^ maxD := by
-  induction maxD generalizing t with
-  | zero =>
-    cases t with
-    | empty => exact Nat.zero_le _
-    | leaf => exact Nat.le_refl 1
-    | node _ _ => exact Nat.zero_le _
-  | succ d ih =>
-    cases t with
-    | empty => exact Nat.zero_le _
-    | leaf => exact Nat.le_refl _
-    | node l r =>
-      have hl := ih l
-      have hr := ih r
+  induction t generalizing maxD with
+  | empty =>
+    cases maxD <;> exact Nat.zero_le _
+  | leaf =>
+    cases maxD <;> exact Nat.le_refl _
+  | node l r ihl ihr =>
+    cases maxD with
+    | zero =>
+      simp only [BinCodeTree.depth] at hDepth
+      omega
+    | succ d =>
+      simp only [BinCodeTree.depth] at hDepth
+      have hLR : l.depth ≤ d ∧ r.depth ≤ d := Nat.max_le.mp (Nat.le_of_succ_le_succ hDepth)
+      have hl := ihl d hLR.1
+      have hr := ihr d hLR.2
       have hSum : kraftScaledSum d l + kraftScaledSum d r ≤ 2 ^ d + 2 ^ d :=
         Nat.add_le_add hl hr
       have hPow : 2 ^ d + 2 ^ d = 2 ^ (d + 1) := by
         rw [Nat.pow_succ, Nat.mul_two]
       exact hPow ▸ hSum
 
-/-- Acyclic multi-macro DAG bi-cost invariance, exact Kraft alphabet-bloat compression condition, and binary prefix-tree Kraft inequality. -/
+/-- Acyclic multi-macro DAG bi-cost invariance, exact Kraft alphabet-bloat compression condition, and exact binary prefix-tree Kraft inequality (explicitly constrained by `codeTree.depth ≤ maxD` so no deep subtrees are truncated). -/
 theorem acyclic_macro_dag_bicost_and_kraft {Op : Type} {n : Nat}
     (cost : Op → Nat) (lib : AcyclicMacroLib Op n) (prog : List (DagToken Op n))
     (primBits libBits defBits : Nat) (hBloat : primBits ≤ libBits)
     (hLen : prog.length ≤ (expandDagProg lib prog).length)
-    (codeTree : BinCodeTree) (maxD : Nat) :
+    (codeTree : BinCodeTree) (maxD : Nat) (hDepth : codeTree.depth ≤ maxD) :
     let flatLen := (expandDagProg lib prog).length
     let bloat := libBits - primBits
     dagProgExecCost cost lib prog = execCost cost (expandDagProg lib prog) ∧
     (defBits + prog.length * libBits < flatLen * primBits ↔
       defBits + prog.length * bloat < (flatLen - prog.length) * primBits) ∧
-    kraftScaledSum maxD codeTree ≤ 2 ^ maxD := by
+    kraftScaledSum maxD codeTree = ((leafDepths codeTree).map (fun d => 2 ^ (maxD - d))).sum ∧
+    ((leafDepths codeTree).map (fun d => 2 ^ (maxD - d))).sum ≤ 2 ^ maxD := by
   dsimp only
-  refine ⟨dagTokensExecCost_sound cost (expandDagMacro lib) (dagMacroExecCost cost lib) (dagMacroExecCost_sound cost lib) prog, ?_, kraftScaledSum_le_pow maxD codeTree⟩
+  have hKraftEq := kraftScaledSum_eq_leafDepths maxD codeTree hDepth
+  have hKraftLe := kraftScaledSum_le_pow maxD codeTree hDepth
+  refine ⟨dagTokensExecCost_sound cost (expandDagMacro lib) (dagMacroExecCost cost lib) (dagMacroExecCost_sound cost lib) prog,
+    ?_, hKraftEq, hKraftEq ▸ hKraftLe⟩
   have hLibEq : libBits = (libBits - primBits) + primBits :=
     (Nat.sub_add_cancel hBloat).symm
   have hFlatEq : (expandDagProg lib prog).length =
@@ -741,9 +778,21 @@ structure LadderState where
   promotions : Nat
   transcript : List Bool
 
-/-- One deterministic 1-bit ladder readout step: accepts `candScore` iff `candScore ≤ maxScore` and `bestScore + delta ≤ candScore`, emitting strictly 1 bit (`true` or `false`). -/
+/-- Hamming weight (number of `true` bits) of a 1-bit readout transcript. -/
+def hammingWeight (b : List Bool) : Nat :=
+  (b.filter id).length
+
+/-- Exhaustive constructive enumeration of all `2^T` bitstrings of length `T`. -/
+def allBitStrings : Nat → List (List Bool)
+  | 0 => [[]]
+  | t + 1 =>
+    let prev := allBitStrings t
+    prev.map (fun b => false :: b) ++ prev.map (fun b => true :: b)
+
+/-- One deterministic 1-bit ladder readout step: accepts `candScore` iff `candScore ≤ maxScore`
+    and strictly exceeds `bestScore + delta` (`st.bestScore + delta < candScore`), emitting strictly 1 bit. -/
 def ladderStep (maxScore delta : Nat) (st : LadderState) (candScore : Nat) : LadderState :=
-  if candScore ≤ maxScore ∧ st.bestScore + delta ≤ candScore then
+  if candScore ≤ maxScore ∧ st.bestScore + delta < candScore then
     { bestScore := candScore
       promotions := st.promotions + 1
       transcript := true :: st.transcript }
@@ -752,74 +801,193 @@ def ladderStep (maxScore delta : Nat) (st : LadderState) (candScore : Nat) : Lad
       promotions := st.promotions
       transcript := false :: st.transcript }
 
-/-- Blum-Hardt 1-bit Deterministic Ladder Promotion Bound: across ANY adaptive sequence of `T` proposals with integer score ceiling `maxScore` and strict promotion margin `delta > 0`, the total number of accepted promotions `K` obeys `K * delta ≤ maxScore - s0` (hence `K ≤ (maxScore - s0) / delta`) and equals the exact Hamming weight of the 1-bit readout transcript. -/
+/-- Run an adaptive proposer `propose : List Bool → Nat` (which selects each next proposal score
+    solely from the 1-bit transcript emitted so far) for `T` rounds of the Blum-Hardt Ladder. -/
+def runAdaptiveLadder (maxScore delta : Nat) (propose : List Bool → Nat) :
+    Nat → LadderState → LadderState
+  | 0, st => st
+  | t + 1, st =>
+    let st' := runAdaptiveLadder maxScore delta propose t st
+    ladderStep maxScore delta st' (propose st'.transcript)
+
+private theorem allBitStrings_length (T : Nat) : (allBitStrings T).length = 2 ^ T := by
+  induction T with
+  | zero => rfl
+  | succ t ih =>
+    simp only [allBitStrings, List.length_append, List.length_map, ih, Nat.pow_succ, Nat.mul_two]
+
+private theorem mem_allBitStrings_of_length : ∀ (T : Nat) (b : List Bool),
+    b.length = T → b ∈ allBitStrings T
+  | 0, [], _ => List.Mem.head _
+  | 0, _ :: _, h => by cases h
+  | t + 1, [], h => by cases h
+  | t + 1, false :: rest, h =>
+    List.mem_append_left _ (List.mem_map.mpr ⟨rest, mem_allBitStrings_of_length t rest (Nat.succ.inj h), rfl⟩)
+  | t + 1, true :: rest, h =>
+    List.mem_append_right _ (List.mem_map.mpr ⟨rest, mem_allBitStrings_of_length t rest (Nat.succ.inj h), rfl⟩)
+
+private theorem allBitStrings_nodup (T : Nat) : (allBitStrings T).Nodup := by
+  induction T with
+  | zero =>
+    exact List.nodup_cons.mpr ⟨fun h => (by cases h), List.nodup_nil⟩
+  | succ t ih =>
+    dsimp only [allBitStrings]
+    have hMapF : ((allBitStrings t).map (fun b => false :: b)).Nodup :=
+      ih.map (fun b => false :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
+    have hMapT : ((allBitStrings t).map (fun b => true :: b)).Nodup :=
+      ih.map (fun b => true :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
+    refine List.nodup_append.mpr ⟨hMapF, hMapT, ?_⟩
+    intro x hxF y hyT hEq
+    rcases List.mem_map.mp hxF with ⟨_, _, rfl⟩
+    rcases List.mem_map.mp hyT with ⟨_, _, rfl⟩
+    cases hEq
+
+private theorem filter_map_length {α β : Type} (l : List α) (f : α → β) (p : β → Bool) :
+    ((l.map f).filter p).length = (l.filter (fun x => p (f x))).length := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.filter_cons]
+    cases p (f x) <;> simp [ih]
+
+private theorem filter_true_prefix_zero (l : List (List Bool)) :
+    ((l.map (fun b => true :: b)).filter (fun b => decide (hammingWeight b ≤ 0))).length = 0 := by
+  induction l with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [List.map_cons, List.filter_cons]
+    have hGt : ¬ (hammingWeight (true :: b) ≤ 0) := by
+      unfold hammingWeight
+      simp only [List.filter_cons, id_eq, ↓reduceIte, List.length_cons]
+      omega
+    have hF : decide (hammingWeight (true :: b) ≤ 0) = false := decide_eq_false hGt
+    rw [hF]
+    exact ih
+
+private theorem pow_add_pred_le_succ_pow (a K : Nat) :
+    a ^ (K + 1) + a ^ K ≤ (a + 1) ^ (K + 1) := by
+  induction K with
+  | zero =>
+    simp
+  | succ j ih =>
+    have hMul : a * (a ^ (j + 1) + a ^ j) ≤ a * (a + 1) ^ (j + 1) :=
+      Nat.mul_le_mul_left a ih
+    have hL : a * (a ^ (j + 1) + a ^ j) = a ^ (j + 2) + a ^ (j + 1) := by
+      calc
+        a * (a ^ (j + 1) + a ^ j)
+          = a * a ^ (j + 1) + a * a ^ j := Nat.mul_add a _ _
+        _ = a ^ (j + 1) * a + a ^ j * a := by rw [Nat.mul_comm a (a ^ (j + 1)), Nat.mul_comm a (a ^ j)]
+        _ = a ^ (j + 2) + a ^ (j + 1) := by rfl
+    have hR : a * (a + 1) ^ (j + 1) ≤ (a + 1) ^ (j + 2) := by
+      calc
+        a * (a + 1) ^ (j + 1)
+          ≤ (a + 1) * (a + 1) ^ (j + 1) := Nat.mul_le_mul_right ((a + 1) ^ (j + 1)) (Nat.le_succ a)
+        _ = (a + 1) ^ (j + 1) * (a + 1) := Nat.mul_comm (a + 1) _
+        _ = (a + 1) ^ (j + 2) := rfl
+    exact Nat.le_trans (hL ▸ hMul) hR
+
+private theorem bounded_transcript_cardinality_bound : ∀ (T K : Nat),
+    ((allBitStrings T).filter (fun b => decide (hammingWeight b ≤ K))).length ≤ (T + 1) ^ K
+  | 0, K => by
+    simp [allBitStrings, hammingWeight]
+  | t + 1, 0 => by
+    dsimp only [allBitStrings]
+    rw [List.filter_append, List.length_append, filter_true_prefix_zero, Nat.add_zero]
+    rw [filter_map_length]
+    have hEq : (fun b : List Bool => decide (hammingWeight (false :: b) ≤ 0)) =
+        (fun b : List Bool => decide (hammingWeight b ≤ 0)) := by
+      funext b; rfl
+    rw [hEq]
+    have hPrev := bounded_transcript_cardinality_bound t 0
+    simp only [Nat.pow_zero] at hPrev ⊢
+    exact hPrev
+  | t + 1, k + 1 => by
+    dsimp only [allBitStrings]
+    rw [List.filter_append, List.length_append, filter_map_length, filter_map_length]
+    have hF : (fun b : List Bool => decide (hammingWeight (false :: b) ≤ k + 1)) =
+        (fun b : List Bool => decide (hammingWeight b ≤ k + 1)) := by
+      funext b; rfl
+    have hT : (fun b : List Bool => decide (hammingWeight (true :: b) ≤ k + 1)) =
+        (fun b : List Bool => decide (hammingWeight b ≤ k)) := by
+      funext b
+      unfold hammingWeight
+      simp only [List.filter_cons, id_eq, ↓reduceIte, List.length_cons]
+      by_cases hle : (b.filter id).length ≤ k
+      · have hle' : (b.filter id).length + 1 ≤ k + 1 := Nat.succ_le_succ hle
+        rw [decide_eq_true hle', decide_eq_true hle]
+      · have hle' : ¬ ((b.filter id).length + 1 ≤ k + 1) := by omega
+        rw [decide_eq_false hle', decide_eq_false hle]
+    rw [hF, hT]
+    have h1 := bounded_transcript_cardinality_bound t (k + 1)
+    have h2 := bounded_transcript_cardinality_bound t k
+    exact Nat.le_trans (Nat.add_le_add h1 h2) (pow_add_pred_le_succ_pow (t + 1) k)
+
+/-- Blum-Hardt 1-bit Deterministic Ladder Adaptive Promotion and Constructive Transcript Cardinality Bound:
+1. For ANY adaptive proposer `propose : List Bool → Nat` running `T` rounds with ceiling `maxScore`, initial score `s0 ≤ maxScore`, and strict promotion margin `delta > 0` (`candScore > bestScore + delta`), the final state satisfies `promotions ≤ (maxScore - s0) / delta`, exact Hamming weight `hammingWeight transcript = promotions`, exact length `T`, and membership in the duplicate-free bounded-weight transcript pool `(allBitStrings T).filter (hammingWeight ≤ (maxScore - s0) / delta)`.
+2. Constructive transcript cardinality bound: for ALL `T K : Nat`, `allBitStrings T` is a duplicate-free enumeration of all `2^T` bitstrings of length `T` whose Hamming-weight `≤ K` subset has cardinality `≤ (T + 1) ^ K`. -/
 theorem blum_hardt_ladder_promotion_bound (maxScore delta s0 : Nat)
-    (hDelta : 0 < delta) (hs0 : s0 ≤ maxScore) (proposals : List Nat) :
+    (hDelta : 0 < delta) (hs0 : s0 ≤ maxScore)
+    (propose : List Bool → Nat) (T : Nat) :
     let st0 : LadderState := { bestScore := s0, promotions := 0, transcript := [] }
-    let stF := proposals.foldl (ladderStep maxScore delta) st0
+    let stF := runAdaptiveLadder maxScore delta propose T st0
+    let K := (maxScore - s0) / delta
     stF.bestScore ≤ maxScore ∧
     s0 + stF.promotions * delta ≤ stF.bestScore ∧
     stF.promotions * delta ≤ maxScore - s0 ∧
-    stF.promotions ≤ (maxScore - s0) / delta ∧
-    (stF.transcript.filter id).length = stF.promotions ∧
-    stF.transcript.length = proposals.length := by
-  have hInv : ∀ (ps : List Nat) (st : LadderState),
-      st.bestScore ≤ maxScore →
-      s0 + st.promotions * delta ≤ st.bestScore →
-      (st.transcript.filter id).length = st.promotions →
-      let stF := ps.foldl (ladderStep maxScore delta) st
+    stF.promotions ≤ K ∧
+    hammingWeight stF.transcript = stF.promotions ∧
+    stF.transcript.length = T ∧
+    stF.transcript ∈ (allBitStrings T).filter (fun b => decide (hammingWeight b ≤ K)) ∧
+    (allBitStrings T).length = 2 ^ T ∧
+    (allBitStrings T).Nodup ∧
+    ((allBitStrings T).filter (fun b => decide (hammingWeight b ≤ K))).length ≤ (T + 1) ^ K ∧
+    (∀ T' K' : Nat,
+      ((allBitStrings T').filter (fun b => decide (hammingWeight b ≤ K'))).length ≤ (T' + 1) ^ K') := by
+  have hInv : ∀ (t : Nat),
+      let stF := runAdaptiveLadder maxScore delta propose t ⟨s0, 0, []⟩
       stF.bestScore ≤ maxScore ∧
       s0 + stF.promotions * delta ≤ stF.bestScore ∧
-      (stF.transcript.filter id).length = stF.promotions ∧
-      stF.transcript.length = st.transcript.length + ps.length := by
-    intro ps
-    induction ps with
-    | nil =>
-      intro st hMax hMono hHam
-      exact ⟨hMax, hMono, hHam, (Nat.add_zero _).symm⟩
-    | cons sc rest ih =>
-      intro st hMax hMono hHam
-      dsimp only [List.foldl, ladderStep]
+      hammingWeight stF.transcript = stF.promotions ∧
+      stF.transcript.length = t := by
+    intro t
+    induction t with
+    | zero =>
+      dsimp only [runAdaptiveLadder]
+      exact ⟨hs0, by rw [Nat.zero_mul, Nat.add_zero]; exact Nat.le_refl s0, rfl, rfl⟩
+    | succ k ih =>
+      rcases ih with ⟨hMax, hMono, hHam, hLen⟩
+      dsimp only [runAdaptiveLadder, ladderStep]
       split
       · rename_i hAcc
-        have hMono' : s0 + (st.promotions + 1) * delta ≤ sc := by
+        have hMono' : s0 + ((runAdaptiveLadder maxScore delta propose k ⟨s0, 0, []⟩).promotions + 1) * delta ≤
+            propose (runAdaptiveLadder maxScore delta propose k ⟨s0, 0, []⟩).transcript := by
           rw [Nat.add_mul, Nat.one_mul, ← Nat.add_assoc]
-          exact Nat.le_trans (Nat.add_le_add_right hMono delta) hAcc.2
-        have hHam' : ((true :: st.transcript).filter id).length = st.promotions + 1 := by
-          change (true :: st.transcript.filter id).length = st.promotions + 1
+          have hStep : s0 + (runAdaptiveLadder maxScore delta propose k ⟨s0, 0, []⟩).promotions * delta + delta ≤
+              (runAdaptiveLadder maxScore delta propose k ⟨s0, 0, []⟩).bestScore + delta :=
+            Nat.add_le_add_right hMono delta
+          exact Nat.le_trans hStep (Nat.le_of_lt hAcc.2)
+        have hHam' : hammingWeight (true :: (runAdaptiveLadder maxScore delta propose k ⟨s0, 0, []⟩).transcript) =
+            (runAdaptiveLadder maxScore delta propose k ⟨s0, 0, []⟩).promotions + 1 := by
+          unfold hammingWeight at hHam ⊢
+          simp only [List.filter_cons, id_eq, ↓reduceIte, List.length_cons]
           exact congrArg Nat.succ hHam
-        let st1 : LadderState :=
-          { bestScore := sc, promotions := st.promotions + 1, transcript := true :: st.transcript }
-        rcases ih st1 hAcc.1 hMono' hHam' with ⟨h1, h2, h3, h4⟩
-        refine ⟨h1, h2, h3, ?_⟩
-        change _ = st.transcript.length + (rest.length + 1)
-        change _ = (st.transcript.length + 1) + rest.length at h4
-        rw [h4]
-        omega
-      · have hHam' : ((false :: st.transcript).filter id).length = st.promotions := by
-          change (st.transcript.filter id).length = st.promotions
-          exact hHam
-        let st1 : LadderState :=
-          { bestScore := st.bestScore, promotions := st.promotions, transcript := false :: st.transcript }
-        rcases ih st1 hMax hMono hHam' with ⟨h1, h2, h3, h4⟩
-        refine ⟨h1, h2, h3, ?_⟩
-        change _ = st.transcript.length + (rest.length + 1)
-        change _ = (st.transcript.length + 1) + rest.length at h4
-        rw [h4]
-        omega
+        exact ⟨hAcc.1, hMono', hHam', congrArg Nat.succ hLen⟩
+      · exact ⟨hMax, hMono, hHam, congrArg Nat.succ hLen⟩
   dsimp only
-  rcases hInv proposals { bestScore := s0, promotions := 0, transcript := [] }
-      hs0 (by rw [Nat.zero_mul, Nat.add_zero]; exact Nat.le_refl s0) rfl with
-    ⟨hMax, hMono, hHam, hLen⟩
-  have hProd : (proposals.foldl (ladderStep maxScore delta) ⟨s0, 0, []⟩).promotions * delta ≤ maxScore - s0 := by
-    have hLe : s0 + (proposals.foldl (ladderStep maxScore delta) ⟨s0, 0, []⟩).promotions * delta ≤ maxScore :=
+  rcases hInv T with ⟨hMax, hMono, hHam, hLen⟩
+  have hProd : (runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩).promotions * delta ≤ maxScore - s0 := by
+    have hLe : s0 + (runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩).promotions * delta ≤ maxScore :=
       Nat.le_trans hMono hMax
     omega
-  have hDiv : (proposals.foldl (ladderStep maxScore delta) ⟨s0, 0, []⟩).promotions ≤ (maxScore - s0) / delta := by
-    exact (Nat.le_div_iff_mul_le hDelta).mpr hProd
-  refine ⟨hMax, hMono, hProd, hDiv, hHam, ?_⟩
-  change _ = 0 + proposals.length at hLen
-  rw [Nat.zero_add] at hLen
-  exact hLen
+  have hDiv : (runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩).promotions ≤ (maxScore - s0) / delta :=
+    (Nat.le_div_iff_mul_le hDelta).mpr hProd
+  have hMem : (runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩).transcript ∈
+      (allBitStrings T).filter (fun b => decide (hammingWeight b ≤ (maxScore - s0) / delta)) := by
+    refine List.mem_filter.mpr ⟨mem_allBitStrings_of_length T _ hLen, ?_⟩
+    rw [hHam]
+    exact decide_eq_true hDiv
+  exact ⟨hMax, hMono, hProd, hDiv, hHam, hLen, hMem, allBitStrings_length T, allBitStrings_nodup T,
+    bounded_transcript_cardinality_bound T ((maxScore - s0) / delta),
+    bounded_transcript_cardinality_bound⟩
 
 end Link

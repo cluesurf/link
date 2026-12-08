@@ -648,10 +648,10 @@ function buildKeyDoorSuites(seed: bigint): {
     buildKeyDoorSpec('train_kd_1', 4, 3, 2, 2, [1, 2], [1, 0], [3, 2]),
   ]
 
-  // 5 disjoint held-out 4x4 / 5x4 grids (start placed near door so non-CEGAR solver always aliases door cell first!)
+  // 5 disjoint held-out 5x4 / 6x4 grids (distinct dimensions & goalX from 4x3 training grids!)
   const evalTasks: KeyDoorInstance[] = []
   for (let i = 0; i < 5; i += 1) {
-    const width = i % 2 === 0 ? 4 : 5
+    const width = i % 2 === 0 ? 5 : 6
     const height = 4
     const wallX = 2
     const doorY = (s + i) % 2 // 0 or 1
@@ -3297,20 +3297,38 @@ export interface GeneratedBenchmarkSplit {
  * neighborhood (without mutating task state).
  */
 export function canonicalBenchmarkTaskSignature(task: HeldOutTask<DiscreteEnvironment>): string {
-  const probeBudget: ResourceBudget = { operations: 64n, memoryUnits: 1024n, interactions: 64n }
+  const probeBudget: ResourceBudget = { operations: 128n, memoryUnits: 2048n, interactions: 128n }
   const meter = createKernelMeter(probeBudget)
   const env = task.createSandboxView(meter, probeBudget)
-  const initStepSigs: string[] = []
-  for (const act of env.actions) {
-    const out = env.step(env.initialHandle, act)
-    if (out === null) {
-      initStepSigs.push(`${act}:X`)
-    } else {
-      initStepSigs.push(
-        `${act}:${out.observation.obsKey}:${out.isGoal ? 'G' : 'N'}:${out.observation.channels.map(c => c.toString()).join(',')}`,
-      )
+  const visited = new Set<string>([env.initialObs.obsKey])
+  const queue: { readonly handle: string; readonly obs: DiscreteObservation }[] = [
+    { handle: env.initialHandle, obs: env.initialObs },
+  ]
+  const nodeSigs: string[] = []
+  let head = 0
+  const maxNodes = 16
+
+  while (head < queue.length && head < maxNodes) {
+    const cur = queue[head]!
+    head += 1
+    const stepSigs: string[] = []
+    for (const act of env.actions) {
+      const out = env.step(cur.handle, act)
+      if (out === null) {
+        stepSigs.push(`${act}:X`)
+      } else {
+        stepSigs.push(
+          `${act}:${out.observation.obsKey}:${out.isGoal ? 'G' : 'N'}:${out.observation.channels.map(c => c.toString()).join(',')}`,
+        )
+        if (!visited.has(out.observation.obsKey) && queue.length < maxNodes) {
+          visited.add(out.observation.obsKey)
+          queue.push({ handle: out.stateHandle, obs: out.observation })
+        }
+      }
     }
+    nodeSigs.push(`${cur.obs.obsKey}[${cur.obs.channels.map(c => c.toString()).join(',')}]:{${stepSigs.join(';')}}`)
   }
+
   const raw = JSON.stringify({
     family: task.family,
     actions: env.actions,
@@ -3318,7 +3336,7 @@ export function canonicalBenchmarkTaskSignature(task: HeldOutTask<DiscreteEnviro
     initCh: env.initialObs.channels.map(c => c.toString()),
     goalKey: env.goalObs?.obsKey ?? null,
     goalCh: env.goalObs?.channels.map(c => c.toString()) ?? null,
-    initSteps: initStepSigs,
+    nodes: nodeSigs,
   })
   return createHash('sha256').update(raw).digest('hex')
 }
@@ -3520,45 +3538,30 @@ export function runAblationBenchmarks(
   const gen3FullUnified = measureIntelligence(g3.arch, split.evalTasks, budget)
 
   // Autonomous problem discovery wired STRICTLY to real measured Gen 0 telemetry & real F_train observations
-  const familyTotals = new Map<string, { solved: bigint; total: bigint }>()
-  for (const out of gen0Untrained.outcomes) {
-    let agg = familyTotals.get(out.family)
-    if (agg === undefined) {
-      agg = { solved: 0n, total: 0n }
-      familyTotals.set(out.family, agg)
-    }
-    agg.total += 1n
-    if (out.valid) {
-      agg.solved += 1n
-    }
-  }
+  const measuredDiscrepancies = gen0Untrained.records
+    .filter(r => !r.countedAsSolved)
+    .map(r => ({
+      domain: r.family,
+      currentState: r.taskId,
+      targetState: `${r.taskId}_goal`,
+      estimatedDistance:
+        isFiniteCost(r.optimalCost) && r.optimalCost.value > 0n ? r.optimalCost.value : 1n,
+      estimatedSolveProbability: gen0Untrained.familySuccessRates[r.family] ?? ZERO_RATIO,
+    }))
 
-  const measuredDiscrepancies = gen0Untrained.outcomes
-    .filter(o => !o.valid)
-    .map(o => {
-      const fam = familyTotals.get(o.family) ?? { solved: 0n, total: 1n }
-      return {
-        domain: o.family,
-        currentState: o.taskId,
-        targetState: `${o.taskId}_goal`,
-        estimatedDistance: isFiniteCost(o.optimalCost) && o.optimalCost.value > 0n ? o.optimalCost.value : 1n,
-        estimatedSolveProbability: makeRatio(fam.solved, fam.total > 0n ? fam.total : 1n),
-      }
-    })
-
-  const measuredEfficiency = gen0Untrained.outcomes
+  const measuredEfficiency = gen0Untrained.records
     .filter(
-      o =>
-        o.valid &&
-        isFiniteCost(o.optimalCost) &&
-        o.optimalCost.value > 0n &&
-        o.operationsUsed > o.optimalCost.value,
+      r =>
+        r.countedAsSolved &&
+        isFiniteCost(r.optimalCost) &&
+        r.optimalCost.value > 0n &&
+        r.operationsMeasured > r.optimalCost.value,
     )
-    .map(o => ({
-      domain: o.family,
-      problemId: o.taskId,
-      observedCost: o.operationsUsed,
-      referenceCost: isFiniteCost(o.optimalCost) ? o.optimalCost.value : 1n,
+    .map(r => ({
+      domain: r.family,
+      problemId: r.taskId,
+      observedCost: r.operationsMeasured,
+      referenceCost: isFiniteCost(r.optimalCost) ? r.optimalCost.value : 1n,
     }))
 
   const realTrainTelemetry = g3.solver.getTrainingTelemetry()

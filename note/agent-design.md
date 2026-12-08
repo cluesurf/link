@@ -127,8 +127,8 @@ type DiscretePredicateAst =
   | { readonly kind: 'not'; readonly inner: DiscretePredicateAst }
   | { readonly kind: 'and'; readonly left: DiscretePredicateAst; readonly right: DiscretePredicateAst }
 
-// Stratified Equate: Certified rewrites live directly inside MorphismLibrary via equateMorphism;
-// probe-inferred shortcuts stay strictly in HypothesizedShortcut and never delete primitives.
+// Stratified Equate: Certified rewrites live directly inside MorphismLibrary via equateMorphism,
+// while probe-inferred shortcuts stay strictly in HypothesizedShortcut and never delete primitives.
 interface HypothesizedShortcut<S, A> {
   readonly id: string
   readonly targetName: string

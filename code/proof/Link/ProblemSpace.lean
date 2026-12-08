@@ -379,10 +379,10 @@ private theorem consistent_path_lower_bound {α : Type} (G : TransitionSystem α
     show h u ≤ 0 + h u
     rw [Nat.zero_add]
     exact Nat.le_refl _
-  | cons hEdge rest ih =>
-    show h _ ≤ (w _ _ + rest.cost w) + h t
+  | @cons a b c hEdge rest ih =>
+    show h a ≤ (w a b + rest.cost w) + h c
     rw [Nat.add_assoc]
-    exact Nat.le_trans (hConsistent _ _ hEdge) (Nat.add_le_add_left ih _)
+    exact Nat.le_trans (hConsistent a b hEdge) (Nat.add_le_add_left ih (w a b))
 
 private theorem cost_le_of_add_finite_le {a b : Cost} {k : Nat}
     (h : Cost.le (Cost.add a (Cost.finite k)) (Cost.add b (Cost.finite k))) :
@@ -424,7 +424,9 @@ private theorem pickMinOpen_spec {α : Type} (gScore : α → Cost) (h : α → 
         rcases ih y with ⟨hMem, hLeY, hAllYs⟩
         refine ⟨?_, Cost.le_trans hLeY hYLe, ?_⟩
         · rcases hMem with hEq | hIn
-          · exact Or.inr (hEq ▸ List.Mem.head ys)
+          · right
+            rw [hEq]
+            exact List.Mem.head ys
           · exact Or.inr (List.Mem.tail y hIn)
         · intro v hv
           cases hv with
@@ -586,13 +588,14 @@ private theorem astarRelaxList_spec {α : Type} [DecidableEq α]
       cases hx with
       | head =>
         refine ⟨Or.inr (hCl ▸ hvClosed), ?_⟩
-        have hPathV : AdmissiblePath G start v := pU.append (.cons hEdgeV (.nil v))
-        have hCostV : hPathV.cost w = cU + w u v := by
+        let pV : AdmissiblePath G start v := pU.append (.cons hEdgeV (.nil v))
+        have hCostV : pV.cost w = cU + w u v := by
+          dsimp only [pV]
           rw [path_append_cost, hpU]
           show cU + (w u v + 0) = cU + w u v
           rw [Nat.add_zero]
         rw [hClEq v hvClosed, ← hCostV]
-        exact hClosedOpt v hvClosed hPathV
+        exact hClosedOpt v hvClosed pV
       | tail _ hIn => exact hRest x hIn
     · simp only [hvClosed, ↓reduceIte]
       let cand : Cost := Cost.add (Cost.finite cU) (Cost.finite (w u v))
@@ -835,15 +838,15 @@ private theorem nodup_length_le_universe {α : Type} [DecidableEq α]
 private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
     (G : TransitionSystem α) (w : α → α → Nat)
     (h : α → Nat) (isGoal : α → Bool) (nbrs : α → List α)
-    (universe : List α) (start : α)
+    (stateSpace : List α) (start : α)
     (hGoalZero : ∀ g, isGoal g = true → h g = 0)
     (hConsistent : ∀ u v, G.edge u v → h u ≤ w u v + h v)
     (hNbrs : ∀ u v, G.edge u v ↔ v ∈ nbrs u)
-    (hUniv : ∀ x : α, x ∈ universe) :
+    (hUniv : ∀ x : α, x ∈ stateSpace) :
     ∀ (fuel : Nat) (st : AStarState α),
       AStarInvariant G w start st →
       (∀ g, isGoal g = true → g ∉ st.closedSet) →
-      universe.length - st.closedSet.length + 1 ≤ fuel →
+      stateSpace.length - st.closedSet.length + 1 ≤ fuel →
       match astarLoop w h isGoal nbrs fuel st with
       | .outOfFuel => False
       | .found gOpt c =>
@@ -852,7 +855,7 @@ private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
         (∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → c ≤ p.cost w) ∧
         (∀ (p : AdmissiblePath G start gOpt), c ≤ p.cost w)
       | .unreachable =>
-        ∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → False := by
+        ∀ (g : α), AdmissiblePath G start g → isGoal g = true → False := by
   intro fuel
   induction fuel with
   | zero =>
@@ -880,7 +883,7 @@ private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
       rcases pickMinOpen_spec st.gScore h st.openSet sPop hPick with ⟨hPopOpen, hMinF⟩
       cases hGoalPop : isGoal sPop with
       | true =>
-        simp only [↓reduceIte]
+        simp only [hGoalPop, ↓reduceIte]
         have hPopFin : st.gScore sPop ≠ Cost.inf := hInv.2.2.2.2.1 sPop (Or.inl hPopOpen)
         rcases hInv.2.2.2.2.2.1 sPop with hInf | ⟨c, hGPop, hWit⟩
         · exact False.elim (hPopFin hInf)
@@ -892,7 +895,7 @@ private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
             rcases astar_frontier_crossing G w start st hInv p 0 hInv.1 hStartLe (hNoGoal g hGTrue) with
               ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
             rw [Nat.zero_add] at hq
-            have hAdmiss : h v ≤ q.cost w :=
+            have hAdmiss : Cost.le (Cost.finite (h v)) (Cost.finite (q.cost w)) :=
               admissible_heuristic_lower_bound G w h g (hGoalZero g hGTrue) hConsistent q
             have hPopZero : h sPop = 0 := hGoalZero sPop hGoalPop
             have hFMin : Cost.le (st.gScore sPop) (Cost.add (st.gScore v) (Cost.finite (h v))) := by
@@ -908,7 +911,7 @@ private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
             rw [hGPop] at hOpt
             exact hOpt
       | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
+        simp only [hGoalPop, Bool.false_eq_true, ↓reduceIte]
         rcases astarStep_preserves_invariant G w h nbrs hConsistent hNbrs start st sPop hInv hPopOpen hMinF with
           ⟨hInv', hClosed', _⟩
         have hNoGoal' : ∀ g, isGoal g = true → g ∉ (astarStep w nbrs st sPop).closedSet := by
@@ -917,18 +920,18 @@ private theorem astarLoop_sound_and_terminates {α : Type} [DecidableEq α]
           cases hgCl with
           | head => rw [hg] at hGoalPop; cases hGoalPop
           | tail _ hIn => exact hNoGoal g hg hIn
-        have hClosedLe : (astarStep w nbrs st sPop).closedSet.length ≤ universe.length :=
-          nodup_length_le_universe _ universe hInv'.2.2.1 (fun x _ => hUniv x)
+        have hClosedLe : (astarStep w nbrs st sPop).closedSet.length ≤ stateSpace.length :=
+          nodup_length_le_universe _ stateSpace hInv'.2.2.1 (fun x _ => hUniv x)
         have hLenSucc : (astarStep w nbrs st sPop).closedSet.length = st.closedSet.length + 1 := by
           rw [hClosed']; rfl
-        have hFuel' : universe.length - (astarStep w nbrs st sPop).closedSet.length + 1 ≤ k := by omega
+        have hFuel' : stateSpace.length - (astarStep w nbrs st sPop).closedSet.length + 1 ≤ k := by omega
         exact ih (astarStep w nbrs st sPop) hInv' hNoGoal' hFuel'
 
 /-- Verified Deterministic A* Completeness, Consistency Step-Preservation, Exact Optimality, and Finite Termination Theorem:
 1. `astarInit start` (`gScore start = 0`, `gScore u = ∞` for `u ≠ start`) satisfies the full `AStarInvariant` including `PathRealizable`.
 2. Pop + `astarRelaxList` step preservation: under consistent `h` (`h u ≤ w u v + h v`), every minimum-`f` expansion preserves `AStarInvariant` and strictly adds `sPop` to duplicate-free `closedSet` (`|closedSet'| = |closedSet| + 1`).
 3. Exact goal-pop optimality: popping a minimum-`f` goal `sPop` guarantees `st.gScore sPop = Cost.finite c` realized by an actual admissible path `pOpt : AdmissiblePath G start sPop` with `c = d*(start, sPop) ≤ p.cost w` for EVERY goal `g` and EVERY path `p : AdmissiblePath G start g`.
-4. Finite termination in `≤ |S|` pops: on any finite state universe `universe` (`∀ x, x ∈ universe`), `astarLoop` with `universe.length + 1` fuel NEVER runs out of fuel, terminating with either an exact globally optimal goal path `.found gOpt c` or certified `.unreachable`. -/
+4. Finite termination in `≤ |S|` pops: on any finite state list `stateSpace` (`∀ x, x ∈ stateSpace`), `astarLoop` with `stateSpace.length + 1` fuel NEVER runs out of fuel, terminating with either an exact globally optimal goal path `.found gOpt c` or certified `.unreachable`. -/
 theorem astar_consistent_optimal {α : Type} [DecidableEq α]
     (G : TransitionSystem α) (w : α → α → Nat)
     (h : α → Nat) (isGoal : α → Bool) (nbrs : α → List α) (start : α)
@@ -955,8 +958,8 @@ theorem astar_consistent_optimal {α : Type} [DecidableEq α]
         Nonempty { pOpt : AdmissiblePath G start sPop // pOpt.cost w = c } ∧
         (∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → c ≤ p.cost w) ∧
         (∀ (p : AdmissiblePath G start sPop), c ≤ p.cost w)) ∧
-    (∀ (universe : List α), (∀ x : α, x ∈ universe) →
-      match astarLoop w h isGoal nbrs (universe.length + 1) (astarInit start) with
+    (∀ (stateSpace : List α), (∀ x : α, x ∈ stateSpace) →
+      match astarLoop w h isGoal nbrs (stateSpace.length + 1) (astarInit start) with
       | .outOfFuel => False
       | .found gOpt c =>
         isGoal gOpt = true ∧
@@ -964,10 +967,10 @@ theorem astar_consistent_optimal {α : Type} [DecidableEq α]
         (∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → c ≤ p.cost w) ∧
         (∀ (p : AdmissiblePath G start gOpt), c ≤ p.cost w)
       | .unreachable =>
-        ∀ (g : α) (p : AdmissiblePath G start g), isGoal g = true → False) := by
+        ∀ (g : α), AdmissiblePath G start g → isGoal g = true → False) := by
   have hInit : AStarInvariant G w start (astarInit start) := by
     refine ⟨Or.inl (List.Mem.head []), by simp [astarInit], List.nodup_nil,
-      fun _ _ hC => by cases hC, ?_, ?_, fun _ hC => by cases hC, fun _ _ _ hC => by cases hC⟩
+      fun _ _ hC => (by cases hC), ?_, ?_, fun _ hC => (by cases hC), fun _ _ _ hC => (by cases hC)⟩
     · intro u hu
       rcases hu with hO | hC
       · cases hO with
@@ -980,8 +983,8 @@ theorem astar_consistent_optimal {α : Type} [DecidableEq α]
       · subst hEq
         simp only [↓reduceIte]
         exact Or.inr ⟨0, rfl, ⟨⟨.nil u, rfl⟩⟩⟩
-      · simp only [hEq, ↓reduceIte]
-        exact Or.inl rfl
+      · left
+        simp only [hEq, ↓reduceIte]
   refine ⟨hInit, ?_, ?_, ?_⟩
   · intro st sPop hInv hPopOpen hMinF
     rcases astarStep_preserves_invariant G w h nbrs hConsistent hNbrs start st sPop hInv hPopOpen hMinF with
@@ -998,7 +1001,7 @@ theorem astar_consistent_optimal {α : Type} [DecidableEq α]
         rcases astar_frontier_crossing G w start st hInv p 0 hInv.1 hStartLe (hNoGoal g hGTrue) with
           ⟨v, hvOpen, ⟨⟨q, hq⟩⟩⟩
         rw [Nat.zero_add] at hq
-        have hAdmiss : h v ≤ q.cost w :=
+        have hAdmiss : Cost.le (Cost.finite (h v)) (Cost.finite (q.cost w)) :=
           admissible_heuristic_lower_bound G w h g (hGoalZero g hGTrue) hConsistent q
         have hPopZero : h sPop = 0 := hGoalZero sPop hPopGoal
         have hFMin : Cost.le (st.gScore sPop) (Cost.add (st.gScore v) (Cost.finite (h v))) := by
@@ -1013,9 +1016,9 @@ theorem astar_consistent_optimal {α : Type} [DecidableEq α]
         have hOpt := astar_pop_optimal G w h hConsistent start st sPop hInv hPopOpen hMinF p
         rw [hGPop] at hOpt
         exact hOpt
-  · intro universe hUniv
-    exact astarLoop_sound_and_terminates G w h isGoal nbrs universe start
-      hGoalZero hConsistent hNbrs hUniv (universe.length + 1) (astarInit start)
+  · intro stateSpace hUniv
+    exact astarLoop_sound_and_terminates G w h isGoal nbrs stateSpace start
+      hGoalZero hConsistent hNbrs hUniv (stateSpace.length + 1) (astarInit start)
       hInit (fun _ _ hC => by cases hC) (by simp [astarInit])
 
 end Link

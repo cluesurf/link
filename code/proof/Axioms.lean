@@ -1,0 +1,191 @@
+import Lean
+import Link
+import Statements
+
+/-!
+# Link: Committed Kernel Axiom Audit (`Axioms.lean`)
+
+Prints `#print axioms` for EVERY single one of the 62 public headline theorems in `Link.*`
+plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
+every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
+(zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
+-/
+
+set_option autoImplicit false
+
+-- Link.ProblemSpace (6)
+#print axioms Link.path_append_length
+#print axioms Link.path_append_assoc
+#print axioms Link.path_triangle_inequality
+#print axioms Link.admissible_heuristic_lower_bound
+#print axioms Link.three_distance_strict_separation
+#print axioms Link.astar_consistent_optimal
+
+-- Link.ReversibleAssociative (7)
+#print axioms Link.reversibleEmbed_left_inverse
+#print axioms Link.reversibleEmbed_right_inverse
+#print axioms Link.reversibleEmbed_order_three
+#print axioms Link.reversibleEmbed_bijective_for_noninjective_R
+#print axioms Link.fixedLaw_tripartite_bijective
+#print axioms Link.fixedLaw_tripartite_realizes_distinct_behaviors
+#print axioms Link.deterministic_global_partial_observation_branching
+
+-- Link.CegarRefinement (4)
+#print axioms Link.classCount_le_card
+#print axioms Link.splitMap_strictly_refines
+#print axioms Link.cegar_split_terminates
+#print axioms Link.behavioral_merge_preserves_transitions
+
+-- Link.MacroComposition (4)
+#print axioms Link.macro_edge_preserves_reachability
+#print axioms Link.macro_edge_depth_compression
+#print axioms Link.equivariant_analogy_transfers_paths
+#print axioms Link.orthogonal_triad_independence
+
+-- Link.LawvereQuasimetric (6)
+#print axioms Link.lawvere_monus_adjunction
+#print axioms Link.lawvere_yoneda_lower_bound
+#print axioms Link.lawvere_yoneda_exact_attainment
+#print axioms Link.additive_potential_quasimetric
+#print axioms Link.additive_potential_strict_asymmetry
+#print axioms Link.lipschitz_functor_admissible_and_unreachability
+
+-- Link.RecursiveKernel (11)
+#print axioms Link.bicost_macro_preserves_exec_reduces_dl
+#print axioms Link.acyclic_macro_dag_bicost_and_kraft
+#print axioms Link.commuting_abstraction_preserves_rollout
+#print axioms Link.delta_commuting_rollout_linear_bound
+#print axioms Link.delta_commuting_rollout_geometric_bound
+#print axioms Link.rational_contraction_rollout_bound
+#print axioms Link.discrete_contraction_impossibility
+#print axioms Link.protected_kernel_promotion_monotone
+#print axioms Link.unprotected_verifier_goodhart_collapse
+#print axioms Link.adaptive_holdout_overfitting_obstruction
+#print axioms Link.blum_hardt_ladder_promotion_bound
+
+-- Link.MinimalKernel (5)
+#print axioms Link.break_even_abstraction_exact
+#print axioms Link.greedy_width_one_trapped_vs_frontier_two
+#print axioms Link.finite_no_free_lunch_conservation
+#print axioms Link.morphism_equate_strict_execution_shortcut
+#print axioms Link.meta_category_lawvere_self_application
+
+-- Link.TropicalUniversality (5)
+#print axioms Link.additive_l1_zero_curl_obstruction
+#print axioms Link.tropical_linf_universality_and_goal_admissibility
+#print axioms Link.tropical_linf_cycle_dimension_lower_bound
+#print axioms Link.cyclic_coordinate_lawvere_and_exact_cycle
+#print axioms Link.cost32_overflow_and_guarded_homomorphism
+
+-- Link.RankedBelief (4)
+#print axioms Link.ranked_belief_recovers_powerset_and_normalizes
+#print axioms Link.ranked_belief_non_collapse
+#print axioms Link.ranked_belief_true_state_bound
+#print axioms Link.ranked_belief_safe_planning_soundness
+
+-- Link.GameAndPolicy (6)
+#print axioms Link.active_sensing_two_curtain_separation
+#print axioms Link.adversarial_determinism_matching_pennies_obstruction
+#print axioms Link.finite_game_saddle_free_minimax_obstruction
+#print axioms Link.lex_pareto_quantale_strict_partial_order
+#print axioms Link.viability_gfp_soundness
+#print axioms Link.bitmask_pareto_frontier_dominance
+
+-- Link.DiscreteAlgorithms (4)
+#print axioms Link.coinductive_moore_coarsest_bisimulation
+#print axioms Link.egraph_congruence_and_extraction_soundness
+#print axioms Link.adaptive_query_tree_nfl_conservation
+#print axioms Link.deterministic_ski_rental_two_competitive
+
+-- Manifest count check (1)
+#print axioms manifest_total_count
+
+open Lean in
+#eval show MetaM Unit from do
+  let headlines : List Name := [
+    ``Link.path_append_length,
+    ``Link.path_append_assoc,
+    ``Link.path_triangle_inequality,
+    ``Link.admissible_heuristic_lower_bound,
+    ``Link.three_distance_strict_separation,
+    ``Link.astar_consistent_optimal,
+    ``Link.reversibleEmbed_left_inverse,
+    ``Link.reversibleEmbed_right_inverse,
+    ``Link.reversibleEmbed_order_three,
+    ``Link.reversibleEmbed_bijective_for_noninjective_R,
+    ``Link.fixedLaw_tripartite_bijective,
+    ``Link.fixedLaw_tripartite_realizes_distinct_behaviors,
+    ``Link.deterministic_global_partial_observation_branching,
+    ``Link.classCount_le_card,
+    ``Link.splitMap_strictly_refines,
+    ``Link.cegar_split_terminates,
+    ``Link.behavioral_merge_preserves_transitions,
+    ``Link.macro_edge_preserves_reachability,
+    ``Link.macro_edge_depth_compression,
+    ``Link.equivariant_analogy_transfers_paths,
+    ``Link.orthogonal_triad_independence,
+    ``Link.lawvere_monus_adjunction,
+    ``Link.lawvere_yoneda_lower_bound,
+    ``Link.lawvere_yoneda_exact_attainment,
+    ``Link.additive_potential_quasimetric,
+    ``Link.additive_potential_strict_asymmetry,
+    ``Link.lipschitz_functor_admissible_and_unreachability,
+    ``Link.bicost_macro_preserves_exec_reduces_dl,
+    ``Link.acyclic_macro_dag_bicost_and_kraft,
+    ``Link.commuting_abstraction_preserves_rollout,
+    ``Link.delta_commuting_rollout_linear_bound,
+    ``Link.delta_commuting_rollout_geometric_bound,
+    ``Link.rational_contraction_rollout_bound,
+    ``Link.discrete_contraction_impossibility,
+    ``Link.protected_kernel_promotion_monotone,
+    ``Link.unprotected_verifier_goodhart_collapse,
+    ``Link.adaptive_holdout_overfitting_obstruction,
+    ``Link.blum_hardt_ladder_promotion_bound,
+    ``Link.break_even_abstraction_exact,
+    ``Link.greedy_width_one_trapped_vs_frontier_two,
+    ``Link.finite_no_free_lunch_conservation,
+    ``Link.morphism_equate_strict_execution_shortcut,
+    ``Link.meta_category_lawvere_self_application,
+    ``Link.additive_l1_zero_curl_obstruction,
+    ``Link.tropical_linf_universality_and_goal_admissibility,
+    ``Link.tropical_linf_cycle_dimension_lower_bound,
+    ``Link.cyclic_coordinate_lawvere_and_exact_cycle,
+    ``Link.cost32_overflow_and_guarded_homomorphism,
+    ``Link.ranked_belief_recovers_powerset_and_normalizes,
+    ``Link.ranked_belief_non_collapse,
+    ``Link.ranked_belief_true_state_bound,
+    ``Link.ranked_belief_safe_planning_soundness,
+    ``Link.active_sensing_two_curtain_separation,
+    ``Link.adversarial_determinism_matching_pennies_obstruction,
+    ``Link.finite_game_saddle_free_minimax_obstruction,
+    ``Link.lex_pareto_quantale_strict_partial_order,
+    ``Link.viability_gfp_soundness,
+    ``Link.bitmask_pareto_frontier_dominance,
+    ``Link.coinductive_moore_coarsest_bisimulation,
+    ``Link.egraph_congruence_and_extraction_soundness,
+    ``Link.adaptive_query_tree_nfl_conservation,
+    ``Link.deterministic_ski_rental_two_competitive
+  ]
+  let allowed : List Name := [``propext, ``Quot.sound]
+  let mut emptyCount := 0
+  let mut propextCount := 0
+  let mut propextQuotCount := 0
+  let mut violations : List String := []
+  for thm in headlines do
+    let axs ← Lean.collectAxioms thm
+    let bad := axs.toList.filter (fun a => !allowed.contains a)
+    if !bad.isEmpty then
+      violations := s!"{thm}: forbidden axioms {bad}" :: violations
+    else if axs.isEmpty then
+      emptyCount := emptyCount + 1
+    else if axs.toList == [``propext] then
+      propextCount := propextCount + 1
+    else
+      propextQuotCount := propextQuotCount + 1
+  let manifestAxs ← Lean.collectAxioms ``manifest_total_count
+  let manifestBad := manifestAxs.toList.filter (fun a => !allowed.contains a)
+  if !manifestBad.isEmpty then
+    violations := s!"manifest_total_count: forbidden axioms {manifestBad}" :: violations
+  if !violations.isEmpty then
+    throwError s!"AXIOM AUDIT FAILED:\n{String.intercalate "\n" violations.reverse}"
+  IO.println s!"PASS AXIOM AUDIT | total={headlines.length} | zero_axioms={emptyCount} | propext_only={propextCount} | propext_quot={propextQuotCount} | classical_choice=0 | sorryAx=0 | ofReduceBool=0 | custom=0"

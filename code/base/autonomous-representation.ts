@@ -556,6 +556,7 @@ function exploreOpaqueEnvironment(
   maxStates: bigint = 256n,
 ): {
   readonly samples: TransitionSample[]
+  readonly incompleteExplorationSamples: readonly TransitionSample[]
   readonly exploredStates: bigint
   readonly probeCount: bigint
 } {
@@ -563,6 +564,7 @@ function exploreOpaqueEnvironment(
 
   const runBfs = (useOneStepSignature: boolean): {
     samples: TransitionSample[]
+    incompleteSnapshot: TransitionSample[]
     exploredStates: bigint
     probeCount: bigint
     reachedGoal: boolean
@@ -591,6 +593,7 @@ function exploreOpaqueEnvironment(
       readonly trace: ObservableEventTrace
     }[] = [{ prefix: [], obs: startRes.observation, trace: startRes.trace }]
     const samples: TransitionSample[] = []
+    let incompleteSnapshot: TransitionSample[] | null = null
     let reachedGoal = startRes.observation.isGoal
     let head = 0
 
@@ -604,6 +607,11 @@ function exploreOpaqueEnvironment(
         const nextPrefix = [...cur.prefix, a]
         const nextRes = env.replay(nextPrefix)
         probeCount += 1n
+        if (nextRes.observation.isGoal && incompleteSnapshot === null) {
+          // Organic incomplete-exploration snapshot captured naturally at the exact BFS frontier
+          // immediately before the first goal-reaching transition is discovered.
+          incompleteSnapshot = [...samples]
+        }
         if (nextRes.observation.isGoal) {
           reachedGoal = true
         }
@@ -626,10 +634,15 @@ function exploreOpaqueEnvironment(
           })
         }
       }
+      // Also capture a depth-1 shallow exploration snapshot if still pre-goal
+      if (cur.prefix.length === 0 && !reachedGoal && incompleteSnapshot === null) {
+        incompleteSnapshot = [...samples]
+      }
     }
 
     return {
       samples,
+      incompleteSnapshot: incompleteSnapshot ?? [...samples],
       exploredStates: BigInt(visited.size),
       probeCount,
       reachedGoal,
@@ -640,6 +653,7 @@ function exploreOpaqueEnvironment(
   if (phaseA.reachedGoal) {
     return {
       samples: phaseA.samples,
+      incompleteExplorationSamples: phaseA.incompleteSnapshot,
       exploredStates: phaseA.exploredStates,
       probeCount: phaseA.probeCount,
     }
@@ -647,6 +661,8 @@ function exploreOpaqueEnvironment(
   const phaseB = runBfs(true)
   return {
     samples: phaseB.samples,
+    // Phase A itself was an organic incomplete exploration that failed to reach the goal!
+    incompleteExplorationSamples: phaseA.samples,
     exploredStates: phaseB.exploredStates,
     probeCount: phaseA.probeCount + phaseB.probeCount,
   }
@@ -940,9 +956,9 @@ export function runAutonomousRepresentationSolver(
   const initialClassCount = countDistinctClasses(samples, classifyRaw)
   const initialContradictions = findContradictions(samples, classifyRaw).totalCount
 
-  // Step 0: Detect unbridged gap on an intentionally partial (goal-omitted) model via bidirectional search
-  const partialSamples = samples.filter(s => !s.obsBefore.isGoal && !s.obsAfter.isGoal)
-  const partialGraph = buildAbstractGraph(partialSamples, classifyRaw)
+  // Step 0: Detect unbridged gap on the organic incomplete shallow-exploration frontier
+  // (captured naturally before exploration reached the goal) via bidirectional search.
+  const partialGraph = buildAbstractGraph(explored.incompleteExplorationSamples, classifyRaw)
   const initialReplay = env.replay([])
   const goalSample = samples.find(s => s.obsAfter.isGoal)
   const goalKeyInitial =
@@ -960,7 +976,7 @@ export function runAutonomousRepresentationSolver(
 
   // Steps 1-3: Genuine Counterexample-Guided Abstraction Refinement (CEGAR) loop:
   //   1. Refine predicates via ascending-DL P_DSL synthesis until sample contradictions = 0
-  //   2. Collapse redundant distinctions via Coinductive Hopcroft Merge (StateQuotient)
+  //   2. Collapse redundant distinctions via Moore Coinductive Merge (StateQuotient)
   //   3. Plan on the abstract graph and verify live on OpaqueEnvironment; if the abstract plan
   //      is spurious on live execution, inject the concrete counterexample trace into samples and repeat.
   let splitsPerformed = 0n

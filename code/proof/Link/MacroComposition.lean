@@ -168,13 +168,19 @@ def iterPolicy (pol : Fin 4 → Fin 4) : Nat → Fin 4 → Fin 4
   | 0, s => s
   | t + 1, s => iterPolicy pol t (pol s)
 
+/-- Reachability from initial state `0` along the orbit of policy `pol`. -/
+def PolicyReachable (pol : Fin 4 → Fin 4) (s : Fin 4) : Prop :=
+  ∃ t : Nat, iterPolicy pol t ⟨0, by decide⟩ = s
+
 /-- Operational intelligence `I_B`: the policy reaches a verified goal from start state `0` within budget `B = 2`. -/
 def SolvesBenchmark (pol : Fin 4 → Fin 4) : Prop :=
   ∃ t : Nat, t ≤ 2 ∧ triadGoal (iterPolicy pol t ⟨0, by decide⟩) = true
 
-/-- Strict scalar utility maximization: there exists a scalar utility function `U : Fin 4 → Nat` strictly increased by every non-fixed policy step. -/
+/-- Strict scalar utility maximization restricted strictly to REACHABLE states: there exists a scalar
+    utility function `U : Fin 4 → Nat` strictly increased by every non-fixed policy step along the
+    reachable orbit from start state `0` (so unreachable dead cycles can never falsify utility). -/
 def AdmitsStrictScalarUtility (pol : Fin 4 → Fin 4) : Prop :=
-  ∃ U : Fin 4 → Nat, ∀ s : Fin 4, pol s ≠ s → U s < U (pol s)
+  ∃ U : Fin 4 → Nat, ∀ s : Fin 4, PolicyReachable pol s → pol s ≠ s → U s < U (pol s)
 
 /-- Non-trivial experiential valence channel containing both negative (pain) and positive (pleasure) states. -/
 def HasNontrivialValence (val : Fin 4 → Int) : Prop :=
@@ -185,21 +191,22 @@ private def f1 : Fin 4 := ⟨1, by decide⟩
 private def f2 : Fin 4 := ⟨2, by decide⟩
 private def f3 : Fin 4 := ⟨3, by decide⟩
 
-/-- Policy solving benchmark (`0 → 1`) with strict scalar utility (`U 1 = 1 > 0`). -/
+/-- Policy solving benchmark (`0 → 1 → 1`) with strict scalar utility (`U 0 = 0 < U 1 = 1`). -/
 private def polTT (s : Fin 4) : Fin 4 :=
   match s.val with
   | 1 => f1
   | _ => f1
 
-/-- Policy solving benchmark (`0 → 1`) while failing scalar utility via an intransitive 2-cycle (`2 ↔ 3`). -/
+/-- Policy solving benchmark (`0 → 1` at `t = 1 ≤ 2`) while cycling between reachable patrol states (`1 ↔ 2`: `0 → 1 → 2 → 1 → ...`),
+    differing from `polTT` on reachable state `t = 2` (`f2 ≠ f1`) and refuting strict scalar utility directly on reachable states. -/
 private def polTF (s : Fin 4) : Fin 4 :=
   match s.val with
   | 0 => f1
-  | 1 => f1
-  | 2 => f3
-  | _ => f2
+  | 1 => f2
+  | 2 => f1
+  | _ => f1
 
-/-- Policy failing benchmark (`0 → 2 → 3`) while maximizing strict scalar utility (`U 0 = 0 < U 2 = 1 < U 3 = 2`). -/
+/-- Policy failing benchmark (`0 → 2 → 3 → 3`) while maximizing strict scalar utility (`U 0 = 0 < U 2 = 1 < U 3 = 2`). -/
 private def polFT (s : Fin 4) : Fin 4 :=
   match s.val with
   | 0 => f2
@@ -207,7 +214,7 @@ private def polFT (s : Fin 4) : Fin 4 :=
   | 2 => f3
   | _ => f3
 
-/-- Policy failing both benchmark and scalar utility via an off-goal 2-cycle (`0 ↔ 2`). -/
+/-- Policy failing both benchmark and scalar utility via a reachable off-goal 2-cycle (`0 ↔ 2`). -/
 private def polFF (s : Fin 4) : Fin 4 :=
   match s.val with
   | 0 => f2
@@ -227,7 +234,7 @@ private theorem polTT_solves : SolvesBenchmark polTT :=
 
 private theorem polTT_utility : AdmitsStrictScalarUtility polTT := by
   refine ⟨fun s => if s.val = 1 then 1 else 0, ?_⟩
-  intro s hne
+  intro s _ hne
   match s with
   | ⟨0, _⟩ => exact Nat.zero_lt_one
   | ⟨1, _⟩ => exact False.elim (hne rfl)
@@ -239,9 +246,11 @@ private theorem polTF_solves : SolvesBenchmark polTF :=
 
 private theorem polTF_no_utility : ¬ AdmitsStrictScalarUtility polTF := by
   intro ⟨U, hU⟩
-  have h23 : U f2 < U f3 := hU f2 (by decide)
-  have h32 : U f3 < U f2 := hU f3 (by decide)
-  exact Nat.lt_irrefl (U f2) (Nat.lt_trans h23 h32)
+  have hReach1 : PolicyReachable polTF f1 := ⟨1, rfl⟩
+  have hReach2 : PolicyReachable polTF f2 := ⟨2, rfl⟩
+  have h12 : U f1 < U f2 := hU f1 hReach1 (by decide)
+  have h21 : U f2 < U f1 := hU f2 hReach2 (by decide)
+  exact Nat.lt_irrefl (U f1) (Nat.lt_trans h12 h21)
 
 private theorem polFT_no_solves : ¬ SolvesBenchmark polFT := by
   intro ⟨t, ht, hG⟩
@@ -255,7 +264,7 @@ private theorem polFT_no_solves : ¬ SolvesBenchmark polFT := by
 
 private theorem polFT_utility : AdmitsStrictScalarUtility polFT := by
   refine ⟨fun s => match s.val with | 0 => 0 | 1 => 1 | 2 => 1 | _ => 2, ?_⟩
-  intro s hne
+  intro s _ hne
   match s with
   | ⟨0, _⟩ => exact Nat.zero_lt_one
   | ⟨1, _⟩ => exact Nat.lt_succ_self 1
@@ -274,8 +283,10 @@ private theorem polFF_no_solves : ¬ SolvesBenchmark polFF := by
 
 private theorem polFF_no_utility : ¬ AdmitsStrictScalarUtility polFF := by
   intro ⟨U, hU⟩
-  have h02 : U f0 < U f2 := hU f0 (by decide)
-  have h20 : U f2 < U f0 := hU f2 (by decide)
+  have hReach0 : PolicyReachable polFF f0 := ⟨0, rfl⟩
+  have hReach2 : PolicyReachable polFF f2 := ⟨1, rfl⟩
+  have h02 : U f0 < U f2 := hU f0 hReach0 (by decide)
+  have h20 : U f2 < U f0 := hU f2 hReach2 (by decide)
   exact Nat.lt_irrefl (U f0) (Nat.lt_trans h02 h20)
 
 private theorem neutralValence_false : ¬ HasNontrivialValence neutralValence := by
@@ -285,7 +296,7 @@ private theorem neutralValence_false : ¬ HasNontrivialValence neutralValence :=
 private theorem signedValence_true : HasNontrivialValence signedValence :=
   ⟨⟨f0, by decide⟩, ⟨f1, by decide⟩⟩
 
-/-- Operationally grounded triad independence theorem: explicit finite dynamical systems `(policy, valence)` inhabit all 8 combinations of operational problem-solving intelligence (`SolvesBenchmark`), strict scalar utility maximization (`AdmitsStrictScalarUtility`, refuted operationally via cyclic preference impossibility), and non-trivial experiential valence (`HasNontrivialValence`). -/
+/-- Operationally grounded triad independence theorem: explicit finite dynamical systems `(policy, valence)` inhabit all 8 combinations of operational problem-solving intelligence (`SolvesBenchmark`), reachable-orbit strict scalar utility maximization (`AdmitsStrictScalarUtility`, refuted directly on reachable patrol cycles `0 → 1 ↔ 2` rather than unreachable dead states), and non-trivial experiential valence (`HasNontrivialValence`). -/
 theorem orthogonal_triad_independence :
     ∀ (i u v : Bool), ∃ sys : OperationalAgent,
       (SolvesBenchmark sys.policy ↔ i = true) ∧

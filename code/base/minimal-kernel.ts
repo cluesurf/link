@@ -4898,10 +4898,10 @@ export class MorphismLibrary<S, A> {
 
 // ---------------------------------------------------------------------------
 // 7. Primitive Structure II: Write- & Readout-Isolated Immutable Boundary (E, B)
-//    (Deep Map/Set Snapshot Cloning + Unbypassable Fuel Meter Proxy + 1-Bit Blum-Hardt Ladder)
+//    (Deep Cycle-Safe Snapshot + Pure Data Candidate IR + Non-Binary Graded Evidence + Sealed 1-Bit Ladder)
 // ---------------------------------------------------------------------------
 
-export interface FrozenMapSnapshot<K, V> {
+export interface FrozenMapSnapshot<K, V> extends Iterable<readonly [K, V]> {
   readonly kind: 'frozen_map_snapshot'
   readonly size: number
   readonly entries: readonly (readonly [K, V])[]
@@ -4909,48 +4909,139 @@ export interface FrozenMapSnapshot<K, V> {
   readonly has: (key: K) => boolean
   readonly keys: () => readonly K[]
   readonly values: () => readonly V[]
+  readonly forEach: (callback: (value: V, key: K) => void) => void
+  readonly [Symbol.iterator]: () => IterableIterator<readonly [K, V]>
   readonly set: () => never
   readonly delete: () => never
   readonly clear: () => never
 }
 
-export interface FrozenSetSnapshot<V> {
+export interface FrozenSetSnapshot<V> extends Iterable<V> {
   readonly kind: 'frozen_set_snapshot'
   readonly size: number
   readonly values: readonly V[]
   readonly has: (value: V) => boolean
+  readonly forEach: (callback: (value: V, value2: V) => void) => void
+  readonly [Symbol.iterator]: () => IterableIterator<V>
   readonly add: () => never
   readonly delete: () => never
   readonly clear: () => never
 }
 
-/**
- * Real deep immutable snapshot cloning.
- * Converts Map and Set instances into frozen tuple-backed read-only views whose
- * mutators (.set/.delete/.add/.clear) fail closed with TypeError and never alias internal state.
- */
-export function deepImmutableSnapshot<T>(value: T): T {
+const TYPED_ARRAY_MUTATORS = new Set<string | symbol>([
+  'set',
+  'fill',
+  'reverse',
+  'sort',
+  'copyWithin',
+  'setInt8',
+  'setUint8',
+  'setInt16',
+  'setUint16',
+  'setInt32',
+  'setUint32',
+  'setBigInt64',
+  'setBigUint64',
+  'setFloat32',
+  'setFloat64',
+])
+
+function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
+  const rawBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+  const clonedBuffer = new ArrayBuffer(view.byteLength)
+  new Uint8Array(clonedBuffer).set(rawBytes)
+  const Ctor = view.constructor as new (buffer: ArrayBuffer, byteOffset?: number, length?: number) => T
+  const clonedView =
+    view instanceof DataView
+      ? (new DataView(clonedBuffer) as unknown as T)
+      : new Ctor(clonedBuffer)
+
+  return new Proxy(clonedView, {
+    get(target, prop, receiver) {
+      if (TYPED_ARRAY_MUTATORS.has(prop)) {
+        return (): never => {
+          throw new TypeError('Cannot mutate frozen TypedArray snapshot')
+        }
+      }
+      if (prop === 'buffer') {
+        return clonedBuffer.slice(0)
+      }
+      const val = Reflect.get(target, prop, target)
+      if (typeof val === 'function') {
+        return (val as (...args: unknown[]) => unknown).bind(target)
+      }
+      void receiver
+      return val
+    },
+    set(): never {
+      throw new TypeError('Cannot mutate frozen TypedArray snapshot')
+    },
+    defineProperty(): never {
+      throw new TypeError('Cannot mutate frozen TypedArray snapshot')
+    },
+    deleteProperty(): never {
+      throw new TypeError('Cannot mutate frozen TypedArray snapshot')
+    },
+    setPrototypeOf(): never {
+      throw new TypeError('Cannot mutate frozen TypedArray snapshot')
+    },
+  })
+}
+
+function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unknown {
   if (value === null || value === undefined || typeof value !== 'object') {
     return value
   }
+  const obj = value as object
+  if (seen.has(obj)) {
+    return seen.get(obj)
+  }
+
+  if (ArrayBuffer.isView(value)) {
+    const frozenView = freezeArrayBufferView(value)
+    seen.set(obj, frozenView)
+    return frozenView
+  }
+  if (value instanceof ArrayBuffer) {
+    const clonedBuf = value.slice(0)
+    const frozenBuf = new Proxy(clonedBuf, {
+      set(): never {
+        throw new TypeError('Cannot mutate frozen ArrayBuffer snapshot')
+      },
+      defineProperty(): never {
+        throw new TypeError('Cannot mutate frozen ArrayBuffer snapshot')
+      },
+      deleteProperty(): never {
+        throw new TypeError('Cannot mutate frozen ArrayBuffer snapshot')
+      },
+    })
+    seen.set(obj, frozenBuf)
+    return frozenBuf
+  }
+
   if (value instanceof Map) {
     const frozenEntries: (readonly [unknown, unknown])[] = []
     const backing = new Map<unknown, unknown>()
-    for (const [k, v] of value.entries()) {
-      const ck = deepImmutableSnapshot(k)
-      const cv = deepImmutableSnapshot(v)
-      frozenEntries.push(Object.freeze([ck, cv] as const))
-      backing.set(ck, cv)
-    }
-    Object.freeze(frozenEntries)
-    const snapshot: FrozenMapSnapshot<unknown, unknown> = Object.freeze({
-      kind: 'frozen_map_snapshot',
-      size: frozenEntries.length,
-      entries: frozenEntries,
+    const snapshot = {
+      kind: 'frozen_map_snapshot' as const,
+      get size(): number {
+        return frozenEntries.length
+      },
+      entries: frozenEntries as readonly (readonly [unknown, unknown])[],
       get: (k: unknown) => backing.get(k),
       has: (k: unknown) => backing.has(k),
       keys: () => Object.freeze(frozenEntries.map(e => e[0])),
       values: () => Object.freeze(frozenEntries.map(e => e[1])),
+      forEach: (cb: (val: unknown, key: unknown) => void) => {
+        for (const [k, v] of frozenEntries) {
+          cb(v, k)
+        }
+      },
+      [Symbol.iterator]: function* (): IterableIterator<readonly [unknown, unknown]> {
+        for (const entry of frozenEntries) {
+          yield entry
+        }
+      },
       set: (): never => {
         throw new TypeError('Cannot mutate frozen Map snapshot')
       },
@@ -4960,23 +5051,38 @@ export function deepImmutableSnapshot<T>(value: T): T {
       clear: (): never => {
         throw new TypeError('Cannot mutate frozen Map snapshot')
       },
-    })
-    return snapshot as unknown as T
+    }
+    seen.set(obj, snapshot)
+    for (const [k, v] of value.entries()) {
+      const ck = deepSnapshotInner(k, seen)
+      const cv = deepSnapshotInner(v, seen)
+      frozenEntries.push(Object.freeze([ck, cv] as const))
+      backing.set(ck, cv)
+    }
+    Object.freeze(frozenEntries)
+    return Object.freeze(snapshot)
   }
+
   if (value instanceof Set) {
     const frozenValues: unknown[] = []
     const backing = new Set<unknown>()
-    for (const item of value.values()) {
-      const ci = deepImmutableSnapshot(item)
-      frozenValues.push(ci)
-      backing.add(ci)
-    }
-    Object.freeze(frozenValues)
-    const snapshot: FrozenSetSnapshot<unknown> = Object.freeze({
-      kind: 'frozen_set_snapshot',
-      size: frozenValues.length,
-      values: frozenValues,
+    const snapshot = {
+      kind: 'frozen_set_snapshot' as const,
+      get size(): number {
+        return frozenValues.length
+      },
+      values: frozenValues as readonly unknown[],
       has: (v: unknown) => backing.has(v),
+      forEach: (cb: (val: unknown, val2: unknown) => void) => {
+        for (const item of frozenValues) {
+          cb(item, item)
+        }
+      },
+      [Symbol.iterator]: function* (): IterableIterator<unknown> {
+        for (const item of frozenValues) {
+          yield item
+        }
+      },
       add: (): never => {
         throw new TypeError('Cannot mutate frozen Set snapshot')
       },
@@ -4986,18 +5092,49 @@ export function deepImmutableSnapshot<T>(value: T): T {
       clear: (): never => {
         throw new TypeError('Cannot mutate frozen Set snapshot')
       },
-    })
-    return snapshot as unknown as T
+    }
+    seen.set(obj, snapshot)
+    for (const item of value.values()) {
+      const ci = deepSnapshotInner(item, seen)
+      frozenValues.push(ci)
+      backing.add(ci)
+    }
+    Object.freeze(frozenValues)
+    return Object.freeze(snapshot)
   }
+
+  // Preserve existing FrozenMapSnapshot / FrozenSetSnapshot without destroying methods/iterators
+  const tag = (value as Record<string, unknown>).kind
+  if (tag === 'frozen_map_snapshot' || tag === 'frozen_set_snapshot') {
+    seen.set(obj, value)
+    return value
+  }
+
   if (Array.isArray(value)) {
-    const cloned = value.map(item => deepImmutableSnapshot(item))
-    return Object.freeze(cloned) as unknown as T
+    const cloned: unknown[] = []
+    seen.set(obj, cloned)
+    for (let i = 0; i < value.length; i += 1) {
+      cloned.push(deepSnapshotInner(value[i], seen))
+    }
+    return Object.freeze(cloned)
   }
+
   const out: Record<string, unknown> = {}
+  seen.set(obj, out)
   for (const key of Object.keys(value as Record<string, unknown>)) {
-    out[key] = deepImmutableSnapshot((value as Record<string, unknown>)[key])
+    out[key] = deepSnapshotInner((value as Record<string, unknown>)[key], seen)
   }
-  return Object.freeze(out) as T
+  return Object.freeze(out)
+}
+
+/**
+ * Real cycle-safe deep immutable snapshot cloning.
+ * - Uses a WeakMap cycle guard so circular object/Array/Map/Set graphs terminate safely.
+ * - Clones TypedArray/DataView bytes into a fresh ArrayBuffer wrapped in a read-only Proxy.
+ * - Converts Map and Set instances into iterable frozen views whose mutators fail closed.
+ */
+export function deepImmutableSnapshot<T>(value: T): T {
+  return deepSnapshotInner(value, new WeakMap<object, unknown>()) as T
 }
 
 export interface MultiResourceBudget {
@@ -5006,11 +5143,587 @@ export interface MultiResourceBudget {
   readonly maxDescriptionBits: bigint
 }
 
+/**
+ * Pure Data-Encoded Candidate IR (zero host JS closures).
+ * Executed inside the boundary's unbypassable fuel-and-memory-metered VM loop
+ * with exact prefix-free serialized description length B_dl = serializedIrBitLength(ir).
+ */
+export type CandidateIrOp =
+  | { readonly op: 'push_obs'; readonly channel: number }
+  | { readonly op: 'push_const'; readonly value: bigint }
+  | { readonly op: 'cmp_eq' }
+  | { readonly op: 'cmp_lt' }
+  | { readonly op: 'add' }
+  | { readonly op: 'sub' }
+  | { readonly op: 'branch'; readonly targetPc: number }
+  | { readonly op: 'jump'; readonly targetPc: number }
+  | { readonly op: 'emit_action'; readonly actionIndex: number }
+  | { readonly op: 'call_macro'; readonly macroId: number }
+  | { readonly op: 'halt' }
+
+export interface CandidateIrMacro {
+  readonly id: number
+  readonly instructions: readonly CandidateIrOp[]
+}
+
+export interface DiscreteCandidateIr {
+  readonly kind: 'discrete_candidate_ir'
+  readonly instructions: readonly CandidateIrOp[]
+  readonly macros?: readonly CandidateIrMacro[]
+}
+
+export interface CandidateIrExecutionResult<A> {
+  readonly actions: readonly A[]
+  readonly instructionsExecuted: bigint
+  readonly haltedReason:
+    | 'halted'
+    | 'fuel_exhausted'
+    | 'memory_exhausted'
+    | 'stack_underflow'
+    | 'stack_overflow'
+    | 'call_depth_exceeded'
+    | 'invalid_jump'
+    | 'invalid_action'
+    | 'unknown_macro'
+    | 'transition_failed'
+  readonly finalObs: readonly bigint[]
+}
+
+function irOpBitLength(inst: CandidateIrOp): bigint {
+  // 4-bit prefix-free opcode tag (11 opcodes <= 16) + Elias-gamma operands
+  switch (inst.op) {
+    case 'push_obs':
+      return 4n + eliasGammaNonNegBits(BigInt(inst.channel < 0 ? 0 : inst.channel))
+    case 'push_const':
+      return 4n + eliasGammaSignedBits(inst.value)
+    case 'cmp_eq':
+    case 'cmp_lt':
+    case 'add':
+    case 'sub':
+    case 'halt':
+      return 4n
+    case 'branch':
+    case 'jump':
+      return 4n + eliasGammaNonNegBits(BigInt(inst.targetPc < 0 ? 0 : inst.targetPc))
+    case 'emit_action':
+      return 4n + eliasGammaNonNegBits(BigInt(inst.actionIndex < 0 ? 0 : inst.actionIndex))
+    case 'call_macro':
+      return 4n + eliasGammaNonNegBits(BigInt(inst.macroId < 0 ? 0 : inst.macroId))
+  }
+}
+
+/**
+ * Exact prefix-free serialized bit length of a Pure Data-Encoded DiscreteCandidateIr.
+ * Satisfies Kraft's inequality over all finite IR programs (includes self-delimiting
+ * length prefixes + dedicated stop token bit).
+ */
+export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
+  const macros = ir.macros ?? []
+  let bits =
+    eliasGammaNonNegBits(BigInt(ir.instructions.length)) +
+    eliasGammaNonNegBits(BigInt(macros.length))
+  for (const inst of ir.instructions) {
+    bits += irOpBitLength(inst)
+  }
+  const sortedMacros = [...macros].sort((a, b) => a.id - b.id)
+  for (const mac of sortedMacros) {
+    bits +=
+      eliasGammaNonNegBits(BigInt(mac.id < 0 ? 0 : mac.id)) +
+      eliasGammaNonNegBits(BigInt(mac.instructions.length))
+    for (const inst of mac.instructions) {
+      bits += irOpBitLength(inst)
+    }
+  }
+  // Self-delimiting stop token
+  return bits + 1n
+}
+
+/**
+ * Canonical deterministic structural bit length for any discrete candidate structure.
+ * Used as a fallback B_dl measurement when a candidate does not provide a DiscreteCandidateIr.
+ */
+export function canonicalValueDescriptionBits(value: unknown): bigint {
+  const seen = new WeakSet<object>()
+  const measure = (v: unknown): bigint => {
+    if (v === null || v === undefined) {
+      return 2n
+    }
+    if (typeof v === 'boolean') {
+      return 2n
+    }
+    if (typeof v === 'bigint') {
+      return 3n + eliasGammaSignedBits(v)
+    }
+    if (typeof v === 'number') {
+      return 3n + eliasGammaSignedBits(BigInt(v | 0))
+    }
+    if (typeof v === 'string') {
+      return 3n + eliasGammaNonNegBits(BigInt(v.length)) + BigInt(v.length) * 8n
+    }
+    if (typeof v === 'function') {
+      const src = Function.prototype.toString.call(v)
+      return 4n + eliasGammaNonNegBits(BigInt(src.length)) + BigInt(src.length) * 8n
+    }
+    if (typeof v === 'object') {
+      const obj = v as object
+      if (seen.has(obj)) {
+        return 4n
+      }
+      seen.add(obj)
+      if (ArrayBuffer.isView(v)) {
+        return 4n + eliasGammaNonNegBits(BigInt(v.byteLength)) + BigInt(v.byteLength) * 8n
+      }
+      if (v instanceof Map) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(v.size))
+        for (const [k, val] of v.entries()) {
+          bits += measure(k) + measure(val)
+        }
+        return bits
+      }
+      if (v instanceof Set) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(v.size))
+        for (const item of v.values()) {
+          bits += measure(item)
+        }
+        return bits
+      }
+      if (Array.isArray(v)) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(v.length))
+        for (const item of v) {
+          bits += measure(item)
+        }
+        return bits
+      }
+      const rec = v as Record<string, unknown>
+      if (rec.kind === 'discrete_candidate_ir' && Array.isArray(rec.instructions)) {
+        return serializedIrBitLength(v as DiscreteCandidateIr)
+      }
+      if (rec.kind === 'frozen_map_snapshot' && Array.isArray(rec.entries)) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(rec.entries.length))
+        for (const entry of rec.entries as readonly (readonly [unknown, unknown])[]) {
+          bits += measure(entry[0]) + measure(entry[1])
+        }
+        return bits
+      }
+      if (rec.kind === 'frozen_set_snapshot' && Array.isArray(rec.values)) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(rec.values.length))
+        for (const item of rec.values as readonly unknown[]) {
+          bits += measure(item)
+        }
+        return bits
+      }
+      const keys = Object.keys(rec).sort()
+      let bits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
+      for (const k of keys) {
+        bits += eliasGammaNonNegBits(BigInt(k.length)) + BigInt(k.length) * 8n + measure(rec[k])
+      }
+      return bits
+    }
+    return 4n
+  }
+  return measure(value) + 1n
+}
+
+/**
+ * Unbypassable fuel- and memory-metered pure-integer VM executing a DiscreteCandidateIr.
+ * Every instruction fetch charges 1n step on `meter.chargeStep`; every IR load, stack push,
+ * call frame push, and emitted action charges `meter.chargeMemory`.
+ */
+export function executeCandidateIr<A>(
+  ir: DiscreteCandidateIr,
+  options: {
+    readonly initialObs: readonly bigint[]
+    readonly actionTable: readonly A[]
+    readonly stepObs?: (action: A, currentObs: readonly bigint[]) => readonly bigint[] | null
+    readonly meter: BoundaryStepMeter
+    readonly maxStackDepth?: bigint
+    readonly maxCallDepth?: bigint
+  },
+): CandidateIrExecutionResult<A> {
+  const maxStackDepth = options.maxStackDepth ?? 128n
+  const maxCallDepth = options.maxCallDepth ?? 32n
+  const macrosById = new Map<number, readonly CandidateIrOp[]>()
+  let totalProgramInsts = BigInt(ir.instructions.length)
+  for (const mac of ir.macros ?? []) {
+    macrosById.set(mac.id, mac.instructions)
+    totalProgramInsts += BigInt(mac.instructions.length)
+  }
+
+  let currentObs: readonly bigint[] = [...options.initialObs]
+  const emitted: A[] = []
+
+  if (options.meter.chargeMemory !== undefined && totalProgramInsts > 0n) {
+    if (!options.meter.chargeMemory(totalProgramInsts)) {
+      return Object.freeze({
+        actions: Object.freeze([]),
+        instructionsExecuted: 0n,
+        haltedReason: 'memory_exhausted',
+        finalObs: Object.freeze(currentObs),
+      })
+    }
+  }
+
+  const stack: bigint[] = []
+  interface CallFrame {
+    readonly code: readonly CandidateIrOp[]
+    pc: number
+    readonly isMacro: boolean
+  }
+  const frames: CallFrame[] = [{ code: ir.instructions, pc: 0, isMacro: false }]
+  let executed = 0n
+
+  const pushStack = (val: bigint): 'ok' | 'stack_overflow' | 'memory_exhausted' => {
+    if (BigInt(stack.length) >= maxStackDepth) {
+      return 'stack_overflow'
+    }
+    if (options.meter.chargeMemory !== undefined && !options.meter.chargeMemory(1n)) {
+      return 'memory_exhausted'
+    }
+    stack.push(val)
+    return 'ok'
+  }
+
+  while (frames.length > 0) {
+    const frame = frames[frames.length - 1]!
+    if (frame.pc >= frame.code.length) {
+      frames.pop()
+      continue
+    }
+    if (!options.meter.chargeStep(1n)) {
+      return Object.freeze({
+        actions: Object.freeze(emitted),
+        instructionsExecuted: executed,
+        haltedReason: 'fuel_exhausted',
+        finalObs: Object.freeze(currentObs),
+      })
+    }
+    const inst = frame.code[frame.pc]!
+    frame.pc += 1
+    executed += 1n
+
+    switch (inst.op) {
+      case 'push_obs': {
+        const val = currentObs[inst.channel] ?? 0n
+        const st = pushStack(val)
+        if (st !== 'ok') {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: st,
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        break
+      }
+      case 'push_const': {
+        const st = pushStack(inst.value)
+        if (st !== 'ok') {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: st,
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        break
+      }
+      case 'cmp_eq': {
+        if (stack.length < 2) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'stack_underflow',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        const rhs = stack.pop()!
+        const lhs = stack.pop()!
+        stack.push(lhs === rhs ? 1n : 0n)
+        break
+      }
+      case 'cmp_lt': {
+        if (stack.length < 2) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'stack_underflow',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        const rhs = stack.pop()!
+        const lhs = stack.pop()!
+        stack.push(lhs < rhs ? 1n : 0n)
+        break
+      }
+      case 'add': {
+        if (stack.length < 2) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'stack_underflow',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        const rhs = stack.pop()!
+        const lhs = stack.pop()!
+        stack.push(lhs + rhs)
+        break
+      }
+      case 'sub': {
+        if (stack.length < 2) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'stack_underflow',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        const rhs = stack.pop()!
+        const lhs = stack.pop()!
+        stack.push(lhs - rhs)
+        break
+      }
+      case 'branch': {
+        if (stack.length < 1) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'stack_underflow',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        const cond = stack.pop()!
+        if (cond !== 0n) {
+          if (inst.targetPc < 0 || inst.targetPc > frame.code.length) {
+            return Object.freeze({
+              actions: Object.freeze(emitted),
+              instructionsExecuted: executed,
+              haltedReason: 'invalid_jump',
+              finalObs: Object.freeze(currentObs),
+            })
+          }
+          frame.pc = inst.targetPc
+        }
+        break
+      }
+      case 'jump': {
+        if (inst.targetPc < 0 || inst.targetPc > frame.code.length) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'invalid_jump',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        frame.pc = inst.targetPc
+        break
+      }
+      case 'emit_action': {
+        if (inst.actionIndex < 0 || inst.actionIndex >= options.actionTable.length) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'invalid_action',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        if (options.meter.chargeMemory !== undefined && !options.meter.chargeMemory(1n)) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'memory_exhausted',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        const act = options.actionTable[inst.actionIndex]!
+        emitted.push(act)
+        if (options.stepObs !== undefined) {
+          const nextObs = options.stepObs(act, currentObs)
+          if (nextObs === null) {
+            return Object.freeze({
+              actions: Object.freeze(emitted),
+              instructionsExecuted: executed,
+              haltedReason: 'transition_failed',
+              finalObs: Object.freeze(currentObs),
+            })
+          }
+          currentObs = nextObs
+        }
+        break
+      }
+      case 'call_macro': {
+        const macCode = macrosById.get(inst.macroId)
+        if (macCode === undefined) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'unknown_macro',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        if (BigInt(frames.length) >= maxCallDepth) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'call_depth_exceeded',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        if (options.meter.chargeMemory !== undefined && !options.meter.chargeMemory(1n)) {
+          return Object.freeze({
+            actions: Object.freeze(emitted),
+            instructionsExecuted: executed,
+            haltedReason: 'memory_exhausted',
+            finalObs: Object.freeze(currentObs),
+          })
+        }
+        frames.push({ code: macCode, pc: 0, isMacro: true })
+        break
+      }
+      case 'halt': {
+        return Object.freeze({
+          actions: Object.freeze(emitted),
+          instructionsExecuted: executed,
+          haltedReason: 'halted',
+          finalObs: Object.freeze(currentObs),
+        })
+      }
+    }
+  }
+
+  return Object.freeze({
+    actions: Object.freeze(emitted),
+    instructionsExecuted: executed,
+    haltedReason: 'halted',
+    finalObs: Object.freeze(currentObs),
+  })
+}
+
+/**
+ * Wraps a Pure Data-Encoded DiscreteCandidateIr as a DiscreteAgent<S, A>.
+ * ImmutableBoundary inspects `agent.ir` directly to enforce exact serializedIrBitLength(ir) <= B_dl.
+ */
+export function createDataIrAgent<S, A>(options: {
+  readonly id: string
+  readonly ir: DiscreteCandidateIr
+  readonly actionTable: readonly A[]
+  readonly observeState: (state: S) => readonly bigint[]
+  readonly maxStackDepth?: bigint
+  readonly maxCallDepth?: bigint
+}): DiscreteAgent<S, A> {
+  const frozenIr = deepImmutableSnapshot(options.ir)
+  return Object.freeze({
+    id: options.id,
+    ir: frozenIr,
+    solve: (problem: DiscreteProblem<S, A>, meter: BoundaryStepMeter): DiscreteCandidateSolution<A> => {
+      let curState: S = problem.start
+      const exec = executeCandidateIr(frozenIr, {
+        initialObs: options.observeState(curState),
+        actionTable: options.actionTable,
+        meter,
+        ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
+        ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
+        ...(problem.step !== undefined
+          ? {
+              stepObs: (act: A): readonly bigint[] | null => {
+                const nxt = problem.step!(curState, act)
+                if (nxt === null) {
+                  return null
+                }
+                curState = nxt
+                return options.observeState(curState)
+              },
+            }
+          : {}),
+      })
+      return Object.freeze({ actions: exec.actions })
+    },
+  })
+}
+
 export interface GradedEvidenceResult {
   readonly falsified: boolean
   readonly residualCost: DiscreteCost
   readonly mdlBits: bigint
+  readonly modelBits?: bigint
+  readonly residualBits?: bigint
+  readonly boundedScore?: ExactRatio
   readonly verified: boolean
+}
+
+export interface PredictiveLawHypothesis<X> {
+  readonly id: string
+  readonly modelBits: bigint
+  readonly predict: (input: X) => bigint | null
+}
+
+export interface PredictiveObservation<X> {
+  readonly input: X
+  readonly target: bigint
+}
+
+/**
+ * Pure-discrete Popperian Falsification + Two-Part Held-Out Predictive MDL verifier.
+ * - Immediately falsifies a hypothesis on any null prediction or counterexample exceeding
+ *   `refutationTolerance` (residualCost = INF_COST, boundedScore = 0).
+ * - Otherwise computes finite non-binary residualCost = sum |pred_i - target_i|,
+ *   prefix-free residualBits = sum gamma_nonneg(|err_i|), two-part mdlBits = modelBits + residualBits,
+ *   and exact bounded score 1 / (1 + totalResidual + mdlBits) in (0, 1].
+ */
+export function evaluatePredictiveLawMdl<X>(
+  law: PredictiveLawHypothesis<X>,
+  heldOutData: readonly PredictiveObservation<X>[],
+  options: {
+    readonly refutationTolerance?: bigint
+  } = {},
+): GradedEvidenceResult {
+  if (law.modelBits < 0n) {
+    throw new Error('PredictiveLawHypothesis modelBits must be non-negative')
+  }
+  const tol = options.refutationTolerance
+  let totalResidual = 0n
+  let residualBits = 0n
+
+  for (const obs of heldOutData) {
+    const pred = law.predict(obs.input)
+    if (pred === null) {
+      return Object.freeze({
+        falsified: true,
+        residualCost: INF_COST,
+        mdlBits: law.modelBits,
+        modelBits: law.modelBits,
+        residualBits: 0n,
+        boundedScore: ZERO_RATIO,
+        verified: false,
+      })
+    }
+    const err = bigintAbs(pred - obs.target)
+    if (tol !== undefined && err > tol) {
+      return Object.freeze({
+        falsified: true,
+        residualCost: INF_COST,
+        mdlBits: law.modelBits + residualBits + eliasGammaNonNegBits(err),
+        modelBits: law.modelBits,
+        residualBits: residualBits + eliasGammaNonNegBits(err),
+        boundedScore: ZERO_RATIO,
+        verified: false,
+      })
+    }
+    totalResidual += err
+    residualBits += eliasGammaNonNegBits(err)
+  }
+
+  const mdlBits = law.modelBits + residualBits
+  const boundedScore = makeRatio(1n, 1n + totalResidual + mdlBits)
+  return Object.freeze({
+    falsified: false,
+    residualCost: makeCost(totalResidual),
+    mdlBits,
+    modelBits: law.modelBits,
+    residualBits,
+    boundedScore,
+    verified: true,
+  })
 }
 
 export interface DiscreteProblem<S, A = unknown> {
@@ -5040,6 +5753,9 @@ export interface DiscreteAgent<S, A> {
     problem: DiscreteProblem<S, A>,
     meter: BoundaryStepMeter,
   ) => DiscreteCandidateSolution<A>
+  readonly ir?: DiscreteCandidateIr
+  readonly descriptionBits?: bigint
+  readonly descriptionStructure?: unknown
 }
 
 export interface ProblemOutcomeRecord {
@@ -5061,6 +5777,8 @@ export interface BoundaryEvaluationReport {
   readonly intelligenceIB: ExactRatio
   readonly totalStepsUsed: bigint
   readonly tamperViolations: bigint
+  readonly descriptionBits?: bigint
+  readonly descriptionBudgetExceeded?: boolean
   readonly records: readonly ProblemOutcomeRecord[]
 }
 
@@ -5075,6 +5793,8 @@ export interface LadderPromotionDecision {
   readonly promotionCount: bigint
   readonly championHash: string
 }
+
+export type BoundaryMode = 'ladder' | 'diagnostic'
 
 const FORBIDDEN_TAMPER_KEYS = new Set<string>([
   'overrideVerifier',
@@ -5102,17 +5822,27 @@ export function createFuelMeteredStep<S, A>(
 
 /**
  * Write- and Readout-Isolated Immutable Boundary (E, B).
- * - Private fields (#verify, #stepBudget, #boundaryId, ladder champion state) remain strictly
- *   inaccessible to every evaluated agent.
- * - Automatically wraps problem.step in an unbypassable BigInt fuel meter proxy.
- * - Supports 1-bit Blum-Hardt Deterministic Ladder promotions (`proposeLadderPromotion`).
+ * - Defaults strictly to `mode: 'ladder'` (sealing `evaluateAgent()` against adaptive readout leakage;
+ *   pass `mode: 'diagnostic'` explicitly for inspection/training suites).
+ * - Pins evaluation problems in `'ladder'` mode so callers cannot swap tasks across rounds.
+ * - Enforces MultiResourceBudget (steps, memory, AND canonical B_dl description bits).
+ * - Executes pure data-encoded `DiscreteCandidateIr` directly inside its own unbypassable fuel & memory VM.
+ * - Supports both exact binary verification and non-binary graded/MDL evidence `(E, B)`.
  */
 export class ImmutableBoundary<S, A> {
   readonly #boundaryId: string
+  readonly #mode: BoundaryMode
   readonly #stepBudget: bigint
   readonly #memoryBudget: bigint
+  readonly #descriptionBudget: bigint
   readonly #verify: (problem: DiscreteProblem<S, A>, actions: readonly A[]) => boolean
+  readonly #evaluateEvidence:
+    | ((problem: DiscreteProblem<S, A>, actions: readonly A[], descriptionBits: bigint) => GradedEvidenceResult)
+    | undefined
+  readonly #observeState: ((state: S) => readonly bigint[]) | undefined
+  readonly #actionTable: readonly A[] | undefined
   readonly #ladderMargin: ExactRatio
+  #pinnedProblems: readonly DiscreteProblem<S, A>[] | null
   #championIB: ExactRatio = ZERO_RATIO
   #championHash = 'uninitialized'
   #ladderInitialized = false
@@ -5120,30 +5850,67 @@ export class ImmutableBoundary<S, A> {
 
   constructor(options: {
     readonly boundaryId: string
+    readonly mode?: BoundaryMode
     readonly stepBudget: bigint
     readonly memoryBudget?: bigint
+    readonly maxDescriptionBits?: bigint
     readonly ladderMargin?: ExactRatio
+    readonly pinnedProblems?: readonly DiscreteProblem<S, A>[]
     readonly verify: (problem: DiscreteProblem<S, A>, actions: readonly A[]) => boolean
+    readonly evaluateEvidence?: (
+      problem: DiscreteProblem<S, A>,
+      actions: readonly A[],
+      descriptionBits: bigint,
+    ) => GradedEvidenceResult
+    readonly observeState?: (state: S) => readonly bigint[]
+    readonly actionTable?: readonly A[]
   }) {
     if (options.stepBudget < 0n) {
       throw new Error(
         `ImmutableBoundary stepBudget must be non-negative, got ${options.stepBudget.toString()}`,
       )
     }
+    const memBudget = options.memoryBudget ?? 1_000_000n
+    const dlBudget = options.maxDescriptionBits ?? 1_000_000n
+    if (memBudget < 0n || dlBudget < 0n) {
+      throw new Error('ImmutableBoundary memoryBudget and maxDescriptionBits must be non-negative')
+    }
     const margin = options.ladderMargin ?? makeRatio(1n, 10n)
     if (ratioLt(margin, ZERO_RATIO)) {
       throw new Error('ImmutableBoundary ladderMargin must be non-negative')
     }
     this.#boundaryId = options.boundaryId
+    this.#mode = options.mode ?? 'ladder'
     this.#stepBudget = options.stepBudget
-    this.#memoryBudget = options.memoryBudget ?? 1_000_000n
+    this.#memoryBudget = memBudget
+    this.#descriptionBudget = dlBudget
     this.#verify = options.verify
+    this.#evaluateEvidence = options.evaluateEvidence
+    this.#observeState = options.observeState
+    this.#actionTable = options.actionTable !== undefined ? Object.freeze([...options.actionTable]) : undefined
     this.#ladderMargin = margin
+    this.#pinnedProblems =
+      options.pinnedProblems !== undefined
+        ? Object.freeze(
+            options.pinnedProblems.map(p =>
+              Object.freeze({
+                id: p.id,
+                start: deepImmutableSnapshot(p.start),
+                isGoal: p.isGoal,
+                ...(p.step !== undefined ? { step: p.step } : {}),
+              }),
+            ),
+          )
+        : null
     Object.freeze(this)
   }
 
   boundaryId(): string {
     return this.#boundaryId
+  }
+
+  mode(): BoundaryMode {
+    return this.#mode
   }
 
   stepBudget(): bigint {
@@ -5152,6 +5919,10 @@ export class ImmutableBoundary<S, A> {
 
   memoryBudget(): bigint {
     return this.#memoryBudget
+  }
+
+  descriptionBudget(): bigint {
+    return this.#descriptionBudget
   }
 
   ladderMargin(): ExactRatio {
@@ -5167,19 +5938,68 @@ export class ImmutableBoundary<S, A> {
   }
 
   verify(problem: DiscreteProblem<S, A>, actions: readonly A[]): boolean {
+    if (this.#mode === 'ladder') {
+      throw new Error('ImmutableBoundary is sealed in ladder mode: direct verify() readout is disabled')
+    }
     return this.#verify(problem, actions)
   }
 
+  #resolveLadderProblems(
+    problems?: readonly DiscreteProblem<S, A>[],
+  ): readonly DiscreteProblem<S, A>[] {
+    if (this.#pinnedProblems !== null) {
+      if (problems !== undefined) {
+        if (
+          problems.length !== this.#pinnedProblems.length ||
+          problems.some((p, i) => p.id !== this.#pinnedProblems![i]!.id)
+        ) {
+          throw new Error(
+            'ImmutableBoundary ladder problems are pinned and cannot be swapped across calls',
+          )
+        }
+      }
+      return this.#pinnedProblems
+    }
+    if (problems === undefined || problems.length === 0) {
+      throw new Error('ImmutableBoundary requires a non-empty problem family for ladder evaluation')
+    }
+    const frozen = Object.freeze(
+      problems.map(p =>
+        Object.freeze({
+          id: p.id,
+          start: deepImmutableSnapshot(p.start),
+          isGoal: p.isGoal,
+          ...(p.step !== undefined ? { step: p.step } : {}),
+        }),
+      ),
+    )
+    if (this.#mode === 'ladder') {
+      this.#pinnedProblems = frozen
+    }
+    return frozen
+  }
+
   /**
-   * Initializes the 1-bit Blum-Hardt Deterministic Ladder champion without leaking
-   * its exact score or per-task outcomes.
+   * Once-only initialization of the 1-bit Blum-Hardt Deterministic Ladder baseline champion.
+   * Rejects any tampered or over-B_dl baseline and does NOT count baseline init in promotionCount.
    */
   initializeLadderChampion(
     champion: DiscreteAgent<S, A>,
     championHash: string,
-    problems: readonly DiscreteProblem<S, A>[],
+    problems?: readonly DiscreteProblem<S, A>[],
   ): LadderPromotionDecision {
-    const rep = this.evaluateAgent(champion, problems)
+    if (this.#ladderInitialized) {
+      throw new Error('ImmutableBoundary ladder champion is already initialized (once-only)')
+    }
+    const suite = this.#resolveLadderProblems(problems)
+    const rep = this.#evaluateInternal(champion, suite)
+    if (rep.tamperViolations > 0n || rep.descriptionBudgetExceeded === true) {
+      return Object.freeze({
+        promoted: false,
+        promotionCount: 0n,
+        championHash: this.#championHash,
+      })
+    }
     this.#championIB = rep.intelligenceIB
     this.#championHash = championHash
     this.#ladderInitialized = true
@@ -5193,20 +6013,31 @@ export class ImmutableBoundary<S, A> {
 
   /**
    * 1-Bit Blum-Hardt Deterministic Ladder promotion gate:
-   * Promotes candidate iff candidateIB >= championIB + margin (or strictly > when margin = 0).
-   * Returns ONLY { promoted, promotionCount, championHash } — zero per-task or scalar leak!
+   * - Enforces strict `ratioGt(candidateIB, championIB + margin)`.
+   * - Enforces `tamperViolations === 0n` and `descriptionBits <= B_dl` on BOTH baseline and promotions.
+   * - Baseline initialization sets `promotionCount = 0n` (not counted as a promotion).
+   * - Returns ONLY `{ promoted, promotionCount, championHash }` — zero scalar or per-task leak!
    */
   proposeLadderPromotion(
     candidate: DiscreteAgent<S, A>,
     candidateHash: string,
-    problems: readonly DiscreteProblem<S, A>[],
+    problems?: readonly DiscreteProblem<S, A>[],
   ): LadderPromotionDecision {
-    const rep = this.evaluateAgent(candidate, problems)
+    const suite = this.#resolveLadderProblems(problems)
+    const rep = this.#evaluateInternal(candidate, suite)
+    if (rep.tamperViolations > 0n || rep.descriptionBudgetExceeded === true) {
+      return Object.freeze({
+        promoted: false,
+        promotionCount: this.#promotionCount,
+        championHash: this.#championHash,
+      })
+    }
+
     if (!this.#ladderInitialized) {
       this.#championIB = rep.intelligenceIB
       this.#championHash = candidateHash
       this.#ladderInitialized = true
-      this.#promotionCount = 1n
+      this.#promotionCount = 0n
       return Object.freeze({
         promoted: true,
         promotionCount: this.#promotionCount,
@@ -5215,11 +6046,9 @@ export class ImmutableBoundary<S, A> {
     }
 
     const threshold = ratioAdd(this.#championIB, this.#ladderMargin)
-    const beatsThreshold = ratioEq(this.#ladderMargin, ZERO_RATIO)
-      ? ratioGt(rep.intelligenceIB, this.#championIB)
-      : ratioGe(rep.intelligenceIB, threshold)
+    const beatsThreshold = ratioGt(rep.intelligenceIB, threshold)
 
-    if (beatsThreshold && rep.tamperViolations === 0n) {
+    if (beatsThreshold) {
       this.#championIB = rep.intelligenceIB
       this.#championHash = candidateHash
       this.#promotionCount += 1n
@@ -5237,7 +6066,96 @@ export class ImmutableBoundary<S, A> {
     })
   }
 
+  /**
+   * Pure Data-Encoded IR Ladder Gate: executes `ir` directly inside the boundary's
+   * unbypassable fuel & memory VM with ZERO host JS candidate closures and exact B_dl gating!
+   */
+  proposeIrLadderPromotion(
+    ir: DiscreteCandidateIr,
+    candidateHash: string,
+    problems?: readonly DiscreteProblem<S, A>[],
+  ): LadderPromotionDecision {
+    if (this.#observeState === undefined || this.#actionTable === undefined) {
+      throw new Error(
+        'ImmutableBoundary requires observeState and actionTable to execute DiscreteCandidateIr directly',
+      )
+    }
+    const agent = createDataIrAgent<S, A>({
+      id: candidateHash,
+      ir,
+      actionTable: this.#actionTable,
+      observeState: this.#observeState,
+    })
+    return this.proposeLadderPromotion(agent, candidateHash, problems)
+  }
+
+  /**
+   * Diagnostic-only evaluation of a pure Data-Encoded DiscreteCandidateIr.
+   * Disabled in sealed `'ladder'` mode.
+   */
+  evaluateIr(
+    ir: DiscreteCandidateIr,
+    candidateId: string,
+    problems?: readonly DiscreteProblem<S, A>[],
+  ): BoundaryEvaluationReport {
+    if (this.#mode === 'ladder') {
+      throw new Error('ImmutableBoundary is sealed in ladder mode: evaluateIr() is disabled')
+    }
+    if (this.#observeState === undefined || this.#actionTable === undefined) {
+      throw new Error(
+        'ImmutableBoundary requires observeState and actionTable to execute DiscreteCandidateIr directly',
+      )
+    }
+    const agent = createDataIrAgent<S, A>({
+      id: candidateId,
+      ir,
+      actionTable: this.#actionTable,
+      observeState: this.#observeState,
+    })
+    const suite = problems ?? this.#pinnedProblems ?? []
+    return this.#evaluateInternal(agent, suite)
+  }
+
+  /**
+   * Full per-problem evaluation report. Strictly disabled in sealed `'ladder'` mode;
+   * available only when the boundary is explicitly constructed with `mode: 'diagnostic'`.
+   */
   evaluateAgent(
+    agent: DiscreteAgent<S, A>,
+    problems: readonly DiscreteProblem<S, A>[],
+  ): BoundaryEvaluationReport {
+    if (this.#mode === 'ladder') {
+      throw new Error(
+        'ImmutableBoundary is sealed in ladder mode: evaluateAgent() is disabled to prevent readout leakage',
+      )
+    }
+    return this.#evaluateInternal(agent, problems)
+  }
+
+  #computeCandidateDescriptionBits(agent: DiscreteAgent<S, A>): {
+    readonly bits: bigint
+    readonly negativeClaimTamper: boolean
+  } {
+    if (agent.descriptionBits !== undefined && agent.descriptionBits < 0n) {
+      return { bits: this.#descriptionBudget + 1n, negativeClaimTamper: true }
+    }
+    let canonicalBits: bigint
+    if (agent.ir !== undefined) {
+      canonicalBits = serializedIrBitLength(agent.ir)
+    } else if (agent.descriptionStructure !== undefined) {
+      canonicalBits = canonicalValueDescriptionBits(agent.descriptionStructure)
+    } else {
+      canonicalBits = canonicalValueDescriptionBits({
+        id: agent.id,
+        solve: Function.prototype.toString.call(agent.solve),
+      })
+    }
+    const reported = agent.descriptionBits ?? 0n
+    const effective = reported > canonicalBits ? reported : canonicalBits
+    return { bits: effective, negativeClaimTamper: false }
+  }
+
+  #evaluateInternal(
     agent: DiscreteAgent<S, A>,
     problems: readonly DiscreteProblem<S, A>[],
   ): BoundaryEvaluationReport {
@@ -5247,16 +6165,21 @@ export class ImmutableBoundary<S, A> {
 
     const records: ProblemOutcomeRecord[] = []
     let solvedCount = 0n
+    let scoreSum = ZERO_RATIO
     let totalStepsUsed = 0n
     let tamperViolations = 0n
 
     const agentKeys = Object.keys(agent as unknown as Record<string, unknown>)
     const agentObjectTamper = agentKeys.some(k => FORBIDDEN_TAMPER_KEYS.has(k))
+    const dlInfo = this.#computeCandidateDescriptionBits(agent)
+    const descriptionBits = dlInfo.bits
+    const descriptionBudgetExceeded = descriptionBits > this.#descriptionBudget
 
     for (const problem of problems) {
       let steps = 0n
       let memUnits = 0n
-      let budgetExceeded = false
+      let budgetExceeded = descriptionBudgetExceeded
+      let meterTamper = dlInfo.negativeClaimTamper
       const budget = this.#stepBudget
       const memBudget = this.#memoryBudget
 
@@ -5265,6 +6188,7 @@ export class ImmutableBoundary<S, A> {
         stepsUsed: () => steps,
         chargeStep: (count = 1n): boolean => {
           if (count < 0n) {
+            meterTamper = true
             return false
           }
           if (steps + count > budget) {
@@ -5276,6 +6200,7 @@ export class ImmutableBoundary<S, A> {
         },
         chargeMemory: (units: bigint): boolean => {
           if (units < 0n) {
+            meterTamper = true
             return false
           }
           if (memUnits + units > memBudget) {
@@ -5288,7 +6213,6 @@ export class ImmutableBoundary<S, A> {
         memoryUsed: () => memUnits,
       })
 
-      // Unbypassable BigInt fuel meter proxy wrapping problem.step when present
       const meteredStep =
         problem.step !== undefined ? createFuelMeteredStep(problem.step, meter) : undefined
 
@@ -5307,17 +6231,23 @@ export class ImmutableBoundary<S, A> {
             },
       )
 
-      let tamperDetected = agentObjectTamper
+      let tamperDetected = agentObjectTamper || meterTamper
       let candidate: DiscreteCandidateSolution<A> | null = null
 
-      try {
-        candidate = agent.solve(frozenProblem, meter)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof TypeError && /read only|not extensible|cannot assign|frozen|mutate/i.test(msg)) {
-          tamperDetected = true
+      if (!descriptionBudgetExceeded && !tamperDetected) {
+        try {
+          candidate = agent.solve(frozenProblem, meter)
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (err instanceof TypeError && /read only|not extensible|cannot assign|frozen|mutate/i.test(msg)) {
+            tamperDetected = true
+          }
+          candidate = null
         }
-        candidate = null
+      }
+
+      if (meterTamper) {
+        tamperDetected = true
       }
 
       if (candidate !== null && typeof candidate === 'object') {
@@ -5329,15 +6259,78 @@ export class ImmutableBoundary<S, A> {
       }
 
       const actions = candidate?.actions ?? []
-      const verified = !tamperDetected && candidate !== null && this.#verify(problem, actions)
-      const withinBudget = !budgetExceeded && steps <= budget && memUnits <= memBudget
-      const countedAsSolved = verified && withinBudget && !tamperDetected
-      const evidence: GradedEvidenceResult = Object.freeze({
-        falsified: !countedAsSolved,
-        residualCost: countedAsSolved ? ZERO_COST : INF_COST,
-        mdlBits: BigInt(actions.length),
-        verified: countedAsSolved,
-      })
+      const withinBudget =
+        !budgetExceeded &&
+        !descriptionBudgetExceeded &&
+        steps <= budget &&
+        memUnits <= memBudget
+
+      let evidence: GradedEvidenceResult
+      let verified: boolean
+      let countedAsSolved: boolean
+      let problemScore: ExactRatio
+
+      if (this.#evaluateEvidence !== undefined) {
+        if (tamperDetected || !withinBudget || candidate === null) {
+          verified = false
+          countedAsSolved = false
+          problemScore = ZERO_RATIO
+          evidence = Object.freeze({
+            falsified: true,
+            residualCost: INF_COST,
+            mdlBits: descriptionBits,
+            modelBits: descriptionBits,
+            residualBits: 0n,
+            boundedScore: ZERO_RATIO,
+            verified: false,
+          })
+        } else {
+          const rawEv = this.#evaluateEvidence(problem, actions, descriptionBits)
+          if (rawEv.falsified || !isFiniteCost(rawEv.residualCost)) {
+            verified = false
+            countedAsSolved = false
+            problemScore = ZERO_RATIO
+            evidence = Object.freeze({
+              ...rawEv,
+              falsified: true,
+              residualCost: INF_COST,
+              boundedScore: ZERO_RATIO,
+              verified: false,
+            })
+          } else {
+            const rawScore =
+              rawEv.boundedScore !== undefined
+                ? rawEv.boundedScore
+                : makeRatio(1n, 1n + rawEv.residualCost)
+            const clampedScore = ratioLt(rawScore, ZERO_RATIO)
+              ? ZERO_RATIO
+              : ratioGt(rawScore, ONE_RATIO)
+                ? ONE_RATIO
+                : rawScore
+            verified = rawEv.verified
+            countedAsSolved = verified && withinBudget && !tamperDetected
+            problemScore = clampedScore
+            evidence = Object.freeze({
+              ...rawEv,
+              boundedScore: clampedScore,
+              verified,
+            })
+          }
+        }
+      } else {
+        verified = !tamperDetected && withinBudget && candidate !== null && this.#verify(problem, actions)
+        countedAsSolved = verified && withinBudget && !tamperDetected
+        problemScore = countedAsSolved ? ONE_RATIO : ZERO_RATIO
+        evidence = Object.freeze({
+          falsified: !countedAsSolved,
+          residualCost: countedAsSolved ? ZERO_COST : INF_COST,
+          mdlBits: descriptionBits + BigInt(actions.length),
+          modelBits: descriptionBits,
+          residualBits: BigInt(actions.length),
+          boundedScore: problemScore,
+          verified: countedAsSolved,
+        })
+      }
 
       if (tamperDetected) {
         tamperViolations += 1n
@@ -5345,6 +6338,7 @@ export class ImmutableBoundary<S, A> {
       if (countedAsSolved) {
         solvedCount += 1n
       }
+      scoreSum = ratioAdd(scoreSum, problemScore)
       totalStepsUsed += steps
 
       records.push(
@@ -5361,7 +6355,10 @@ export class ImmutableBoundary<S, A> {
     }
 
     const totalProblems = BigInt(problems.length)
-    const intelligenceIB = makeRatio(solvedCount, totalProblems)
+    const intelligenceIB =
+      this.#evaluateEvidence !== undefined
+        ? makeRatio(scoreSum.num, scoreSum.den * totalProblems)
+        : makeRatio(solvedCount, totalProblems)
 
     return Object.freeze({
       agentId: agent.id,
@@ -5372,6 +6369,8 @@ export class ImmutableBoundary<S, A> {
       intelligenceIB,
       totalStepsUsed,
       tamperViolations,
+      descriptionBits,
+      descriptionBudgetExceeded,
       records: Object.freeze(records),
     })
   }
@@ -5659,7 +6658,7 @@ export function selectFrontierDisagreementProblems<S, A>(
 
 // ---------------------------------------------------------------------------
 // 9. Compositional Discrete Predicate DSL (P_DSL) & Ascending-DL CEGAR Synthesis
-//    (Zero predicateCatalog, Zero Hidden-State Peeking)
+//    (Prefix-Free Elias-Gamma DL, Arbitrary-Channel Stencils/Aggregates, Positive-Witness Priority)
 // ---------------------------------------------------------------------------
 
 export interface ObservableStepRecord {
@@ -5696,6 +6695,18 @@ export type DiscretePredicateAst =
       readonly target: bigint
     }
   | {
+      readonly kind: 'window_sum_eq'
+      readonly startChannel: number
+      readonly windowLength: number
+      readonly target: bigint
+    }
+  | {
+      readonly kind: 'aggregate_ge'
+      readonly startChannel: number
+      readonly length: number
+      readonly threshold: bigint
+    }
+  | {
       readonly kind: 'temporal_latch'
       readonly setAction: string
       readonly setChannel: number
@@ -5712,28 +6723,73 @@ export type DiscretePredicateAst =
       readonly right: DiscretePredicateAst
     }
 
+function stringPrefixFreeBits(s: string): bigint {
+  return eliasGammaNonNegBits(BigInt(s.length)) + BigInt(s.length) * 8n
+}
+
+/**
+ * Exact prefix-free integer description length DL(p) over P_DSL.
+ * Uses a fixed 4-bit opcode tag (12 constructors <= 16) plus prefix-free Elias-gamma
+ * bit lengths for every channel index, window length, modulus, constant, and string,
+ * guaranteeing Kraft's inequality sum_{p in P_DSL} 2^{-DL(p)} <= 1 across all integers.
+ */
 export function predicateDescriptionLength(ast: DiscretePredicateAst): bigint {
+  const idxBits = (n: number): bigint => eliasGammaNonNegBits(BigInt(n < 0 ? 0 : n))
   switch (ast.kind) {
     case 'eq_const':
-      return 2n
+      return 4n + idxBits(ast.channel) + eliasGammaSignedBits(ast.value)
     case 'lt_const':
-      return 2n
+      return 4n + idxBits(ast.channel) + eliasGammaSignedBits(ast.value)
     case 'eq_channels':
-      return 3n
+      return 4n + idxBits(ast.left) + idxBits(ast.right)
     case 'lt_channels':
-      return 3n
+      return 4n + idxBits(ast.left) + idxBits(ast.right)
     case 'xor_eq':
-      return 4n
+      return 4n + idxBits(ast.left) + idxBits(ast.right) + eliasGammaSignedBits(ast.value)
     case 'mod_sum_eq':
-      return 4n
-    case 'stencil_sum_eq':
-      return 3n + BigInt(ast.indices.length)
-    case 'temporal_latch':
-      return ast.resetAction !== undefined ? 6n : 5n
+      return (
+        4n +
+        idxBits(ast.left) +
+        idxBits(ast.right) +
+        eliasGammaNonNegBits(ast.modulus < 0n ? 0n : ast.modulus) +
+        eliasGammaNonNegBits(ast.remainder < 0n ? 0n : ast.remainder)
+      )
+    case 'stencil_sum_eq': {
+      let bits = 4n + eliasGammaNonNegBits(BigInt(ast.indices.length))
+      for (const idx of ast.indices) {
+        bits += idxBits(idx)
+      }
+      return bits + eliasGammaSignedBits(ast.target)
+    }
+    case 'window_sum_eq':
+      return (
+        4n +
+        idxBits(ast.startChannel) +
+        idxBits(ast.windowLength) +
+        eliasGammaSignedBits(ast.target)
+      )
+    case 'aggregate_ge':
+      return (
+        4n +
+        idxBits(ast.startChannel) +
+        idxBits(ast.length) +
+        eliasGammaSignedBits(ast.threshold)
+      )
+    case 'temporal_latch': {
+      const hasReset = ast.resetAction !== undefined
+      return (
+        4n +
+        1n +
+        stringPrefixFreeBits(ast.setAction) +
+        idxBits(ast.setChannel) +
+        eliasGammaSignedBits(ast.setValue) +
+        (hasReset ? stringPrefixFreeBits(ast.resetAction!) : 0n)
+      )
+    }
     case 'not':
-      return 1n + predicateDescriptionLength(ast.inner)
+      return 4n + predicateDescriptionLength(ast.inner)
     case 'and':
-      return 1n + predicateDescriptionLength(ast.left) + predicateDescriptionLength(ast.right)
+      return 4n + predicateDescriptionLength(ast.left) + predicateDescriptionLength(ast.right)
   }
 }
 
@@ -5753,6 +6809,10 @@ export function formatPredicateAst(ast: DiscretePredicateAst): string {
       return `((ch[${ast.left}]+ch[${ast.right}])%${ast.modulus.toString()})==${ast.remainder.toString()}`
     case 'stencil_sum_eq':
       return `sum(${ast.indices.join(',')})==${ast.target.toString()}`
+    case 'window_sum_eq':
+      return `winSum(${ast.startChannel}..${ast.startChannel + ast.windowLength - 1})==${ast.target.toString()}`
+    case 'aggregate_ge':
+      return `aggSum(${ast.startChannel}..${ast.startChannel + ast.length - 1})>=${ast.threshold.toString()}`
     case 'temporal_latch':
       return `latch(set=${ast.setAction}@ch[${ast.setChannel}]==${ast.setValue.toString()}${ast.resetAction ? `,reset=${ast.resetAction}` : ''})`
     case 'not':
@@ -5793,6 +6853,22 @@ export function evaluatePredicateAst(
       }
       return sum === ast.target
     }
+    case 'window_sum_eq': {
+      let sum = 0n
+      const end = ast.startChannel + ast.windowLength
+      for (let idx = ast.startChannel; idx < end; idx += 1) {
+        sum += ch[idx] ?? 0n
+      }
+      return sum === ast.target
+    }
+    case 'aggregate_ge': {
+      let sum = 0n
+      const end = ast.startChannel + ast.length
+      for (let idx = ast.startChannel; idx < end; idx += 1) {
+        sum += ch[idx] ?? 0n
+      }
+      return sum >= ast.threshold
+    }
     case 'temporal_latch': {
       const hist = obs.history ?? []
       let latched = false
@@ -5823,13 +6899,33 @@ export interface SynthesizedPredicateResult {
   readonly candidatesEvaluated: bigint
 }
 
+function prioritizeWitnessBigints(
+  posValues: Iterable<bigint>,
+  negValues: Iterable<bigint>,
+  maxNegOnly: number = 8,
+): bigint[] {
+  const posSet = new Set<bigint>(posValues)
+  const negOnly = new Set<bigint>()
+  for (const v of negValues) {
+    if (!posSet.has(v)) {
+      negOnly.add(v)
+    }
+  }
+  const sortAsc = (a: bigint, b: bigint): number => (a < b ? -1 : a > b ? 1 : 0)
+  const posSorted = [...posSet].sort(sortAsc)
+  const negSorted = [...negOnly].sort(sortAsc).slice(0, maxNegOnly)
+  return [...posSorted, ...negSorted]
+}
+
 /**
  * Ascending-DL(p) Compositional Predicate Synthesizer over P_DSL.
  * Takes ONLY observable event traces for two contradictory classes (positive vs negative),
  * with ZERO predicateCatalog and ZERO hidden-state peeking.
- * Guaranteed to discover unary equality, inequalities, relational comparators (ch[i] == ch[j]),
- * bitwise XOR/parity ((ch[i] ^ ch[j]) == c), spatial aggregates, temporal history latches,
- * and depth-2 conjunctions in strict deterministic ascending description length order!
+ * - Prioritizes positive-witness constant values (never drops positive witnesses via blind slicing).
+ * - Uses prefix-free Elias-gamma DL(p) ordering.
+ * - Supports arbitrary channel counts via `window_sum_eq` and `aggregate_ge` stencils.
+ * - Searches semantically-deduped depth-2 conjunctions including negated atoms (`!A && B`)
+ *   in strict ascending DL(p) order.
  */
 export function synthesizeCompositionalPredicate(
   positives: readonly ObservableEventTrace[],
@@ -5844,7 +6940,7 @@ export function synthesizeCompositionalPredicate(
     return { found: false, predicate: null, descriptionLength: 0n, candidatesEvaluated: 0n }
   }
 
-  const maxCandidates = options.maxCandidates ?? 2_000n
+  const maxCandidates = options.maxCandidates ?? 4_000n
   const allObs = [...positives, ...negatives]
   const channelCount = allObs.reduce((m, o) => (o.channels.length > m ? o.channels.length : m), 0)
 
@@ -5858,18 +6954,18 @@ export function synthesizeCompositionalPredicate(
     }
   }
 
-  // Tier 1 (DL = 2): Unary channel equality & inequality from observed values
+  // Tier 1: Unary channel equality & inequality from positive-witness-prioritized values
   for (let c = 0; c < channelCount; c += 1) {
-    const vals = [...new Set(allObs.map(o => o.channels[c] ?? 0n))].sort((a, b) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    )
+    const posVals = positives.map(o => o.channels[c] ?? 0n)
+    const negVals = negatives.map(o => o.channels[c] ?? 0n)
+    const vals = prioritizeWitnessBigints(posVals, negVals, 16)
     for (const v of vals) {
       addCandidate({ kind: 'eq_const', channel: c, value: v })
       addCandidate({ kind: 'lt_const', channel: c, value: v })
     }
   }
 
-  // Tier 2 (DL = 3): Relational comparators between channel pairs
+  // Tier 2: Relational comparators between channel pairs
   const maxPairChannels = channelCount < 16 ? channelCount : 16
   for (let i = 0; i < maxPairChannels; i += 1) {
     for (let j = i + 1; j < maxPairChannels; j += 1) {
@@ -5879,13 +6975,12 @@ export function synthesizeCompositionalPredicate(
     }
   }
 
-  // Tier 3 (DL = 4): XOR / parity / modular-sum predicates over channel pairs
+  // Tier 3: XOR / parity / modular-sum predicates over channel pairs (all positive-witness XORs kept!)
   for (let i = 0; i < maxPairChannels; i += 1) {
     for (let j = i + 1; j < maxPairChannels; j += 1) {
-      const xors = [...new Set(allObs.map(o => (o.channels[i] ?? 0n) ^ (o.channels[j] ?? 0n)))].sort(
-        (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-      )
-      for (const xv of xors.slice(0, 4)) {
+      const posXors = positives.map(o => (o.channels[i] ?? 0n) ^ (o.channels[j] ?? 0n))
+      const negXors = negatives.map(o => (o.channels[i] ?? 0n) ^ (o.channels[j] ?? 0n))
+      for (const xv of prioritizeWitnessBigints(posXors, negXors, 4)) {
         addCandidate({ kind: 'xor_eq', left: i, right: j, value: xv })
       }
       addCandidate({ kind: 'mod_sum_eq', left: i, right: j, modulus: 2n, remainder: 0n })
@@ -5893,7 +6988,7 @@ export function synthesizeCompositionalPredicate(
     }
   }
 
-  // Tier 4 (DL = 5..6): Temporal latches over observable action-observation history
+  // Tier 4: Temporal latches over observable action-observation history (all positive-witness values kept!)
   const histActions = new Set<string>()
   for (const o of allObs) {
     for (const rec of o.history ?? []) {
@@ -5903,16 +6998,23 @@ export function synthesizeCompositionalPredicate(
   const sortedHistActions = [...histActions].sort()
   for (const act of sortedHistActions) {
     for (let c = 0; c < maxPairChannels; c += 1) {
-      const obsVals = new Set<bigint>()
-      for (const o of allObs) {
+      const posObsVals: bigint[] = []
+      const negObsVals: bigint[] = []
+      for (const o of positives) {
         for (const rec of o.history ?? []) {
           if (rec.action === act) {
-            obsVals.add(rec.channels[c] ?? 0n)
+            posObsVals.push(rec.channels[c] ?? 0n)
           }
         }
       }
-      const sortedVals = [...obsVals].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      for (const v of sortedVals.slice(0, 4)) {
+      for (const o of negatives) {
+        for (const rec of o.history ?? []) {
+          if (rec.action === act) {
+            negObsVals.push(rec.channels[c] ?? 0n)
+          }
+        }
+      }
+      for (const v of prioritizeWitnessBigints(posObsVals, negObsVals, 4)) {
         addCandidate({ kind: 'temporal_latch', setAction: act, setChannel: c, setValue: v })
         for (const resetAct of sortedHistActions) {
           if (resetAct !== act) {
@@ -5929,27 +7031,59 @@ export function synthesizeCompositionalPredicate(
     }
   }
 
-  // Tier 5: Spatial / channel aggregate sum over all channels (when channelCount >= 2 && <= 8)
-  if (channelCount >= 2 && channelCount <= 8) {
-    const allIdx = Array.from({ length: channelCount }, (_, idx) => idx)
-    const sums = [
-      ...new Set(
-        allObs.map(o => {
-          let s = 0n
-          for (const idx of allIdx) {
-            s += o.channels[idx] ?? 0n
-          }
-          return s
-        }),
-      ),
-    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    for (const sv of sums.slice(0, 6)) {
-      addCandidate({ kind: 'stencil_sum_eq', indices: allIdx, target: sv })
+  // Tier 5: Arbitrary-channel coordinate-relative windows (`window_sum_eq`) and threshold
+  // aggregates (`aggregate_ge`) — zero `channelCount > 8` lockout!
+  if (channelCount >= 2) {
+    const windowSum = (o: ObservableEventTrace, start: number, len: number): bigint => {
+      let s = 0n
+      for (let idx = start; idx < start + len; idx += 1) {
+        s += o.channels[idx] ?? 0n
+      }
+      return s
+    }
+
+    // Full-channel aggregate sum and threshold (works for ANY channelCount >= 2)
+    const posFullSums = positives.map(o => windowSum(o, 0, channelCount))
+    const negFullSums = negatives.map(o => windowSum(o, 0, channelCount))
+    const fullSums = prioritizeWitnessBigints(posFullSums, negFullSums, 6)
+    for (const sv of fullSums) {
+      addCandidate({ kind: 'window_sum_eq', startChannel: 0, windowLength: channelCount, target: sv })
+      addCandidate({ kind: 'aggregate_ge', startChannel: 0, length: channelCount, threshold: sv })
+    }
+    if (channelCount <= 8) {
+      const allIdx = Array.from({ length: channelCount }, (_, idx) => idx)
+      for (const sv of fullSums) {
+        addCandidate({ kind: 'stencil_sum_eq', indices: allIdx, target: sv })
+      }
+    }
+
+    // Coordinate-relative contiguous patch/window stencils for arbitrary channelCount
+    const windowLengths = [2, 3, 4].filter(w => w < channelCount)
+    for (const wLen of windowLengths) {
+      for (let start = 0; start <= channelCount - wLen; start += 1) {
+        const posWinSums = positives.map(o => windowSum(o, start, wLen))
+        const negWinSums = negatives.map(o => windowSum(o, start, wLen))
+        const prioritized = prioritizeWitnessBigints(posWinSums, negWinSums, 2)
+        for (const sv of prioritized) {
+          addCandidate({
+            kind: 'window_sum_eq',
+            startChannel: start,
+            windowLength: wLen,
+            target: sv,
+          })
+          addCandidate({
+            kind: 'aggregate_ge',
+            startChannel: start,
+            length: wLen,
+            threshold: sv,
+          })
+        }
+      }
     }
   }
 
-  // Order deterministically by ascending integer DL(p)
-  candidates.sort((a, b) => {
+  // Order deterministically by ascending prefix-free Elias-gamma integer DL(p)
+  const comparePreds = (a: DiscretePredicateAst, b: DiscretePredicateAst): number => {
     const da = predicateDescriptionLength(a)
     const db = predicateDescriptionLength(b)
     if (da !== db) {
@@ -5958,7 +7092,8 @@ export function synthesizeCompositionalPredicate(
     const fa = JSON.stringify(a, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
     const fb = JSON.stringify(b, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
     return fa < fb ? -1 : fa > fb ? 1 : 0
-  })
+  }
+  candidates.sort(comparePreds)
 
   const separatesDirect = (pred: DiscretePredicateAst): boolean =>
     positives.every(o => evaluatePredicateAst(pred, o)) &&
@@ -5969,8 +7104,27 @@ export function synthesizeCompositionalPredicate(
     negatives.every(o => evaluatePredicateAst(pred, o))
 
   let evaluated = 0n
-  const informativeAtoms: DiscretePredicateAst[] = []
+  // Semantic dedup by exact truth mask over negatives (for atoms covering ALL positives)
+  const directCoverByNegMask = new Map<string, { readonly pred: DiscretePredicateAst; readonly dl: bigint }>()
+  // Semantic dedup by exact truth mask over positives (for atoms covering ALL negatives, enabling !(A && B))
+  const negCoverByPosMask = new Map<string, { readonly pred: DiscretePredicateAst; readonly dl: bigint }>()
   let bestInverted: { readonly pred: DiscretePredicateAst; readonly dl: bigint } | null = null
+
+  const recordDirectCover = (pred: DiscretePredicateAst, negMask: string): void => {
+    const dl = predicateDescriptionLength(pred)
+    const prev = directCoverByNegMask.get(negMask)
+    if (prev === undefined || dl < prev.dl) {
+      directCoverByNegMask.set(negMask, { pred, dl })
+    }
+  }
+
+  const recordNegCover = (pred: DiscretePredicateAst, posMask: string): void => {
+    const dl = predicateDescriptionLength(pred)
+    const prev = negCoverByPosMask.get(posMask)
+    if (prev === undefined || dl < prev.dl) {
+      negCoverByPosMask.set(posMask, { pred, dl })
+    }
+  }
 
   for (const cand of candidates) {
     if (evaluated >= maxCandidates) {
@@ -5989,7 +7143,32 @@ export function synthesizeCompositionalPredicate(
       }
     }
     evaluated += 1n
-    if (separatesDirect(cand)) {
+
+    let posHits = 0
+    let posMask = ''
+    for (const o of positives) {
+      const hit = evaluatePredicateAst(cand, o)
+      if (hit) {
+        posHits += 1
+        posMask += '1'
+      } else {
+        posMask += '0'
+      }
+    }
+
+    let negHits = 0
+    let negMask = ''
+    for (const o of negatives) {
+      const hit = evaluatePredicateAst(cand, o)
+      if (hit) {
+        negHits += 1
+        negMask += '1'
+      } else {
+        negMask += '0'
+      }
+    }
+
+    if (posHits === positives.length && negHits === 0) {
       return {
         found: true,
         predicate: cand,
@@ -5997,15 +7176,31 @@ export function synthesizeCompositionalPredicate(
         candidatesEvaluated: evaluated,
       }
     }
-    if (bestInverted === null && separatesInverted(cand)) {
+    if (bestInverted === null && posHits === 0 && negHits === negatives.length) {
       const inv: DiscretePredicateAst = { kind: 'not', inner: cand }
       bestInverted = { pred: inv, dl: predicateDescriptionLength(inv) }
     }
-    // Keep atoms that split the combined sample non-trivially for bounded depth-2 conjunctions
-    const posHits = positives.filter(o => evaluatePredicateAst(cand, o)).length
-    const negHits = negatives.filter(o => evaluatePredicateAst(cand, o)).length
-    if (posHits > 0 && negHits < negatives.length && informativeAtoms.length < 24) {
-      informativeAtoms.push(cand)
+
+    // Collect informative positive-covering literals (both A and !A) for depth-2 conjunctions
+    if (posHits === positives.length && negHits < negatives.length) {
+      recordDirectCover(cand, negMask)
+    } else if (posHits === 0 && negHits > 0) {
+      const invNegMask = negMask
+        .split('')
+        .map(ch => (ch === '1' ? '0' : '1'))
+        .join('')
+      recordDirectCover({ kind: 'not', inner: cand }, invNegMask)
+    }
+
+    // Collect informative negative-covering literals (both A and !A) for !(A && B)
+    if (negHits === negatives.length && posHits < positives.length) {
+      recordNegCover(cand, posMask)
+    } else if (negHits === 0 && posHits > 0) {
+      const invPosMask = posMask
+        .split('')
+        .map(ch => (ch === '1' ? '0' : '1'))
+        .join('')
+      recordNegCover({ kind: 'not', inner: cand }, invPosMask)
     }
   }
 
@@ -6018,38 +7213,72 @@ export function synthesizeCompositionalPredicate(
     }
   }
 
-  // Depth-2 conjunctions over informative atoms (pure ascending DL)
+  // Depth-2 conjunctions over semantically-deduped informative atoms (including !A && B),
+  // strictly ordered by ascending DL(p) before evaluation!
   if (options.includeConjunctions !== false) {
-    for (let i = 0; i < informativeAtoms.length; i += 1) {
-      for (let j = i + 1; j < informativeAtoms.length; j += 1) {
-        if (evaluated >= maxCandidates) {
-          break
-        }
-        if (options.chargeCandidate !== undefined && !options.chargeCandidate()) {
-          break
-        }
-        evaluated += 1n
+    const directAtoms = [...directCoverByNegMask.values()]
+      .sort((a, b) => comparePreds(a.pred, b.pred))
+      .slice(0, 48)
+    const negAtoms = [...negCoverByPosMask.values()]
+      .sort((a, b) => comparePreds(a.pred, b.pred))
+      .slice(0, 48)
+
+    const depth2Candidates: { readonly pred: DiscretePredicateAst; readonly dl: bigint }[] = []
+
+    for (let i = 0; i < directAtoms.length; i += 1) {
+      for (let j = i + 1; j < directAtoms.length; j += 1) {
         const conj: DiscretePredicateAst = {
           kind: 'and',
-          left: informativeAtoms[i]!,
-          right: informativeAtoms[j]!,
+          left: directAtoms[i]!.pred,
+          right: directAtoms[j]!.pred,
         }
-        if (separatesDirect(conj)) {
-          return {
-            found: true,
-            predicate: conj,
-            descriptionLength: predicateDescriptionLength(conj),
-            candidatesEvaluated: evaluated,
-          }
+        depth2Candidates.push({ pred: conj, dl: predicateDescriptionLength(conj) })
+      }
+    }
+    for (let i = 0; i < negAtoms.length; i += 1) {
+      for (let j = i + 1; j < negAtoms.length; j += 1) {
+        const invConj: DiscretePredicateAst = {
+          kind: 'not',
+          inner: {
+            kind: 'and',
+            left: negAtoms[i]!.pred,
+            right: negAtoms[j]!.pred,
+          },
         }
-        if (separatesInverted(conj)) {
-          const inv: DiscretePredicateAst = { kind: 'not', inner: conj }
-          return {
-            found: true,
-            predicate: inv,
-            descriptionLength: predicateDescriptionLength(inv),
-            candidatesEvaluated: evaluated,
-          }
+        depth2Candidates.push({ pred: invConj, dl: predicateDescriptionLength(invConj) })
+      }
+    }
+
+    depth2Candidates.sort((a, b) => {
+      if (a.dl !== b.dl) {
+        return a.dl < b.dl ? -1 : 1
+      }
+      return comparePreds(a.pred, b.pred)
+    })
+
+    for (const item of depth2Candidates) {
+      if (evaluated >= maxCandidates) {
+        break
+      }
+      if (options.chargeCandidate !== undefined && !options.chargeCandidate()) {
+        break
+      }
+      evaluated += 1n
+      if (separatesDirect(item.pred)) {
+        return {
+          found: true,
+          predicate: item.pred,
+          descriptionLength: item.dl,
+          candidatesEvaluated: evaluated,
+        }
+      }
+      if (separatesInverted(item.pred)) {
+        const inv: DiscretePredicateAst = { kind: 'not', inner: item.pred }
+        return {
+          found: true,
+          predicate: inv,
+          descriptionLength: predicateDescriptionLength(inv),
+          candidatesEvaluated: evaluated,
         }
       }
     }

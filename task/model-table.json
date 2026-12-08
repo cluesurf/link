@@ -148,12 +148,12 @@
     },
     {
       "id": "ranked_belief",
-      "name": "Spohn Tropical Cost-Ranked Beliefs and Robust Safe Planning",
+      "name": "Guarded Spohn Tropical Cost-Ranked Beliefs and Robust Safe Planning",
       "group": "minimal-kernel",
       "verdict": "proved",
       "lean_module": "Link.RankedBelief",
       "lean_theorems": [
-        "Link.ranked_belief_recovers_powerset",
+        "Link.ranked_belief_recovers_powerset_and_normalizes",
         "Link.ranked_belief_non_collapse",
         "Link.ranked_belief_true_state_bound",
         "Link.ranked_belief_safe_planning_soundness"
@@ -164,14 +164,16 @@
     },
     {
       "id": "game_and_policy",
-      "name": "Contingent Active-Sensing Policy Trees, Adversarial Determinism Obstruction, Lex-Pareto, and Bitmask Pareto",
+      "name": "Contingent Active-Sensing Policy Trees, Adaptive Adversarial Determinism Obstructions, Absorbing-Top Lex-Pareto Quantale, Viability GFP, and Bitmask Pareto",
       "group": "multimodal-control",
       "verdict": "proved",
       "lean_module": "Link.GameAndPolicy",
       "lean_theorems": [
         "Link.active_sensing_two_curtain_separation",
         "Link.adversarial_determinism_matching_pennies_obstruction",
+        "Link.finite_game_saddle_free_minimax_obstruction",
         "Link.lex_pareto_quantale_strict_partial_order",
+        "Link.viability_gfp_soundness",
         "Link.bitmask_pareto_frontier_dominance"
       ],
       "ts_module": "code/agent/multimodal-and-emotion.ts",
@@ -180,12 +182,12 @@
     },
     {
       "id": "discrete_algorithms",
-      "name": "Coinductive Hopcroft Bisimulation, E-Graph Soundness, Adaptive Query-Tree NFL, and 2-Competitive Ski-Rental",
+      "name": "Moore Top-Down Coinductive Bisimulation, E-Graph Soundness, Adaptive Query-Tree NFL, and 2-Competitive Ski-Rental",
       "group": "abstraction-recursion",
       "verdict": "proved",
       "lean_module": "Link.DiscreteAlgorithms",
       "lean_theorems": [
-        "Link.coinductive_hopcroft_coarsest_bisimulation",
+        "Link.coinductive_moore_coarsest_bisimulation",
         "Link.egraph_congruence_and_extraction_soundness",
         "Link.adaptive_query_tree_nfl_conservation",
         "Link.deterministic_ski_rental_two_competitive"

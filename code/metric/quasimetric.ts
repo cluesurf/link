@@ -726,7 +726,15 @@ export class TropicalPotentialQuasimetric {
     }
 
     // Verify exact 1-Lipschitz Bellman fixed-point invariant on every edge
+    // and fail-closed total-domain coverage + 1-Lipschitz validity for all CyclicCoordQuasimetrics.
     let edgeViolations = 0n
+    for (const cyc of this.cyclicCoords) {
+      for (const sKey of this.states) {
+        if (!cyc.hasKey(sKey)) {
+          edgeViolations += 1n
+        }
+      }
+    }
     for (const edge of compiled) {
       const fwdU = this.forwardPotentials[edge.u]
       const fwdV = this.forwardPotentials[edge.v]
@@ -752,7 +760,8 @@ export class TropicalPotentialQuasimetric {
         const vKey = this.states[edge.v]
         if (uKey !== undefined && vKey !== undefined) {
           const dc = cyc.distanceByKey(uKey, vKey)
-          if (isFiniteCost(dc) && !costLe(dc, edge.cost)) {
+          // Fail-closed: if u or v is outside dom(theta) (dc === INF_COST) or dc > edge.cost, reject!
+          if (!costLe(dc, edge.cost)) {
             edgeViolations += 1n
           }
         }
@@ -762,7 +771,7 @@ export class TropicalPotentialQuasimetric {
     return {
       sweepsRun,
       relaxationsPerformed,
-      converged,
+      converged: converged && edgeViolations === 0n,
       isBellmanFixedPoint: edgeViolations === 0n,
       edgeViolations,
     }
@@ -802,7 +811,7 @@ export class TropicalPotentialQuasimetric {
 
     for (const cyc of this.cyclicCoords) {
       const dc = cyc.distanceByKey(from, to)
-      if (isFiniteCost(dc) && costLt(best, dc)) {
+      if (costLt(best, dc)) {
         best = dc
       }
     }

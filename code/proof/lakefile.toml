@@ -1,7 +1,7 @@
 name = "link-theorems"
 version = "0.1.0"
 keywords = ["math", "intelligence", "problem-solving", "cegar"]
-defaultTargets = ["Link", "Statements"]
+defaultTargets = ["Link", "Statements", "Axioms"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -16,3 +16,7 @@ roots = ["Link"]
 [[lean_lib]]
 name = "Statements"
 roots = ["Statements"]
+
+[[lean_lib]]
+name = "Axioms"
+roots = ["Axioms"]

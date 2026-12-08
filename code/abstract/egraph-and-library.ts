@@ -17,6 +17,7 @@ import {
   BinaryMinHeap,
   KRAFT_DENOM,
   KRAFT_SCALE_BITS,
+  KRAFT_STOP_TOKEN,
   ONE_RATIO,
   OnlineSkiRentalAmortizer,
   ZERO_RATIO,
@@ -38,9 +39,12 @@ import {
   type OnlineSkiRentalStatus,
 } from '../base/minimal-kernel'
 
+export const LIBRARY_STOP_TOKEN = KRAFT_STOP_TOKEN
+
 export {
   KRAFT_DENOM,
   KRAFT_SCALE_BITS,
+  KRAFT_STOP_TOKEN,
   OnlineSkiRentalAmortizer,
   checkExactBreakEven,
   type ExactBreakEvenResult,
@@ -2307,36 +2311,69 @@ export function exactUniformCodeBits(vocabSize: bigint): bigint {
 /**
  * Exact integer Kraft inequality verifier over an arbitrary map of symbol code lengths:
  *   sum_{s in S} 2^{-dl(s)} <= 1
- * Verified in both exact reduced rational arithmetic and KRAFT_DENOM = 2^32 scaled integer units.
+/**
+ * Exact integer Kraft inequality audit over ALL active primitive operators A,
+ * all promoted macros M_lib, AND the mandatory self-delimiting stop token `⊥`:
+ *   sum_{e in A u M_lib} 2^{W - dl(e)} + 2^{W - dl(⊥)} <= 2^W
+ * Fails closed (`valid: false`) if `⊥` is missing or if any active primitive is missing.
  */
 export function verifySymbolKraftInequality(
   codeLengths: ReadonlyMap<string, bigint>,
+  activePrimitives: readonly string[] = [],
 ): KraftVerificationReport {
+  const hasStopToken = codeLengths.has(LIBRARY_STOP_TOKEN)
+  const rawStop = codeLengths.get(LIBRARY_STOP_TOKEN)
+  const stopDl = rawStop !== undefined && rawStop >= 1n ? rawStop : 1n
+
+  let missingActivePrimitive = false
+  for (const prim of activePrimitives) {
+    if (!codeLengths.has(prim)) {
+      missingActivePrimitive = true
+      break
+    }
+  }
+
   let scaledSum = 0n
-  let maxDl = 0n
-  for (const rawDl of codeLengths.values()) {
+  let maxDl = stopDl
+  for (const [sym, rawDl] of codeLengths.entries()) {
     const dl = rawDl < 1n ? 1n : rawDl
     if (dl > maxDl) {
       maxDl = dl
     }
     const term = dl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> dl
     scaledSum += term
+    void sym
   }
+  if (!hasStopToken) {
+    // Include reserved stop-token weight 2^{-1} in reported Kraft sum when omitted
+    scaledSum += KRAFT_DENOM >> stopDl
+  }
+
   const commonDen = 1n << maxDl
-  let exactNum = 0n
+  let exactNum = hasStopToken ? 0n : 1n << (maxDl - stopDl)
   for (const rawDl of codeLengths.values()) {
     const dl = rawDl < 1n ? 1n : rawDl
     exactNum += 1n << (maxDl - dl)
   }
   const exactSum = makeRatio(exactNum, commonDen)
+  const valid =
+    hasStopToken &&
+    !missingActivePrimitive &&
+    ratioLe(exactSum, ONE_RATIO) &&
+    scaledSum <= KRAFT_DENOM
+
   return Object.freeze({
-    valid: ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
+    valid,
     scaledSum,
     scaledDenom: KRAFT_DENOM,
     exactSum,
     entryCount: BigInt(codeLengths.size),
+    stopTokenBits: stopDl,
+    includesStopToken: hasStopToken,
   })
 }
+
+export const verifyLibraryKraft = verifySymbolKraftInequality
 
 function rewriteSequenceWithMacros(
   seq: readonly string[],
