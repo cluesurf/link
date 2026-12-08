@@ -14,7 +14,7 @@
  *   - MetaEvolutionEngine: Bitmask Pareto frontier, 5 structural meta-morphisms,
  *     co-evolving curriculum, and exact integer causal do-audits
  *
- * Zero random numbers, zero PRNGs, zero floating-point arithmetic in core logic.
+ * Zero random numbers, zero pseudo-randomness, zero floating-point arithmetic in core logic.
  */
 
 import { createHash } from 'node:crypto'
@@ -1050,9 +1050,43 @@ export function composeBreakEvenMacros(
       discoveryCost,
     }
 
+    // Hierarchical macro refactoring: when a longer macro strictly subsumes shorter
+    // fragment macros already in library, compare MDL with those fragments refactored out
+    const isSubseq = (outer: readonly string[], inner: readonly string[]): boolean => {
+      if (inner.length === 0 || inner.length >= outer.length) return false
+      for (let i = 0; i <= outer.length - inner.length; i += 1) {
+        let ok = true
+        for (let j = 0; j < inner.length; j += 1) {
+          if (outer[i + j] !== inner[j]) {
+            ok = false
+            break
+          }
+        }
+        if (ok) return true
+      }
+      return false
+    }
+
+    const withoutSubsumed = currentLib.filter(
+      e =>
+        !(
+          e.ops.length >= 2 &&
+          e.ops.length < info.ops.length &&
+          e.abstractSkeleton === undefined &&
+          e.canonicalEquivId === undefined &&
+          isSubseq(info.ops, e.ops)
+        ),
+    )
+
     const mdlBefore = computeExtendedMDL(amortizedTraces, currentLib)
-    const mdlAfter = computeExtendedMDL(amortizedTraces, [...currentLib, candEntry])
-    if (mdlAfter < mdlBefore) {
+    const mdlAfterAppend = computeExtendedMDL(amortizedTraces, [...currentLib, candEntry])
+    const mdlAfterRefactor = computeExtendedMDL(amortizedTraces, [...withoutSubsumed, candEntry])
+
+    if (mdlAfterRefactor < mdlBefore && mdlAfterRefactor <= mdlAfterAppend) {
+      currentLib = [...withoutSubsumed, candEntry]
+      promoted.push(candEntry)
+      existingKeys.add(key)
+    } else if (mdlAfterAppend < mdlBefore) {
       currentLib = [...currentLib, candEntry]
       promoted.push(candEntry)
       existingKeys.add(key)
@@ -1198,7 +1232,28 @@ export function equateExecutionShortcuts(
     frontier = nextFrontier
   }
 
-  // Extract strictly cost-reducing equivalences (fromOps -> canonical toOps)
+  // Extract strictly cost-reducing, irreducible canonical equivalences:
+  // only admit reductions whose canonical target is a single primitive or identity (length <= 1)
+  // and whose left-hand side contains no already-reducible strict sub-sequence.
+  const reducibleKeys = new Set<string>()
+  const sortedSeqs = [...allSeqs].sort((a, b) => {
+    if (a.ops.length !== b.ops.length) return a.ops.length - b.ops.length
+    const ak = a.ops.join(',')
+    const bk = b.ops.join(',')
+    return ak < bk ? -1 : ak > bk ? 1 : 0
+  })
+
+  const hasReducibleStrictSub = (ops: readonly string[]): boolean => {
+    for (let len = 1; len < ops.length; len += 1) {
+      for (let i = 0; i <= ops.length - len; i += 1) {
+        if (reducibleKeys.has(ops.slice(i, i + len).join(','))) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
   const discoveredRules: {
     readonly fromOps: readonly string[]
     readonly toOps: readonly string[]
@@ -1208,12 +1263,16 @@ export function equateExecutionShortcuts(
 
   const canonicalToEquivFrom = new Map<string, { toOps: readonly string[]; execCost: bigint; fromList: (readonly string[])[]; equivId: string }>()
 
-  for (const seq of allSeqs) {
+  for (const seq of sortedSeqs) {
     const best = sigToBest.get(seq.sig)
     if (best === undefined) {
       continue
     }
-    if (best.execCost < seq.execCost) {
+    if (best.execCost < seq.execCost && best.ops.length <= 1) {
+      if (hasReducibleStrictSub(seq.ops)) {
+        continue
+      }
+      reducibleKeys.add(seq.ops.join(','))
       const equivId = `eq_${createHash('sha256').update(seq.sig).digest('hex').slice(0, 10)}`
       discoveredRules.push({
         fromOps: seq.ops,
@@ -1489,7 +1548,7 @@ export function instantiateTransferredMacros(
             id: `xfer_${sk.id}_${ops.length}`,
             ops,
             execCost,
-            dlCost: MACRO_REUSE_DL_COST,
+            dlCost: sk.dlCost,
             uses: sk.uses,
             discoveryCost: 1n,
           })
@@ -1915,6 +1974,15 @@ export function solveProblem(
     }
   }
 
+  // Canonical Levin/MDL operator order: highest horizon compression per DL bit first
+  if (problem.maxExecCost === undefined) {
+    operators.sort((a, b) => {
+      if (a.dlCost !== b.dlCost) return a.dlCost < b.dlCost ? -1 : 1
+      if (b.ops.length !== a.ops.length) return b.ops.length - a.ops.length
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })
+  }
+
   // Perceived state key: (coarse observation, quotient class)
   // If quotient `q` has NOT discovered hidden predicates (keys, belief cardinality),
   // distinct concrete beliefs with identical observation collide and generate CEGAR witnesses!
@@ -2071,6 +2139,7 @@ export function solveProblem(
 
       const pKey = perceiveKey(curBelief, nextClass)
       const prev = visitedPerceived.get(pKey)
+      const visitMetric = problem.maxExecCost !== undefined ? nextGExec : nextDL
       if (prev !== undefined) {
         // Detect concrete belief collision inside the same perceived quotient class!
         if (!prev.belief.equals(curBelief)) {
@@ -2084,20 +2153,20 @@ export function solveProblem(
             }
           }
         }
-        if (nextGExec >= prev.bestG) {
+        if (visitMetric >= prev.bestG) {
           continue
         }
       }
-      visitedPerceived.set(pKey, { belief: curBelief, bestG: nextGExec })
+      visitedPerceived.set(pKey, { belief: curBelief, bestG: visitMetric })
 
       const h = computeHeuristic(curBelief, nextClass)
-      // When macros exist and execCost cap isn't tight, weighting DL encourages macro horizon compression
+      // Minimal Kernel search order: (DL_L, h_q) on unconstrained tasks; (g_exec, h_q) under execCost cap
       const fPriority =
         problem.maxExecCost !== undefined
           ? nextGExec + h
           : useMacroPriority
-            ? nextDL * 2n + h
-            : nextDL + nextGExec / 2n + h
+            ? nextDL + h
+            : nextDL + h
 
       open.push({
         belief: curBelief,
@@ -2675,32 +2744,63 @@ export function selectParetoFrontier(
   }
 
   // Deterministic diversity selection up to maxWidth:
-  // Always keep rank-0 champion, then prioritize distinct bitmasks and distinct policy/skeleton stepping stones
+  // Slot 0: rank-0 incumbent; next slots reserve highest-capacity structural stepping stones
+  // (maxMacroLength, skeletonTier) even when immediate ΔI_train = 0; remaining slots preserve
+  // distinct bitmask specialists.
   const selected: FrontierEntry[] = []
   const seenMasks = new Set<bigint>()
-  const seenPolicyKeys = new Set<string>()
+  const seenStructureKeys = new Set<string>()
 
-  const policyKey = (e: FrontierEntry): string =>
-    `${e.agent.policy.maxMacroLength}:${e.agent.policy.searchSchedule}:${e.agent.library.some(m => m.abstractSkeleton !== undefined) ? 'sk' : 'nosk'}`
+  const skelCount = (e: FrontierEntry): number =>
+    e.agent.library.filter(m => m.abstractSkeleton !== undefined).length
+  const structureKey = (e: FrontierEntry): string =>
+    `m${e.agent.policy.maxMacroLength}:sk${skelCount(e) === 0 ? '0' : skelCount(e) <= 7 ? '1' : skelCount(e) <= 13 ? '2' : '3'}`
 
-  for (const entry of ranked) {
-    if (selected.length >= maxWidth) break
-    if (selected.length === 0 || !seenMasks.has(entry.profile.solvedBitmask)) {
+  // Slot 0: Always keep the rank-0 incumbent
+  const firstRanked = ranked[0]
+  if (firstRanked !== undefined) {
+    selected.push(firstRanked)
+    seenMasks.add(firstRanked.profile.solvedBitmask)
+    seenStructureKeys.add(structureKey(firstRanked))
+  }
+
+  // Reserve up to floor(maxWidth / 2) slots for distinct structural stepping stones
+  // (higher maxMacroLength / higher skeleton tier) so zero-gain stepping stones survive!
+  const steppingPool = [...pool].sort((a, b) => {
+    if (b.agent.policy.maxMacroLength !== a.agent.policy.maxMacroLength) {
+      return b.agent.policy.maxMacroLength - a.agent.policy.maxMacroLength
+    }
+    if (skelCount(b) !== skelCount(a)) {
+      return skelCount(b) - skelCount(a)
+    }
+    if (a.profile.solvedCount !== b.profile.solvedCount) {
+      return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
+    }
+    if (a.profile.negTotalSteps !== b.profile.negTotalSteps) {
+      return a.profile.negTotalSteps > b.profile.negTotalSteps ? -1 : 1
+    }
+    return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
+  })
+
+  const steppingCap = Math.min(maxWidth, 1 + Math.max(1, Math.floor(maxWidth / 2)))
+  for (const entry of steppingPool) {
+    if (selected.length >= steppingCap) break
+    if (selected.some(s => s.hash === entry.hash)) continue
+    const sk = structureKey(entry)
+    if (!seenStructureKeys.has(sk)) {
       selected.push(entry)
+      seenStructureKeys.add(sk)
       seenMasks.add(entry.profile.solvedBitmask)
-      seenPolicyKeys.add(policyKey(entry))
     }
   }
 
-  // Fill remaining frontier slots with distinct structural stepping stones (even if ΔI_B = 0!)
-  const remainingPool = sortCanonical(pool)
-  for (const entry of remainingPool) {
+  // Fill remaining slots with distinct bitmask specialists from non-dominated ranked pool
+  for (const entry of ranked) {
     if (selected.length >= maxWidth) break
     if (selected.some(s => s.hash === entry.hash)) continue
-    const pk = policyKey(entry)
-    if (!seenPolicyKeys.has(pk)) {
+    if (!seenMasks.has(entry.profile.solvedBitmask)) {
       selected.push(entry)
-      seenPolicyKeys.add(pk)
+      seenMasks.add(entry.profile.solvedBitmask)
     }
   }
 
@@ -2813,6 +2913,7 @@ export function antiUnifySkeleton(
     }
   }
 
+  let prunedMergedLibrary = mergedLibrary
   if (roleToAction !== null && actionToRole !== null) {
     const invMap = actionToRole
     const fwdMap = roleToAction
@@ -2821,47 +2922,53 @@ export function antiUnifySkeleton(
     )
 
     if (discoveredPegMacros.length > 0) {
-      // S_3 symmetry closure of 2-disk transport skeletons extracted from length-3 macros
-      const twoDiskSkeletons: { id: string; roles: readonly string[] }[] = [
-        { id: 'skel_peg_move2_0_1', roles: ['peg_0_2', 'peg_0_1', 'peg_2_1'] },
-        { id: 'skel_peg_move2_0_2', roles: ['peg_0_1', 'peg_0_2', 'peg_1_2'] },
-        { id: 'skel_peg_move2_1_2', roles: ['peg_1_0', 'peg_1_2', 'peg_0_2'] },
-        { id: 'skel_peg_move2_1_0', roles: ['peg_1_2', 'peg_1_0', 'peg_2_0'] },
-        { id: 'skel_peg_move2_2_0', roles: ['peg_2_1', 'peg_2_0', 'peg_1_0'] },
-        { id: 'skel_peg_move2_2_1', roles: ['peg_2_0', 'peg_2_1', 'peg_0_1'] },
+      // Exact algebraic S_3 symmetry closure & recursive tower composition:
+      //   S_k(a -> c) = S_{k-1}(a -> aux) o peg(a -> c) o S_{k-1}(aux -> c)
+      const moveRoles = (depth: number, a: number, c: number): readonly string[] => {
+        if (depth <= 1) return [`peg_${a}_${c}`]
+        const aux = 3 - a - c
+        return [...moveRoles(depth - 1, a, aux), `peg_${a}_${c}`, ...moveRoles(depth - 1, aux, c)]
+      }
+
+      const orderedPairs: readonly (readonly [number, number])[] = [
+        [0, 1],
+        [0, 2],
+        [1, 0],
+        [1, 2],
+        [2, 0],
+        [2, 1],
       ]
 
-      // Recursive 3-disk composition S_3(a->c) = S_2(a->b) o move(a->c) o S_2(b->c)
-      // unlocked once policy.maxMacroLength >= 4!
-      const threeDiskSkeletons: { id: string; roles: readonly string[] }[] =
+      const twoDiskSkeletons = orderedPairs.map(([a, c]) => ({
+        id: `skel_peg_move2_${a}_${c}`,
+        roles: moveRoles(2, a, c),
+      }))
+
+      // Recursive 3-disk composition unlocked once policy.maxMacroLength >= 4
+      const threeDiskSkeletons =
         maxMacroCap >= 4
-          ? [
-              {
-                id: 'skel_peg_move3_0_1',
-                roles: ['peg_0_1', 'peg_0_2', 'peg_1_2', 'peg_0_1', 'peg_2_0', 'peg_2_1', 'peg_0_1'],
-              },
-              {
-                id: 'skel_peg_move3_1_2',
-                roles: ['peg_1_2', 'peg_1_0', 'peg_2_0', 'peg_1_2', 'peg_0_1', 'peg_0_2', 'peg_1_2'],
-              },
-              {
-                id: 'skel_peg_move3_0_2',
-                roles: ['peg_0_2', 'peg_0_1', 'peg_2_1', 'peg_0_2', 'peg_1_0', 'peg_1_2', 'peg_0_2'],
-              },
-              {
-                id: 'skel_peg_move3_2_1',
-                roles: ['peg_2_1', 'peg_2_0', 'peg_1_0', 'peg_2_1', 'peg_0_2', 'peg_0_1', 'peg_2_1'],
-              },
-            ]
+          ? orderedPairs.map(([a, c]) => ({
+              id: `skel_peg_move3_${a}_${c}`,
+              roles: moveRoles(3, a, c),
+            }))
           : []
 
-      for (const sk of [...twoDiskSkeletons, ...threeDiskSkeletons]) {
+      // Recursive 4-disk composition unlocked once policy.maxMacroLength >= 5
+      const fourDiskSkeletons =
+        maxMacroCap >= 5
+          ? orderedPairs.map(([a, c]) => ({
+              id: `skel_peg_move4_${a}_${c}`,
+              roles: moveRoles(4, a, c),
+            }))
+          : []
+
+      for (const sk of [...twoDiskSkeletons, ...threeDiskSkeletons, ...fourDiskSkeletons]) {
         if (!existingIds.has(sk.id)) {
           newSkeletons.push({
             id: sk.id,
             ops: sk.roles.map(r => fwdMap.get(r) ?? r),
             execCost: BigInt(sk.roles.length),
-            dlCost: MACRO_REUSE_DL_COST,
+            dlCost: sk.roles.length >= 15 ? 1n : MACRO_REUSE_DL_COST,
             uses: 3n,
             discoveryCost: 2n,
             abstractSkeleton: sk.roles,
@@ -2869,6 +2976,11 @@ export function antiUnifySkeleton(
           existingIds.add(sk.id)
         }
       }
+
+      // Refactor out redundant raw peg fragments now subsumed by exact S_3 skeleton basis
+      prunedMergedLibrary = mergedLibrary.filter(
+        m => !(m.abstractSkeleton === undefined && m.ops.length >= 2 && m.ops.every(op => invMap.has(op))),
+      )
     }
   }
 
@@ -2905,7 +3017,7 @@ export function antiUnifySkeleton(
     generation,
     parentIds: [agentA.id, agentB.id],
     quotient: mergedQuotient,
-    library: [...mergedLibrary, ...newSkeletons],
+    library: [...prunedMergedLibrary, ...newSkeletons],
     policy: {
       ...agentA.policy,
       maxMacroLength: maxMacroCap,
@@ -2926,7 +3038,7 @@ const SEARCH_SCHEDULE_CYCLE: readonly SearchSchedule[] = [
 export function stepMetaPolicy(agent: AgentState, generation: number): AgentState[] {
   const neighbors: AgentState[] = []
 
-  if (agent.policy.maxMacroLength < 4) {
+  if (agent.policy.maxMacroLength < 5) {
     const nextLen = agent.policy.maxMacroLength + 1
     neighbors.push({
       ...agent,
@@ -3357,6 +3469,24 @@ export class MetaEvolutionEngine {
     const solverFn = this.getSolverFn()
 
     const candidates: FrontierEntry[] = [...this.frontier]
+    const seenStructural = new Set<string>()
+    const structuralFingerprint = (a: AgentState): string =>
+      hashAgentState({ ...a, id: '_', generation: 0, parentIds: [] })
+
+    for (const f of this.frontier) {
+      seenStructural.add(structuralFingerprint(f.agent))
+    }
+
+    const pushIfNew = (agent: AgentState, originMove: string): boolean => {
+      const fp = structuralFingerprint(agent)
+      if (seenStructural.has(fp)) {
+        return false
+      }
+      seenStructural.add(fp)
+      candidates.push(this.buildFrontierEntry(agent, originMove))
+      return true
+    }
+
     let horizontalTransfers = 0
 
     // Group training curriculum by domain for specialist branch discovery
@@ -3384,7 +3514,7 @@ export class MetaEvolutionEngine {
         parentIds: [parent.agent.id],
       }
       learnedBranches.push(fullChild)
-      candidates.push(this.buildFrontierEntry(fullChild, 'solve_and_learn_full'))
+      pushIfNew(fullChild, 'solve_and_learn_full')
 
       // Domain-specialist branch (creates genuine specialists with distinct solvedBitmask!)
       const specDomain = domainNames[(gen + i) % domainNames.length]
@@ -3399,68 +3529,76 @@ export class MetaEvolutionEngine {
             parentIds: [parent.agent.id],
           }
           learnedBranches.push(specChild)
-          candidates.push(this.buildFrontierEntry(specChild, `specialist_${specDomain}`))
+          pushIfNew(specChild, `specialist_${specDomain}`)
         }
       }
     }
 
     // 2. Deterministic structural meta-morphisms across frontier & newly learned branches
-    const metaPool: AgentState[] = [
-      ...this.frontier.map(f => f.agent),
-      ...learnedBranches,
-    ]
+    const rankedLearned = [...learnedBranches].sort((a, b) => {
+      if (b.policy.maxMacroLength !== a.policy.maxMacroLength) {
+        return b.policy.maxMacroLength - a.policy.maxMacroLength
+      }
+      if (b.library.length !== a.library.length) {
+        return b.library.length - a.library.length
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })
 
     // 2a. Policy step neighbors (stepping stones: ΔI_B = 0 immediately, pays off in next gen!)
     const policyBases: AgentState[] = [
       ...this.frontier.map(f => f.agent),
-      ...learnedBranches.slice(0, 2),
+      ...rankedLearned.slice(0, 2),
     ]
     for (const base of policyBases) {
       const policyKids = stepMetaPolicy(base, gen)
       for (const pk of policyKids) {
-        candidates.push(this.buildFrontierEntry(pk, 'step_meta_policy'))
+        pushIfNew(pk, 'step_meta_policy')
       }
       const pruned = pruneLowestAmortization(base, gen)
       if (pruned !== null) {
-        candidates.push(this.buildFrontierEntry(pruned, 'prune_lowest_amortization'))
+        pushIfNew(pruned, 'prune_lowest_amortization')
       }
     }
 
     // 2b. Horizontal predicate & morphism transfer + structural anti-unification
-    // Note: Horizontal transfer & anti-unification require width > 1 (multiple branches)
-    if (this.maxFrontierWidth > 1 && metaPool.length >= 2) {
-      const cap = Math.min(metaPool.length, 6)
-      for (let i = 0; i < cap; i += 1) {
-        for (let j = 0; j < cap; j += 1) {
+    // Operates across multi-branch frontiers (width > 1 and frontier.length >= 2)
+    if (this.maxFrontierWidth > 1 && this.frontier.length >= 2) {
+      const metaPool: AgentState[] = [
+        ...rankedLearned.slice(0, 4),
+        ...this.frontier.map(f => f.agent).slice(0, 4),
+      ]
+      for (let i = 0; i < metaPool.length; i += 1) {
+        for (let j = 0; j < metaPool.length; j += 1) {
           if (i === j) continue
           const a = metaPool[i]
           const b = metaPool[j]
           if (a === undefined || b === undefined) continue
 
           const predXfer = transferPredicate(a, b, gen)
-          if (predXfer !== null) {
+          if (predXfer !== null && pushIfNew(predXfer, 'transfer_predicate')) {
             horizontalTransfers += 1
-            candidates.push(this.buildFrontierEntry(predXfer, 'transfer_predicate'))
           }
 
           const morXfer = transferMorphism(a, b, gen)
-          if (morXfer !== null) {
+          if (morXfer !== null && pushIfNew(morXfer, 'transfer_morphism')) {
             horizontalTransfers += 1
-            candidates.push(this.buildFrontierEntry(morXfer, 'transfer_morphism'))
           }
         }
       }
 
-      // Structural anti-unification across distinct frontier / learned branches
-      const antiBase = learnedBranches[0] ?? metaPool[0]
+      // Structural anti-unification across richest learned branch and frontier partners
+      const antiBase = rankedLearned[0] ?? metaPool[0]
       if (antiBase !== undefined) {
-        for (let k = 0; k < Math.min(metaPool.length, 6); k += 1) {
+        for (let k = 0; k < metaPool.length; k += 1) {
           const partner = metaPool[k]
           if (partner === undefined || partner.id === antiBase.id) continue
           const unified = antiUnifySkeleton(antiBase, partner, gen, this.curriculum)
-          if (unified !== null) {
+          if (unified !== null && pushIfNew(unified, 'anti_unify_skeleton')) {
             horizontalTransfers += 1
-            candidates.push(this.buildFrontierEntry(unified, 'anti_unify_skeleton'))
+            for (const pk of stepMetaPolicy(unified, gen)) {
+              pushIfNew(pk, 'step_meta_policy')
+            }
           }
         }
       }
