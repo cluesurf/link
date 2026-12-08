@@ -52,7 +52,7 @@ import {
 } from '../../code/sense/signal-and-lifting'
 
 let checksPassed = 0
-const CHECKS_TOTAL = 8
+const CHECKS_TOTAL = 10
 
 function runCheck(name: string, fn: () => void): void {
   try {
@@ -564,9 +564,186 @@ function checkMultiBandFeaturesAndCrossChannelLag(): void {
   assert.ok(lagCensus.levelB > lagCensus.levelA)
 }
 
+function checkAdversarialDelayDiscoveryHardening(): void {
+  // 1. Constant zero-variance driver MUST fail unique identification
+  const constActs: DiscreteActionEvent[] = []
+  const constSigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 30; t += 1) {
+    constActs.push(makeDiscreteActionEvent(1n, 1n, BigInt(t)))
+    constSigs.push(makeDiscreteSignalEvent(10n, [0n], BigInt(t % 4), BigInt(t)))
+  }
+  const repConst = discoverCausalChannelDelays(constActs, constSigs, {
+    maxLagTicks: 8n,
+    minMatchedSamples: 5,
+  })
+  assert.equal(repConst.channels[0]!.uniquelyIdentified, false)
+  assert.equal(repConst.channels[0]!.mdlNetGainScaledBits, 0n)
+
+  // 2. Period-4 driver with 1 glitch MUST fail unique identification (approximate periodicity + normalized margin)
+  const perActs: DiscreteActionEvent[] = []
+  const perSigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 40; t += 1) {
+    const a = BigInt(t % 4)
+    perActs.push(makeDiscreteActionEvent(1n, a, BigInt(t)))
+    const base = t >= 2 ? BigInt((t - 2) % 4) * 10n : 0n
+    perSigs.push(makeDiscreteSignalEvent(10n, [0n], t === 20 ? 999n : base, BigInt(t)))
+  }
+  const repPerGlitch = discoverCausalChannelDelays(perActs, perSigs, {
+    minLagTicks: 0n,
+    maxLagTicks: 10n,
+    mode: 'value',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repPerGlitch.channels[0]!.uniquelyIdentified, false)
+
+  // 3. Completely unrelated binary streams across maxLag = 25n MUST fail unique identification & yield 0n MDL
+  const noisyActs: DiscreteActionEvent[] = []
+  const noisySigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 48; t += 1) {
+    const tb = BigInt(t)
+    const a = ((tb * 1103515245n + 12345n) >> 8n) & 1n
+    const y = (((tb * tb * 37n + tb * 19n + 7n) ^ (tb >> 2n)) % 17n) > 8n ? 1n : 0n
+    noisyActs.push(makeDiscreteActionEvent(1n, a, tb))
+    noisySigs.push(makeDiscreteSignalEvent(99n, [0n], y, tb))
+  }
+  const repNoisy = discoverCausalChannelDelays(noisyActs, noisySigs, {
+    minLagTicks: 0n,
+    maxLagTicks: 25n,
+    mode: 'auto',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repNoisy.channels[0]!.uniquelyIdentified, false)
+  assert.equal(repNoisy.channels[0]!.mdlNetGainScaledBits, 0n)
+
+  // 4. Period-3 driver with toleranceTicks = 3n MUST fail unique identification
+  const tolActs: DiscreteActionEvent[] = []
+  const tolSigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 40; t += 1) {
+    const a = BigInt(t % 3)
+    tolActs.push(makeDiscreteActionEvent(1n, a, BigInt(t)))
+    tolSigs.push(makeDiscreteSignalEvent(10n, [0n], a * 10n, BigInt(t)))
+  }
+  const repTol = discoverCausalChannelDelays(tolActs, tolSigs, {
+    minLagTicks: 0n,
+    maxLagTicks: 6n,
+    toleranceTicks: 3n,
+    mode: 'value',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repTol.channels[0]!.uniquelyIdentified, false)
+
+  // 5. Positive control: negative lag -3n & huge negative channel ID recover exact unique delay
+  const negLagActs: DiscreteActionEvent[] = []
+  const negLagSigs: DiscreteSignalEvent[] = []
+  const hugeNegChannel = -99999999999999999999n
+  for (let t = 0; t < 40; t += 1) {
+    const tb = BigInt(t)
+    const a = (tb * 7n + (tb / 3n) * 5n + (tb * tb) / 11n) % 4n
+    negLagActs.push(makeDiscreteActionEvent(-77n, a, tb))
+    negLagSigs.push(makeDiscreteSignalEvent(hugeNegChannel, [0n, 4n, 0n], a * 13n, tb - 3n))
+  }
+  const repNegLag = discoverCausalChannelDelays(negLagActs, negLagSigs, {
+    minLagTicks: -6n,
+    maxLagTicks: 6n,
+    mode: 'value',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repNegLag.allUniquelyIdentified, true)
+  assert.equal(repNegLag.channelDelays.get(hugeNegChannel), -3n)
+}
+
+function checkNegativeTickBusParityTruncationAndCrossLagHardening(): void {
+  // 1. Negative tick alignment agrees identically between advanceWindow() and sliceWindows()
+  const negBusAdv = new CausalStreamBus({ windowTicks: 10n, maxRingWindows: 4, maxRingEvents: 20 })
+  negBusAdv.ingestEvent(makeDiscreteSignalEvent(1n, [0n], 42n, -5n))
+  const wAdv = negBusAdv.advanceWindow()
+
+  const negBusSlice = new CausalStreamBus({ windowTicks: 10n, maxRingWindows: 4, maxRingEvents: 20 })
+  negBusSlice.ingestEvent(makeDiscreteSignalEvent(1n, [0n], 42n, -5n))
+  const wSlice = negBusSlice.sliceWindows()
+  assert.equal(wSlice.length, 1)
+  assert.equal(wAdv.windowIndex, -1n)
+  assert.equal(wSlice[0]!.windowIndex, -1n)
+  assert.equal(wAdv.startTick, -10n)
+  assert.equal(wAdv.endTick, 0n)
+  assert.equal(wAdv.events.length, 1)
+  assert.equal(wSlice[0]!.events.length, 1)
+  assert.equal(negBusAdv.ringMemoryStats().droppedLateEventCount, 0n)
+  assert.equal(negBusSlice.ringMemoryStats().droppedLateEventCount, 0n)
+
+  // 2. Explicit originTick: 0n drains negative ticks cleanly in sliceWindows() without stranding
+  const negBusExp = new CausalStreamBus({
+    windowTicks: 10n,
+    originTick: 0n,
+    maxRingWindows: 4,
+    maxRingEvents: 20,
+  })
+  negBusExp.ingestEvent(makeDiscreteSignalEvent(1n, [0n], 42n, -5n))
+  const expWins = negBusExp.sliceWindows()
+  assert.equal(expWins.length, 0)
+  assert.equal(negBusExp.pendingEventCount(), 0)
+  assert.equal(negBusExp.ringMemoryStats().droppedLateEventCount, 1n)
+
+  // 3. Explicit truncation flags on oversized ring-stored windows and bounded range queries
+  const truncBus = new CausalStreamBus({
+    windowTicks: 10n,
+    originTick: 0n,
+    maxRingWindows: 4,
+    maxRingEvents: 4,
+  })
+  for (let k = 0; k < 8; k += 1) {
+    truncBus.ingestEvent(makeDiscreteSignalEvent(1n, [BigInt(k)], BigInt(k), BigInt(k)))
+  }
+  truncBus.advanceWindow()
+  const stored = truncBus.getRawWindow(0n)!
+  assert.equal(stored.truncated, true)
+  assert.equal(stored.droppedEventCount, 4n)
+  assert.equal(truncBus.ringMemoryStats().truncatedWindowCount, 1n)
+  const boundedQ = truncBus.queryRawEventsInRangeBounded(0n, 10n)
+  assert.equal(boundedQ.truncated, true)
+  assert.equal(boundedQ.events.length, 4)
+
+  // 4. skipEmptyGaps handles huge sparse timestamps without empty-window churn
+  const sparseBus = new CausalStreamBus({
+    windowTicks: 1n,
+    maxRingWindows: 4,
+    maxRingEvents: 32,
+    skipEmptyGaps: true,
+  })
+  sparseBus.ingestEvent(makeDiscreteSignalEvent(1n, [0n], 7n, 10_000_000n))
+  sparseBus.sliceWindows()
+  sparseBus.ingestEvent(makeDiscreteSignalEvent(1n, [0n], 9n, 20_000_000n))
+  sparseBus.sliceWindows()
+  assert.equal(sparseBus.ringWindowCount(), 2)
+  assert.equal(sparseBus.ringMemoryStats().evictedWindowCount, 0n)
+
+  // 5. estimateCrossChannelLagAndLevel rejects overlapCount < 3 edge collision traps
+  const uA: readonly bigint[] = [5n, 100n, -200n, 300n, -400n, 500n, -600n, 700n, -800n, 900n]
+  const uB: readonly bigint[] = [-50n, 60n, -70n, 80n, -90n, 110n, -120n, 130n, -140n, 5n]
+  const xEdge = estimateCrossChannelLagAndLevel(uA, uB, 9)
+  assert.equal(xEdge.minOverlapUsed, 3)
+  assert.ok(xEdge.candidates.length > 0)
+  for (let i = 0; i < xEdge.candidates.length; i += 1) {
+    assert.ok(xEdge.candidates[i]!.overlapCount >= 3, 'All scored lags must satisfy minOverlap >= 3')
+  }
+  assert.notEqual(xEdge.bestLag, 9, 'Edge overlap=1 collision at lag 9 must be rejected')
+
+  // 6. levelB === 0n exposes explicit levelRatio = null and levelRatioDefined = false
+  const xZeroB = estimateCrossChannelLagAndLevel([100n, 200n, 300n], [0n, 0n, 0n], 1)
+  assert.equal(xZeroB.levelA, 600n)
+  assert.equal(xZeroB.levelB, 0n)
+  assert.equal(xZeroB.levelRatio, null)
+  assert.equal(xZeroB.levelRatioDefined, false)
+
+  // Length < minOverlap returns empty candidates safely without throwing
+  const xShort = estimateCrossChannelLagAndLevel([1n, 2n], [2n, 1n], 5)
+  assert.equal(xShort.candidates.length, 0)
+  assert.equal(xShort.bestLag, 0)
+}
+
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {
   let killed = 0
-  const total = 4
+  const total = 6
 
   // Mutant 1: Corrupting a single CDF 5/3 lifting coefficient MUST break bit-exact ND round-trip
   if (
@@ -652,6 +829,52 @@ function runNegativeControlMutants(): { readonly killed: number; readonly total:
     killed += 1
   }
 
+  // Mutant 5: 1-glitch periodic P=4 driver MUST fail unique delay identification
+  if (
+    runMutantCheck('one_glitch_periodic_driver_fails_unique_delay', () => {
+      const perActs: DiscreteActionEvent[] = []
+      const perSigs: DiscreteSignalEvent[] = []
+      for (let t = 0; t < 40; t += 1) {
+        perActs.push(makeDiscreteActionEvent(1n, BigInt(t % 4), BigInt(t)))
+        const base = t >= 2 ? BigInt((t - 2) % 4) * 10n : 0n
+        perSigs.push(makeDiscreteSignalEvent(10n, [0n], t === 20 ? 999n : base, BigInt(t)))
+      }
+      const rep = discoverCausalChannelDelays(perActs, perSigs, {
+        minLagTicks: 0n,
+        maxLagTicks: 10n,
+        mode: 'value',
+        minMatchedSamples: 8,
+      })
+      assert.equal(rep.channels[0]!.uniquelyIdentified, true)
+    })
+  ) {
+    killed += 1
+  }
+
+  // Mutant 6: Unrelated noisy binary channels MUST fail unique delay identification
+  if (
+    runMutantCheck('unrelated_noisy_binary_fails_unique_delay', () => {
+      const noisyActs: DiscreteActionEvent[] = []
+      const noisySigs: DiscreteSignalEvent[] = []
+      for (let t = 0; t < 48; t += 1) {
+        const tb = BigInt(t)
+        const a = ((tb * 1103515245n + 12345n) >> 8n) & 1n
+        const y = (((tb * tb * 37n + tb * 19n + 7n) ^ (tb >> 2n)) % 17n) > 8n ? 1n : 0n
+        noisyActs.push(makeDiscreteActionEvent(1n, a, tb))
+        noisySigs.push(makeDiscreteSignalEvent(99n, [0n], y, tb))
+      }
+      const rep = discoverCausalChannelDelays(noisyActs, noisySigs, {
+        minLagTicks: 0n,
+        maxLagTicks: 25n,
+        mode: 'auto',
+        minMatchedSamples: 8,
+      })
+      assert.equal(rep.channels[0]!.uniquelyIdentified, true)
+    })
+  ) {
+    killed += 1
+  }
+
   return { killed, total }
 }
 
@@ -664,10 +887,15 @@ function main(): void {
   runCheck('census_transform_nd_monotone_invariance', checkCensusTransformMonotoneInvariance)
   runCheck('temporal_change_events_and_amdf_period', checkTemporalChangeAndAmdfPeriodicity)
   runCheck('multiband_features_1d_and_cross_channel_lag_level', checkMultiBandFeaturesAndCrossChannelLag)
+  runCheck('adversarial_delay_discovery_hardening', checkAdversarialDelayDiscoveryHardening)
+  runCheck(
+    'negative_tick_bus_parity_truncation_and_cross_lag_hardening',
+    checkNegativeTickBusParityTruncationAndCrossLagHardening,
+  )
 
   assert.equal(checksPassed, CHECKS_TOTAL)
   const mut = runNegativeControlMutants()
-  assert.equal(mut.killed, 4)
+  assert.equal(mut.killed, 6)
 
   console.log(
     `PASS signal-and-lifting | checks=${checksPassed}/${CHECKS_TOTAL}` +

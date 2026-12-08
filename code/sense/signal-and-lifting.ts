@@ -316,6 +316,10 @@ export interface CausalWindow {
   readonly endTick: bigint
   readonly events: readonly DiscreteSignalEvent[]
   readonly actions: readonly DiscreteActionEvent[]
+  /** `true` when this ring-stored window dropped items to stay within `maxRingEvents`. */
+  readonly truncated?: boolean
+  /** Exact count of signal+action items dropped when bounding this window for the ring. */
+  readonly droppedEventCount?: bigint
 }
 
 /** Configuration for `CausalStreamBus`. */
@@ -324,6 +328,11 @@ export interface CausalStreamBusConfig {
   readonly originTick?: bigint
   readonly maxRingWindows: number
   readonly maxRingEvents: number
+  /**
+   * When `true` and slicing without an explicit `upToTick`, advances directly across empty
+   * inter-event gaps to the next pending event's window without churning empty ring windows.
+   */
+  readonly skipEmptyGaps?: boolean
 }
 
 /** Exact memory and eviction accounting snapshot for the bounded circular ring buffer. */
@@ -338,6 +347,21 @@ export interface RingBufferStats {
   readonly evictedEventCount: bigint
   readonly droppedLateEventCount: bigint
   readonly droppedLateActionCount: bigint
+  readonly truncatedWindowCount?: bigint
+}
+
+/** Bounded range query result exposing explicit truncation and eviction visibility. */
+export interface BoundedWindowQueryResult {
+  readonly windows: readonly CausalWindow[]
+  readonly truncated: boolean
+  readonly evictedBeforeRange: boolean
+}
+
+/** Bounded raw-event range query result exposing explicit truncation and eviction visibility. */
+export interface BoundedEventQueryResult {
+  readonly events: readonly DiscreteSignalEvent[]
+  readonly truncated: boolean
+  readonly evictedBeforeRange: boolean
 }
 
 /** Constructs a frozen canonical `DiscreteSignalEvent`. */
@@ -433,6 +457,7 @@ export class CausalStreamBus {
   readonly originTick: bigint
   readonly maxRingWindows: number
   readonly maxRingEvents: number
+  readonly skipEmptyGaps: boolean
 
   private readonly explicitOrigin: boolean
   private hasSliced = false
@@ -452,6 +477,7 @@ export class CausalStreamBus {
   private evictedEventCount = 0n
   private droppedLateEventCount = 0n
   private droppedLateActionCount = 0n
+  private truncatedWindowCount = 0n
 
   constructor(config: CausalStreamBusConfig) {
     if (config.windowTicks <= 0n) {
@@ -466,6 +492,7 @@ export class CausalStreamBus {
     this.originTick = config.originTick ?? 0n
     this.maxRingWindows = config.maxRingWindows
     this.maxRingEvents = config.maxRingEvents
+    this.skipEmptyGaps = config.skipEmptyGaps ?? false
   }
 
   /** Ingests a single asynchronous signal event. */
@@ -539,18 +566,17 @@ export class CausalStreamBus {
    */
   advanceWindow(): CausalWindow {
     this.ensurePendingSorted()
+    this.alignInitialWindowIfNeeded()
 
     const winIndex = this.nextWindowIndex
     const { startTick, endTick } = this.windowBounds(winIndex)
     this.nextWindowIndex = winIndex + 1n
     this.hasSliced = true
 
+    this.drainLatePendingBefore(startTick)
+
     const winEvents: DiscreteSignalEvent[] = []
     let evIdx = 0
-    while (evIdx < this.pendingEvents.length && this.pendingEvents[evIdx]!.tick < startTick) {
-      this.droppedLateEventCount += 1n
-      evIdx += 1
-    }
     while (evIdx < this.pendingEvents.length && this.pendingEvents[evIdx]!.tick < endTick) {
       winEvents.push(this.pendingEvents[evIdx]!)
       evIdx += 1
@@ -561,10 +587,6 @@ export class CausalStreamBus {
 
     const winActions: DiscreteActionEvent[] = []
     let actIdx = 0
-    while (actIdx < this.pendingActions.length && this.pendingActions[actIdx]!.tick < startTick) {
-      this.droppedLateActionCount += 1n
-      actIdx += 1
-    }
     while (actIdx < this.pendingActions.length && this.pendingActions[actIdx]!.tick < endTick) {
       winActions.push(this.pendingActions[actIdx]!)
       actIdx += 1
@@ -579,6 +601,8 @@ export class CausalStreamBus {
       endTick,
       events: Object.freeze(winEvents),
       actions: Object.freeze(winActions),
+      truncated: false,
+      droppedEventCount: 0n,
     })
 
     this.pushToRing(windowRecord)
@@ -591,26 +615,12 @@ export class CausalStreamBus {
    */
   sliceWindows(upToTick?: bigint): readonly CausalWindow[] {
     this.ensurePendingSorted()
+    this.alignInitialWindowIfNeeded()
+    this.drainLatePendingBefore(this.windowBounds(this.nextWindowIndex).startTick)
 
     const hasPending = this.pendingEvents.length > 0 || this.pendingActions.length > 0
     if (upToTick === undefined && !hasPending) {
       return Object.freeze([])
-    }
-
-    if (!this.hasSliced && !this.explicitOrigin && hasPending) {
-      let minTick: bigint | undefined
-      if (this.pendingEvents.length > 0) {
-        minTick = this.pendingEvents[0]!.tick
-      }
-      if (this.pendingActions.length > 0) {
-        const aMin = this.pendingActions[0]!.tick
-        if (minTick === undefined || aMin < minTick) {
-          minTick = aMin
-        }
-      }
-      if (minTick !== undefined) {
-        this.nextWindowIndex = this.windowIndexForTick(minTick)
-      }
     }
 
     let lastWindowIndex: bigint
@@ -643,6 +653,19 @@ export class CausalStreamBus {
 
     const out: CausalWindow[] = []
     while (this.nextWindowIndex <= lastWindowIndex) {
+      if (this.skipEmptyGaps && upToTick === undefined) {
+        const earliestPendingTick = this.peekMinPendingTick()
+        if (earliestPendingTick === undefined) {
+          break
+        }
+        const earliestPendingWin = this.windowIndexForTick(earliestPendingTick)
+        if (earliestPendingWin > this.nextWindowIndex) {
+          this.nextWindowIndex = earliestPendingWin
+          if (this.nextWindowIndex > lastWindowIndex) {
+            break
+          }
+        }
+      }
       out.push(this.advanceWindow())
     }
     return Object.freeze(out)
@@ -681,6 +704,7 @@ export class CausalStreamBus {
       evictedEventCount: this.evictedEventCount,
       droppedLateEventCount: this.droppedLateEventCount,
       droppedLateActionCount: this.droppedLateActionCount,
+      truncatedWindowCount: this.truncatedWindowCount,
     })
   }
 
@@ -691,34 +715,62 @@ export class CausalStreamBus {
 
   /**
    * Returns all retained raw `CausalWindow`s overlapping `[startTick, endTick)`
-   * in ascending `windowIndex` order.
+   * in ascending `windowIndex` order, together with explicit `truncated` and
+   * `evictedBeforeRange` indicators.
    */
-  queryRawWindowRange(startTick: bigint, endTick: bigint): readonly CausalWindow[] {
+  queryRawWindowRangeBounded(startTick: bigint, endTick: bigint): BoundedWindowQueryResult {
     if (endTick <= startTick) {
-      return Object.freeze([])
+      return Object.freeze({
+        windows: Object.freeze([]),
+        truncated: false,
+        evictedBeforeRange: false,
+      })
     }
     const matched: CausalWindow[] = []
+    let anyWindowTruncated = false
     for (let i = 0; i < this.ring.length; i += 1) {
       const w = this.ring[i]!
       if (w.endTick > startTick && w.startTick < endTick) {
         matched.push(w)
+        if (w.truncated === true) {
+          anyWindowTruncated = true
+        }
       }
     }
-    return Object.freeze(matched)
+    const evictedBeforeRange =
+      this.evictedWindowCount > 0n &&
+      (this.ring.length === 0 || startTick < this.ring[0]!.startTick)
+    return Object.freeze({
+      windows: Object.freeze(matched),
+      truncated: anyWindowTruncated || evictedBeforeRange,
+      evictedBeforeRange,
+    })
+  }
+
+  /**
+   * Returns all retained raw `CausalWindow`s overlapping `[startTick, endTick)`
+   * in ascending `windowIndex` order.
+   */
+  queryRawWindowRange(startTick: bigint, endTick: bigint): readonly CausalWindow[] {
+    return this.queryRawWindowRangeBounded(startTick, endTick).windows
   }
 
   /**
    * Returns all retained raw `DiscreteSignalEvent`s with `tick` in `[startTick, endTick)`
-   * in canonical order (for lazy `k = 1` contradiction unpacking).
+   * in canonical order alongside explicit `truncated` and `evictedBeforeRange` flags.
    */
-  queryRawEventsInRange(startTick: bigint, endTick: bigint): readonly DiscreteSignalEvent[] {
+  queryRawEventsInRangeBounded(startTick: bigint, endTick: bigint): BoundedEventQueryResult {
     if (endTick <= startTick) {
-      return Object.freeze([])
+      return Object.freeze({
+        events: Object.freeze([]),
+        truncated: false,
+        evictedBeforeRange: false,
+      })
     }
-    const windows = this.queryRawWindowRange(startTick, endTick)
+    const winRes = this.queryRawWindowRangeBounded(startTick, endTick)
     const out: DiscreteSignalEvent[] = []
-    for (let i = 0; i < windows.length; i += 1) {
-      const evs = windows[i]!.events
+    for (let i = 0; i < winRes.windows.length; i += 1) {
+      const evs = winRes.windows[i]!.events
       for (let j = 0; j < evs.length; j += 1) {
         const ev = evs[j]!
         if (ev.tick >= startTick && ev.tick < endTick) {
@@ -726,7 +778,19 @@ export class CausalStreamBus {
         }
       }
     }
-    return Object.freeze(out)
+    return Object.freeze({
+      events: Object.freeze(out),
+      truncated: winRes.truncated,
+      evictedBeforeRange: winRes.evictedBeforeRange,
+    })
+  }
+
+  /**
+   * Returns all retained raw `DiscreteSignalEvent`s with `tick` in `[startTick, endTick)`
+   * in canonical order (for lazy `k = 1` contradiction unpacking).
+   */
+  queryRawEventsInRange(startTick: bigint, endTick: bigint): readonly DiscreteSignalEvent[] {
+    return this.queryRawEventsInRangeBounded(startTick, endTick).events
   }
 
   /** Convenience delegate to `alignEventStream` for synchronous causal attribution. */
@@ -735,6 +799,50 @@ export class CausalStreamBus {
     channelDelays: ReadonlyMap<bigint, bigint>,
   ): readonly DiscreteSignalEvent[] {
     return alignEventStream(events, channelDelays)
+  }
+
+  private peekMinPendingTick(): bigint | undefined {
+    let minTick: bigint | undefined
+    if (this.pendingEvents.length > 0) {
+      minTick = this.pendingEvents[0]!.tick
+    }
+    if (this.pendingActions.length > 0) {
+      const aMin = this.pendingActions[0]!.tick
+      if (minTick === undefined || aMin < minTick) {
+        minTick = aMin
+      }
+    }
+    return minTick
+  }
+
+  private alignInitialWindowIfNeeded(): void {
+    if (this.hasSliced || this.explicitOrigin) {
+      return
+    }
+    const minTick = this.peekMinPendingTick()
+    if (minTick !== undefined) {
+      this.nextWindowIndex = this.windowIndexForTick(minTick)
+    }
+  }
+
+  private drainLatePendingBefore(startTick: bigint): void {
+    let evDrop = 0
+    while (evDrop < this.pendingEvents.length && this.pendingEvents[evDrop]!.tick < startTick) {
+      this.droppedLateEventCount += 1n
+      evDrop += 1
+    }
+    if (evDrop > 0) {
+      this.pendingEvents = this.pendingEvents.slice(evDrop)
+    }
+
+    let actDrop = 0
+    while (actDrop < this.pendingActions.length && this.pendingActions[actDrop]!.tick < startTick) {
+      this.droppedLateActionCount += 1n
+      actDrop += 1
+    }
+    if (actDrop > 0) {
+      this.pendingActions = this.pendingActions.slice(actDrop)
+    }
   }
 
   private ensurePendingSorted(): void {
@@ -793,6 +901,7 @@ export class CausalStreamBus {
 
     const dropCount = tagged.length - this.maxRingEvents
     this.evictedEventCount += BigInt(dropCount)
+    this.truncatedWindowCount += 1n
     const keptEvents: DiscreteSignalEvent[] = []
     const keptActions: DiscreteActionEvent[] = []
     for (let i = dropCount; i < tagged.length; i += 1) {
@@ -812,6 +921,8 @@ export class CausalStreamBus {
       endTick: windowRecord.endTick,
       events: Object.freeze(keptEvents),
       actions: Object.freeze(keptActions),
+      truncated: true,
+      droppedEventCount: BigInt(dropCount),
     })
   }
 
@@ -855,6 +966,7 @@ export interface CandidateDelayScore {
   readonly mode: DelayObservableMode
   readonly matchedSamples: number
   readonly contradictionCount: bigint
+  readonly sameActionPairCount?: bigint
   readonly contradictionCost: DiscreteCost
   readonly mutualInfoGainScaledBits: bigint
   readonly rawMutualInfoSumScaledBits: bigint
@@ -992,6 +1104,43 @@ function findFirstSampleAtOrAfter(
   return lo
 }
 
+function detectApproximateDriverPeriod(
+  actionTimeline: readonly { readonly tick: bigint; readonly actionKey: string }[],
+  minLagTicks: bigint,
+  maxLagTicks: bigint,
+  lagStepTicks: bigint,
+  minMatchedSamples: number,
+): bigint | null {
+  const lagSpan = maxLagTicks - minLagTicks
+  if (lagSpan <= 0n || actionTimeline.length < 4) {
+    return null
+  }
+  const tickToAction = new Map<bigint, string>()
+  for (let i = 0; i < actionTimeline.length; i += 1) {
+    const item = actionTimeline[i]!
+    tickToAction.set(item.tick, item.actionKey)
+  }
+  const minPairs = BigInt(minNumber(minMatchedSamples, maxNumber(4, actionTimeline.length >> 2)))
+  for (let period = lagStepTicks; period <= lagSpan; period += lagStepTicks) {
+    let pairCount = 0n
+    let matchCount = 0n
+    for (let i = 0; i < actionTimeline.length; i += 1) {
+      const item = actionTimeline[i]!
+      const shifted = tickToAction.get(item.tick + period)
+      if (shifted !== undefined) {
+        pairCount += 1n
+        if (shifted === item.actionKey) {
+          matchCount += 1n
+        }
+      }
+    }
+    if (pairCount >= minPairs && matchCount * 4n >= pairCount * 3n) {
+      return period
+    }
+  }
+  return null
+}
+
 function scoreCandidateDelay(
   actionTimeline: readonly { readonly tick: bigint; readonly actionKey: string }[],
   channelSamples: readonly ChannelTimelineSample[],
@@ -999,6 +1148,7 @@ function scoreCandidateDelay(
   toleranceTicks: bigint,
   mode: DelayObservableMode,
   scaleBits: bigint,
+  numCandidateHypotheses: bigint,
 ): CandidateDelayScore {
   const actionCounts = new Map<string, bigint>()
   const outputCounts = new Map<string, bigint>()
@@ -1043,6 +1193,7 @@ function scoreCandidateDelay(
       mode,
       matchedSamples: 0,
       contradictionCount: 0n,
+      sameActionPairCount: 0n,
       contradictionCost: INF_COST,
       mutualInfoGainScaledBits: 0n,
       rawMutualInfoSumScaledBits: 0n,
@@ -1061,10 +1212,13 @@ function scoreCandidateDelay(
 
   let conditionalEntropySumScaled = 0n
   let contradictionCount = 0n
+  let totalSameActionPairs = 0n
 
   for (const [aKey, na] of actionCounts.entries()) {
     conditionalEntropySumScaled += na * exactLog2Scaled(na, scaleBits)
-    let sameActionPairs = (na * (na - 1n)) >> 1n
+    const actionPairs = (na * (na - 1n)) >> 1n
+    totalSameActionPairs += actionPairs
+    let sameActionPairs = actionPairs
     const byOut = jointCounts.get(aKey)!
     for (const nay of byOut.values()) {
       conditionalEntropySumScaled -= nay * exactLog2Scaled(nay, scaleBits)
@@ -1079,14 +1233,38 @@ function scoreCandidateDelay(
 
   const distinctActionCount = actionCounts.size
   const distinctOutputCount = outputCounts.size
-  const tableOverheadScaled =
+  const scaleUnit = 1n << scaleBits
+  const searchPenaltyScaled =
+    numCandidateHypotheses > 1n ? exactLog2Scaled(numCandidateHypotheses, scaleBits) : 0n
+  const detOverheadScaled =
     distinctOutputCount > 1
       ? BigInt(distinctActionCount) * exactLog2Scaled(BigInt(distinctOutputCount), scaleBits)
       : 0n
+  const bicContingencyOverheadScaled =
+    distinctActionCount > 1 && distinctOutputCount > 1
+      ? (BigInt(distinctActionCount - 1) *
+          BigInt(distinctOutputCount - 1) *
+          exactLog2Scaled(nBig, scaleBits)) >>
+        1n
+      : 0n
+
+  let modelOverheadScaled: bigint
+  if (contradictionCount === 0n) {
+    modelOverheadScaled = detOverheadScaled + searchPenaltyScaled
+  } else {
+    const baseContingency =
+      detOverheadScaled > bicContingencyOverheadScaled
+        ? detOverheadScaled
+        : bicContingencyOverheadScaled
+    modelOverheadScaled = baseContingency + scaleUnit + searchPenaltyScaled
+  }
 
   const mdlNetGainScaledBits =
-    rawMutualInfoSumScaledBits > tableOverheadScaled
-      ? rawMutualInfoSumScaledBits - tableOverheadScaled
+    distinctActionCount > 1 &&
+    distinctOutputCount > 1 &&
+    totalSameActionPairs > 0n &&
+    rawMutualInfoSumScaledBits > modelOverheadScaled
+      ? rawMutualInfoSumScaledBits - modelOverheadScaled
       : 0n
 
   return Object.freeze({
@@ -1094,6 +1272,7 @@ function scoreCandidateDelay(
     mode,
     matchedSamples,
     contradictionCount,
+    sameActionPairCount: totalSameActionPairs,
     contradictionCost: finiteCost(contradictionCount),
     mutualInfoGainScaledBits,
     rawMutualInfoSumScaledBits,
@@ -1146,9 +1325,9 @@ function compareCandidateScoresBetterFirst(
  * Discovers unknown per-channel integer transport delays `Δt_c` purely from raw
  * asynchronous action and signal event streams without any modality assumptions.
  *
- * Uses exact pure-`BigInt` conditional contradiction counts and scaled integer
- * mutual-information / MDL net compression gain over both direct-value and
- * sample-delta observables.
+ * Uses exact pure-`BigInt` conditional contradiction counts, BIC contingency + multiple-lag
+ * search MDL net compression gain, contradiction-rate gating, and approximate driver
+ * periodicity detection over both direct-value and sample-delta observables.
  */
 export function discoverCausalChannelDelays(
   actions: readonly DiscreteActionEvent[],
@@ -1182,6 +1361,15 @@ export function discoverCausalChannelDelays(
   const channelTimelines = buildChannelTimelines(signals)
   const modes: readonly DelayObservableMode[] =
     modeSetting === 'auto' ? ['value', 'delta'] : [modeSetting]
+  const numCandidateLags = (maxLagTicks - minLagTicks) / lagStepTicks + 1n
+  const numCandidateHypotheses = numCandidateLags * BigInt(modes.length)
+  const approxDriverPeriod = detectApproximateDriverPeriod(
+    actionTimeline,
+    minLagTicks,
+    maxLagTicks,
+    lagStepTicks,
+    minMatchedSamples,
+  )
 
   const channelIds = [...channelTimelines.keys()].sort(compareBigInt)
   const calibrations: ChannelDelayCalibration[] = []
@@ -1204,6 +1392,7 @@ export function discoverCausalChannelDelays(
           toleranceTicks,
           modes[m]!,
           scaleBits,
+          numCandidateHypotheses,
         )
         allScores.push(score)
         if (
@@ -1236,23 +1425,45 @@ export function discoverCausalChannelDelays(
       }
     }
 
+    const bestSamePairs = best.sameActionPairCount ?? 0n
+    const lowContradictionRate =
+      bestSamePairs > 0n &&
+      (best.contradictionCount === 0n || best.contradictionCount * 4n < bestSamePairs)
+
     let uniquelyIdentified = false
-    if (best.matchedSamples >= minMatchedSamples && best.mdlNetGainScaledBits > 0n) {
-      if (competingSecond === undefined) {
+    if (
+      best.matchedSamples >= minMatchedSamples &&
+      best.mdlNetGainScaledBits > 0n &&
+      lowContradictionRate &&
+      approxDriverPeriod === null
+    ) {
+      if (
+        competingSecond === undefined ||
+        competingSecond.matchedSamples < minMatchedSamples ||
+        competingSecond.mdlNetGainScaledBits <= 0n
+      ) {
         uniquelyIdentified = true
       } else if (
         best.contradictionCount === 0n &&
-        competingSecond.contradictionCount === 0n &&
-        competingSecond.matchedSamples >= minMatchedSamples &&
-        competingSecond.mdlNetGainScaledBits > 0n
+        competingSecond.contradictionCount === 0n
       ) {
         // Two distinct lags both explain the channel with zero contradictions (periodic/aliased driver).
         uniquelyIdentified = false
       } else {
+        // Compare normalized per-sample MDL gain so boundary sample truncation cannot fake uniqueness.
+        const bestPerSample = bigintFloorDiv(best.mdlNetGainScaledBits, BigInt(best.matchedSamples))
+        const secondPerSample = bigintFloorDiv(
+          competingSecond.mdlNetGainScaledBits,
+          BigInt(competingSecond.matchedSamples),
+        )
+        const strictlyBeatsNormalized =
+          bestPerSample * 4n >= secondPerSample * 5n ||
+          (best.contradictionCount === 0n &&
+            competingSecond.contradictionCount > 0n &&
+            bestPerSample > secondPerSample)
         uniquelyIdentified =
-          best.mdlNetGainScaledBits > competingSecond.mdlNetGainScaledBits ||
-          (best.mdlNetGainScaledBits === competingSecond.mdlNetGainScaledBits &&
-            best.contradictionCount < competingSecond.contradictionCount)
+          best.mdlNetGainScaledBits > competingSecond.mdlNetGainScaledBits &&
+          strictlyBeatsNormalized
       }
     }
 
@@ -2329,6 +2540,8 @@ export interface CrossChannelLagOptions {
   readonly useGainInvariantCensus?: boolean
   /** 1D census neighborhood radius for gain-invariant cross-matching (default `2`). */
   readonly censusRadius?: number
+  /** Minimum overlapping sample count required to score a candidate lag (default `3`). */
+  readonly minOverlap?: number
 }
 
 export interface CrossChannelLagScore {
@@ -2352,7 +2565,9 @@ export interface CrossChannelLagAndLevelResult {
   readonly levelA: bigint
   readonly levelB: bigint
   readonly levelDifference: bigint
-  readonly levelRatio: ExactRatio
+  readonly levelRatio: ExactRatio | null
+  readonly levelRatioDefined?: boolean
+  readonly minOverlapUsed?: number
   readonly candidates: readonly CrossChannelLagScore[]
 }
 
@@ -2413,14 +2628,17 @@ export function estimateCrossChannelLagAndLevel(
   const useGainInvariantCensus = options?.useGainInvariantCensus ?? false
   const censusRadius = options?.censusRadius ?? 2
   assertPositiveInteger(censusRadius, 'censusRadius')
+  const minOverlap = options?.minOverlap ?? 3
+  assertPositiveInteger(minOverlap, 'minOverlap')
 
   const levelA = sumAbsBigInt(signalA)
   const levelB = sumAbsBigInt(signalB)
   const levelDifference = levelA - levelB
-  const levelRatio = levelB > 0n ? makeRatio(levelA, levelB) : ZERO_RATIO
+  const levelRatioDefined = levelB > 0n
+  const levelRatio = levelRatioDefined ? makeRatio(levelA, levelB) : null
 
-  if (signalA.length === 0 || signalB.length === 0) {
-    return Object.freeze({
+  const makeEmptyResult = (): CrossChannelLagAndLevelResult =>
+    Object.freeze({
       bestLag: 0,
       bestSadLag: 0,
       bestCensusLag: 0,
@@ -2432,8 +2650,13 @@ export function estimateCrossChannelLagAndLevel(
       levelB,
       levelDifference,
       levelRatio,
+      levelRatioDefined,
+      minOverlapUsed: minOverlap,
       candidates: Object.freeze([]),
     })
+
+  if (signalA.length < minOverlap || signalB.length < minOverlap) {
+    return makeEmptyResult()
   }
 
   const censusOffsets = makeHyperCubeNeighborOffsets(1, censusRadius)
@@ -2454,7 +2677,7 @@ export function estimateCrossChannelLagAndLevel(
     const tStart = maxNumber(0, -lag)
     const tEnd = minNumber(signalA.length, signalB.length - lag)
     const overlapCount = tEnd - tStart
-    if (overlapCount <= 0) {
+    if (overlapCount < minOverlap) {
       continue
     }
 
@@ -2511,8 +2734,12 @@ export function estimateCrossChannelLagAndLevel(
     }
   }
 
-  const sadWinner = bestSad!
-  const censusWinner = bestCensus!
+  if (bestSad === undefined || bestCensus === undefined) {
+    return makeEmptyResult()
+  }
+
+  const sadWinner = bestSad
+  const censusWinner = bestCensus
 
   return Object.freeze({
     bestLag: useGainInvariantCensus ? censusWinner.lag : sadWinner.lag,
@@ -2526,6 +2753,8 @@ export function estimateCrossChannelLagAndLevel(
     levelB,
     levelDifference,
     levelRatio,
+    levelRatioDefined,
+    minOverlapUsed: minOverlap,
     candidates: Object.freeze(candidates),
   })
 }

@@ -95,6 +95,44 @@ fn cmp_ratio_u256(a_num: U256, a_den: U256, b_num: U256, b_den: U256) -> Orderin
     cmp_u512(&lhs, &rhs)
 }
 
+/// Exact integer `ceil(log2(x))` for positive `x` (`0` for `x <= 1`).
+#[inline]
+fn ceil_log2_usize(x: usize) -> usize {
+    if x <= 1 {
+        0
+    } else {
+        (usize::BITS - (x - 1).leading_zeros()) as usize
+    }
+}
+
+/// Exact overflow-free integer `floor(num * 1000 / den)` over full `u128` range.
+/// Returns `1000` when `num == 0 && den == 0`, `u128::MAX` when `den == 0 && num > 0`
+/// or if the exact quotient exceeds `u128::MAX`.
+fn exact_ratio_milli(num: u128, den: u128) -> u128 {
+    if den == 0 {
+        return if num == 0 { 1000 } else { u128::MAX };
+    }
+    if let Some(prod) = num.checked_mul(1000) {
+        return prod / den;
+    }
+    let q = num / den;
+    let r = num % den;
+    let r_scaled = U256::mul_u128(r, 1000);
+    // Exact integer floor(r * 1000 / den) in 0..=999 via 10-step binary search.
+    let mut lo = 0u128;
+    let mut hi = 999u128;
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        let lhs = U256::mul_u128(mid, den);
+        if cmp_u256(&lhs, &r_scaled) != Ordering::Greater {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    q.saturating_mul(1000).saturating_add(lo)
+}
+
 // ---------------------------------------------------------------------------
 // 1. Exact Lossless CDF 5/3 Integer Lifting Wavelets (1D, 2D, and Generic d-D)
 // ---------------------------------------------------------------------------
@@ -170,15 +208,10 @@ pub struct Lifting53TensorND {
 fn predict_53_at(s: &[i128], i: usize) -> Option<i128> {
     if i + 1 < s.len() {
         Some(s[i].checked_add(s[i + 1])?.div_euclid(2))
-    } else if s.len() >= 2 {
-        // Exact linear boundary extrapolation for even lengths n >= 4:
-        // s_extrap = 2 * s[m - 1] - s[m - 2], so (s[m - 1] + s_extrap) / 2 = (3 * s[m - 1] - s[m - 2]) / 2.
-        // Preserves exact zero detail on every linear integer ramp x[k] = a + b * k.
-        let triple = s[i].checked_mul(3)?;
-        let diff = triple.checked_sub(s[i - 1])?;
-        Some(diff.div_euclid(2))
     } else {
-        Some(s[0])
+        // Clamped boundary extension matching Lean (`Link.DiscreteJepaAndSignals`) and TypeScript
+        // (`signal-and-lifting.ts`): `(s[m - 1] + s[m - 1]).div_euclid(2) == s[m - 1]`.
+        Some(s[i])
     }
 }
 
@@ -196,10 +229,11 @@ fn update_53_at(d: &[i128], i: usize) -> Option<i128> {
 /// Forward 1D exact lossless CDF 5/3 integer lifting wavelet transform.
 ///
 /// Properties:
-/// - Exact Euclidean floor division (`div_euclid(2)` / `div_euclid(4)`) with checked `i128` arithmetic.
+/// - Exact Euclidean floor division (`div_euclid(2)` / `div_euclid(4)`) with checked `i128` arithmetic
+///   and clamped boundary extension bit-identical to Lean `lifting53Fwd` and TypeScript `lifting53Forward1D`.
 /// - Bit-exact invertibility via `lifting_53_inverse_1d` for every length `n >= 0` (odd and even).
-/// - Exact zero detail on every linear integer ramp `x[k] = a + b * k` for all `n >= 3`
-///   (and on every constant signal for all `n >= 0`), while preserving linear ramps in `approx`.
+/// - Exact zero interior detail on every linear integer ramp `x[k] = a + b * k` (and all details zero
+///   on every odd-length linear ramp and every constant signal of any length).
 pub fn lifting_53_forward_1d(signal: &[i128]) -> Option<Lifting53Level1D> {
     let n = signal.len();
     let even_len = n.div_ceil(2);
@@ -274,7 +308,8 @@ pub fn lifting_53_multilevel_forward_1d(
     levels: usize,
 ) -> Option<Lifting53Pyramid1D> {
     let mut cur = signal.to_vec();
-    let mut detail_levels = Vec::with_capacity(levels);
+    let max_possible = ceil_log2_usize(signal.len());
+    let mut detail_levels = Vec::with_capacity(levels.min(max_possible));
     for _ in 0..levels {
         if cur.len() <= 1 {
             break;
@@ -304,7 +339,11 @@ pub fn lifting_53_multilevel_inverse_1d(pyramid: &Lifting53Pyramid1D) -> Option<
 }
 
 /// Forward 2D separable lossless CDF 5/3 integer lifting wavelet transform over a row-major
-/// `width x height` integer array.
+/// `width x height` integer array (shape `[height, width]`).
+///
+/// Lifts axis 0 (columns) first, then axis 1 (rows), guaranteeing bit-identical subband
+/// coefficients with `lifting_53_forward_nd(grid, &[height, width])` and TypeScript
+/// `lifting53ForwardND(grid, [height, width], 1)`.
 pub fn lifting_53_forward_2d(
     grid: &[i128],
     width: usize,
@@ -318,50 +357,44 @@ pub fn lifting_53_forward_2d(
     let h_even = height.div_ceil(2);
     let h_odd = height / 2;
 
-    // 1. Transform each row into low-pass (w_even) and high-pass (w_odd) halves.
-    let mut row_low = vec![0i128; height.checked_mul(w_even)?];
-    let mut row_high = vec![0i128; height.checked_mul(w_odd)?];
-
-    for y in 0..height {
-        let row = &grid[y * width..(y + 1) * width];
-        let split = lifting_53_forward_1d(row)?;
-        row_low[y * w_even..(y + 1) * w_even].copy_from_slice(&split.approx);
-        row_high[y * w_odd..(y + 1) * w_odd].copy_from_slice(&split.detail);
-    }
-
-    // 2. Transform each column of row_low -> (ll, hl).
-    let mut ll = vec![0i128; h_even.checked_mul(w_even)?];
-    let mut hl = vec![0i128; h_odd.checked_mul(w_even)?];
+    // 1. Transform each column (axis 0) into low-pass (h_even) and high-pass (h_odd) rows.
+    let mut col_low = vec![0i128; h_even.checked_mul(width)?];
+    let mut col_high = vec![0i128; h_odd.checked_mul(width)?];
     let mut col_buf = vec![0i128; height];
 
-    for x in 0..w_even {
+    for x in 0..width {
         for y in 0..height {
-            col_buf[y] = row_low[y * w_even + x];
+            col_buf[y] = grid[y * width + x];
         }
         let split = lifting_53_forward_1d(&col_buf)?;
         for y in 0..h_even {
-            ll[y * w_even + x] = split.approx[y];
+            col_low[y * width + x] = split.approx[y];
         }
         for y in 0..h_odd {
-            hl[y * w_even + x] = split.detail[y];
+            col_high[y * width + x] = split.detail[y];
         }
     }
 
-    // 3. Transform each column of row_high -> (lh, hh).
+    // 2. Transform each row (axis 1) of col_low -> (ll, lh).
+    let mut ll = vec![0i128; h_even.checked_mul(w_even)?];
     let mut lh = vec![0i128; h_even.checked_mul(w_odd)?];
+
+    for y in 0..h_even {
+        let row = &col_low[y * width..(y + 1) * width];
+        let split = lifting_53_forward_1d(row)?;
+        ll[y * w_even..(y + 1) * w_even].copy_from_slice(&split.approx);
+        lh[y * w_odd..(y + 1) * w_odd].copy_from_slice(&split.detail);
+    }
+
+    // 3. Transform each row (axis 1) of col_high -> (hl, hh).
+    let mut hl = vec![0i128; h_odd.checked_mul(w_even)?];
     let mut hh = vec![0i128; h_odd.checked_mul(w_odd)?];
 
-    for x in 0..w_odd {
-        for y in 0..height {
-            col_buf[y] = row_high[y * w_odd + x];
-        }
-        let split = lifting_53_forward_1d(&col_buf)?;
-        for y in 0..h_even {
-            lh[y * w_odd + x] = split.approx[y];
-        }
-        for y in 0..h_odd {
-            hh[y * w_odd + x] = split.detail[y];
-        }
+    for y in 0..h_odd {
+        let row = &col_high[y * width..(y + 1) * width];
+        let split = lifting_53_forward_1d(row)?;
+        hl[y * w_even..(y + 1) * w_even].copy_from_slice(&split.approx);
+        hh[y * w_odd..(y + 1) * w_odd].copy_from_slice(&split.detail);
     }
 
     Some(Lifting53Grid2D {
@@ -400,57 +433,47 @@ pub fn lifting_53_inverse_2d(decomp: &Lifting53Grid2D) -> Option<Vec<i128>> {
         return None;
     }
 
-    // 1. Invert columns of (ll, hl) -> row_low.
-    let mut row_low = vec![0i128; decomp.height.checked_mul(w_even)?];
-    for x in 0..w_even {
-        let mut approx = Vec::with_capacity(h_even);
-        let mut detail = Vec::with_capacity(h_odd);
-        for y in 0..h_even {
-            approx.push(decomp.ll[y * w_even + x]);
-        }
-        for y in 0..h_odd {
-            detail.push(decomp.hl[y * w_even + x]);
-        }
-        let col = lifting_53_inverse_1d(&Lifting53Level1D {
-            approx,
-            detail,
-            original_len: decomp.height,
-        })?;
-        for y in 0..decomp.height {
-            row_low[y * w_even + x] = col[y];
-        }
-    }
-
-    // 2. Invert columns of (lh, hh) -> row_high.
-    let mut row_high = vec![0i128; decomp.height.checked_mul(w_odd)?];
-    for x in 0..w_odd {
-        let mut approx = Vec::with_capacity(h_even);
-        let mut detail = Vec::with_capacity(h_odd);
-        for y in 0..h_even {
-            approx.push(decomp.lh[y * w_odd + x]);
-        }
-        for y in 0..h_odd {
-            detail.push(decomp.hh[y * w_odd + x]);
-        }
-        let col = lifting_53_inverse_1d(&Lifting53Level1D {
-            approx,
-            detail,
-            original_len: decomp.height,
-        })?;
-        for y in 0..decomp.height {
-            row_high[y * w_odd + x] = col[y];
-        }
-    }
-
-    // 3. Invert rows of (row_low, row_high) -> full grid.
-    let mut grid = vec![0i128; decomp.width.checked_mul(decomp.height)?];
-    for y in 0..decomp.height {
+    // 1. Invert rows (axis 1) of (ll, lh) -> col_low.
+    let mut col_low = vec![0i128; h_even.checked_mul(decomp.width)?];
+    for y in 0..h_even {
         let row = lifting_53_inverse_1d(&Lifting53Level1D {
-            approx: row_low[y * w_even..(y + 1) * w_even].to_vec(),
-            detail: row_high[y * w_odd..(y + 1) * w_odd].to_vec(),
+            approx: decomp.ll[y * w_even..(y + 1) * w_even].to_vec(),
+            detail: decomp.lh[y * w_odd..(y + 1) * w_odd].to_vec(),
             original_len: decomp.width,
         })?;
-        grid[y * decomp.width..(y + 1) * decomp.width].copy_from_slice(&row);
+        col_low[y * decomp.width..(y + 1) * decomp.width].copy_from_slice(&row);
+    }
+
+    // 2. Invert rows (axis 1) of (hl, hh) -> col_high.
+    let mut col_high = vec![0i128; h_odd.checked_mul(decomp.width)?];
+    for y in 0..h_odd {
+        let row = lifting_53_inverse_1d(&Lifting53Level1D {
+            approx: decomp.hl[y * w_even..(y + 1) * w_even].to_vec(),
+            detail: decomp.hh[y * w_odd..(y + 1) * w_odd].to_vec(),
+            original_len: decomp.width,
+        })?;
+        col_high[y * decomp.width..(y + 1) * decomp.width].copy_from_slice(&row);
+    }
+
+    // 3. Invert columns (axis 0) of (col_low, col_high) -> full grid.
+    let mut grid = vec![0i128; decomp.width.checked_mul(decomp.height)?];
+    for x in 0..decomp.width {
+        let mut approx = Vec::with_capacity(h_even);
+        let mut detail = Vec::with_capacity(h_odd);
+        for y in 0..h_even {
+            approx.push(col_low[y * decomp.width + x]);
+        }
+        for y in 0..h_odd {
+            detail.push(col_high[y * decomp.width + x]);
+        }
+        let col = lifting_53_inverse_1d(&Lifting53Level1D {
+            approx,
+            detail,
+            original_len: decomp.height,
+        })?;
+        for y in 0..decomp.height {
+            grid[y * decomp.width + x] = col[y];
+        }
     }
 
     Some(grid)
@@ -469,7 +492,8 @@ pub fn lifting_53_multilevel_forward_2d(
     let mut cur = grid.to_vec();
     let mut cur_w = width;
     let mut cur_h = height;
-    let mut detail_levels = Vec::with_capacity(levels);
+    let max_possible = ceil_log2_usize(width.max(height));
+    let mut detail_levels = Vec::with_capacity(levels.min(max_possible));
 
     for _ in 0..levels {
         if cur_w <= 1 && cur_h <= 1 {
@@ -502,6 +526,11 @@ pub fn lifting_53_multilevel_forward_2d(
 
 /// Multi-level inverse 2D lossless CDF 5/3 integer lifting pyramid.
 pub fn lifting_53_multilevel_inverse_2d(pyramid: &Lifting53Pyramid2D) -> Option<Vec<i128>> {
+    if pyramid.coarsest_width.checked_mul(pyramid.coarsest_height)
+        != Some(pyramid.coarsest_ll.len())
+    {
+        return None;
+    }
     let mut cur = pyramid.coarsest_ll.clone();
     for lvl in pyramid.detail_levels.iter().rev() {
         let decomp = Lifting53Grid2D {
@@ -524,6 +553,16 @@ pub fn lifting_53_multilevel_inverse_2d(pyramid: &Lifting53Pyramid2D) -> Option<
 /// Generic `d`-D separable forward lossless CDF 5/3 integer lifting transform over an arbitrary
 /// `shape: &[usize]` integer tensor (row-major layout).
 pub fn lifting_53_forward_nd(data: &[i128], shape: &[usize]) -> Option<Lifting53TensorND> {
+    if shape.iter().any(|&d| d == 0) {
+        return if data.is_empty() {
+            Some(Lifting53TensorND {
+                shape: shape.to_vec(),
+                coeffs: Vec::new(),
+            })
+        } else {
+            None
+        };
+    }
     let mut total: usize = 1;
     for &dim in shape {
         total = total.checked_mul(dim)?;
@@ -535,19 +574,14 @@ pub fn lifting_53_forward_nd(data: &[i128], shape: &[usize]) -> Option<Lifting53
     let mut cur = data.to_vec();
     let mut stride_after = total;
     for &axis_len in shape {
-        if axis_len == 0 {
-            return Some(Lifting53TensorND {
-                shape: shape.to_vec(),
-                coeffs: cur,
-            });
-        }
         stride_after /= axis_len;
-        let outer_count = total / (axis_len * stride_after);
+        let block = axis_len.checked_mul(stride_after)?;
+        let outer_count = total / block;
         let mut next = vec![0i128; total];
         let mut line = vec![0i128; axis_len];
 
         for outer in 0..outer_count {
-            let base = outer * axis_len * stride_after;
+            let base = outer.checked_mul(block)?;
             for inner in 0..stride_after {
                 for k in 0..axis_len {
                     line[k] = cur[base + k * stride_after + inner];
@@ -573,6 +607,13 @@ pub fn lifting_53_forward_nd(data: &[i128], shape: &[usize]) -> Option<Lifting53
 
 /// Generic `d`-D separable inverse lossless CDF 5/3 integer lifting transform.
 pub fn lifting_53_inverse_nd(tensor: &Lifting53TensorND) -> Option<Vec<i128>> {
+    if tensor.shape.iter().any(|&d| d == 0) {
+        return if tensor.coeffs.is_empty() {
+            Some(Vec::new())
+        } else {
+            None
+        };
+    }
     let mut total: usize = 1;
     for &dim in &tensor.shape {
         total = total.checked_mul(dim)?;
@@ -584,17 +625,14 @@ pub fn lifting_53_inverse_nd(tensor: &Lifting53TensorND) -> Option<Vec<i128>> {
     let mut cur = tensor.coeffs.clone();
     let mut stride_after: usize = 1;
     for &axis_len in tensor.shape.iter().rev() {
-        if axis_len == 0 {
-            return Some(cur);
-        }
-        let block = axis_len * stride_after;
+        let block = axis_len.checked_mul(stride_after)?;
         let outer_count = total / block;
         let even_len = axis_len.div_ceil(2);
         let odd_len = axis_len / 2;
         let mut next = vec![0i128; total];
 
         for outer in 0..outer_count {
-            let base = outer * block;
+            let base = outer.checked_mul(block)?;
             for inner in 0..stride_after {
                 let mut approx = Vec::with_capacity(even_len);
                 let mut detail = Vec::with_capacity(odd_len);
@@ -629,14 +667,15 @@ pub fn lifting_53_inverse_nd(tensor: &Lifting53TensorND) -> Option<Vec<i128>> {
 ///
 /// For each cell `(x, y)` and each of the 8 neighbors in canonical order
 /// `[(-1,-1), (0,-1), (1,-1), (-1,0), (1,0), (-1,1), (0,1), (1,1)]` (clamped at boundaries),
-/// packs a 2-bit ordinal code:
-/// - `0b00` (`0`): neighbor `==` center
-/// - `0b01` (`1`): neighbor `<` center
+/// packs a 2-bit ordinal code bit-identical to TypeScript (`signal-and-lifting.ts`) and
+/// Lean (`Link.DiscreteJepaAndSignals.censusTritSignature`):
+/// - `0b00` (`0`): neighbor `<` center
+/// - `0b01` (`1`): neighbor `==` center
 /// - `0b10` (`2`): neighbor `>` center
 ///
 /// Provably bit-identical under ANY strictly increasing monotone transform `f: Z -> Z`
 /// (linear gain, affine shift, cubic / polynomial monotone transfer, etc.), and strictly
-/// flips all non-equal neighbor codes (`0b01 <-> 0b10`) under negation `v -> -v`.
+/// flips all non-equal neighbor codes (`0b00 <-> 0b10`) while preserving `0b01` under negation `v -> -v`.
 pub fn census_transform_2d(grid: &[i128], width: usize, height: usize) -> Option<Vec<u16>> {
     if width.checked_mul(height) != Some(grid.len()) {
         return None;
@@ -665,8 +704,8 @@ pub fn census_transform_2d(grid: &[i128], width: usize, height: usize) -> Option
                 let ny = (y as isize + dy).clamp(0, max_y) as usize;
                 let nv = grid[ny * width + nx];
                 let code: u16 = match nv.cmp(&center) {
-                    Ordering::Equal => 0b00,
-                    Ordering::Less => 0b01,
+                    Ordering::Less => 0b00,
+                    Ordering::Equal => 0b01,
                     Ordering::Greater => 0b10,
                 };
                 mask |= code << (2 * k);
@@ -882,21 +921,21 @@ fn cmp_corr_score(a: CorrScore, b: CorrScore) -> Ordering {
 ///
 /// Uses exact zero-mean integer normalized cross-correlation (invariant to arbitrary positive
 /// gain scaling and additive offset!) compared via exact 512-bit rational cross-multiplication,
-/// with deterministic tie-breaking favoring smaller `|lag|`, then larger overlap, then smaller `lag`.
+/// requiring `min_overlap >= 3` (preventing degenerate 2-point `|r| = 1.0` false boundary peaks)
+/// and clamping `max_lag` to `max(sig_a.len(), sig_b.len()) - 3` before iterating.
+/// Deterministic tie-breaking favors smaller `|lag|`, then larger overlap, then smaller `lag`.
 pub fn estimate_cross_channel_lag_and_level(
     sig_a: &[i128],
     sig_b: &[i128],
     max_lag: usize,
 ) -> Option<CrossChannelEstimate> {
-    if sig_a.is_empty() || sig_b.is_empty() {
+    const MIN_OVERLAP: usize = 3;
+    if sig_a.len() < MIN_OVERLAP || sig_b.len() < MIN_OVERLAP {
         return None;
     }
-    let max_lag_isize = isize::try_from(max_lag).ok()?;
-    let min_overlap_needed = if sig_a.len() >= 2 && sig_b.len() >= 2 {
-        2usize
-    } else {
-        1usize
-    };
+    let max_possible_lag = sig_a.len().max(sig_b.len()).saturating_sub(MIN_OVERLAP);
+    let effective_max_lag = max_lag.min(max_possible_lag);
+    let max_lag_isize = isize::try_from(effective_max_lag).ok()?;
 
     let mut best: Option<(CorrScore, CrossChannelEstimate)> = None;
 
@@ -910,7 +949,7 @@ pub fn estimate_cross_channel_lag_and_level(
             continue;
         }
         let overlap = (sig_a.len() - a_start).min(sig_b.len() - b_start);
-        if overlap < min_overlap_needed {
+        if overlap < MIN_OVERLAP {
             continue;
         }
 
@@ -977,15 +1016,7 @@ pub fn estimate_cross_channel_lag_and_level(
             }
         };
 
-        let level_ratio_milli = if level_b_l1 == 0 {
-            if level_a_l1 == 0 {
-                1000
-            } else {
-                u128::MAX
-            }
-        } else {
-            level_a_l1.checked_mul(1000)?.div_euclid(level_b_l1)
-        };
+        let level_ratio_milli = exact_ratio_milli(level_a_l1, level_b_l1);
 
         let est = CrossChannelEstimate {
             lag,
@@ -1226,6 +1257,9 @@ pub struct SpohnEnergyResult {
 
 /// Evaluate Spohn multi-modal cause energy across an arbitrary slice of `(cause_id, rank, pred)`
 /// candidates against `target`.
+///
+/// Treats `u128::MAX` as tropical `+inf` (the identity element of `min_z`, using `saturating_add`)
+/// so an unreachable infinite-rank branch never aborts a valid finite minimum achieved by another branch.
 pub fn spohn_multimodal_energy(
     candidates: &[(usize, u128, &[i128])],
     target: &[i128],
@@ -1233,7 +1267,7 @@ pub fn spohn_multimodal_energy(
     let mut best: Option<SpohnEnergyResult> = None;
     for &(cause_id, rank, pred) in candidates {
         let d_law = lawvere_directed_energy(pred, target)?;
-        let total = rank.checked_add(d_law)?;
+        let total = rank.saturating_add(d_law);
         let res = SpohnEnergyResult {
             best_cause: cause_id,
             best_energy: total,
@@ -1461,12 +1495,67 @@ pub struct DiscreteTropicalJepa {
     ring_capacity: usize,
 }
 
+/// Exact pure-integer two-part prefix-free MDL description length (in integer half-bits)
+/// for a lookup-table partition `buckets` of `total_samples` observations over `num_outcomes`
+/// distinct global outcome values:
+/// - Model complexity: each bucket contributes `2 * outcome_bits + ceil_log2(N)` half-bits
+///   (majority outcome label plus discrete Rissanen/BIC `(1/2) * ceil(log2(N))` parameter penalty).
+/// - Residual data complexity: for each bucket `(n_b, c_b)` with `c_b > 0` errors and `k_b`
+///   distinct local outcomes, `2 * (min(n_b, c_b * ceil_log2(n_b)) + label_bits)`.
+fn partition_mdl_half_bits<K>(
+    buckets: &BTreeMap<K, BTreeMap<i128, usize>>,
+    total_samples: usize,
+    num_outcomes: usize,
+) -> (usize, usize, u128) {
+    let outcome_bits = ceil_log2_usize(num_outcomes).max(1) as u128;
+    let alt_global_bits = ceil_log2_usize(num_outcomes.saturating_sub(1)) as u128;
+    let index_bits = ceil_log2_usize(total_samples).max(1) as u128;
+    let per_bucket_model_half_bits = 2 * outcome_bits + index_bits;
+
+    let mut contradictions = 0usize;
+    let mut witness_agreements = 0usize;
+    let mut data_bits = 0u128;
+
+    for outcomes in buckets.values() {
+        let mut n_b = 0usize;
+        let mut max_c = 0usize;
+        for &c in outcomes.values() {
+            n_b += c;
+            if c > max_c {
+                max_c = c;
+            }
+        }
+        let c_b = n_b - max_c;
+        contradictions += c_b;
+        witness_agreements += max_c.saturating_sub(1);
+
+        if c_b > 0 {
+            let bucket_idx_bits = ceil_log2_usize(n_b).max(1) as u128;
+            let pos_bits = (n_b as u128).min((c_b as u128).saturating_mul(bucket_idx_bits));
+            let k_b = outcomes.len();
+            let local_alt_bits = ceil_log2_usize(k_b.saturating_sub(1)) as u128;
+            let global_label_bits = (c_b as u128).saturating_mul(alt_global_bits);
+            let local_palette_bits = ((k_b.saturating_sub(1)) as u128)
+                .saturating_mul(outcome_bits)
+                .saturating_add((c_b as u128).saturating_mul(local_alt_bits));
+            let label_bits = global_label_bits.min(local_palette_bits);
+            data_bits = data_bits
+                .saturating_add(pos_bits)
+                .saturating_add(label_bits);
+        }
+    }
+
+    let model_half_bits = (buckets.len() as u128).saturating_mul(per_bucket_model_half_bits);
+    let total_half_bits = model_half_bits.saturating_add(data_bits.saturating_mul(2));
+    (contradictions, witness_agreements, total_half_bits)
+}
+
 impl DiscreteTropicalJepa {
     pub fn new(encoder_channels: Vec<EncoderChannel>, ring_capacity: usize) -> Self {
         Self {
             encoder_channels,
             rules: BTreeMap::new(),
-            ring_buffer: VecDeque::with_capacity(ring_capacity),
+            ring_buffer: VecDeque::with_capacity(ring_capacity.min(1024)),
             ring_capacity,
         }
     }
@@ -1514,6 +1603,9 @@ impl DiscreteTropicalJepa {
 
     /// Compute exact Spohn multi-modal cause energy:
     ///   `min_z (rank[z] + d_law(Pred(ctx, offset, action, z), target))`.
+    ///
+    /// Treats `u128::MAX` as tropical `+inf` (the identity element of `min_z`, using `saturating_add`)
+    /// so an unreachable infinite-rank branch never aborts a valid finite minimum achieved by another branch.
     pub fn spohn_energy(
         &self,
         ctx: &[i128],
@@ -1527,7 +1619,7 @@ impl DiscreteTropicalJepa {
         for rule in list {
             let pred = rule.apply(ctx)?;
             let d_law = lawvere_directed_energy(&pred, target)?;
-            let total = rule.spohn_rank.checked_add(d_law)?;
+            let total = rule.spohn_rank.saturating_add(d_law);
             let res = SpohnEnergyResult {
                 best_cause: rule.cause_id,
                 best_energy: total,
@@ -1618,15 +1710,17 @@ impl DiscreteTropicalJepa {
     ///
     /// When the current masked latent encoder suffers reproducible `(latent, action) -> outcome`
     /// contradictions in the bounded raw ring buffer, scans raw coordinates to isolate the
-    /// single minimum-complexity (`k = 1`) separating coordinate:
-    /// 1. Strictly reduces contradictions (minimum `remaining_contradictions`),
-    /// 2. Minimizes distinct coordinate values (Occam / MDL defense against high-entropy noise),
-    /// 3. Maximizes repeated witness agreements within split buckets,
-    /// 4. Deterministic tie-break by smallest coordinate index.
+    /// single minimum-description-length (`k = 1`) separating coordinate:
+    /// 1. Strictly reduces contradictions (`remaining_contradictions < baseline_contradictions`),
+    /// 2. Requires positive witness agreement (`witness_agreements > 0`, rejecting pure-memorization
+    ///    unique-per-frame singleton noise splits!),
+    /// 3. Strictly compresses the exact pure-integer two-part prefix-free MDL code length
+    ///    (`cand_mdl_half_bits < baseline_mdl_half_bits`),
+    /// 4. Minimizes `(mdl_half_bits, remaining_contradictions, distinct_values, Reverse(witness_agreements), coordinate_index)`.
     ///
-    /// Appends `EncoderChannel::RawCoord { index }` to the encoder (without ingesting the rest
-    /// of the high-dimensional noise!) and refreshes ring-buffer latent codes.
-    /// Returns `None` if zero contradictions exist or no coordinate reduces contradictions.
+    /// Appends `EncoderChannel::RawCoord { index }` to the encoder atomically (without ingesting
+    /// the rest of the high-dimensional noise!) and refreshes ring-buffer latent codes.
+    /// Returns `None` if zero contradictions exist or no coordinate achieves genuine MDL compression.
     pub fn lazy_unpack_causal_coordinate(&mut self) -> Option<LazyUnpackResult> {
         if self.ring_buffer.is_empty() {
             return None;
@@ -1641,7 +1735,20 @@ impl DiscreteTropicalJepa {
             return None;
         }
 
-        let baseline_contradictions = self.count_latent_contradictions();
+        let mut base_buckets: BTreeMap<(&[i128], i64), BTreeMap<i128, usize>> = BTreeMap::new();
+        let mut distinct_outcomes: BTreeSet<i128> = BTreeSet::new();
+        for rec in &self.ring_buffer {
+            distinct_outcomes.insert(rec.outcome);
+            *base_buckets
+                .entry((rec.latent_code.as_slice(), rec.action))
+                .or_default()
+                .entry(rec.outcome)
+                .or_insert(0) += 1;
+        }
+        let total_samples = self.ring_buffer.len();
+        let num_outcomes = distinct_outcomes.len();
+        let (baseline_contradictions, _, baseline_mdl_half_bits) =
+            partition_mdl_half_bits(&base_buckets, total_samples, num_outcomes);
         if baseline_contradictions == 0 {
             return None;
         }
@@ -1655,7 +1762,7 @@ impl DiscreteTropicalJepa {
             })
             .collect();
 
-        let mut best: Option<LazyUnpackResult> = None;
+        let mut best: Option<(u128, LazyUnpackResult)> = None;
 
         for coord in 0..raw_dim {
             if already_unpacked.contains(&coord) {
@@ -1675,22 +1782,18 @@ impl DiscreteTropicalJepa {
                     .or_insert(0) += 1;
             }
 
-            let mut remaining_contradictions = 0usize;
-            let mut witness_agreements = 0usize;
-            for outcomes in split_buckets.values() {
-                let mut total = 0usize;
-                let mut max_c = 0usize;
-                for &c in outcomes.values() {
-                    total += c;
-                    if c > max_c {
-                        max_c = c;
-                    }
-                }
-                remaining_contradictions += total - max_c;
-                witness_agreements += max_c.saturating_sub(1);
-            }
+            let (remaining_contradictions, witness_agreements, cand_mdl_half_bits) =
+                partition_mdl_half_bits(&split_buckets, total_samples, num_outcomes);
 
             if remaining_contradictions >= baseline_contradictions {
+                continue;
+            }
+            // Reject zero-witness pure-memorization singleton splits (unique-per-frame noise).
+            if witness_agreements == 0 {
+                continue;
+            }
+            // Require genuine two-part integer MDL compression over the current encoder.
+            if cand_mdl_half_bits >= baseline_mdl_half_bits {
                 continue;
             }
 
@@ -1704,13 +1807,15 @@ impl DiscreteTropicalJepa {
 
             let is_better = match best {
                 None => true,
-                Some(cur) => {
+                Some((cur_mdl, cur)) => {
                     (
+                        cand_mdl_half_bits,
                         cand.remaining_contradictions,
                         cand.distinct_values,
                         std::cmp::Reverse(cand.witness_agreements),
                         cand.coordinate_index,
                     ) < (
+                        cur_mdl,
                         cur.remaining_contradictions,
                         cur.distinct_values,
                         std::cmp::Reverse(cur.witness_agreements),
@@ -1719,22 +1824,28 @@ impl DiscreteTropicalJepa {
                 }
             };
             if is_better {
-                best = Some(cand);
+                best = Some((cand_mdl_half_bits, cand));
             }
         }
 
-        let winner = best?;
-        self.encoder_channels.push(EncoderChannel::RawCoord {
+        let (_, winner) = best?;
+        let mut next_channels = self.encoder_channels.clone();
+        next_channels.push(EncoderChannel::RawCoord {
             index: winner.coordinate_index,
         });
 
-        // Refresh cached latent codes in the bounded ring buffer to reflect the upgraded encoder.
-        let channels = self.encoder_channels.clone();
-        for rec in &mut self.ring_buffer {
-            let mut new_code = Vec::with_capacity(channels.len());
-            for ch in &channels {
+        // Precompute refreshed latent codes before mutating self (atomic update).
+        let mut refreshed_codes = Vec::with_capacity(self.ring_buffer.len());
+        for rec in &self.ring_buffer {
+            let mut new_code = Vec::with_capacity(next_channels.len());
+            for ch in &next_channels {
                 new_code.push(ch.eval(&rec.raw_obs)?);
             }
+            refreshed_codes.push(new_code);
+        }
+
+        self.encoder_channels = next_channels;
+        for (rec, new_code) in self.ring_buffer.iter_mut().zip(refreshed_codes) {
             rec.latent_code = new_code;
         }
 
@@ -1822,13 +1933,19 @@ impl DiscreteRotation3D {
 
     pub fn apply(&self, v: Voxel3D) -> Option<Voxel3D> {
         let arr = [v.0, v.1, v.2];
+        let mut seen = [false; 3];
         let mut out = [0i64; 3];
         for axis in 0..3 {
-            let val = arr[self.perm[axis] as usize];
-            out[axis] = if self.sign[axis] < 0 {
-                val.checked_neg()?
-            } else {
-                val
+            let idx = self.perm[axis] as usize;
+            let val = *arr.get(idx)?;
+            if seen[idx] {
+                return None;
+            }
+            seen[idx] = true;
+            out[axis] = match self.sign[axis] {
+                1 => val,
+                -1 => val.checked_neg()?,
+                _ => return None,
             };
         }
         Some((out[0], out[1], out[2]))
@@ -2183,15 +2300,19 @@ impl SparseMetricPortalMap {
             .collect()
     }
 
-    /// Integrate a batch of local static scan points into the sparse world occupancy map.
+    /// Integrate a batch of local static scan points into the sparse world occupancy map
+    /// atomically (leaves `self` unchanged if any coordinate addition overflows `i64`).
     pub fn integrate_static_scan(
         &mut self,
         ego_pose: Voxel3D,
         local_points: &[Voxel3D],
         weight: i32,
     ) -> Option<()> {
+        let mut world_points = Vec::with_capacity(local_points.len());
         for &p in local_points {
-            let world = add_voxel_3d(ego_pose, p)?;
+            world_points.push(add_voxel_3d(ego_pose, p)?);
+        }
+        for world in world_points {
             self.observe_occupied(world, weight);
         }
         Some(())
@@ -2223,10 +2344,9 @@ impl SparseMetricPortalMap {
     where
         F: Fn(Voxel3D) -> bool,
     {
-        self.current_step = self.current_step.checked_add(1)?;
-        let step = self.current_step;
+        let step = self.current_step.checked_add(1)?;
 
-        // First, predict each existing entity slot one step forward.
+        // First, predict each existing entity slot one step forward without mutating `self`.
         let entity_ids: Vec<usize> = self.entities.keys().copied().collect();
         let mut predicted_by_id: BTreeMap<usize, Vec<DynamicEntityHypothesis>> = BTreeMap::new();
         for &eid in &entity_ids {
@@ -2288,6 +2408,8 @@ impl SparseMetricPortalMap {
         }
         candidate_pairs.sort_by_key(|&(rank, dist, eid, obs_idx, _)| (rank, dist, eid, obs_idx));
 
+        // Precompute ALL updated and newly spawned slots before mutating `self` (atomic on None).
+        let mut next_slots: Vec<(usize, DynamicEntitySlot)> = Vec::new();
         for (_rank, _dist, eid, obs_idx, matched_h) in candidate_pairs {
             if matched_entities.contains(&eid) || matched_obs.contains(&obs_idx) {
                 continue;
@@ -2296,7 +2418,7 @@ impl SparseMetricPortalMap {
             matched_obs.insert(obs_idx);
 
             let obs_pos = observed_world_positions[obs_idx];
-            if let Some(slot) = self.entities.get_mut(&eid) {
+            if let Some(slot) = self.entities.get(&eid) {
                 let prev_primary = slot.primary_hypothesis().copied();
                 let new_vel = if slot.occluded_steps == 0 {
                     match prev_primary {
@@ -2311,23 +2433,29 @@ impl SparseMetricPortalMap {
                     add_voxel_3d(matched_h.velocity, residual)?
                 };
 
-                slot.hypotheses = vec![DynamicEntityHypothesis {
-                    position: obs_pos,
-                    velocity: new_vel,
-                    spohn_rank: 0,
-                }];
-                slot.occluded_steps = 0;
-                slot.last_seen_step = step;
-                slot.currently_visible = true;
+                next_slots.push((
+                    eid,
+                    DynamicEntitySlot {
+                        entity_id: eid,
+                        hypotheses: vec![DynamicEntityHypothesis {
+                            position: obs_pos,
+                            velocity: new_vel,
+                            spohn_rank: 0,
+                        }],
+                        occluded_steps: 0,
+                        last_seen_step: step,
+                        currently_visible: true,
+                    },
+                ));
             }
         }
 
-        // Update all unmatched (occluded or missing) entities via Spohn persistence.
+        // Prepare updates for all unmatched (occluded or missing) entities via Spohn persistence.
         for eid in entity_ids {
             if matched_entities.contains(&eid) {
                 continue;
             }
-            if let Some(slot) = self.entities.get_mut(&eid) {
+            if let Some(slot) = self.entities.get(&eid) {
                 let mut updated = Vec::new();
                 if let Some(preds) = predicted_by_id.get(&eid) {
                     for &h in preds {
@@ -2346,20 +2474,28 @@ impl SparseMetricPortalMap {
                     }
                 }
                 updated.sort_by_key(|h| (h.spohn_rank, h.position, h.velocity));
-                slot.hypotheses = updated;
-                slot.occluded_steps = slot.occluded_steps.saturating_add(1);
-                slot.currently_visible = false;
+                next_slots.push((
+                    eid,
+                    DynamicEntitySlot {
+                        entity_id: eid,
+                        hypotheses: updated,
+                        occluded_steps: slot.occluded_steps.saturating_add(1),
+                        last_seen_step: slot.last_seen_step,
+                        currently_visible: false,
+                    },
+                ));
             }
         }
 
-        // Spawn new entity slots for unmatched dynamic detections.
+        // Prepare newly spawned entity slots for unmatched dynamic detections.
+        let mut next_entity_id = self.next_entity_id;
         for (obs_idx, &obs_pos) in observed_world_positions.iter().enumerate() {
             if matched_obs.contains(&obs_idx) {
                 continue;
             }
-            let eid = self.next_entity_id;
-            self.next_entity_id += 1;
-            self.entities.insert(
+            let eid = next_entity_id;
+            next_entity_id = next_entity_id.checked_add(1)?;
+            next_slots.push((
                 eid,
                 DynamicEntitySlot {
                     entity_id: eid,
@@ -2372,14 +2508,21 @@ impl SparseMetricPortalMap {
                     last_seen_step: step,
                     currently_visible: true,
                 },
-            );
+            ));
+        }
+
+        // All fallible arithmetic succeeded: commit atomically.
+        self.current_step = step;
+        self.next_entity_id = next_entity_id;
+        for (eid, slot) in next_slots {
+            self.entities.insert(eid, slot);
         }
 
         Some(())
     }
 
     /// Add a topological place with its canonical binary signature and update exact
-    /// popcount and Lawvere triangle-inequality pivot indexes.
+    /// popcount and Lawvere triangle-inequality pivot indexes atomically.
     pub fn add_place(&mut self, anchor_pose: Voxel3D, signature: PlaceSignature) -> Option<usize> {
         let place_id = self.places.len();
         let popcount = signature.popcount();
@@ -2402,6 +2545,29 @@ impl SparseMetricPortalMap {
             )?);
         }
 
+        // Precompute new pivot column if promoting this place as a pivot (atomic on None).
+        let promote_pivot = self.pivot_place_ids.len() < self.max_pivots;
+        let mut new_pivot_dists: Vec<(u32, u32)> = Vec::new();
+        if promote_pivot {
+            new_pivot_dists.reserve(self.places.len() + 1);
+            for node in &self.places {
+                let d_p2n = lawvere_signature_distance(
+                    &signature,
+                    &node.signature,
+                    self.w_miss,
+                    self.w_extra,
+                )?;
+                let d_n2p = lawvere_signature_distance(
+                    &node.signature,
+                    &signature,
+                    self.w_miss,
+                    self.w_extra,
+                )?;
+                new_pivot_dists.push((d_p2n, d_n2p));
+            }
+            new_pivot_dists.push((0, 0));
+        }
+
         self.places.push(PlaceNode {
             place_id,
             anchor_pose,
@@ -2415,23 +2581,9 @@ impl SparseMetricPortalMap {
             .or_default()
             .push(place_id);
 
-        // Deterministically promote up to `max_pivots` well-spaced places as Lawvere index pivots.
-        if self.pivot_place_ids.len() < self.max_pivots {
-            let new_pivot_sig = self.places[place_id].signature.clone();
+        if promote_pivot {
             self.pivot_place_ids.push(place_id);
-            for node in &mut self.places {
-                let d_p2n = lawvere_signature_distance(
-                    &new_pivot_sig,
-                    &node.signature,
-                    self.w_miss,
-                    self.w_extra,
-                )?;
-                let d_n2p = lawvere_signature_distance(
-                    &node.signature,
-                    &new_pivot_sig,
-                    self.w_miss,
-                    self.w_extra,
-                )?;
+            for (node, (d_p2n, d_n2p)) in self.places.iter_mut().zip(new_pivot_dists) {
                 node.pivot_to_place.push(d_p2n);
                 node.place_to_pivot.push(d_n2p);
             }
@@ -2574,6 +2726,10 @@ impl SparseMetricPortalMap {
     }
 
     /// Deterministic exact Dijkstra shortest path over directed topological portals.
+    ///
+    /// Tracks exact lexicographic `(dist, hops)` ordering (breaking equal `(dist, hops)` ties by
+    /// smallest parent index `u`), guaranteeing a strictly acyclic shortest-path parent tree even
+    /// in the presence of zero-cost cycles and self-loops.
     pub fn shortest_portal_path(
         &self,
         start_place: usize,
@@ -2584,36 +2740,55 @@ impl SparseMetricPortalMap {
             return None;
         }
         let mut dist = vec![u64::MAX; n];
+        let mut hops = vec![u32::MAX; n];
         let mut parent = vec![usize::MAX; n];
-        let mut heap: BinaryHeap<std::cmp::Reverse<(u64, usize)>> = BinaryHeap::new();
+        let mut heap: BinaryHeap<std::cmp::Reverse<(u64, u32, usize)>> = BinaryHeap::new();
 
         dist[start_place] = 0;
-        heap.push(std::cmp::Reverse((0, start_place)));
+        hops[start_place] = 0;
+        heap.push(std::cmp::Reverse((0, 0, start_place)));
 
-        while let Some(std::cmp::Reverse((d, u))) = heap.pop() {
-            if d > dist[u] {
+        while let Some(std::cmp::Reverse((d, h, u))) = heap.pop() {
+            if (d, h) > (dist[u], hops[u]) {
                 continue;
             }
             if u == goal_place {
                 let mut path = vec![goal_place];
                 let mut cur = goal_place;
+                let mut steps = 0usize;
                 while cur != start_place {
-                    cur = parent[cur];
+                    if steps >= n {
+                        return None;
+                    }
+                    let p = parent[cur];
+                    if p >= n {
+                        return None;
+                    }
+                    cur = p;
                     path.push(cur);
+                    steps += 1;
                 }
                 path.reverse();
                 return Some((d, path));
             }
+            let next_hops = match h.checked_add(1) {
+                Some(nh) if nh < u32::MAX => nh,
+                _ => continue,
+            };
             if let Some(edges) = self.portals.get(&u) {
                 for e in edges {
-                    if let Some(nd) = d.checked_add(e.traversal_cost) {
-                        if nd < dist[e.to_place]
-                            || (nd == dist[e.to_place] && u < parent[e.to_place])
-                        {
-                            dist[e.to_place] = nd;
-                            parent[e.to_place] = u;
-                            heap.push(std::cmp::Reverse((nd, e.to_place)));
-                        }
+                    let nd = match d.checked_add(e.traversal_cost) {
+                        Some(v) if v < u64::MAX => v,
+                        _ => continue,
+                    };
+                    let v = e.to_place;
+                    let better = (nd, next_hops) < (dist[v], hops[v])
+                        || ((nd, next_hops) == (dist[v], hops[v]) && u < parent[v]);
+                    if better {
+                        dist[v] = nd;
+                        hops[v] = next_hops;
+                        parent[v] = u;
+                        heap.push(std::cmp::Reverse((nd, next_hops, v)));
                     }
                 }
             }
@@ -2659,21 +2834,37 @@ mod tests {
                 let ri = lifting_53_inverse_1d(&rf).expect("ramp inverse should succeed");
                 assert_eq!(ri, ramp, "ramp invertibility failed for len {n}");
                 if n >= 3 {
-                    assert!(
-                        rf.detail.iter().all(|&d| d == 0),
-                        "expected all zero details on ramp (a={a}, b={b}, n={n}), got {:?}",
-                        rf.detail
-                    );
+                    if n % 2 == 1 {
+                        assert!(
+                            rf.detail.iter().all(|&d| d == 0),
+                            "expected all zero details on odd-length ramp (a={a}, b={b}, n={n}), got {:?}",
+                            rf.detail
+                        );
+                    } else {
+                        let interior = &rf.detail[..rf.detail.len() - 1];
+                        assert!(
+                            interior.iter().all(|&d| d == 0),
+                            "expected zero interior details on even-length ramp (a={a}, b={b}, n={n}), got {:?}",
+                            rf.detail
+                        );
+                        assert_eq!(
+                            rf.detail[rf.detail.len() - 1],
+                            b,
+                            "clamped right boundary detail on even-length ramp must equal slope b={b}"
+                        );
+                    }
                 }
-                // Check multi-level zero detail on n = 16 and n = 64 ramps.
-                if n == 16 || n == 64 {
+                // Check multi-level exact zero detail on odd n = 33 ramps and exact invertibility on n = 16, 64.
+                if n == 16 || n == 33 || n == 64 {
                     let mpyr = lifting_53_multilevel_forward_1d(&ramp, 3).unwrap();
-                    for (lvl_idx, (det, orig_len)) in mpyr.detail_levels.iter().enumerate() {
-                        if *orig_len >= 3 {
-                            assert!(
-                                det.iter().all(|&d| d == 0),
-                                "multi-level ramp detail non-zero at level {lvl_idx} (n={n})"
-                            );
+                    if n == 33 {
+                        for (lvl_idx, (det, orig_len)) in mpyr.detail_levels.iter().enumerate() {
+                            if *orig_len >= 3 && orig_len % 2 == 1 {
+                                assert!(
+                                    det.iter().all(|&d| d == 0),
+                                    "multi-level odd ramp detail non-zero at level {lvl_idx} (n={n})"
+                                );
+                            }
                         }
                     }
                     assert_eq!(lifting_53_multilevel_inverse_1d(&mpyr).unwrap(), ramp);
@@ -2710,9 +2901,28 @@ mod tests {
                     }
                 }
                 let pf = lifting_53_forward_2d(&plane, w, h).unwrap();
-                assert!(pf.lh.iter().all(|&v| v == 0), "2D plane LH must be zero");
-                assert!(pf.hl.iter().all(|&v| v == 0), "2D plane HL must be zero");
-                assert!(pf.hh.iter().all(|&v| v == 0), "2D plane HH must be zero");
+                if w % 2 == 1 && h % 2 == 1 {
+                    assert!(pf.lh.iter().all(|&v| v == 0), "odd 2D plane LH must be zero");
+                    assert!(pf.hl.iter().all(|&v| v == 0), "odd 2D plane HL must be zero");
+                    assert!(pf.hh.iter().all(|&v| v == 0), "odd 2D plane HH must be zero");
+                } else {
+                    // For even dimensions under clamped boundary extension, all interior details vanish.
+                    for y in 0..pf.ll_height {
+                        for x in 0..pf.lh_width.saturating_sub(1) {
+                            assert_eq!(pf.lh[y * pf.lh_width + x], 0, "interior LH must vanish");
+                        }
+                    }
+                    for y in 0..pf.hl_height.saturating_sub(1) {
+                        for x in 0..pf.ll_width {
+                            assert_eq!(pf.hl[y * pf.ll_width + x], 0, "interior HL must vanish");
+                        }
+                    }
+                    for y in 0..pf.hl_height.saturating_sub(1) {
+                        for x in 0..pf.lh_width.saturating_sub(1) {
+                            assert_eq!(pf.hh[y * pf.lh_width + x], 0, "interior HH must vanish");
+                        }
+                    }
+                }
                 assert_eq!(lifting_53_inverse_2d(&pf).unwrap(), plane);
             }
         }
@@ -2766,9 +2976,9 @@ mod tests {
                 let cb = (b >> (2 * k)) & 0b11;
                 let cn = (n >> (2 * k)) & 0b11;
                 match cb {
-                    0b00 => assert_eq!(cn, 0b00, "equal neighbors must remain equal under negation"),
-                    0b01 => assert_eq!(cn, 0b10, "< must flip to > under negation"),
-                    0b10 => assert_eq!(cn, 0b01, "> must flip to < under negation"),
+                    0b00 => assert_eq!(cn, 0b10, "< must flip to > under negation"),
+                    0b01 => assert_eq!(cn, 0b01, "equal neighbors must remain equal under negation"),
+                    0b10 => assert_eq!(cn, 0b00, "> must flip to < under negation"),
                     _ => panic!("invalid 2-bit ternary census code"),
                 }
             }
@@ -3471,5 +3681,490 @@ mod tests {
         assert_eq!(census_transform_2d(&[1, 2, 3], 2, 2), None);
         assert_eq!(extract_temporal_change_events(&[1, 2], &[1], 1), None);
         assert_eq!(lawvere_directed_energy(&[1, 2], &[1]), None);
+    }
+
+    #[test]
+    fn test_lifting_53_cross_language_parity_2d_nd_and_zero_extent_safety() {
+        // 1. Exact cross-language parity with Lean (`DiscreteJepaAndSignals.lean`) and TS (`signal-and-lifting.ts`)
+        // on the 6-sample witness `[10, 15, 22, 19, 30, 31]`.
+        let witness = [10i128, 15, 22, 19, 30, 31];
+        let fwd_w = lifting_53_forward_1d(&witness).expect("witness 1D forward must succeed");
+        assert_eq!(fwd_w.approx, vec![10, 20, 29]);
+        assert_eq!(fwd_w.detail, vec![-1, -7, 1]);
+        assert_eq!(lifting_53_inverse_1d(&fwd_w).unwrap(), witness.to_vec());
+
+        // 2. Exact 2D vs ND bit-identical parity on Chair S-B's asymmetric matrix `[0, 1, 2, 0]`.
+        let g2 = [0i128, 1, 2, 0];
+        let d2 = lifting_53_forward_2d(&g2, 2, 2).unwrap();
+        let dnd = lifting_53_forward_nd(&g2, &[2, 2]).unwrap();
+        assert_eq!(d2.ll, vec![1]);
+        assert_eq!(d2.lh, vec![0]);
+        assert_eq!(d2.hl, vec![1]);
+        assert_eq!(d2.hh, vec![-3]);
+        assert_eq!(dnd.coeffs, vec![1, 0, 1, -3]);
+        assert_eq!(lifting_53_inverse_2d(&d2).unwrap(), g2.to_vec());
+        assert_eq!(lifting_53_inverse_nd(&dnd).unwrap(), g2.to_vec());
+
+        // Also check 2D vs ND packed bit-identical parity across rectangular odd/even shapes.
+        for &(h, w) in &[(5usize, 7usize), (6, 4), (4, 5)] {
+            let grid: Vec<i128> = (0..(h * w))
+                .map(|i| ((i as i128 * 23 - 17) % 53) - 25)
+                .collect();
+            let g2d = lifting_53_forward_2d(&grid, w, h).unwrap();
+            let gnd = lifting_53_forward_nd(&grid, &[h, w]).unwrap();
+            for y in 0..g2d.ll_height {
+                for x in 0..g2d.ll_width {
+                    assert_eq!(g2d.ll[y * g2d.ll_width + x], gnd.coeffs[y * w + x]);
+                }
+                for x in 0..g2d.lh_width {
+                    assert_eq!(
+                        g2d.lh[y * g2d.lh_width + x],
+                        gnd.coeffs[y * w + g2d.ll_width + x]
+                    );
+                }
+            }
+            for y in 0..g2d.hl_height {
+                for x in 0..g2d.ll_width {
+                    assert_eq!(
+                        g2d.hl[y * g2d.ll_width + x],
+                        gnd.coeffs[(g2d.ll_height + y) * w + x]
+                    );
+                }
+                for x in 0..g2d.lh_width {
+                    assert_eq!(
+                        g2d.hh[y * g2d.lh_width + x],
+                        gnd.coeffs[(g2d.ll_height + y) * w + g2d.ll_width + x]
+                    );
+                }
+            }
+            assert_eq!(lifting_53_inverse_nd(&gnd).unwrap(), grid);
+        }
+
+        // 3. Zero-extent and overflow-shape ND safety (zero div-by-zero, zero debug/release overflow).
+        let z1 = lifting_53_forward_nd(&[], &[2, 0]).expect("empty [2, 0] must succeed");
+        assert!(z1.coeffs.is_empty());
+        assert_eq!(lifting_53_inverse_nd(&z1), Some(Vec::new()));
+
+        let z2 = lifting_53_forward_nd(&[], &[0, 2]).expect("empty [0, 2] must succeed");
+        assert_eq!(lifting_53_inverse_nd(&z2), Some(Vec::new()));
+
+        // Non-empty data with zero-extent shape must return None cleanly.
+        assert_eq!(lifting_53_forward_nd(&[42], &[2, 0]), None);
+        assert_eq!(
+            lifting_53_inverse_nd(&Lifting53TensorND {
+                shape: vec![2, 0],
+                coeffs: vec![42],
+            }),
+            None
+        );
+
+        // Zero before huge trailing dimensions `[0, 1 << 32, 1 << 32]` must NOT overflow or div-by-zero.
+        let huge_zero_shape = [0usize, 1usize << 32, 1usize << 32];
+        let z3 = lifting_53_forward_nd(&[], &huge_zero_shape)
+            .expect("empty [0, 2^32, 2^32] must succeed without overflow");
+        assert!(z3.coeffs.is_empty());
+        assert_eq!(lifting_53_inverse_nd(&z3), Some(Vec::new()));
+
+        // Overflowing non-zero shape must return None cleanly via checked_mul.
+        assert_eq!(lifting_53_forward_nd(&[], &[1usize << 33, 1usize << 33]), None);
+
+        // 4. Extreme `levels = usize::MAX` must NOT OOM, and empty-detail pyramid validates coarsest_ll.
+        let p1 = lifting_53_multilevel_forward_1d(&[3, 7, 11, 15], usize::MAX).unwrap();
+        assert_eq!(lifting_53_multilevel_inverse_1d(&p1).unwrap(), vec![3, 7, 11, 15]);
+        let p2 = lifting_53_multilevel_forward_2d(&g2, 2, 2, usize::MAX).unwrap();
+        assert_eq!(lifting_53_multilevel_inverse_2d(&p2).unwrap(), g2.to_vec());
+        let bad_pyr = Lifting53Pyramid2D {
+            coarsest_width: 2,
+            coarsest_height: 2,
+            coarsest_ll: vec![1, 2, 3], // wrong length, empty detail_levels!
+            detail_levels: Vec::new(),
+        };
+        assert_eq!(lifting_53_multilevel_inverse_2d(&bad_pyr), None);
+    }
+
+    #[test]
+    fn test_portal_shortest_path_zero_cost_cycles_and_self_loops() {
+        // 1. Zero-cost self-loop case: 1 -> 0 (0), 0 -> 0 (0), 0 -> 2 (0).
+        let mut map_self = SparseMetricPortalMap::new(1, 2);
+        for i in 0..3 {
+            map_self
+                .add_place((i as i64, 0, 0), PlaceSignature::from_u64(1u64 << i))
+                .unwrap();
+        }
+        map_self.add_portal(1, 0, (0, 0, 0), 0).unwrap();
+        map_self.add_portal(0, 0, (0, 0, 0), 0).unwrap();
+        map_self.add_portal(0, 2, (0, 0, 0), 0).unwrap();
+
+        let (cost_s, path_s) = map_self
+            .shortest_portal_path(1, 2)
+            .expect("zero-cost self-loop must terminate cleanly");
+        assert_eq!(cost_s, 0);
+        assert_eq!(path_s, vec![1, 0, 2]);
+
+        // 2. Zero-cost 2-cycle case: 2 -> 0 (0), 0 -> 1 (0), 1 -> 0 (0), 1 -> 3 (0).
+        let mut map_cyc = SparseMetricPortalMap::new(1, 2);
+        for i in 0..4 {
+            map_cyc
+                .add_place((i as i64, 0, 0), PlaceSignature::from_u64(1u64 << i))
+                .unwrap();
+        }
+        map_cyc.add_portal(2, 0, (0, 0, 0), 0).unwrap();
+        map_cyc.add_portal(0, 1, (0, 0, 0), 0).unwrap();
+        map_cyc.add_portal(1, 0, (0, 0, 0), 0).unwrap();
+        map_cyc.add_portal(1, 3, (0, 0, 0), 0).unwrap();
+
+        let (cost_c, path_c) = map_cyc
+            .shortest_portal_path(2, 3)
+            .expect("zero-cost 2-cycle must terminate cleanly");
+        assert_eq!(cost_c, 0);
+        assert_eq!(path_c, vec![2, 0, 1, 3]);
+    }
+
+    #[test]
+    fn test_cross_channel_ncc_min_overlap_clamp_dc_offset_and_large_constant() {
+        // 1. Degenerate 2-point overlap resistance:
+        // True lag is +2 with slight quantization noise (r < 1.0), while max_lag = len would
+        // previously allow a spurious 2-point overlap at the boundary to hit exact r = +1.0!
+        let sig_a: Vec<i128> = vec![0, 5, 18, 40, 25, 10, -15, -30, -12, 4, 22, 35, 14, -8, -20, 2];
+        let mut sig_b = vec![0i128; sig_a.len()];
+        for t in 0..(sig_a.len() - 2) {
+            let jitter = if t % 3 == 0 { 1 } else { -1 };
+            sig_b[t + 2] = sig_a[t] * 2 + jitter;
+        }
+        // Extreme boundary values that would align with exact slope on a 2-point overlap at lag = -14.
+        sig_b[0] = -100;
+        sig_b[1] = 200;
+
+        let est = estimate_cross_channel_lag_and_level(&sig_a, &sig_b, sig_a.len())
+            .expect("noisy lag +2 must succeed");
+        assert_eq!(
+            est.lag, 2,
+            "min_overlap >= 3 must recover true lag +2 instead of degenerate 2-point boundary peak"
+        );
+        assert!(est.overlap_count >= 3);
+
+        // 2. Huge max_lag (usize::MAX / 2) clamps cleanly and returns immediately!
+        let est_huge = estimate_cross_channel_lag_and_level(&sig_a, &sig_b, usize::MAX / 2)
+            .expect("huge max_lag must clamp without hanging");
+        assert_eq!(est_huge.lag, 2);
+
+        // 3. Signals shorter than 3 samples return None cleanly.
+        assert_eq!(estimate_cross_channel_lag_and_level(&[1, 2], &[1, 2], 5), None);
+
+        // 4. Nonzero DC offset + gain invariance: sig_b[t + 3] = 4 * sig_a[t] + 5000.
+        let base_a: Vec<i128> = vec![3, -7, 15, 22, -4, 9, -18, 12, 6, -11, 19, -2, 8, -14, 5, 1];
+        let mut dc_b = vec![5000i128; base_a.len()];
+        for t in 0..(base_a.len() - 3) {
+            dc_b[t + 3] = base_a[t] * 4 + 5000;
+        }
+        let est_dc = estimate_cross_channel_lag_and_level(&base_a, &dc_b, 8)
+            .expect("DC-offset NCC must succeed");
+        assert_eq!(est_dc.lag, 3, "zero-mean NCC must recover lag +3 despite +5000 DC offset");
+
+        // 5. Large constant signals near i128::MAX / 4 must NOT abort on level_a_l1 * 1000 overflow!
+        let big = i128::MAX / 8;
+        let big_a = [big, big, big, big];
+        let big_b = [big, big, big, big];
+        let est_big = estimate_cross_channel_lag_and_level(&big_a, &big_b, 2)
+            .expect("large constant signals must compute exact ratio without overflow");
+        assert_eq!(est_big.lag, 0);
+        assert_eq!(est_big.level_ratio_milli, 1000);
+    }
+
+    #[test]
+    fn test_jepa_maxplus_matrix_nonuniform_lipschitz_and_spohn_inf() {
+        // 1. Non-uniform mixed-sign vectors testing MeanPool, TropicalMax, TropicalMin, and RawCoord
+        //    for exact directed Lawvere 1-Lipschitzness.
+        let heterogeneous_blocks: Vec<Vec<i128>> = vec![
+            vec![-35, 12, 4, -9],
+            vec![18, -22, 31, 5],
+            vec![-7, -3, 19, -40],
+            vec![44, 0, -15, 28],
+            vec![-100, 50, -25, 75],
+            vec![13, 13, -100, 100],
+        ];
+        let mut jepa = DiscreteTropicalJepa::new(
+            vec![
+                EncoderChannel::MeanPool {
+                    indices: vec![0, 1, 2],
+                    bias: -3,
+                },
+                EncoderChannel::TropicalMax {
+                    terms: vec![(0, 5), (2, -2), (3, 1)],
+                },
+                EncoderChannel::TropicalMin {
+                    terms: vec![(1, 4), (3, -6)],
+                },
+                EncoderChannel::RawCoord { index: 2 },
+            ],
+            usize::MAX, // Also verifies huge ring_capacity does NOT OOM-panic!
+        );
+
+        for a in &heterogeneous_blocks {
+            for b in &heterogeneous_blocks {
+                let za = jepa.encode(a).unwrap();
+                let zb = jepa.encode(b).unwrap();
+                let d_in = lawvere_directed_energy(a, b).unwrap();
+                let d_out = lawvere_directed_energy(&za, &zb).unwrap();
+                assert!(
+                    d_out <= d_in,
+                    "heterogeneous encoder violated 1-Lipschitz bound: {d_out} > {d_in} for a={a:?}, b={b:?}"
+                );
+            }
+        }
+
+        // 2. TropicalRuleMode::MaxPlusMatrix prediction, 1-Lipschitzness, and Spohn INF identity.
+        let mat_rule = CauseRule {
+            cause_id: 0,
+            spohn_rank: 2,
+            mode: TropicalRuleMode::MaxPlusMatrix {
+                weights: vec![vec![3, -1], vec![0, 5]],
+            },
+        };
+        let inf_rule = CauseRule {
+            cause_id: 1,
+            spohn_rank: u128::MAX, // Tropical +inf unreachable branch!
+            mode: TropicalRuleMode::Anchor {
+                target: vec![-1000, -1000],
+            },
+        };
+        jepa.add_cause_rule(1, 7, mat_rule.clone());
+        jepa.add_cause_rule(1, 7, inf_rule);
+
+        // Check exact MaxPlusMatrix evaluation:
+        // ctx = [10, 4] -> row 0 = max(10+3, 4-1) = 13, row 1 = max(10+0, 4+5) = 10.
+        let pred = jepa.predict(&[10, 4], 1, 7, 0).unwrap();
+        assert_eq!(pred, vec![13, 10]);
+
+        // Verify MaxPlusMatrix rule is 1-Lipschitz on heterogeneous mixed-sign contexts.
+        let ctxs = [[10i128, 4], [-5, 20], [0, -12], [17, 17]];
+        for c1 in &ctxs {
+            for c2 in &ctxs {
+                let p1 = mat_rule.apply(c1).unwrap();
+                let p2 = mat_rule.apply(c2).unwrap();
+                assert!(
+                    lawvere_directed_energy(&p1, &p2).unwrap()
+                        <= lawvere_directed_energy(c1, c2).unwrap()
+                );
+            }
+        }
+
+        // Unreachable u128::MAX branch with d_law > 0 MUST act as min identity and NOT return None!
+        let target = [15i128, 10]; // d_law([13,10], [15,10]) = 2, rank = 2 => total = 4.
+        let spohn = jepa
+            .spohn_energy(&[10, 4], 1, 7, &target)
+            .expect("u128::MAX branch must not poison finite minimum");
+        assert_eq!(spohn.best_cause, 0);
+        assert_eq!(spohn.best_energy, 4);
+
+        let standalone = spohn_multimodal_energy(
+            &[
+                (0, u128::MAX, &[-500i128, -500][..]),
+                (1, 3, &[13i128, 10][..]),
+            ],
+            &target,
+        )
+        .expect("standalone spohn_multimodal_energy must treat u128::MAX as min identity");
+        assert_eq!(standalone.best_cause, 1);
+        assert_eq!(standalone.best_energy, 5);
+    }
+
+    #[test]
+    fn test_lazy_unpack_mdl_rejects_unique_noise_under_glitch_and_k2() {
+        const DIM: usize = 64;
+        const SWITCH_A: usize = 19;
+        const SWITCH_B: usize = 43;
+
+        // Helper building 64-cell zero-sum frames where cells SWITCH_A, SWITCH_B carry {0, 1}
+        // and the other 62 cells include unique-per-sample noise (`sample_id + 1000`),
+        // 16-valued periodic distractors (`gcd = 1`), and mod-41 distractors
+        // (total sum in {0, 1, 2} => floor avg == 0!).
+        let make_frame = |sample_id: usize, sa: i128, sb: i128| -> Vec<i128> {
+            let mut obs = vec![0i128; DIM];
+            let non_switch: Vec<usize> = (0..DIM)
+                .filter(|&i| i != SWITCH_A && i != SWITCH_B)
+                .collect();
+            let s = sample_id as i128;
+            for pair in 0..31 {
+                let ia = non_switch[2 * pair];
+                let ib = non_switch[2 * pair + 1];
+                let p = pair as i128;
+                let val = if pair == 0 {
+                    // Pure unique-per-frame noise taking N distinct values (witness_agreements == 0)!
+                    s + 1000
+                } else if pair < 6 {
+                    // 16-valued high-cardinality distractor with odd stride (full period 16).
+                    ((s * (2 * p + 1) + p * 7) % 16) + 10
+                } else {
+                    // High-cardinality mod-41 distractor.
+                    ((s * (p + 5) + p * p * 7 + 13) % 41) - 20
+                };
+                obs[ia] = val;
+                obs[ib] = -val;
+            }
+            obs[SWITCH_A] = sa;
+            obs[SWITCH_B] = sb;
+            obs
+        };
+
+        // 1. 1-glitch k = 1 binary switch buried in unique-per-frame noise:
+        //    Unique noise gets remaining_contradictions == 0 (witness_agreements == 0) while
+        //    SWITCH_A gets remaining_contradictions == 1 (witness_agreements == 29).
+        //    MDL + witness guard MUST pick SWITCH_A and reject unique noise!
+        let mut jepa_glitch = DiscreteTropicalJepa::new(
+            vec![EncoderChannel::MeanPool {
+                indices: (0..DIM).collect(),
+                bias: 0,
+            }],
+            64,
+        );
+        for t in 0..32usize {
+            let sa = if (t + (t / 4) + (t / 16)) % 2 == 0 { 1 } else { 0 };
+            let mut outcome = if sa == 1 { 100 } else { -100 };
+            if t == 17 {
+                outcome = -outcome; // single sensor glitch!
+            }
+            let obs = make_frame(t, sa, 0);
+            let z = jepa_glitch.record_transition(obs, 0, outcome).unwrap();
+            assert_eq!(z, vec![0]);
+        }
+        let unpack_g = jepa_glitch
+            .lazy_unpack_causal_coordinate()
+            .expect("1-glitch binary switch must still be unpacked");
+        assert_eq!(
+            unpack_g.coordinate_index, SWITCH_A,
+            "MDL + witness guard must select true 1-glitch switch instead of unique-per-frame noise"
+        );
+        assert_eq!(unpack_g.remaining_contradictions, 1);
+        assert_eq!(unpack_g.distinct_values, 2);
+        assert_eq!(unpack_g.witness_agreements, 29);
+
+        // 2. Clean k = 2 target (`outcome = 2 * sa + sb` over 4 outcomes) buried in 62 distractors,
+        //    INCLUDING a worst-case 16-valued 0-contradiction memorizer (witness_agreements == 16)
+        //    AND unique-per-frame noise (witness_agreements == 0):
+        //    Sequential lazy unpack must isolate BOTH SWITCH_A and SWITCH_B (ignoring all 62 distractors)
+        //    and drop contradictions 24 -> 16 -> 0!
+        let mut jepa_k2 = DiscreteTropicalJepa::new(
+            vec![EncoderChannel::MeanPool {
+                indices: (0..DIM).collect(),
+                bias: 0,
+            }],
+            64,
+        );
+        let mut k2_train = Vec::new();
+        let mut outcome_seen = [0i128; 4];
+        for t in 0..32usize {
+            let q = (t + (t / 4) + 2 * (t / 8) + (t / 16)) % 4;
+            let sa = (q / 2) as i128;
+            let sb = (q % 2) as i128;
+            let outcome = 2 * sa + sb;
+            let mut obs = make_frame(t, sa, sb);
+            // Overwrite pair 1 (cells 2, 3) with a worst-case 16-valued 0-contradiction memorizer
+            // (16 buckets of size 2, remaining_contradictions == 0, witness_agreements == 16)!
+            let memo_val = (q as i128) * 4 + (outcome_seen[q] / 2) + 50;
+            outcome_seen[q] += 1;
+            obs[2] = memo_val;
+            obs[3] = -memo_val;
+            let z = jepa_k2.record_transition(obs.clone(), 0, outcome).unwrap();
+            assert_eq!(z, vec![0]);
+            k2_train.push((obs, outcome));
+        }
+        assert_eq!(jepa_k2.count_latent_contradictions(), 24);
+
+        let u1 = jepa_k2
+            .lazy_unpack_causal_coordinate()
+            .expect("first k=2 switch must unpack");
+        assert!(
+            u1.coordinate_index == SWITCH_A || u1.coordinate_index == SWITCH_B,
+            "first unpack must pick a true k=2 switch, got {}",
+            u1.coordinate_index
+        );
+        assert_eq!(u1.remaining_contradictions, 16);
+
+        let u2 = jepa_k2
+            .lazy_unpack_causal_coordinate()
+            .expect("second k=2 switch must unpack");
+        assert!(
+            (u2.coordinate_index == SWITCH_A || u2.coordinate_index == SWITCH_B)
+                && u2.coordinate_index != u1.coordinate_index,
+            "second unpack must pick the other true k=2 switch, got {}",
+            u2.coordinate_index
+        );
+        assert_eq!(u2.remaining_contradictions, 0);
+        assert_eq!(jepa_k2.count_latent_contradictions(), 0);
+        assert_eq!(jepa_k2.lazy_unpack_causal_coordinate(), None);
+
+        // Verify 100% held-out accuracy on 16 fresh noisy frames for the k = 2 encoder!
+        let mut table_k2: BTreeMap<Vec<i128>, i128> = BTreeMap::new();
+        for (obs, outcome) in &k2_train {
+            table_k2.insert(jepa_k2.encode(obs).unwrap(), *outcome);
+        }
+        for t in 200..216usize {
+            let sa = ((t / 3) % 2) as i128;
+            let sb = (t % 2) as i128;
+            let obs = make_frame(t, sa, sb);
+            assert_eq!(table_k2.get(&jepa_k2.encode(&obs).unwrap()), Some(&(2 * sa + sb)));
+        }
+
+        // 3. Pure-noise refusal: when outcomes are uncorrelated with every coordinate and only
+        //    unique-per-frame noise splits them, lazy unpack must return None (refuse memorization).
+        let mut jepa_noise = DiscreteTropicalJepa::new(
+            vec![EncoderChannel::MeanPool {
+                indices: vec![0, 1],
+                bias: 0,
+            }],
+            32,
+        );
+        for t in 0..16usize {
+            let v = (t as i128) + 100;
+            jepa_noise
+                .record_transition(vec![v, -v], 0, (t % 2) as i128)
+                .unwrap();
+        }
+        assert_eq!(jepa_noise.lazy_unpack_causal_coordinate(), None);
+    }
+
+    #[test]
+    fn test_rotation_bounds_and_atomic_dynamic_entity_rollback() {
+        // 1. Out-of-bounds perm, duplicate perm, and invalid sign must return None (zero panic!).
+        let bad_oob = DiscreteRotation3D {
+            perm: [3, 0, 1],
+            sign: [1, 1, 1],
+        };
+        assert_eq!(bad_oob.apply((1, 2, 3)), None);
+
+        let bad_dup = DiscreteRotation3D {
+            perm: [0, 0, 2],
+            sign: [1, 1, 1],
+        };
+        assert_eq!(bad_dup.apply((1, 2, 3)), None);
+
+        let bad_sign = DiscreteRotation3D {
+            perm: [0, 1, 2],
+            sign: [1, 0, 1],
+        };
+        assert_eq!(bad_sign.apply((1, 2, 3)), None);
+
+        // 2. Atomic rollback of step_dynamic_entities on overflow None.
+        let mut map = SparseMetricPortalMap::new(1, 2);
+        map.step_dynamic_entities(&[(0, 0, 0)], 10, |_| false).unwrap();
+        map.step_dynamic_entities(&[(5, 0, 0)], 10, |_| false).unwrap();
+        // Now entity 0 is at (5, 0, 0) with velocity (5, 0, 0), current_step == 2.
+        let step_before = map.current_step();
+        let entities_before = map.entities().clone();
+
+        // Passing an observation at i64::MIN triggers checked subtraction overflow against (10, 0, 0)!
+        let res = map.step_dynamic_entities(&[(i64::MIN, 0, 0)], 10, |_| false);
+        assert_eq!(res, None, "overflowing observation must return None");
+        assert_eq!(
+            map.current_step(),
+            step_before,
+            "current_step must NOT mutate when step_dynamic_entities returns None"
+        );
+        assert_eq!(
+            map.entities(),
+            &entities_before,
+            "entities must NOT partially mutate when step_dynamic_entities returns None"
+        );
     }
 }

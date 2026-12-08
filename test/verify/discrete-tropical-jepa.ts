@@ -17,6 +17,7 @@ import {
   costEq,
   costLt,
   finiteCost,
+  isFiniteCost,
 } from '../../code/base/minimal-kernel'
 import { createDefaultTropicalRrtnWeights } from '../../code/guide/tropical-rrtn-and-repair'
 import {
@@ -49,7 +50,7 @@ import {
 } from '../../code/sense/discrete-tropical-jepa'
 
 let checksPassed = 0
-const CHECKS_TOTAL = 8
+const CHECKS_TOTAL = 11
 
 function runCheck(name: string, fn: () => void): void {
   try {
@@ -523,9 +524,340 @@ function checkModalityAgnosticChannelIdPermutationInvariance(): void {
   assert.equal(leverA.bridgeRefinedDistinctStates, leverB.bridgeRefinedDistinctStates)
 }
 
+function checkAntiCollapseSurpriseAndMergeRadiusHardening(): void {
+  // 1. CRITICAL-3(i): 999:1 degenerate collapse MUST be rejected by low_code_entropy
+  const entries999: SparseCodebookEntry[] = [
+    {
+      codeId: 0n,
+      coarseSignature: [0n, 0n, 0n, 0n],
+      l1Prototype: [0n, 0n, 0n, 0n],
+      sampleCount: 999n,
+      firstSeenTick: 0n,
+      lastSeenTick: 998n,
+      prototypeRadiusL1: 0n,
+    },
+    {
+      codeId: 1n,
+      coarseSignature: [1_000_000n, 1_000_000n, 1_000_000n, 1_000_000n],
+      l1Prototype: [1_000_000n, 1_000_000n, 1_000_000n, 1_000_000n],
+      sampleCount: 1n,
+      firstSeenTick: 999n,
+      lastSeenTick: 999n,
+      prototypeRadiusL1: 0n,
+    },
+  ]
+  const obs999: ObservedCodeAssignment[] = []
+  for (let i = 0; i < 999; i += 1) {
+    obs999.push({
+      codeId: 0n,
+      rawVector: [
+        BigInt(i % 10),
+        BigInt((i * 3) % 10),
+        BigInt((i * 7) % 10),
+        BigInt((i * 11) % 10),
+      ],
+    })
+  }
+  obs999.push({ codeId: 1n, rawVector: [10_000_000n, 10_000_000n, 10_000_000n, 10_000_000n] })
+  const cert999 = verifyCodebookAntiCollapse(entries999, obs999)
+  assert.equal(cert999.collapsed, true)
+  assert.equal(cert999.collapseReason, 'low_code_entropy')
+  assert.ok(cert999.collapseReasons.includes('low_code_entropy'))
+
+  // 998:2 collapse with duplicated outlier (positive MDL possible, still caught by entropy floor)
+  const obs998: ObservedCodeAssignment[] = obs999.slice(0, 998)
+  obs998.push({ codeId: 1n, rawVector: [10_000_000n, 10_000_000n, 10_000_000n, 10_000_000n] })
+  obs998.push({ codeId: 1n, rawVector: [10_000_000n, 10_000_000n, 10_000_000n, 10_000_000n] })
+  const cert998 = verifyCodebookAntiCollapse(entries999, obs998)
+  assert.equal(cert998.collapsed, true)
+  assert.ok(cert998.collapseReasons.includes('low_code_entropy'))
+
+  // 2. CRITICAL-3(ii): K = N = 20 outlier-exploiting pure memorizer MUST fail with negative MDL
+  const memEntries: SparseCodebookEntry[] = Array.from({ length: 20 }, (_, i) => {
+    const val = i === 0 ? 1_000_000_000_000n : BigInt(i)
+    const vec = Array.from({ length: 16 }, () => val)
+    return Object.freeze({
+      codeId: BigInt(i),
+      coarseSignature: Object.freeze(vec),
+      l1Prototype: Object.freeze(vec),
+      sampleCount: 1n,
+      firstSeenTick: BigInt(i),
+      lastSeenTick: BigInt(i),
+      prototypeRadiusL1: 0n,
+    })
+  })
+  const memObs: ObservedCodeAssignment[] = memEntries.map(e => ({
+    codeId: e.codeId,
+    rawVector: e.l1Prototype,
+  }))
+  const certMem = verifyCodebookAntiCollapse(memEntries, memObs)
+  assert.equal(certMem.collapsed, true)
+  assert.equal(certMem.collapseReason, 'degenerate_memorizer')
+  assert.ok(certMem.collapseReasons.includes('degenerate_memorizer'))
+  assert.ok(certMem.collapseReasons.includes('non_positive_mdl_gain'))
+  assert.ok(certMem.mdlGainScaled < 0n, 'K=N memorizer must strictly have negative MDL gain')
+
+  // 3. MINOR-1: Unseen surprising branch preserves non-zero predictionErrorEnergy
+  const jepaSurprise = new DiscreteTropicalJepa({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+  })
+  const fCtx = makeSimpleFrame(0n, 1n, [4n], [10n, 10n, 10n, 10n], 1n)
+  const fA = makeSimpleFrame(1n, 1n, [4n], [0n, 0n, 0n, 0n], 1n)
+  const fB = makeSimpleFrame(2n, 1n, [4n], [100n, 100n, 100n, 100n], 1n)
+  const firstObs = jepaSurprise.observeTransition(fCtx, fA, 'a')
+  assert.equal(costEq(firstObs.predictionErrorEnergy, ZERO_COST), true)
+  const surpriseObs = jepaSurprise.observeTransition(fCtx, fB, 'a')
+  assert.equal(surpriseObs.wasPreviouslySeenBranch, false)
+  assert.equal(isFiniteCost(surpriseObs.predictionErrorEnergy), true)
+  if (isFiniteCost(surpriseObs.predictionErrorEnergy)) {
+    assert.ok(
+      surpriseObs.predictionErrorEnergy.value > 0n,
+      'Unseen surprising branch must report strictly positive predictionErrorEnergy',
+    )
+  }
+
+  // 4. MINOR-2: encodeSignature and lookupSignature agree identically when mergeRadiusL1 > 0n
+  const mergeEnc = new DiscreteLatentEncoder({
+    liftingLevels: 0,
+    quantizationStep: 1n,
+    mergeRadiusL1: 5n,
+    includeCoarseAmplitude: true,
+    includeCensusFeatures: false,
+  })
+  mergeEnc.encodeSignature([0n], 0n)
+  mergeEnc.encodeSignature([6n], 1n)
+  for (let i = 0; i < 10; i += 1) {
+    mergeEnc.encodeSignature([3n], BigInt(2 + i))
+  }
+  for (let i = 0; i < 10; i += 1) {
+    mergeEnc.encodeSignature([2n], BigInt(20 + i))
+  }
+  // Exact coordinatewise L1 median of [0, 10x 2, 10x 3] (21 items) is 2n
+  assert.deepEqual(mergeEnc.getEntry(0n)!.l1Prototype, [2n])
+  const lk = mergeEnc.lookupSignature([4n])
+  const en = mergeEnc.encodeSignature([4n], 99n, undefined, false)
+  assert.ok(lk !== null)
+  assert.equal(lk.codeId, en.codeId, 'lookupSignature and encodeSignature must agree on codeId')
+  assert.equal(lk.codeId, 1n)
+}
+
+function checkCrossModalBinderRejectsPeriodicClocksAndBinaryNoise(): void {
+  // 1. Unrelated identical-rate periodic clocks (P = 4 vs P = 4) across maxLag = 8 AND maxLag = 3
+  for (const maxLag of [8n, 3n] as const) {
+    const binder = new CrossModalPredictiveBinder({
+      encoderConfig: {
+        liftingLevels: 1,
+        quantizationStep: 1n,
+        includeCoarseAmplitude: true,
+        includeCensusFeatures: false,
+      },
+      minLagTicks: 0n,
+      maxLagTicks: maxLag,
+      minMatchedSamples: 8,
+    })
+    for (let t = 0; t < 40; t += 1) {
+      binder.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[t % 4]! })
+      binder.observeChannel({ channelId: 2n, tick: BigInt(t), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[(t + 1) % 4]! })
+    }
+    const g = binder.discoverBindings()
+    assert.equal(g.edges.length, 0, `Unrelated P=4 clocks (maxLag=${maxLag.toString()}) must produce 0 edges`)
+    assert.deepEqual(g.commonCauseClusters, [[1n], [2n]])
+  }
+
+  // 2. Unrelated harmonic-rate periodic clocks (P = 4 vs P = 2)
+  const binderP4P2 = new CrossModalPredictiveBinder({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    minLagTicks: 0n,
+    maxLagTicks: 8n,
+    minMatchedSamples: 8,
+  })
+  for (let t = 0; t < 40; t += 1) {
+    binderP4P2.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[t % 4]! })
+    binderP4P2.observeChannel({ channelId: 2n, tick: BigInt(t), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[t % 2]! })
+  }
+  const gP4P2 = binderP4P2.discoverBindings()
+  assert.equal(gP4P2.edges.length, 0, 'Unrelated P=4 vs P=2 clocks must produce 0 edges')
+  assert.deepEqual(gP4P2.commonCauseClusters, [[1n], [2n]])
+
+  // 3. Completely unrelated noisy binary channels (maxLag = 25n, default minBindingMdlGainScaled = 1n)
+  const binderNoisy = new CrossModalPredictiveBinder({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    minLagTicks: 0n,
+    maxLagTicks: 25n,
+    minMatchedSamples: 8,
+  })
+  for (let t = 0; t < 48; t += 1) {
+    const tb = BigInt(t)
+    const idxA = (((tb * 1103515245n + 12345n) >> 8n) & 1n) === 1n ? 1 : 0
+    const idxB = (((tb * tb * 37n + tb * 19n + 7n) ^ (tb >> 2n)) % 17n) > 8n ? 1 : 0
+    binderNoisy.observeChannel({ channelId: 1n, tick: tb, shape: [4n], values: CAUSE_PATTERNS_1D[idxA]! })
+    binderNoisy.observeChannel({ channelId: 2n, tick: tb, shape: [2n, 2n], values: CAUSE_PATTERNS_2D[idxB]! })
+  }
+  const gNoisy = binderNoisy.discoverBindings()
+  assert.equal(gNoisy.edges.length, 0, 'Unrelated noisy binary channels must produce 0 edges')
+  assert.deepEqual(gNoisy.commonCauseClusters, [[1n], [2n]])
+}
+
+function checkLazyUnpackXorUnsolvableNegativeLargeAndIncremental(): void {
+  const trainPairs: readonly (readonly [bigint, bigint])[] = [
+    [0n, 0n], [1n, 1n], [0n, 1n], [1n, 0n],
+    [0n, 0n], [0n, 1n], [1n, 0n], [1n, 1n],
+    [1n, 1n], [0n, 1n], [0n, 0n], [1n, 0n],
+  ]
+  const testPairs: readonly (readonly [bigint, bigint])[] = [
+    [0n, 0n], [0n, 1n], [1n, 0n], [1n, 1n],
+  ]
+
+  // 1. 4x4 2-cell XOR (both noise=false and noise=true) -> 0n postSplitContradictions & 4/4 held-out
+  for (const withNoise of [false, true] as const) {
+    const bridge = new JepaLazyUnpackBridge({
+      coarseEncoderConfig: {
+        liftingLevels: 2,
+        quantizationStep: 128n,
+        includeCoarseAmplitude: true,
+        includeCensusFeatures: false,
+      },
+      windowTicks: 1n,
+      maxRingWindows: 32,
+      maxRingEvents: 4096,
+    })
+    const mkFrame = (t: number, a: bigint, b: bigint): DiscretePatchFrame => {
+      const vals = new Array<bigint>(16).fill(0n)
+      if (withNoise) {
+        for (let i = 0; i < 16; i += 1) {
+          const pol = (i & 1) === 0 ? 1n : -1n
+          vals[i] = pol * (((BigInt(t) * 131n + BigInt(i >> 1) * 37n + 19n) % 40n) + 1n)
+        }
+      }
+      vals[3] = a * 2n
+      vals[12] = b * 2n
+      return makeSimpleFrame(BigInt(t), 1n, [4n, 4n], vals, 1n)
+    }
+    for (let t = 0; t < trainPairs.length; t += 1) {
+      const [a, b] = trainPairs[t]!
+      bridge.observeStep(mkFrame(t, a, b), (a ^ b) === 0n ? 10n : 20n, '1:1')
+    }
+    const st = bridge.getStats()
+    assert.equal(st.postSplitContradictions, 0n, `4x4 XOR (noise=${String(withNoise)}) must have 0n post-split contradictions`)
+    const ids = st.unpackedCoordinates.map(u => u.featureId).sort()
+    assert.deepEqual(ids, ['raw_coord:1:0,3', 'raw_coord:1:3,0'])
+    for (let k = 0; k < testPairs.length; k += 1) {
+      const [a, b] = testPairs[k]!
+      assert.equal(bridge.predictOutcome(mkFrame(100 + k, a, b), '1:1'), (a ^ b) === 0n ? 10n : 20n)
+    }
+  }
+
+  // 2. 10x10 (100 sites, 98% oscillatory texture noise) + 2-cell XOR at (2,7) & (8,1)
+  const b100 = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 2,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 32,
+    maxRingEvents: 8192,
+  })
+  const mk100 = (t: number, a: bigint, b: bigint): DiscretePatchFrame => {
+    const vals = new Array<bigint>(100).fill(0n)
+    for (let i = 0; i < 100; i += 1) {
+      const pairIdx = BigInt(i >> 1)
+      const pol = (i & 1) === 0 ? 1n : -1n
+      vals[i] = pol * (((BigInt(t) * 131n + pairIdx * 37n + BigInt(t) * pairIdx * 17n + 19n) % 47n) + 1n)
+    }
+    vals[27] = a * 2n
+    vals[81] = b * 2n
+    return makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n)
+  }
+  for (let t = 0; t < trainPairs.length; t += 1) {
+    const [a, b] = trainPairs[t]!
+    b100.observeStep(mk100(t, a, b), (a ^ b) === 0n ? 10n : 20n, '1:1')
+  }
+  assert.equal(b100.getStats().postSplitContradictions, 0n)
+  assert.deepEqual(
+    b100.unpackedCoordinates.map(u => u.featureId).sort(),
+    ['raw_coord:7:2,7', 'raw_coord:7:8,1'],
+  )
+  for (let k = 0; k < testPairs.length; k += 1) {
+    const [a, b] = testPairs[k]!
+    assert.equal(b100.predictOutcome(mk100(200 + k, a, b), '1:1'), (a ^ b) === 0n ? 10n : 20n)
+  }
+
+  // 3. Incremental same-channel unpack (excludes already-unpacked coord instead of skipping channel)
+  const incBridge = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 32,
+    maxRingEvents: 4096,
+  })
+  for (let t = 0; t < 10; t += 1) {
+    const c1 = t >= 4 ? (t % 2 === 0 ? 2n : 0n) : 0n
+    incBridge.observeStep(makeSimpleFrame(BigInt(t), 1n, [4n], [0n, c1, 0n, 0n], 1n), c1 === 0n ? 10n : 20n, '1:1')
+  }
+  assert.deepEqual(incBridge.unpackedCoordinates.map(u => u.featureId), ['raw_coord:1:1'])
+  for (let t = 10; t < 24; t += 1) {
+    const c1 = t % 2 === 0 ? 2n : 0n
+    const c3 = t >= 12 && ((t >> 1) % 2 === 0) ? 2n : 0n
+    const out = (c1 === 0n ? 10n : 20n) + (c3 === 0n ? 0n : 100n)
+    incBridge.observeStep(makeSimpleFrame(BigInt(t), 1n, [4n], [0n, c1, 0n, c3], 1n), out, '1:1')
+  }
+  assert.deepEqual(incBridge.unpackedCoordinates.map(u => u.featureId), ['raw_coord:1:1', 'raw_coord:1:3'])
+  assert.equal(incBridge.predictOutcome(makeSimpleFrame(100n, 1n, [4n], [0n, 0n, 0n, 0n], 1n), '1:1'), 10n)
+  assert.equal(incBridge.predictOutcome(makeSimpleFrame(101n, 1n, [4n], [0n, 2n, 0n, 0n], 1n), '1:1'), 20n)
+  assert.equal(incBridge.predictOutcome(makeSimpleFrame(102n, 1n, [4n], [0n, 0n, 0n, 2n], 1n), '1:1'), 110n)
+  assert.equal(incBridge.predictOutcome(makeSimpleFrame(103n, 1n, [4n], [0n, 2n, 0n, 2n], 1n), '1:1'), 120n)
+
+  // 4. Unsolvable identical frames fail closed without unpacking zero-gain features
+  const unsolvBridge = new JepaLazyUnpackBridge({ windowTicks: 1n, maxRingWindows: 8, maxRingEvents: 256 })
+  unsolvBridge.observeStep(makeSimpleFrame(0n, 1n, [4n], [0n, 0n, 0n, 0n], 1n), 10n, 'a')
+  const rUnsolv = unsolvBridge.observeStep(makeSimpleFrame(1n, 1n, [4n], [0n, 0n, 0n, 0n], 1n), 20n, 'a')
+  assert.equal(rUnsolv.contradictionDetected, true)
+  assert.equal(rUnsolv.unpackTriggered, false)
+  assert.equal(rUnsolv.unsolvableContradiction, true)
+  assert.equal(rUnsolv.newlyUnpackedFeature, null)
+  assert.equal(unsolvBridge.unpackedCoordinates.length, 0)
+
+  // 5. Negative ticks (-50n..-47n) & huge ticks (10_000_000n) anchor lazily with 0 empty-window evictions
+  const negBridge = new JepaLazyUnpackBridge({ windowTicks: 1n, maxRingWindows: 8, maxRingEvents: 256 })
+  for (let t = -50; t < -46; t += 1) {
+    const vals: readonly bigint[] = [t === -47 ? 2n : 0n, 0n, 0n, 0n]
+    negBridge.observeStep(makeSimpleFrame(BigInt(t), 1n, [4n], vals, 1n), t === -47 ? 20n : 10n, 'a')
+  }
+  assert.equal(negBridge.streamBus.ringWindowCount(), 4)
+  assert.equal(negBridge.streamBus.pendingEventCount(), 0)
+  assert.equal(negBridge.getStats().unpackCount, 1n)
+  assert.deepEqual(negBridge.unpackedCoordinates.map(u => u.featureId), ['raw_coord:1:0'])
+
+  const bigBridge = new JepaLazyUnpackBridge({ windowTicks: 1n, maxRingWindows: 8, maxRingEvents: 256 })
+  bigBridge.observeStep(makeSimpleFrame(10_000_000n, 1n, [4n], [0n, 0n, 0n, 0n], 1n), 10n, 'a')
+  assert.equal(bigBridge.streamBus.ringWindowCount(), 1)
+  assert.equal(bigBridge.streamBus.ringMemoryStats().evictedWindowCount, 0n)
+}
+
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {
   let killed = 0
-  const total = 4
+  const total = 7
 
   // Mutant 1: Collapsed constant encoder AND trivial K = N memorizer MUST fail anti-collapse certificate
   if (
@@ -659,6 +991,59 @@ function runNegativeControlMutants(): { readonly killed: number; readonly total:
     killed += 1
   }
 
+  // Mutant 5: Degenerate 999:1 collapse MUST fail non-collapsed assertion
+  if (
+    runMutantCheck('degenerate_999_to_1_collapse_fails_anti_collapse', () => {
+      const e999: SparseCodebookEntry[] = [
+        { codeId: 0n, coarseSignature: [0n], l1Prototype: [0n], sampleCount: 999n, firstSeenTick: 0n, lastSeenTick: 998n, prototypeRadiusL1: 0n },
+        { codeId: 1n, coarseSignature: [1_000_000n], l1Prototype: [1_000_000n], sampleCount: 1n, firstSeenTick: 999n, lastSeenTick: 999n, prototypeRadiusL1: 0n },
+      ]
+      const o999: ObservedCodeAssignment[] = Array.from({ length: 1000 }, (_, i) => ({
+        codeId: i === 999 ? 1n : 0n,
+        rawVector: [i === 999 ? 10_000_000n : BigInt(i % 10)],
+      }))
+      const cert = verifyCodebookAntiCollapse(e999, o999)
+      assert.equal(cert.collapsed, false)
+    })
+  ) {
+    killed += 1
+  }
+
+  // Mutant 6: Outlier-exploiting K = N = 20 pure memorizer MUST fail non-collapsed assertion
+  if (
+    runMutantCheck('outlier_k_equals_n_memorizer_fails_anti_collapse', () => {
+      const memE: SparseCodebookEntry[] = Array.from({ length: 20 }, (_, i) => {
+        const v = Array.from({ length: 16 }, () => (i === 0 ? 1_000_000_000_000n : BigInt(i)))
+        return { codeId: BigInt(i), coarseSignature: v, l1Prototype: v, sampleCount: 1n, firstSeenTick: BigInt(i), lastSeenTick: BigInt(i), prototypeRadiusL1: 0n }
+      })
+      const memO: ObservedCodeAssignment[] = memE.map(e => ({ codeId: e.codeId, rawVector: e.l1Prototype }))
+      const cert = verifyCodebookAntiCollapse(memE, memO)
+      assert.equal(cert.collapsed, false)
+    })
+  ) {
+    killed += 1
+  }
+
+  // Mutant 7: Unrelated identical-rate P = 4 periodic clocks MUST NOT bind in CrossModalPredictiveBinder
+  if (
+    runMutantCheck('unrelated_periodic_clocks_fail_cross_modal_binding', () => {
+      const binder = new CrossModalPredictiveBinder({
+        encoderConfig: { liftingLevels: 1, quantizationStep: 1n, includeCoarseAmplitude: true, includeCensusFeatures: false },
+        minLagTicks: 0n,
+        maxLagTicks: 8n,
+        minMatchedSamples: 8,
+      })
+      for (let t = 0; t < 40; t += 1) {
+        binder.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[t % 4]! })
+        binder.observeChannel({ channelId: 2n, tick: BigInt(t), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[(t + 1) % 4]! })
+      }
+      const graph = binder.discoverBindings()
+      assert.ok(graph.edges.length > 0, 'Unrelated periodic clocks must not produce any binding edge')
+    })
+  ) {
+    killed += 1
+  }
+
   return { killed, total }
 }
 
@@ -671,14 +1056,23 @@ function main(): void {
   runCheck('cross_modal_predictive_binder_lag_and_clusters', checkCrossModalPredictiveBinderLagAndClusters)
   runCheck('lazy_unpack_bridge_ring_bounds_and_dyadic_trace', checkLazyUnpackBridgeAndDyadicTrace)
   runCheck('modality_agnostic_channel_id_permutation_invariance', checkModalityAgnosticChannelIdPermutationInvariance)
+  runCheck('anti_collapse_surprise_and_merge_radius_hardening', checkAntiCollapseSurpriseAndMergeRadiusHardening)
+  runCheck(
+    'cross_modal_binder_rejects_periodic_clocks_and_binary_noise',
+    checkCrossModalBinderRejectsPeriodicClocksAndBinaryNoise,
+  )
+  runCheck(
+    'lazy_unpack_xor_unsolvable_negative_large_and_incremental',
+    checkLazyUnpackXorUnsolvableNegativeLargeAndIncremental,
+  )
 
   assert.equal(checksPassed, CHECKS_TOTAL)
   const mut = runNegativeControlMutants()
-  assert.equal(mut.killed, 4)
+  assert.equal(mut.killed, 7)
 
   console.log(
     `PASS discrete-tropical-jepa | checks=${checksPassed}/${CHECKS_TOTAL}` +
-      ` | lawvere=asymmetric | branching=0_blur | cross_modal=lag3 | lazy_unpack=1site_ok | mutants=${mut.killed}/${mut.total}`,
+      ` | lawvere=asymmetric | branching=0_blur | cross_modal=lag3 | lazy_unpack=1site_and_xor_ok | mutants=${mut.killed}/${mut.total}`,
   )
 }
 

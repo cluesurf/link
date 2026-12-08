@@ -8,37 +8,66 @@ namespace Link
 ## 1. Exact Integer CDF 5/3 Lifting Invertibility and Linear-Ramp Vanishing Detail
 -/
 
-/-- Exact integer CDF 5/3 lifting forward step for arbitrary even/odd lengths and boundary neighbor maps.
+/-- Optional index lookup returning `0` when no neighbor index exists (for example, `m = 0` on length-1 signals). -/
+def sampleOpt {k : Nat} (arr : Fin k → Int) : Option (Fin k) → Int
+  | some i => arr i
+  | none => 0
+
+/-- Canonical clamped left even-neighbor map `k ↦ min k (n - 1)` (returning `none` iff `n = 0`). -/
+def clampedLeftE (n m : Nat) (k : Fin m) : Option (Fin n) :=
+  if h : k.val < n then some ⟨k.val, h⟩
+  else if h0 : 0 < n then some ⟨n - 1, by omega⟩
+  else none
+
+/-- Canonical clamped right even-neighbor map `k ↦ min (k + 1) (n - 1)` (returning `none` iff `n = 0`). -/
+def clampedRightE (n m : Nat) (k : Fin m) : Option (Fin n) :=
+  if h : k.val + 1 < n then some ⟨k.val + 1, h⟩
+  else if h0 : 0 < n then some ⟨n - 1, by omega⟩
+  else none
+
+/-- Canonical clamped left detail-neighbor map `k ↦ max (k - 1) 0` clamped to `m - 1` (returning `none` iff `m = 0`). -/
+def clampedLeftD (n m : Nat) (k : Fin n) : Option (Fin m) :=
+  if h0 : 0 < m then
+    if k.val = 0 then some ⟨0, h0⟩
+    else if h : k.val - 1 < m then some ⟨k.val - 1, h⟩
+    else some ⟨m - 1, by omega⟩
+  else none
+
+/-- Canonical clamped right detail-neighbor map `k ↦ min k (m - 1)` (returning `none` iff `m = 0`). -/
+def clampedRightD (n m : Nat) (k : Fin n) : Option (Fin m) :=
+  if h0 : 0 < m then
+    if h : k.val < m then some ⟨k.val, h⟩
+    else some ⟨m - 1, by omega⟩
+  else none
+
+/-- Exact integer CDF 5/3 lifting forward step for arbitrary even/odd lengths (including `m = 0`
+length-1 and `n = m = 0` empty signals) and arbitrary optional boundary neighbor maps.
 Computes integer detail `d` via Euclidean floor predict, then updates coarse `s` via Euclidean floor update. -/
 def lifting53Fwd {n m : Nat}
-    (leftE rightE : Fin m → Fin n)
-    (leftD rightD : Fin n → Fin m)
+    (leftE rightE : Fin m → Option (Fin n))
+    (leftD rightD : Fin n → Option (Fin m))
     (pair : (Fin n → Int) × (Fin m → Int)) : (Fin n → Int) × (Fin m → Int) :=
   let even := pair.1
   let odd := pair.2
-  let d : Fin m → Int := fun k => odd k - Int.ediv (even (leftE k) + even (rightE k)) 2
-  let s : Fin n → Int := fun k => even k + Int.ediv (d (leftD k) + d (rightD k) + 2) 4
+  let d : Fin m → Int := fun k =>
+    odd k - Int.ediv (sampleOpt even (leftE k) + sampleOpt even (rightE k)) 2
+  let s : Fin n → Int := fun k =>
+    even k + Int.ediv (sampleOpt d (leftD k) + sampleOpt d (rightD k) + 2) 4
   (s, d)
 
 /-- Exact integer CDF 5/3 lifting inverse step: undoes the update to recover `even`, then undoes the predict
 to recover `odd`. -/
 def lifting53Inv {n m : Nat}
-    (leftE rightE : Fin m → Fin n)
-    (leftD rightD : Fin n → Fin m)
+    (leftE rightE : Fin m → Option (Fin n))
+    (leftD rightD : Fin n → Option (Fin m))
     (pair : (Fin n → Int) × (Fin m → Int)) : (Fin n → Int) × (Fin m → Int) :=
   let s := pair.1
   let d := pair.2
-  let even : Fin n → Int := fun k => s k - Int.ediv (d (leftD k) + d (rightD k) + 2) 4
-  let odd : Fin m → Int := fun k => d k + Int.ediv (even (leftE k) + even (rightE k)) 2
+  let even : Fin n → Int := fun k =>
+    s k - Int.ediv (sampleOpt d (leftD k) + sampleOpt d (rightD k) + 2) 4
+  let odd : Fin m → Int := fun k =>
+    d k + Int.ediv (sampleOpt even (leftE k) + sampleOpt even (rightE k)) 2
   (even, odd)
-
-/-- Concrete clamped neighbor map `k ↦ min (k + 1) 2` on `Fin 3`. -/
-def witnessRightE (k : Fin 3) : Fin 3 :=
-  if h : k.val + 1 < 3 then ⟨k.val + 1, h⟩ else ⟨2, by decide⟩
-
-/-- Concrete clamped neighbor map `k ↦ max (k - 1) 0` on `Fin 3`. -/
-def witnessLeftD (k : Fin 3) : Fin 3 :=
-  if k.val = 0 then ⟨0, by decide⟩ else ⟨k.val - 1, by omega⟩
 
 /-- Concrete 6-sample integer witness `[10, 15, 22, 19, 30, 31]`: even samples `(10, 22, 30)`. -/
 def witnessEven (k : Fin 3) : Int :=
@@ -63,7 +92,7 @@ def witnessRampOdd (k : Fin 3) : Int :=
   4 + 3 * (2 * (k.val : Int) + 1)
 
 private theorem lifting53_left_inv {n m : Nat}
-    (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+    (leftE rightE : Fin m → Option (Fin n)) (leftD rightD : Fin n → Option (Fin m))
     (even : Fin n → Int) (odd : Fin m → Int) :
     lifting53Inv leftE rightE leftD rightD
       (lifting53Fwd leftE rightE leftD rightD (even, odd)) = (even, odd) := by
@@ -72,26 +101,24 @@ private theorem lifting53_left_inv {n m : Nat}
       (fun k : Fin n =>
         even k +
             Int.ediv
-              ((odd (leftD k) - Int.ediv (even (leftE (leftD k)) + even (rightE (leftD k))) 2) +
-                (odd (rightD k) - Int.ediv (even (leftE (rightD k)) + even (rightE (rightD k))) 2) + 2)
+              (sampleOpt (fun j => odd j - Int.ediv (sampleOpt even (leftE j) + sampleOpt even (rightE j)) 2) (leftD k) +
+                sampleOpt (fun j => odd j - Int.ediv (sampleOpt even (leftE j) + sampleOpt even (rightE j)) 2) (rightD k) + 2)
               4 -
           Int.ediv
-            ((odd (leftD k) - Int.ediv (even (leftE (leftD k)) + even (rightE (leftD k))) 2) +
-              (odd (rightD k) - Int.ediv (even (leftE (rightD k)) + even (rightE (rightD k))) 2) + 2)
+            (sampleOpt (fun j => odd j - Int.ediv (sampleOpt even (leftE j) + sampleOpt even (rightE j)) 2) (leftD k) +
+              sampleOpt (fun j => odd j - Int.ediv (sampleOpt even (leftE j) + sampleOpt even (rightE j)) 2) (rightD k) + 2)
             4) = even := by
     funext k
     omega
   apply Prod.ext
   · exact hEven
   · funext k
-    have hLeft := congrFun hEven (leftE k)
-    have hRight := congrFun hEven (rightE k)
-    dsimp only at hLeft hRight ⊢
-    rw [hLeft, hRight]
+    dsimp only
+    rw [hEven]
     omega
 
 private theorem lifting53_right_inv {n m : Nat}
-    (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+    (leftE rightE : Fin m → Option (Fin n)) (leftD rightD : Fin n → Option (Fin m))
     (s : Fin n → Int) (d : Fin m → Int) :
     lifting53Fwd leftE rightE leftD rightD
       (lifting53Inv leftE rightE leftD rightD (s, d)) = (s, d) := by
@@ -100,21 +127,19 @@ private theorem lifting53_right_inv {n m : Nat}
       (fun k : Fin m =>
         d k +
             Int.ediv
-              ((s (leftE k) - Int.ediv (d (leftD (leftE k)) + d (rightD (leftE k)) + 2) 4) +
-                (s (rightE k) - Int.ediv (d (leftD (rightE k)) + d (rightD (rightE k)) + 2) 4))
+              (sampleOpt (fun j => s j - Int.ediv (sampleOpt d (leftD j) + sampleOpt d (rightD j) + 2) 4) (leftE k) +
+                sampleOpt (fun j => s j - Int.ediv (sampleOpt d (leftD j) + sampleOpt d (rightD j) + 2) 4) (rightE k))
               2 -
           Int.ediv
-            ((s (leftE k) - Int.ediv (d (leftD (leftE k)) + d (rightD (leftE k)) + 2) 4) +
-              (s (rightE k) - Int.ediv (d (leftD (rightE k)) + d (rightD (rightE k)) + 2) 4))
+            (sampleOpt (fun j => s j - Int.ediv (sampleOpt d (leftD j) + sampleOpt d (rightD j) + 2) 4) (leftE k) +
+              sampleOpt (fun j => s j - Int.ediv (sampleOpt d (leftD j) + sampleOpt d (rightD j) + 2) 4) (rightE k))
             2) = d := by
     funext k
     omega
   apply Prod.ext
   · funext k
-    have hLeft := congrFun hDetail (leftD k)
-    have hRight := congrFun hDetail (rightD k)
-    dsimp only at hLeft hRight ⊢
-    rw [hLeft, hRight]
+    dsimp only
+    rw [hDetail]
     omega
   · exact hDetail
 
@@ -133,41 +158,60 @@ private theorem lifting53_linear_ramp_detail_zero (a b k : Int) :
   omega
 
 /-- Exact Integer CDF 5/3 Lifting Invertibility Theorem:
-1. Left inverse: for arbitrary lengths `n, m` and arbitrary boundary neighbor maps `leftE, rightE, leftD, rightD`
-   (covering symmetric, clamped, and periodic boundaries uniformly), `lifting53Inv (lifting53Fwd (even, odd)) = (even, odd)`.
+1. Left inverse: for arbitrary lengths `n, m` (including inhabited `m = 0` length-1 signals via `Option`)
+   and arbitrary boundary neighbor maps `leftE, rightE, leftD, rightD` (covering clamped, symmetric, and
+   periodic boundaries uniformly), `lifting53Inv (lifting53Fwd (even, odd)) = (even, odd)`.
 2. Right inverse: `lifting53Fwd (lifting53Inv (s, d)) = (s, d)`, proving `lifting53Fwd` is an exact bijection on `ℤ^n × ℤ^m`.
 3. Linear-ramp compression: for every affine integer signal `x_i = a + b * i`, every interior predict detail vanishes identically.
-4. Concrete 6-sample witness `[10, 15, 22, 19, 30, 31]`: exact round-trip with non-zero details `(-1, -7, 1)`, contrasted
-   with exact zero interior details on linear ramp `[4, 7, 10, 13, 16, 19]`. -/
+4. Concrete witnesses:
+   - 6-sample signal `[10, 15, 22, 19, 30, 31]` under clamped boundaries: exact `approx = (10, 20, 29)`,
+     `detail = (-1, -7, 1)`, and exact round-trip recovery;
+   - Linear ramp `[4, 7, 10, 13, 16, 19]`: exact zero interior details;
+   - Non-vacuous length-1 (`n = 1, m = 0`) witness: `lifting53Fwd` preserves any scalar `v` identically and inverts bit-for-bit. -/
 theorem lifting_53_exact_integer_invertible :
     (∀ {n m : Nat}
-      (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+      (leftE rightE : Fin m → Option (Fin n)) (leftD rightD : Fin n → Option (Fin m))
       (even : Fin n → Int) (odd : Fin m → Int),
       lifting53Inv leftE rightE leftD rightD
         (lifting53Fwd leftE rightE leftD rightD (even, odd)) = (even, odd)) ∧
     (∀ {n m : Nat}
-      (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+      (leftE rightE : Fin m → Option (Fin n)) (leftD rightD : Fin n → Option (Fin m))
       (s : Fin n → Int) (d : Fin m → Int),
       lifting53Fwd leftE rightE leftD rightD
         (lifting53Inv leftE rightE leftD rightD (s, d)) = (s, d)) ∧
     (∀ (a b k : Int),
       (a + b * (2 * k + 1)) - Int.ediv ((a + b * (2 * k)) + (a + b * (2 * k + 2))) 2 = 0) ∧
-    (let fwd := lifting53Fwd id witnessRightE witnessLeftD id (witnessEven, witnessOdd)
-     let recov := lifting53Inv id witnessRightE witnessLeftD id fwd
+    (let fwd := lifting53Fwd (clampedLeftE 3 3) (clampedRightE 3 3) (clampedLeftD 3 3) (clampedRightD 3 3)
+       (witnessEven, witnessOdd)
+     let recov := lifting53Inv (clampedLeftE 3 3) (clampedRightE 3 3) (clampedLeftD 3 3) (clampedRightD 3 3) fwd
      (∀ i : Fin 3, recov.1 i = witnessEven i ∧ recov.2 i = witnessOdd i) ∧
+     fwd.1 ⟨0, by decide⟩ = 10 ∧ fwd.1 ⟨1, by decide⟩ = 20 ∧ fwd.1 ⟨2, by decide⟩ = 29 ∧
      fwd.2 ⟨0, by decide⟩ = -1 ∧ fwd.2 ⟨1, by decide⟩ = -7 ∧ fwd.2 ⟨2, by decide⟩ = 1 ∧
-     let rampFwd := lifting53Fwd id witnessRightE witnessLeftD id (witnessRampEven, witnessRampOdd)
-     rampFwd.2 ⟨0, by decide⟩ = 0 ∧ rampFwd.2 ⟨1, by decide⟩ = 0) := by
+     (let rampFwd := lifting53Fwd (clampedLeftE 3 3) (clampedRightE 3 3) (clampedLeftD 3 3) (clampedRightD 3 3)
+        (witnessRampEven, witnessRampOdd)
+      rampFwd.2 ⟨0, by decide⟩ = 0 ∧ rampFwd.2 ⟨1, by decide⟩ = 0) ∧
+     (∀ v : Int,
+       let fwd1 := lifting53Fwd (clampedLeftE 1 0) (clampedRightE 1 0) (clampedLeftD 1 0) (clampedRightD 1 0)
+         (fun _ => v, Fin.elim0)
+       let recov1 := lifting53Inv (clampedLeftE 1 0) (clampedRightE 1 0) (clampedLeftD 1 0) (clampedRightD 1 0) fwd1
+       fwd1.1 ⟨0, by decide⟩ = v ∧ recov1.1 ⟨0, by decide⟩ = v)) := by
   refine ⟨fun leftE rightE leftD rightD even odd =>
       lifting53_left_inv leftE rightE leftD rightD even odd,
     fun leftE rightE leftD rightD s d =>
       lifting53_right_inv leftE rightE leftD rightD s d,
     lifting53_linear_ramp_detail_zero,
     ?_⟩
-  refine ⟨?_, by decide, by decide, by decide, by decide, by decide⟩
-  intro i
-  rw [lifting53_left_inv]
-  exact ⟨rfl, rfl⟩
+  refine ⟨?_, by decide, by decide, by decide, by decide, by decide, by decide, ⟨by decide, by decide⟩, ?_⟩
+  · intro i
+    rw [lifting53_left_inv]
+    exact ⟨rfl, rfl⟩
+  · intro v
+    have hEd : Int.ediv (0 + 0 + 2 : Int) 4 = 0 := by decide
+    constructor
+    · simp only [lifting53Fwd, clampedLeftD, clampedRightD, sampleOpt, Nat.lt_irrefl, ↓reduceDIte]
+      rw [hEd]
+      omega
+    · rw [lifting53_left_inv]
 
 /-!
 ## 2. Exact Ordinal Census Invariance Under Strictly Monotone Gain
@@ -187,9 +231,11 @@ def censusTrit (a b : Int) : Fin 3 :=
 def censusSignature {P : Type} (f : P → Int) (offsets : List (P → P)) (p : P) : List Bool :=
   offsets.map (fun shift => censusBit (f p) (f (shift p)))
 
-/-- Ternary ordinal census signature of field `f : P → Int` over stencil `offsets` at site `p`. -/
+/-- Ternary ordinal census signature of field `f : P → Int` over stencil `offsets` at site `p`,
+comparing neighbor `f (shift p)` against center `f p` (`0` for `<`, `1` for `=`, `2` for `>`),
+matching the Rust and TypeScript ternary census convention bit-for-bit. -/
 def censusTritSignature {P : Type} (f : P → Int) (offsets : List (P → P)) (p : P) : List (Fin 3) :=
-  offsets.map (fun shift => censusTrit (f p) (f (shift p)))
+  offsets.map (fun shift => censusTrit (f (shift p)) (f p))
 
 /-- Strict monotonicity of an integer intensity transfer function `g : Int → Int`. -/
 def IsStrictlyMonotone (g : Int → Int) : Prop :=
@@ -272,7 +318,7 @@ private theorem census_invariance_of_monotone {P : Type}
   · unfold censusTritSignature
     apply List.map_congr_left
     intro shift _
-    exact censusTrit_monotone hMono (f p) (f (shift p))
+    exact censusTrit_monotone hMono (f (shift p)) (f p)
 
 private theorem affine_pos_strictly_monotone (a b : Int) (ha : 0 < a) :
     IsStrictlyMonotone (fun x => a * x + b) := by
@@ -992,24 +1038,40 @@ theorem tropical_jepa_spohn_uncertainty_sound :
     omega
 
 /-!
-## 5. Multi-Rate Causal Transport Delay Identifiability
+## 5. Multi-Rate Causal Transport Delay Identifiability (Unknown Transducer)
 -/
 
-/-- Exact integer discrepancy count for candidate transport lag `lag` over ticks
-`[startTick, startTick + window)`: counts ticks `t` where `obs (t + lag) ≠ f (act t)`. -/
-def delayDiscrepancy {A O : Type} [DecidableEq O]
-    (act : Nat → A) (obs : Nat → O) (f : A → O)
-    (startTick lag window : Nat) : Nat :=
-  ((List.range window).filter (fun k =>
-    decide (obs (startTick + k + lag) ≠ f (act (startTick + k))))).length
+/-- Exact transducer-free functional contradiction count for candidate transport lag `lag`
+between a base-rate driver `driver : Nat → A` and an observer `obs : Nat → O` sampled at
+integer stride `stride` over an arbitrary finite sample schedule `samples : List Nat`:
+counts ordered sample pairs `(i, j) ∈ samples × samples` whose candidate causal driver values
+collide (`driver (stride * i - lag) = driver (stride * j - lag)`) yet whose observations
+disagree (`obs i ≠ obs j`). Takes ZERO reference to any transducer `f : A → O`. -/
+def scheduleContradictionCount {A O : Type} [DecidableEq A] [DecidableEq O]
+    (driver : Nat → A) (obs : Nat → O) (stride : Nat) (samples : List Nat) (lag : Nat) : Nat :=
+  (samples.map (fun i =>
+    (samples.filter (fun j =>
+      decide (driver (stride * i - lag) = driver (stride * j - lag) ∧ obs i ≠ obs j))).length)).sum
 
-/-- Concrete aperiodic binary driver over ticks `t : Nat` (`true` at `3, 4, 6, 9`). -/
-def witnessDelayAct (t : Nat) : Bool :=
-  decide (t = 3 ∨ t = 4 ∨ t = 6 ∨ t = 9)
+/-- Multi-rate transducer-free functional contradiction count on observer sample window
+`[maxLag, maxLag + window)` sampled at integer cadence `stride ≥ 1`. -/
+def contradictionCount {A O : Type} [DecidableEq A] [DecidableEq O]
+    (driver : Nat → A) (obs : Nat → O) (stride maxLag window lag : Nat) : Nat :=
+  scheduleContradictionCount driver obs stride
+    ((List.range window).map (fun i => maxLag + i)) lag
 
-/-- Concrete delayed observation with true transport delay `Δ = 2`: `obs t = act (t - 2)` for `t ≥ 2`. -/
-def witnessDelayObs (t : Nat) : Bool :=
-  if 2 ≤ t then witnessDelayAct (t - 2) else false
+/-- Concrete aperiodic binary base-rate driver over ticks `t : Nat`. -/
+def witnessMultiRateDriver (t : Nat) : Bool :=
+  decide (t = 7 ∨ t = 9 ∨ t = 13 ∨ t = 15 ∨ t = 16 ∨ t = 20 ∨ t = 21 ∨ t = 25)
+
+/-- Concrete non-identity unknown transducer `f(b) = !b` (NOT passed to `contradictionCount`). -/
+def witnessMultiRateF (b : Bool) : Bool :=
+  !b
+
+/-- Concrete slow multi-rate observer sampled at stride `r = 2` with sub-sample causal transport
+delay `Δ = 3`: `obs k = f (driver (2 * k - 3))` for all `2 * k ≥ 3`. -/
+def witnessMultiRateObs (k : Nat) : Bool :=
+  if 3 ≤ 2 * k then witnessMultiRateF (witnessMultiRateDriver (2 * k - 3)) else false
 
 private theorem list_filter_pos_of_mem {α : Type} (l : List α) (p : α → Bool) (x : α)
     (hx : x ∈ l) (hp : p x = true) :
@@ -1032,71 +1094,181 @@ private theorem list_filter_pos_of_mem {α : Type} (l : List α) (p : α → Boo
         simp only [↓reduceIte, List.length_cons]
         omega
 
-private theorem delayDiscrepancy_zero_at_true {A O : Type} [DecidableEq O]
-    (act : Nat → A) (obs : Nat → O) (f : A → O)
-    (Δ startTick window : Nat)
-    (hCausal : ∀ t : Nat, Δ ≤ t → obs t = f (act (t - Δ))) :
-    delayDiscrepancy act obs f startTick Δ window = 0 := by
-  unfold delayDiscrepancy
-  have hFalse :
-      (fun k : Nat => decide (obs (startTick + k + Δ) ≠ f (act (startTick + k)))) =
-      (fun _ => false) := by
-    funext k
-    have hGe : Δ ≤ startTick + k + Δ := by omega
-    have hEq := hCausal (startTick + k + Δ) hGe
-    rw [Nat.add_sub_cancel] at hEq
-    simp [hEq]
-  rw [hFalse, list_filter_false_length]
+private theorem list_sum_map_pos_of_mem {α : Type} (l : List α) (f : α → Nat) (x : α)
+    (hx : x ∈ l) (hPos : 0 < f x) :
+    0 < (l.map f).sum := by
+  induction l with
+  | nil => cases hx
+  | cons a rest ih =>
+    simp only [List.map_cons, List.sum_cons]
+    cases hx with
+    | head => omega
+    | tail _ hMem =>
+      have hRest := ih hMem
+      omega
 
-/-- Multi-Rate Causal Transport Delay Identifiability Theorem:
-1. Exact zero discrepancy at true delay `Δ`: for any causal plant `obs t = f (act (t - Δ))` (`t ≥ Δ`),
-   `delayDiscrepancy act obs f maxLag Δ window = 0`.
-2. Strict identifiability and unique global minimizer: if `Δ ≤ maxLag` and an aperiodic driver witnesses
-   at least one discrepancy tick in `[maxLag, maxLag + window)` for every wrong lag `δ ≠ Δ` (`δ ≤ maxLag`),
-   then `0 < delayDiscrepancy ... δ window` for all `δ ≠ Δ`, `delayDiscrepancy ... δ window = 0 ↔ δ = Δ`,
-   and `Δ` is the unique global minimizer on `[0, maxLag]`.
-3. Concrete witness (`maxLag = 3, window = 8, Δ = 2`): exact discrepancy `0` at `δ = 2` and strictly
-   positive discrepancies (`5, 6, 5`) at `δ = 0, 1, 3`. -/
+private theorem list_filter_false_on_mem {α : Type} (l : List α) (p : α → Bool)
+    (hAll : ∀ x, x ∈ l → p x = false) :
+    (l.filter p).length = 0 := by
+  induction l with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [List.filter_cons, hAll a (List.Mem.head rest)]
+    exact ih (fun y hy => hAll y (List.Mem.tail a hy))
+
+private theorem list_sum_map_zero_of_all {α : Type} (l : List α) (f : α → Nat)
+    (hAll : ∀ x, x ∈ l → f x = 0) :
+    (l.map f).sum = 0 := by
+  induction l with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [List.map_cons, List.sum_cons, hAll a (List.Mem.head rest), Nat.zero_add]
+    exact ih (fun y hy => hAll y (List.Mem.tail a hy))
+
+private theorem scheduleContradictionCount_zero_at_true {A O : Type} [DecidableEq A] [DecidableEq O]
+    (driver : Nat → A) (obs : Nat → O) (f : A → O)
+    (stride Δ : Nat) (samples : List Nat)
+    (hSamples : ∀ k, k ∈ samples → Δ ≤ stride * k)
+    (hCausal : ∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) :
+    scheduleContradictionCount driver obs stride samples Δ = 0 := by
+  unfold scheduleContradictionCount
+  apply list_sum_map_zero_of_all
+  intro i hi
+  apply list_filter_false_on_mem
+  intro j hj
+  have hObsI := hCausal i (hSamples i hi)
+  have hObsJ := hCausal j (hSamples j hj)
+  by_cases hColl : driver (stride * i - Δ) = driver (stride * j - Δ)
+  · have hEqObs : obs i = obs j := by
+      rw [hObsI, hObsJ, hColl]
+    simp [hColl, hEqObs]
+  · simp [hColl]
+
+private theorem stride_mul_ge_of_pos {stride maxLag Δ i : Nat}
+    (hStride : 1 ≤ stride) (hDelta : Δ ≤ maxLag) :
+    Δ ≤ stride * (maxLag + i) := by
+  have h1 : maxLag + i ≤ stride * (maxLag + i) := by
+    calc
+      maxLag + i = 1 * (maxLag + i) := (Nat.one_mul _).symm
+      _ ≤ stride * (maxLag + i) := Nat.mul_le_mul_right (maxLag + i) hStride
+  omega
+
+private theorem contradictionCount_zero_at_true {A O : Type} [DecidableEq A] [DecidableEq O]
+    (driver : Nat → A) (obs : Nat → O) (f : A → O)
+    (stride Δ maxLag window : Nat)
+    (hStride : 1 ≤ stride)
+    (hDelta : Δ ≤ maxLag)
+    (hCausal : ∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) :
+    contradictionCount driver obs stride maxLag window Δ = 0 := by
+  unfold contradictionCount
+  apply scheduleContradictionCount_zero_at_true driver obs f stride Δ _ _ hCausal
+  intro k hk
+  rcases List.mem_map.mp hk with ⟨i, _, rfl⟩
+  exact stride_mul_ge_of_pos hStride hDelta
+
+/-- Multi-Rate Causal Transport Delay Identifiability Theorem (Unknown Transducer):
+1. Zero contradictions at true delay `Δ` for ANY unknown transducer `f : A → O` and ANY finite
+   multi-rate or irregular sample schedule `samples` (and in particular on window `[maxLag, maxLag + window)`
+   at any integer stride `stride ≥ 1`): `contradictionCount driver obs stride maxLag window Δ = 0`
+   with ZERO reference to `f`.
+2. Unknown-transducer strict identifiability and unique global minimizer: if `stride ≥ 1`, `Δ ≤ maxLag`,
+   and for every wrong lag `δ ≠ Δ` (`δ ≤ maxLag`) there exist two sample instants colliding under `δ`
+   (`driver (stride * (maxLag + i) - δ) = driver (stride * (maxLag + j) - δ)`) whose outputs disagree
+   (`f (driver (stride * (maxLag + i) - Δ)) ≠ f (driver (stride * (maxLag + j) - Δ))`), then:
+   - `0 < contradictionCount driver obs stride maxLag window δ` for all `δ ≠ Δ`;
+   - NO unknown function `g : A → O` whatsoever can explain lag `δ` on the window;
+   - `contradictionCount ... δ = 0 ↔ δ = Δ`;
+   - `Δ` is the UNIQUE global minimizer of transducer-free `contradictionCount` on `[0, maxLag]`.
+3. Concrete multi-rate witness (`stride = 2, Δ = 3, maxLag = 5, window = 10`, unknown `f = Bool.not`
+   NOT passed to `contradictionCount`): exact `0` contradictions at `δ = 3`, strictly positive
+   contradictions at every wrong lag `δ ∈ {0, 1, 2, 4, 5}`, and exact `= 0 ↔ δ = 3` characterization. -/
 theorem multi_rate_causal_delay_identifiability :
-    (∀ {A O : Type} [DecidableEq O]
-      (act : Nat → A) (obs : Nat → O) (f : A → O)
-      (Δ maxLag window : Nat),
-      (∀ t : Nat, Δ ≤ t → obs t = f (act (t - Δ))) →
-      delayDiscrepancy act obs f maxLag Δ window = 0) ∧
-    (∀ {A O : Type} [DecidableEq O]
-      (act : Nat → A) (obs : Nat → O) (f : A → O)
-      (Δ maxLag window : Nat),
+    (∀ {A O : Type} [DecidableEq A] [DecidableEq O]
+      (driver : Nat → A) (obs : Nat → O) (f : A → O)
+      (stride Δ : Nat) (samples : List Nat),
+      (∀ k, k ∈ samples → Δ ≤ stride * k) →
+      (∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) →
+      scheduleContradictionCount driver obs stride samples Δ = 0) ∧
+    (∀ {A O : Type} [DecidableEq A] [DecidableEq O]
+      (driver : Nat → A) (obs : Nat → O) (f : A → O)
+      (stride Δ maxLag window : Nat),
+      1 ≤ stride →
       Δ ≤ maxLag →
-      (∀ t : Nat, Δ ≤ t → obs t = f (act (t - Δ))) →
+      (∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) →
+      contradictionCount driver obs stride maxLag window Δ = 0) ∧
+    (∀ {A O : Type} [DecidableEq A] [DecidableEq O]
+      (driver : Nat → A) (obs : Nat → O) (f : A → O)
+      (stride Δ maxLag window : Nat),
+      1 ≤ stride →
+      Δ ≤ maxLag →
+      (∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) →
       (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
-        ∃ k : Nat, k < window ∧ f (act (maxLag + k + δ - Δ)) ≠ f (act (maxLag + k))) →
-      (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ → 0 < delayDiscrepancy act obs f maxLag δ window) ∧
-      (∀ δ : Nat, δ ≤ maxLag → (delayDiscrepancy act obs f maxLag δ window = 0 ↔ δ = Δ)) ∧
+        ∃ i j : Nat, i < window ∧ j < window ∧
+          driver (stride * (maxLag + i) - δ) = driver (stride * (maxLag + j) - δ) ∧
+          f (driver (stride * (maxLag + i) - Δ)) ≠ f (driver (stride * (maxLag + j) - Δ))) →
+      (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
+        0 < contradictionCount driver obs stride maxLag window δ) ∧
+      (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
+        ∀ g : A → O, ¬ (∀ t : Nat, t < window →
+          obs (maxLag + t) = g (driver (stride * (maxLag + t) - δ)))) ∧
+      (∀ δ : Nat, δ ≤ maxLag →
+        (contradictionCount driver obs stride maxLag window δ = 0 ↔ δ = Δ)) ∧
       (∀ δ : Nat, δ ≤ maxLag →
         (∀ δ' : Nat, δ' ≤ maxLag →
-          delayDiscrepancy act obs f maxLag δ window ≤
-          delayDiscrepancy act obs f maxLag δ' window) →
+          contradictionCount driver obs stride maxLag window δ ≤
+          contradictionCount driver obs stride maxLag window δ') →
         δ = Δ)) ∧
-    (delayDiscrepancy witnessDelayAct witnessDelayObs id 3 2 8 = 0 ∧
-      0 < delayDiscrepancy witnessDelayAct witnessDelayObs id 3 0 8 ∧
-      0 < delayDiscrepancy witnessDelayAct witnessDelayObs id 3 1 8 ∧
-      0 < delayDiscrepancy witnessDelayAct witnessDelayObs id 3 3 8) := by
-  refine ⟨fun act obs f Δ maxLag window hCausal =>
-      delayDiscrepancy_zero_at_true act obs f Δ maxLag window hCausal,
+    (contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 3 = 0 ∧
+      0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 0 ∧
+      0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 1 ∧
+      0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 2 ∧
+      0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 4 ∧
+      0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 5 ∧
+      (∀ δ : Nat, δ ≤ 5 →
+        (contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3))) := by
+  refine ⟨fun driver obs f stride Δ samples hSamples hCausal =>
+      scheduleContradictionCount_zero_at_true driver obs f stride Δ samples hSamples hCausal,
+    fun driver obs f stride Δ maxLag window hStride hDelta hCausal =>
+      contradictionCount_zero_at_true driver obs f stride Δ maxLag window hStride hDelta hCausal,
     ?_, ?_⟩
-  · intro A O _ act obs f Δ maxLag window hDelta hCausal hAperiodic
-    have hZero := delayDiscrepancy_zero_at_true act obs f Δ maxLag window hCausal
+  · intro A O _ _ driver obs f stride Δ maxLag window hStride hDelta hCausal hDist
+    have hZero := contradictionCount_zero_at_true driver obs f stride Δ maxLag window hStride hDelta hCausal
     have hPos : ∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
-        0 < delayDiscrepancy act obs f maxLag δ window := by
+        0 < contradictionCount driver obs stride maxLag window δ := by
       intro δ hLe hNe
-      let ⟨k, hkLt, hkNe⟩ := hAperiodic δ hLe hNe
-      unfold delayDiscrepancy
-      apply list_filter_pos_of_mem (List.range window) _ k (List.mem_range.mpr hkLt)
-      have hGe : Δ ≤ maxLag + k + δ := by omega
-      have hObs := hCausal (maxLag + k + δ) hGe
-      rw [hObs]
-      simp [hkNe]
-    refine ⟨hPos, ?_, ?_⟩
+      let ⟨i, j, hi, hj, hColl, hDiff⟩ := hDist δ hLe hNe
+      have hObsI : obs (maxLag + i) = f (driver (stride * (maxLag + i) - Δ)) :=
+        hCausal (maxLag + i) (stride_mul_ge_of_pos hStride hDelta)
+      have hObsJ : obs (maxLag + j) = f (driver (stride * (maxLag + j) - Δ)) :=
+        hCausal (maxLag + j) (stride_mul_ge_of_pos hStride hDelta)
+      have hObsNe : obs (maxLag + i) ≠ obs (maxLag + j) := by
+        rw [hObsI, hObsJ]
+        exact hDiff
+      unfold contradictionCount scheduleContradictionCount
+      let samples := (List.range window).map (fun t => maxLag + t)
+      have hMemI : maxLag + i ∈ samples :=
+        List.mem_map_of_mem (List.mem_range.mpr hi)
+      have hMemJ : maxLag + j ∈ samples :=
+        List.mem_map_of_mem (List.mem_range.mpr hj)
+      apply list_sum_map_pos_of_mem samples _ (maxLag + i) hMemI
+      apply list_filter_pos_of_mem samples _ (maxLag + j) hMemJ
+      simp [hColl, hObsNe]
+    have hNoG : ∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
+        ∀ g : A → O, ¬ (∀ t : Nat, t < window →
+          obs (maxLag + t) = g (driver (stride * (maxLag + t) - δ))) := by
+      intro δ hLe hNe g hExplains
+      let ⟨i, j, hi, hj, hColl, hDiff⟩ := hDist δ hLe hNe
+      have hObsI : obs (maxLag + i) = f (driver (stride * (maxLag + i) - Δ)) :=
+        hCausal (maxLag + i) (stride_mul_ge_of_pos hStride hDelta)
+      have hObsJ : obs (maxLag + j) = f (driver (stride * (maxLag + j) - Δ)) :=
+        hCausal (maxLag + j) (stride_mul_ge_of_pos hStride hDelta)
+      have hGi := hExplains i hi
+      have hGj := hExplains j hj
+      have hEqObs : obs (maxLag + i) = obs (maxLag + j) := by
+        rw [hGi, hGj, hColl]
+      rw [hObsI, hObsJ] at hEqObs
+      exact hDiff hEqObs
+    refine ⟨hPos, hNoG, ?_, ?_⟩
     · intro δ hLe
       constructor
       · intro hDisc0
@@ -1114,6 +1286,26 @@ theorem multi_rate_causal_delay_identifiability :
       · exact hEq
       · have hGt := hPos δ hLe hEq
         omega
-  · exact ⟨by decide, by decide, by decide, by decide⟩
+  · have h0 : 0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 0 := by decide
+    have h1 : 0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 1 := by decide
+    have h2 : 0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 2 := by decide
+    have h3 : contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 3 = 0 := by decide
+    have h4 : 0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 4 := by decide
+    have h5 : 0 < contradictionCount witnessMultiRateDriver witnessMultiRateObs 2 5 10 5 := by decide
+    refine ⟨h3, h0, h1, h2, h4, h5, ?_⟩
+    intro δ hLe
+    constructor
+    · intro hZ
+      match δ with
+      | 0 => omega
+      | 1 => omega
+      | 2 => omega
+      | 3 => rfl
+      | 4 => omega
+      | 5 => omega
+      | n + 6 => omega
+    · intro hEq
+      rw [hEq]
+      exact h3
 
 end Link

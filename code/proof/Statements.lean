@@ -384,25 +384,54 @@ private def pinnedTypeChecks : List Unit := [
     ∀ (b : Nat), 1 ≤ b → (b + 2) * b < (b + 1) * (b + 1)),
   checkHeadline (Link.lifting_53_exact_integer_invertible :
     (∀ {n m : Nat}
-      (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+      (leftE rightE : Fin m → Option (Fin n)) (leftD rightD : Fin n → Option (Fin m))
       (even : Fin n → Int) (odd : Fin m → Int),
       Link.lifting53Inv leftE rightE leftD rightD
         (Link.lifting53Fwd leftE rightE leftD rightD (even, odd)) = (even, odd)) ∧
     (∀ {n m : Nat}
-      (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+      (leftE rightE : Fin m → Option (Fin n)) (leftD rightD : Fin n → Option (Fin m))
       (s : Fin n → Int) (d : Fin m → Int),
       Link.lifting53Fwd leftE rightE leftD rightD
         (Link.lifting53Inv leftE rightE leftD rightD (s, d)) = (s, d)) ∧
     (∀ (a b k : Int),
       (a + b * (2 * k + 1)) - Int.ediv ((a + b * (2 * k)) + (a + b * (2 * k + 2))) 2 = 0) ∧
-    (let fwd := Link.lifting53Fwd id Link.witnessRightE Link.witnessLeftD id
-       (Link.witnessEven, Link.witnessOdd)
-     let recov := Link.lifting53Inv id Link.witnessRightE Link.witnessLeftD id fwd
+    (let fwd := Link.lifting53Fwd (Link.clampedLeftE 3 3) (Link.clampedRightE 3 3)
+       (Link.clampedLeftD 3 3) (Link.clampedRightD 3 3) (Link.witnessEven, Link.witnessOdd)
+     let recov := Link.lifting53Inv (Link.clampedLeftE 3 3) (Link.clampedRightE 3 3)
+       (Link.clampedLeftD 3 3) (Link.clampedRightD 3 3) fwd
      (∀ i : Fin 3, recov.1 i = Link.witnessEven i ∧ recov.2 i = Link.witnessOdd i) ∧
+     fwd.1 ⟨0, by decide⟩ = 10 ∧ fwd.1 ⟨1, by decide⟩ = 20 ∧ fwd.1 ⟨2, by decide⟩ = 29 ∧
      fwd.2 ⟨0, by decide⟩ = -1 ∧ fwd.2 ⟨1, by decide⟩ = -7 ∧ fwd.2 ⟨2, by decide⟩ = 1 ∧
-     let rampFwd := Link.lifting53Fwd id Link.witnessRightE Link.witnessLeftD id
-       (Link.witnessRampEven, Link.witnessRampOdd)
-     rampFwd.2 ⟨0, by decide⟩ = 0 ∧ rampFwd.2 ⟨1, by decide⟩ = 0)),
+     (let rampFwd := Link.lifting53Fwd (Link.clampedLeftE 3 3) (Link.clampedRightE 3 3)
+        (Link.clampedLeftD 3 3) (Link.clampedRightD 3 3) (Link.witnessRampEven, Link.witnessRampOdd)
+      rampFwd.2 ⟨0, by decide⟩ = 0 ∧ rampFwd.2 ⟨1, by decide⟩ = 0) ∧
+     (∀ v : Int,
+       let fwd1 := Link.lifting53Fwd (Link.clampedLeftE 1 0) (Link.clampedRightE 1 0)
+         (Link.clampedLeftD 1 0) (Link.clampedRightD 1 0) (fun _ => v, Fin.elim0)
+       let recov1 := Link.lifting53Inv (Link.clampedLeftE 1 0) (Link.clampedRightE 1 0)
+         (Link.clampedLeftD 1 0) (Link.clampedRightD 1 0) fwd1
+       fwd1.1 ⟨0, by decide⟩ = v ∧ recov1.1 ⟨0, by decide⟩ = v))),
+  checkHeadline (Link.census_monotone_gain_invariance :
+    (∀ {P : Type} (f : P → Int) (offsets : List (P → P)) (p : P) (g : Int → Int),
+      Link.IsStrictlyMonotone g →
+      Link.censusSignature (fun q => g (f q)) offsets p = Link.censusSignature f offsets p ∧
+      Link.censusTritSignature (fun q => g (f q)) offsets p = Link.censusTritSignature f offsets p) ∧
+    (∀ (a b : Int), 0 < a →
+      Link.IsStrictlyMonotone (fun x => a * x + b) ∧
+      ∀ {P : Type} (f : P → Int) (offsets : List (P → P)) (p : P),
+        Link.censusSignature (fun q => a * f q + b) offsets p = Link.censusSignature f offsets p ∧
+        Link.censusTritSignature (fun q => a * f q + b) offsets p = Link.censusTritSignature f offsets p) ∧
+    (Link.IsStrictlyMonotone (fun x => x * x * x + x) ∧
+      ∀ {P : Type} (f : P → Int) (offsets : List (P → P)) (p : P),
+        Link.censusSignature (fun q => f q * f q * f q + f q) offsets p = Link.censusSignature f offsets p ∧
+        Link.censusTritSignature (fun q => f q * f q * f q + f q) offsets p =
+          Link.censusTritSignature f offsets p) ∧
+    (Link.censusSignature Link.censusWitnessField Link.censusWitnessOffsets ⟨0, by decide⟩ = [true] ∧
+      Link.censusSignature (fun q => -(Link.censusWitnessField q)) Link.censusWitnessOffsets ⟨0, by decide⟩ = [false] ∧
+      Link.censusSignature (fun q => -(Link.censusWitnessField q)) Link.censusWitnessOffsets ⟨0, by decide⟩ ≠
+        Link.censusSignature Link.censusWitnessField Link.censusWitnessOffsets ⟨0, by decide⟩ ∧
+      Link.censusTritSignature (fun q => -(Link.censusWitnessField q)) Link.censusWitnessOffsets ⟨0, by decide⟩ ≠
+        Link.censusTritSignature Link.censusWitnessField Link.censusWitnessOffsets ⟨0, by decide⟩)),
   checkHeadline (Link.discrete_jepa_dispersion_prevents_collapse :
     (∀ {N K : Nat} (enc : Fin N → Fin K),
       ((List.finRange K).map (Link.codeOcc enc)).sum = N ∧
@@ -417,7 +446,80 @@ private def pinnedTypeChecks : List Unit := [
       2 ≤ K → 1 ≤ m → Link.IsDispersed enc m →
       K * m ≤ N ∧
       K * (K - 1) * m * m ≤ Link.separatedPairCount enc ∧
-      0 < Link.separatedPairCount enc))
+      0 < Link.separatedPairCount enc)),
+  checkHeadline (Link.tropical_jepa_spohn_uncertainty_sound :
+    (∀ {S L : Type} {m : Nat}
+      (ML : Link.LawvereSpace L) (rank : Fin (m + 1) → Link.Cost)
+      (pred : S → Fin (m + 1) → L) (enc : S → L)
+      (x y1 y2 : S) (Δ : Link.Cost),
+      Link.Cost.le (ML.dist (enc y1) (enc y2)) Δ →
+      Link.Cost.le (Link.jepaEnergy ML rank pred enc x y2)
+        (Link.Cost.add (Link.jepaEnergy ML rank pred enc x y1) Δ)) ∧
+    (∀ {S L : Type} {m : Nat}
+      (MS : Link.LawvereSpace S) (ML : Link.LawvereSpace L) (rank : Fin (m + 1) → Link.Cost)
+      (pred : S → Fin (m + 1) → L) (enc : S → L),
+      (∀ z : Fin (m + 1), Link.IsOneLipschitz MS ML (fun s => pred s z)) →
+      ∀ x1 x2 y : S,
+        Link.Cost.le (Link.jepaEnergy ML rank pred enc x2 y)
+          (Link.Cost.add (MS.dist x2 x1) (Link.jepaEnergy ML rank pred enc x1 y))) ∧
+    (Link.jepaEnergy Link.intL1Lawvere Link.branchSpohnRank Link.branchTwoPred id 0 (-10) = Link.Cost.finite 0 ∧
+      Link.jepaEnergy Link.intL1Lawvere Link.branchSpohnRank Link.branchTwoPred id 0 10 = Link.Cost.finite 0 ∧
+      (∀ p : Int, 10 ≤ Nat.max (p - (-10)).natAbs (p - 10).natAbs ∧ (0 : Nat) < 10) ∧
+      (∀ pred1 : Int → Fin 1 → Int,
+        Link.Cost.le (Link.Cost.finite 10)
+          (Link.Cost.max
+            (Link.jepaEnergy Link.intL1Lawvere (fun _ => Link.Cost.finite 0) pred1 id 0 (-10))
+            (Link.jepaEnergy Link.intL1Lawvere (fun _ => Link.Cost.finite 0) pred1 id 0 10)))) ∧
+    (Link.irrevLawvere.dist 0 5 = Link.Cost.finite 1 ∧
+      Link.irrevLawvere.dist 5 0 = Link.Cost.inf ∧
+      Link.irrevLawvere.dist 0 5 ≠ Link.irrevLawvere.dist 5 0 ∧
+      Link.jepaEnergy Link.irrevLawvere (fun _ : Fin 1 => Link.Cost.finite 0) (fun s _ => s) id 0 5 = Link.Cost.finite 1 ∧
+      Link.jepaEnergy Link.irrevLawvere (fun _ : Fin 1 => Link.Cost.finite 0) (fun s _ => s) id 5 0 = Link.Cost.inf ∧
+      ∀ f : Int → Int, Link.intL1Lawvere.dist (f 0) (f 5) = Link.intL1Lawvere.dist (f 5) (f 0))),
+  checkHeadline (Link.multi_rate_causal_delay_identifiability :
+    (∀ {A O : Type} [DecidableEq A] [DecidableEq O]
+      (driver : Nat → A) (obs : Nat → O) (f : A → O)
+      (stride Δ : Nat) (samples : List Nat),
+      (∀ k, k ∈ samples → Δ ≤ stride * k) →
+      (∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) →
+      Link.scheduleContradictionCount driver obs stride samples Δ = 0) ∧
+    (∀ {A O : Type} [DecidableEq A] [DecidableEq O]
+      (driver : Nat → A) (obs : Nat → O) (f : A → O)
+      (stride Δ maxLag window : Nat),
+      1 ≤ stride →
+      Δ ≤ maxLag →
+      (∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) →
+      Link.contradictionCount driver obs stride maxLag window Δ = 0) ∧
+    (∀ {A O : Type} [DecidableEq A] [DecidableEq O]
+      (driver : Nat → A) (obs : Nat → O) (f : A → O)
+      (stride Δ maxLag window : Nat),
+      1 ≤ stride →
+      Δ ≤ maxLag →
+      (∀ k : Nat, Δ ≤ stride * k → obs k = f (driver (stride * k - Δ))) →
+      (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
+        ∃ i j : Nat, i < window ∧ j < window ∧
+          driver (stride * (maxLag + i) - δ) = driver (stride * (maxLag + j) - δ) ∧
+          f (driver (stride * (maxLag + i) - Δ)) ≠ f (driver (stride * (maxLag + j) - Δ))) →
+      (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
+        0 < Link.contradictionCount driver obs stride maxLag window δ) ∧
+      (∀ δ : Nat, δ ≤ maxLag → δ ≠ Δ →
+        ∀ g : A → O, ¬ (∀ t : Nat, t < window →
+          obs (maxLag + t) = g (driver (stride * (maxLag + t) - δ)))) ∧
+      (∀ δ : Nat, δ ≤ maxLag →
+        (Link.contradictionCount driver obs stride maxLag window δ = 0 ↔ δ = Δ)) ∧
+      (∀ δ : Nat, δ ≤ maxLag →
+        (∀ δ' : Nat, δ' ≤ maxLag →
+          Link.contradictionCount driver obs stride maxLag window δ ≤
+          Link.contradictionCount driver obs stride maxLag window δ') →
+        δ = Δ)) ∧
+    (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 3 = 0 ∧
+      0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 0 ∧
+      0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 1 ∧
+      0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 2 ∧
+      0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 4 ∧
+      0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 5 ∧
+      (∀ δ : Nat, δ ≤ 5 →
+        (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3))))
 ]
 
 /-- Total headline theorem manifest across all 16 Link modules (85 headline theorems). -/
@@ -440,7 +542,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`85`) and pinned type checks (`16`). -/
+/-- Certified total headline theorem count (`85`) and pinned type checks (`19`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 85 ∧ pinnedTypeChecks.length = 16 :=
+    (allManifests.map List.length).sum = 85 ∧ pinnedTypeChecks.length = 19 :=
   ⟨rfl, rfl⟩

@@ -51,7 +51,7 @@ import {
 } from '../../code/sense/world-map-and-physics'
 
 let checksPassed = 0
-const CHECKS_TOTAL = 8
+const CHECKS_TOTAL = 13
 
 function runCheck(name: string, fn: () => void): void {
   try {
@@ -572,9 +572,457 @@ function checkStaticCoreModalityAgnosticPurity(): void {
   }
 }
 
+function checkAdversarialTier1FailClosedAndBudgetBounds(): void {
+  const ctrl = new ThreeTierAnytimeController<{ readonly s: number }>({
+    featureDim: 2,
+    numActionTypes: 3,
+    maxTier1Steps: 4n,
+  })
+
+  // 1. All candidates unsafe -> fail-closed safe halt, NEVER execute blockedActionId
+  const dAllUnsafe = ctrl.step({
+    tick: 1n,
+    state: { s: 0 },
+    stateFeatures: [0n, 0n],
+    goalFeatures: [10n, 0n],
+    candidateActions: [
+      { actionId: 1n, edgeType: 1, nextFeatures: [5n, 0n], stepCost: 1n },
+      { actionId: 2n, edgeType: 2, nextFeatures: [1n, 0n], stepCost: 1n },
+    ],
+    totalBudgetSteps: 20n,
+    checkViability: (_st, aid) => ({
+      viable: false,
+      stepsUsed: 1n,
+      reason: `unsafe_${aid.toString()}`,
+    }),
+    safeFallbackActionIds: [2n],
+  })
+  assert.equal(dAllUnsafe.chosenActionId, null)
+  assert.notEqual(dAllUnsafe.chosenActionId, dAllUnsafe.blockedActionId)
+  assert.equal(dAllUnsafe.decisionSource, 'tier1_safe_halt')
+  assert.equal(dAllUnsafe.safetyStatus, 'all_candidates_unsafe')
+  assert.equal(dAllUnsafe.viableActionCertified, false)
+  assert.equal(dAllUnsafe.abstained, true)
+  assert.equal(dAllUnsafe.allCandidatesUnsafe, true)
+  assert.equal(dAllUnsafe.tier1OverrideTriggered, true)
+  assert.equal(dAllUnsafe.budgetRespected, true)
+  assert.equal(dAllUnsafe.tier1BoundRespected, true)
+
+  // 2. totalBudgetSteps === 0n -> fail-closed without throwing RangeError
+  const dZeroBudget = ctrl.step({
+    tick: 2n,
+    state: { s: 0 },
+    stateFeatures: [0n, 0n],
+    goalFeatures: [10n, 0n],
+    candidateActions: [{ actionId: 1n, edgeType: 1, nextFeatures: [1n, 0n], stepCost: 1n }],
+    totalBudgetSteps: 0n,
+    checkViability: () => ({ viable: true, stepsUsed: 1n }),
+    tier3WorldMapRefinement: budget => budget,
+  })
+  assert.equal(dZeroBudget.chosenActionId, null)
+  assert.equal(dZeroBudget.tier2ProposedActionId, null)
+  assert.equal(dZeroBudget.decisionSource, 'tier1_safe_halt')
+  assert.equal(dZeroBudget.safetyStatus, 'budget_exhausted')
+  assert.equal(dZeroBudget.abstained, true)
+  assert.equal(dZeroBudget.viableActionCertified, false)
+  assert.equal(dZeroBudget.tier1BudgetExhausted, true)
+  assert.equal(dZeroBudget.totalStepsUsed, 0n)
+  assert.equal(dZeroBudget.budgetRespected, true)
+  assert.equal(dZeroBudget.tier3Deferred, true)
+  assert.equal(dZeroBudget.tier3Ran, false)
+
+  // Negative totalBudgetSteps also fails closed without throwing
+  const dNegBudget = ctrl.step({
+    tick: 3n,
+    state: { s: 0 },
+    stateFeatures: [0n, 0n],
+    goalFeatures: [10n, 0n],
+    candidateActions: [{ actionId: 1n, edgeType: 1, nextFeatures: [1n, 0n], stepCost: 1n }],
+    totalBudgetSteps: -2n,
+    checkViability: () => ({ viable: true, stepsUsed: 1n }),
+  })
+  assert.equal(dNegBudget.chosenActionId, null)
+  assert.equal(dNegBudget.abstained, true)
+  assert.equal(dNegBudget.decisionSource, 'tier1_safe_halt')
+
+  // 3. Partial budget (0n < totalBudgetSteps < maxTier1Steps) does NOT throw and respects totalBudgetSteps
+  const dPartial = ctrl.step({
+    tick: 4n,
+    state: { s: 0 },
+    stateFeatures: [0n, 0n],
+    goalFeatures: [10n, 0n],
+    candidateActions: [
+      { actionId: 1n, edgeType: 1, nextFeatures: [5n, 0n], stepCost: 1n },
+      { actionId: 2n, edgeType: 2, nextFeatures: [1n, 0n], stepCost: 1n },
+    ],
+    totalBudgetSteps: 2n,
+    checkViability: (_st, aid) => ({ viable: aid === 2n, stepsUsed: 1n }),
+    safeFallbackActionIds: [2n],
+  })
+  assert.equal(dPartial.chosenActionId, 2n)
+  assert.equal(dPartial.viableActionCertified, true)
+  assert.equal(dPartial.totalStepsUsed <= 2n, true)
+  assert.equal(dPartial.budgetRespected, true)
+  assert.equal(dPartial.tier1BoundRespected, true)
+
+  // 4. maxTier1Steps === 1n with viable designated fallback -> reserves step to certify fallback 0n
+  const ctrl1 = new ThreeTierAnytimeController<{ readonly s: number }>({
+    featureDim: 2,
+    numActionTypes: 3,
+    maxTier1Steps: 1n,
+  })
+  const dMax1Safe = ctrl1.step({
+    tick: 5n,
+    state: { s: 0 },
+    stateFeatures: [0n, 0n],
+    goalFeatures: [10n, 0n],
+    candidateActions: [
+      { actionId: 1n, edgeType: 1, nextFeatures: [5n, 0n], stepCost: 1n },
+      { actionId: 0n, edgeType: 0, nextFeatures: [0n, 0n], stepCost: 1n },
+    ],
+    totalBudgetSteps: 10n,
+    checkViability: (_st, aid) => ({
+      viable: aid === 0n,
+      stepsUsed: 1n,
+      reason: aid === 1n ? 'crash' : undefined,
+    }),
+    safeFallbackActionIds: [0n],
+  })
+  assert.equal(dMax1Safe.chosenActionId, 0n)
+  assert.equal(dMax1Safe.blockedActionId, 1n)
+  assert.equal(dMax1Safe.viableActionCertified, true)
+  assert.equal(dMax1Safe.decisionSource, 'tier1_override')
+  assert.equal(dMax1Safe.tier1StepsUsed, 1n)
+  assert.equal(dMax1Safe.tier1BoundRespected, true)
+
+  // 5. maxTier1Steps === 1n with unsafe candidate and no viable fallback -> fail-closed safe halt
+  const dMax1Halt = ctrl1.step({
+    tick: 6n,
+    state: { s: 0 },
+    stateFeatures: [0n, 0n],
+    goalFeatures: [10n, 0n],
+    candidateActions: [
+      { actionId: 1n, edgeType: 1, nextFeatures: [5n, 0n], stepCost: 1n },
+      { actionId: 0n, edgeType: 0, nextFeatures: [0n, 0n], stepCost: 1n },
+    ],
+    totalBudgetSteps: 10n,
+    checkViability: () => ({ viable: false, stepsUsed: 1n, reason: 'hazard' }),
+    safeFallbackActionIds: [0n],
+  })
+  assert.equal(dMax1Halt.chosenActionId, null)
+  assert.equal(dMax1Halt.decisionSource, 'tier1_safe_halt')
+  assert.equal(dMax1Halt.abstained, true)
+  assert.equal(dMax1Halt.tier1BudgetExhausted, true)
+  assert.equal(dMax1Halt.tier1StepsUsed, 1n)
+  assert.equal(dMax1Halt.tier1BoundRespected, true)
+}
+
+function checkAdversarialRepeatedFigure8AndNestedLoopClosures(): void {
+  const idC: readonly DiscreteGroupTransform[] = [{ transformId: 0n, frameDelta: [0n, 0n] }]
+  const mk = (sigs: readonly bigint[]): readonly SparseLandmarkObservation[] =>
+    sigs.map((s, i) => ({ landmarkId: BigInt(i + 1), localCoords: [BigInt(i + 1), 0n], signature: s }))
+
+  // 1. Walking the exact same 3-place loop twice (Cycle 1 drift [+5, -4], Cycle 2 ZERO drift)
+  const engTwo = new GenericWorldMapEngine({
+    coordDim: 2,
+    initialPose: [0n, 0n],
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 0n,
+    minLoopClosureHops: 2,
+  })
+  engTwo.stepObservation({ tick: 0n, observations: mk([10n]), candidateTransforms: idC, checkPlaceTransition: true })
+  engTwo.stepObservation({ tick: 1n, observations: mk([20n]), candidateTransforms: idC, rawPoseDeltaOverride: [10n, 0n], checkPlaceTransition: true })
+  engTwo.stepObservation({ tick: 2n, observations: mk([30n]), candidateTransforms: idC, rawPoseDeltaOverride: [-5n, 10n], checkPlaceTransition: true })
+  const lc1 = engTwo.stepObservation({ tick: 3n, observations: mk([10n]), candidateTransforms: idC, rawPoseDeltaOverride: [0n, -14n], checkPlaceTransition: true })
+  assert.ok(lc1.loopClosure !== null)
+  assert.equal(lc1.loopClosure.postRelaxationResidualL1, 0n)
+  assert.equal(coordVectorsEqual(lc1.poseAfter, [0n, 0n]), true)
+
+  engTwo.stepObservation({ tick: 4n, observations: mk([20n]), candidateTransforms: idC, rawPoseDeltaOverride: [10n, 0n], checkPlaceTransition: true })
+  engTwo.stepObservation({ tick: 5n, observations: mk([30n]), candidateTransforms: idC, rawPoseDeltaOverride: [-5n, 10n], checkPlaceTransition: true })
+  const lc2 = engTwo.stepObservation({ tick: 6n, observations: mk([10n]), candidateTransforms: idC, rawPoseDeltaOverride: [-5n, -10n], checkPlaceTransition: true })
+  assert.ok(lc2.loopClosure !== null, 'Cycle 2 return to place_0 must close cleanly')
+  assert.equal(coordVectorsEqual(lc2.loopClosure.driftBefore, [0n, 0n]), true)
+  assert.equal(coordVectorsEqual(lc2.loopClosure.driftAfter, [0n, 0n]), true)
+  assert.equal(lc2.loopClosure.postRelaxationResidualL1, 0n)
+  assert.equal(coordVectorsEqual(lc2.poseAfter, [0n, 0n]), true)
+
+  // 2. Figure-8 double loop (A -> B -> C -> A(drift [+5, -4]) -> D -> E -> A(ZERO drift))
+  const engFig8 = new GenericWorldMapEngine({
+    coordDim: 2,
+    initialPose: [0n, 0n],
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 0n,
+    minLoopClosureHops: 2,
+  })
+  engFig8.stepObservation({ tick: 0n, observations: mk([10n]), candidateTransforms: idC, checkPlaceTransition: true })
+  engFig8.stepObservation({ tick: 1n, observations: mk([20n]), candidateTransforms: idC, rawPoseDeltaOverride: [10n, 0n], checkPlaceTransition: true })
+  engFig8.stepObservation({ tick: 2n, observations: mk([30n]), candidateTransforms: idC, rawPoseDeltaOverride: [-5n, 10n], checkPlaceTransition: true })
+  const f1 = engFig8.stepObservation({ tick: 3n, observations: mk([10n]), candidateTransforms: idC, rawPoseDeltaOverride: [0n, -14n], checkPlaceTransition: true })
+  assert.ok(f1.loopClosure !== null)
+  assert.equal(f1.loopClosure.postRelaxationResidualL1, 0n)
+
+  engFig8.stepObservation({ tick: 4n, observations: mk([40n]), candidateTransforms: idC, rawPoseDeltaOverride: [-10n, 0n], checkPlaceTransition: true })
+  engFig8.stepObservation({ tick: 5n, observations: mk([50n]), candidateTransforms: idC, rawPoseDeltaOverride: [5n, -10n], checkPlaceTransition: true })
+  const f2 = engFig8.stepObservation({ tick: 6n, observations: mk([10n]), candidateTransforms: idC, rawPoseDeltaOverride: [5n, 10n], checkPlaceTransition: true })
+  assert.ok(f2.loopClosure !== null, 'Figure-8 second loop must close cleanly')
+  assert.equal(coordVectorsEqual(f2.loopClosure.driftBefore, [0n, 0n]), true)
+  assert.equal(coordVectorsEqual(f2.loopClosure.driftAfter, [0n, 0n]), true)
+  assert.equal(f2.loopClosure.postRelaxationResidualL1, 0n)
+  assert.equal(coordVectorsEqual(f2.poseAfter, [0n, 0n]), true)
+
+  // 3. Nested inner + outer loop (A -> B -> C -> B(drift) -> D -> E -> A(drift))
+  const engNested = new GenericWorldMapEngine({
+    coordDim: 2,
+    initialPose: [0n, 0n],
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 0n,
+    minLoopClosureHops: 2,
+  })
+  engNested.stepObservation({ tick: 0n, observations: mk([10n]), candidateTransforms: idC, checkPlaceTransition: true })
+  engNested.stepObservation({ tick: 1n, observations: mk([20n]), candidateTransforms: idC, rawPoseDeltaOverride: [10n, 0n], checkPlaceTransition: true })
+  engNested.stepObservation({ tick: 2n, observations: mk([30n]), candidateTransforms: idC, rawPoseDeltaOverride: [0n, 10n], checkPlaceTransition: true })
+  const inner = engNested.stepObservation({ tick: 3n, observations: mk([20n]), candidateTransforms: idC, rawPoseDeltaOverride: [2n, -9n], checkPlaceTransition: true })
+  assert.ok(inner.loopClosure !== null)
+  assert.equal(inner.loopClosure.postRelaxationResidualL1, 0n)
+
+  engNested.stepObservation({ tick: 4n, observations: mk([40n]), candidateTransforms: idC, rawPoseDeltaOverride: [0n, -10n], checkPlaceTransition: true })
+  engNested.stepObservation({ tick: 5n, observations: mk([50n]), candidateTransforms: idC, rawPoseDeltaOverride: [-10n, 0n], checkPlaceTransition: true })
+  const outer = engNested.stepObservation({ tick: 6n, observations: mk([10n]), candidateTransforms: idC, rawPoseDeltaOverride: [-3n, 12n], checkPlaceTransition: true })
+  assert.ok(outer.loopClosure !== null)
+  assert.equal(outer.loopClosure.postRelaxationResidualL1, 0n)
+  assert.equal(coordVectorsEqual(outer.poseAfter, [0n, 0n]), true)
+  const hist = engNested.getPoseHistory()
+  assert.equal(
+    coordVectorsEqual(hist[1]!.correctedPose, hist[3]!.correctedPose),
+    true,
+    'Inner closed sub-cycle endpoints must remain rigidly aligned after outer loop relaxation',
+  )
+}
+
+function checkAdversarialLoopCollisionsAmbiguityAndDynamicHijack(): void {
+  const idC: readonly DiscreteGroupTransform[] = [{ transformId: 0n, frameDelta: [0n, 0n] }]
+  const mk = (sigs: readonly bigint[], spacing: bigint = 1n): readonly SparseLandmarkObservation[] =>
+    sigs.map((s, i) => ({
+      landmarkId: BigInt(i + 1),
+      localCoords: [BigInt(i + 1) * spacing, 0n],
+      signature: s,
+    }))
+
+  // 1. overflowSum hash-collision rejection ([1,2,3,100,200] vs [1,2,3,140,160]) + legitimate revisit
+  const engCol = new GenericWorldMapEngine({
+    coordDim: 2,
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 0n,
+    minLoopClosureHops: 2,
+  })
+  engCol.stepObservation({ tick: 0n, observations: mk([1n, 2n, 3n, 100n, 200n]), candidateTransforms: idC, checkPlaceTransition: true })
+  engCol.stepObservation({ tick: 1n, observations: mk([50n, 60n, 70n]), candidateTransforms: idC, rawPoseDeltaOverride: [100n, 0n], checkPlaceTransition: true })
+  const colRes = engCol.stepObservation({ tick: 2n, observations: mk([1n, 2n, 3n, 140n, 160n]), candidateTransforms: idC, rawPoseDeltaOverride: [100n, 0n], checkPlaceTransition: true })
+  assert.equal(colRes.loopClosure, null, 'overflowSum collision must NEVER trigger false loop closure')
+  assert.equal(coordVectorsEqual(colRes.poseAfter, [200n, 0n]), true)
+
+  // Now legitimately return to Place 0 ([1,2,3,100,200]) with small drift [+2, -1]
+  const realReturn = engCol.stepObservation({ tick: 3n, observations: mk([1n, 2n, 3n, 100n, 200n]), candidateTransforms: idC, rawPoseDeltaOverride: [-198n, -1n], checkPlaceTransition: true })
+  assert.ok(realReturn.loopClosure !== null, 'Exact canonical revisit after collision must still close cleanly')
+  assert.equal(realReturn.loopClosure.matchedPlaceId, 'place_0')
+  assert.equal(realReturn.loopClosure.postRelaxationResidualL1, 0n)
+  assert.equal(coordVectorsEqual(realReturn.poseAfter, [0n, 0n]), true)
+
+  // 2. Fuzzy similar-signature distinct place 1000 units away on straight walk rejected
+  const engSim = new GenericWorldMapEngine({
+    coordDim: 2,
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 1n,
+    minLoopClosureHops: 2,
+  })
+  engSim.stepObservation({ tick: 0n, observations: mk([1000n, 2000n, 3000n]), candidateTransforms: idC, checkPlaceTransition: true })
+  engSim.stepObservation({ tick: 1n, observations: mk([5000n, 6000n, 7000n]), candidateTransforms: idC, rawPoseDeltaOverride: [500n, 0n], checkPlaceTransition: true })
+  const simRes = engSim.stepObservation({ tick: 2n, observations: mk([1000n, 2000n, 3001n]), candidateTransforms: idC, rawPoseDeltaOverride: [500n, 0n], checkPlaceTransition: true })
+  assert.equal(simRes.loopClosure, null)
+  assert.equal(coordVectorsEqual(simRes.poseAfter, [1000n, 0n]), true)
+
+  // 3. k = 2 ambiguity gate rejects equidistant tie without snapping pose
+  const engAmb = new GenericWorldMapEngine({
+    coordDim: 2,
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 1n,
+    loopClosureAmbiguityMargin: 1n,
+    minLoopClosureHops: 2,
+  })
+  engAmb.stepObservation({ tick: 0n, observations: mk([1000n, 2000n, 3000n]), candidateTransforms: idC, checkPlaceTransition: true })
+  engAmb.stepObservation({ tick: 1n, observations: mk([5000n, 6000n, 7000n]), candidateTransforms: idC, rawPoseDeltaOverride: [5n, 10n], checkPlaceTransition: true })
+  engAmb.stepObservation({ tick: 2n, observations: mk([1000n, 2000n, 3002n]), candidateTransforms: idC, rawPoseDeltaOverride: [5n, -10n], checkPlaceTransition: true })
+  engAmb.stepObservation({ tick: 3n, observations: mk([8000n, 9000n, 9500n]), candidateTransforms: idC, rawPoseDeltaOverride: [-5n, 10n], checkPlaceTransition: true })
+  const ambRes = engAmb.stepObservation({ tick: 4n, observations: mk([1000n, 2000n, 3001n]), candidateTransforms: idC, rawPoseDeltaOverride: [0n, -10n], checkPlaceTransition: true })
+  assert.equal(ambRes.loopClosureAmbiguous, true)
+  assert.equal(ambRes.loopClosure, null)
+  assert.equal(coordVectorsEqual(ambRes.poseAfter, [5n, 0n]), true)
+
+  // 4. Relative landmark geometry spoof rejected even on identical signature set
+  const engGeo = new GenericWorldMapEngine({
+    coordDim: 2,
+    placeSignatureDim: 4,
+    loopClosureMaxSignatureDistance: 0n,
+    minLoopClosureHops: 2,
+  })
+  engGeo.stepObservation({ tick: 0n, observations: mk([1n, 2n, 3n], 1n), candidateTransforms: idC, checkPlaceTransition: true })
+  engGeo.stepObservation({ tick: 1n, observations: mk([50n, 60n, 70n], 1n), candidateTransforms: idC, rawPoseDeltaOverride: [10n, 0n], checkPlaceTransition: true })
+  const geoSpoof = engGeo.stepObservation({ tick: 2n, observations: mk([1n, 2n, 3n], 10n), candidateTransforms: idC, rawPoseDeltaOverride: [-9n, 0n], checkPlaceTransition: true })
+  assert.equal(geoSpoof.loopClosure, null)
+  assert.equal(coordVectorsEqual(geoSpoof.poseAfter, [1n, 0n]), true)
+
+  // 5. Known Σ₁ dynamic movers NEVER hijack Σ₀ egomotion consensus
+  const moveCands: readonly DiscreteGroupTransform[] = [
+    { transformId: 0n, frameDelta: [0n, 0n] },
+    { transformId: 1n, frameDelta: [1n, 0n] },
+    { transformId: 2n, frameDelta: [-1n, 0n] },
+  ]
+  const engHijack = new GenericWorldMapEngine({ coordDim: 2 })
+  engHijack.stepObservation({
+    tick: 0n,
+    observations: [
+      { landmarkId: 1n, localCoords: [10n, 0n], signature: 101n },
+      { landmarkId: 2n, localCoords: [10n, 2n], signature: 102n },
+      { landmarkId: 3n, localCoords: [10n, 4n], signature: 103n },
+      { landmarkId: 4n, localCoords: [5n, 0n], signature: 501n },
+      { landmarkId: 5n, localCoords: [5n, 2n], signature: 502n },
+    ],
+    candidateTransforms: moveCands,
+  })
+  const h1 = engHijack.stepObservation({
+    tick: 1n,
+    observations: [
+      { landmarkId: 1n, localCoords: [10n, 0n], signature: 101n },
+      { landmarkId: 2n, localCoords: [10n, 2n], signature: 102n },
+      { landmarkId: 3n, localCoords: [10n, 4n], signature: 103n },
+      { landmarkId: 4n, localCoords: [4n, 0n], signature: 501n },
+      { landmarkId: 5n, localCoords: [4n, 2n], signature: 502n },
+    ],
+    candidateTransforms: moveCands,
+  })
+  assert.equal(h1.visibleDynamicEntities.length, 2)
+  // Now 2 static landmarks leave view; 2 known movers outnumber 1 remaining static landmark
+  const h2 = engHijack.stepObservation({
+    tick: 2n,
+    observations: [
+      { landmarkId: 1n, localCoords: [10n, 0n], signature: 101n },
+      { landmarkId: 4n, localCoords: [3n, 0n], signature: 501n },
+      { landmarkId: 5n, localCoords: [3n, 2n], signature: 502n },
+    ],
+    candidateTransforms: moveCands,
+  })
+  assert.equal(h2.consensus!.bestTransform.transformId, 0n)
+  assert.equal(coordVectorsEqual(h2.poseAfter, [0n, 0n]), true)
+  assert.equal(h2.visibleDynamicEntities.length, 2)
+
+  // 6. 50/50 consensus tie exposes ambiguous === true and runnerUpInlierCount === 2n
+  const engTie = new GenericWorldMapEngine({ coordDim: 2 })
+  const tieCons = engTie.estimateEgomotionConsensus(
+    [
+      { landmarkId: 1n, localCoords: [5n, 0n], signature: 101n },
+      { landmarkId: 2n, localCoords: [5n, 2n], signature: 102n },
+      { landmarkId: 3n, localCoords: [5n, -2n], signature: 201n },
+      { landmarkId: 4n, localCoords: [5n, -4n], signature: 202n },
+    ],
+    [
+      { landmarkId: 1n, localCoords: [4n, 0n], signature: 101n },
+      { landmarkId: 2n, localCoords: [4n, 2n], signature: 102n },
+      { landmarkId: 3n, localCoords: [6n, -2n], signature: 201n },
+      { landmarkId: 4n, localCoords: [6n, -4n], signature: 202n },
+    ],
+    moveCands,
+  )
+  assert.equal(tieCons.inlierCount, 2n)
+  assert.equal(tieCons.runnerUpInlierCount, 2n)
+  assert.equal(tieCons.ambiguous, true)
+}
+
+function checkAdversarialHybridPhysicsDirectionsRestingAndAntiMemorization(): void {
+  const disc = new HybridPhysicsDiscoverer()
+
+  // 1. Resting queue held-out replay hits exact 0n (closes L1956 dead ternary bug)
+  const qTrain = AsynchronousTelemetryWorld.simulateQueueTrajectory(0n, 3n, 20)
+  const qLaw = disc.discover([qTrain])
+  assert.equal(qLaw.lawCompressed, true)
+  assert.equal(qLaw.generalizable, true)
+  const resetRule = qLaw.channelLaws[0]!.boundaryRules.find(r => r.thresholdValue <= 0n)
+  assert.ok(resetRule !== undefined)
+  assert.equal(resetRule.velocityDirection, 'negative')
+
+  const qRest = AsynchronousTelemetryWorld.simulateQueueTrajectory(0n, 0n, 8)
+  const qRestRep = disc.replayTrajectory(qLaw, qRest)
+  assert.equal(qRestRep.replayError, 0n)
+  assert.equal(qRestRep.zeroErrorExact, true)
+
+  // 2. Tri-direction boundary (vIn < 0, vIn === 0, vIn > 0): specific guards ordered with zero 'any' shadowing
+  const triLaw = disc.discover([
+    { streamId: 'tri_pos', states: [[0n], [1n], [2n], [3n], [4n], [5n], [6n], [7n], [8n], [9n], [10n], [7n], [4n], [1n], [-2n]] },
+    { streamId: 'tri_zero', states: [[10n], [10n], [15n], [20n], [25n], [30n]] },
+    { streamId: 'tri_neg', states: [[18n], [16n], [14n], [12n], [10n], [12n], [14n], [16n], [18n]] },
+  ])
+  assert.equal(triLaw.trainingReplayError, 0n)
+  assert.equal(triLaw.channelLaws[0]!.trainingResidualL1, 0n)
+  assert.equal(triLaw.lawCompressed, true)
+  assert.equal(triLaw.generalizable, true)
+  assert.equal(disc.stepChannelPrediction(triLaw.channelLaws[0]!, 10n, 1n).vOut, -3n)
+  assert.equal(disc.stepChannelPrediction(triLaw.channelLaws[0]!, 10n, 0n).vOut, 5n)
+  assert.equal(disc.stepChannelPrediction(triLaw.channelLaws[0]!, 10n, -2n).vOut, 2n)
+  const dirs = triLaw.channelLaws[0]!.boundaryRules.map(r => r.velocityDirection)
+  assert.equal(dirs.includes('zero'), true)
+  assert.equal(dirs.includes('positive'), true)
+  assert.equal(dirs.includes('negative'), true)
+  assert.equal(dirs.includes('any'), false)
+
+  // 3. Odd-velocity floor bounce with overshoot clamping replays held-out stream with 0n error
+  const oddTrain = Physical3DAudiovisualWorld.simulateFallingBodyTrajectory(21n, -1n, 24)
+  const oddLaw = disc.discover([oddTrain])
+  const oddHeld = Physical3DAudiovisualWorld.simulateFallingBodyTrajectory(35n, -3n, 28)
+  const oddRep = disc.replayTrajectory(oddLaw, oddHeld)
+  assert.equal(oddLaw.trainingReplayError, 0n)
+  assert.equal(oddLaw.lawCompressed, true)
+  assert.equal(oddRep.replayError, 0n)
+
+  // 4. Cubic non-polynomial stream x(t) = t^3 rejects point memorization & reports lawCompressed === false
+  const cubicStream = {
+    streamId: 'cubic_10',
+    states: Array.from({ length: 10 }, (_, t) => {
+      const tb = BigInt(t)
+      return [tb * tb * tb]
+    }),
+  }
+  const cubicLaw = disc.discover([cubicStream])
+  assert.equal(cubicLaw.channelLaws[0]!.boundaryRules.length, 0)
+  assert.ok(cubicLaw.trainingReplayError > 0n)
+  assert.equal(cubicLaw.lawCompressed, false)
+  assert.equal(cubicLaw.generalizable, false)
+  assert.equal(cubicLaw.mdlCompressionRatio.num < cubicLaw.mdlCompressionRatio.den, true)
+}
+
+function checkAdversarialWorldMapConstructorValidation(): void {
+  assert.throws(
+    () => new GenericWorldMapEngine({ coordDim: 2, occlusionRankStep: 0n }),
+    RangeError,
+    'occlusionRankStep === 0n must throw RangeError',
+  )
+  assert.throws(
+    () => new GenericWorldMapEngine({ coordDim: 2, occlusionRankStep: -2n }),
+    RangeError,
+    'Negative occlusionRankStep must throw RangeError',
+  )
+  assert.throws(
+    () => new GenericWorldMapEngine({ coordDim: 2, maxOcclusionRank: -1n }),
+    RangeError,
+    'Negative maxOcclusionRank must throw RangeError',
+  )
+  // maxOcclusionRank === 0n is valid (immediate eviction on first occluded tick)
+  const zeroMax = new GenericWorldMapEngine({ coordDim: 2, occlusionRankStep: 1n, maxOcclusionRank: 0n })
+  assert.equal(zeroMax.maxOcclusionRank, 0n)
+}
+
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {
   let killed = 0
-  const total = 4
+  const total = 7
 
   // Mutant 1: Omitting true ego-motion transform from candidate group breaks static consensus alignment
   if (
@@ -733,6 +1181,72 @@ function runNegativeControlMutants(): { readonly killed: number; readonly total:
     killed += 1
   }
 
+  // Mutant 5: All-unsafe controller MUST never execute blocked unsafe action
+  if (
+    runMutantCheck('all_unsafe_controller_must_never_execute_blocked_action', () => {
+      const ctrl = new ThreeTierAnytimeController<{ readonly s: number }>({
+        featureDim: 2,
+        numActionTypes: 3,
+        maxTier1Steps: 4n,
+      })
+      const d = ctrl.step({
+        tick: 1n,
+        state: { s: 0 },
+        stateFeatures: [0n, 0n],
+        goalFeatures: [10n, 0n],
+        candidateActions: [
+          { actionId: 1n, edgeType: 1, nextFeatures: [5n, 0n], stepCost: 1n },
+          { actionId: 2n, edgeType: 2, nextFeatures: [1n, 0n], stepCost: 1n },
+        ],
+        totalBudgetSteps: 20n,
+        checkViability: () => ({ viable: false, stepsUsed: 1n, reason: 'unsafe' }),
+        safeFallbackActionIds: [2n],
+      })
+      assert.equal(d.chosenActionId, d.blockedActionId, 'Fail-closed controller must not execute blocked action')
+    })
+  ) {
+    killed += 1
+  }
+
+  // Mutant 6: overflowSum hash collision MUST never falsely trigger loop closure
+  if (
+    runMutantCheck('overflow_hash_collision_must_never_snap_pose', () => {
+      const eng = new GenericWorldMapEngine({
+        coordDim: 2,
+        placeSignatureDim: 4,
+        loopClosureMaxSignatureDistance: 0n,
+        minLoopClosureHops: 2,
+      })
+      const idC: readonly DiscreteGroupTransform[] = [{ transformId: 0n, frameDelta: [0n, 0n] }]
+      const mk = (sigs: readonly bigint[]): readonly SparseLandmarkObservation[] =>
+        sigs.map((s, i) => ({ landmarkId: BigInt(i + 1), localCoords: [BigInt(i + 1), 0n], signature: s }))
+      eng.stepObservation({ tick: 0n, observations: mk([1n, 2n, 3n, 100n, 200n]), candidateTransforms: idC, checkPlaceTransition: true })
+      eng.stepObservation({ tick: 1n, observations: mk([50n, 60n, 70n]), candidateTransforms: idC, rawPoseDeltaOverride: [100n, 0n], checkPlaceTransition: true })
+      const col = eng.stepObservation({ tick: 2n, observations: mk([1n, 2n, 3n, 140n, 160n]), candidateTransforms: idC, rawPoseDeltaOverride: [100n, 0n], checkPlaceTransition: true })
+      assert.ok(col.loopClosure !== null, 'Exact canonical check must block overflowSum collision')
+    })
+  ) {
+    killed += 1
+  }
+
+  // Mutant 7: Cubic non-polynomial stream MUST never claim compressed generalizable law
+  if (
+    runMutantCheck('cubic_stream_must_never_claim_law_compression', () => {
+      const disc = new HybridPhysicsDiscoverer()
+      const cubic = {
+        streamId: 'cubic_mutant',
+        states: Array.from({ length: 10 }, (_, t) => {
+          const tb = BigInt(t)
+          return [tb * tb * tb]
+        }),
+      }
+      const law = disc.discover([cubic])
+      assert.equal(law.lawCompressed, true, 'Anti-memorization gate must reject cubic memorization')
+    })
+  ) {
+    killed += 1
+  }
+
   return { killed, total }
 }
 
@@ -745,10 +1259,15 @@ function main(): void {
   runCheck('physical_3d_audiovisual_world_benchmark', checkPhysical3DWorldBenchmark)
   runCheck('non_physical_telemetry_world_benchmark', checkNonPhysicalTelemetryWorldBenchmark)
   runCheck('static_core_modality_agnostic_purity_audit', checkStaticCoreModalityAgnosticPurity)
+  runCheck('adversarial_tier1_fail_closed_and_budget_bounds', checkAdversarialTier1FailClosedAndBudgetBounds)
+  runCheck('adversarial_repeated_figure8_and_nested_loop_closures', checkAdversarialRepeatedFigure8AndNestedLoopClosures)
+  runCheck('adversarial_loop_collisions_ambiguity_and_dynamic_hijack', checkAdversarialLoopCollisionsAmbiguityAndDynamicHijack)
+  runCheck('adversarial_hybrid_physics_directions_resting_and_anti_memorization', checkAdversarialHybridPhysicsDirectionsRestingAndAntiMemorization)
+  runCheck('adversarial_world_map_constructor_validation', checkAdversarialWorldMapConstructorValidation)
 
   assert.equal(checksPassed, CHECKS_TOTAL)
   const mut = runNegativeControlMutants()
-  assert.equal(mut.killed, 4)
+  assert.equal(mut.killed, 7)
 
   console.log(
     `PASS world-map-and-physics | checks=${checksPassed}/${CHECKS_TOTAL}` +

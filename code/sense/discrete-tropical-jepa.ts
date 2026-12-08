@@ -386,7 +386,7 @@ export interface DiscreteChannelPatch {
 /**
  * Generic multi-channel `d`-D discrete patch frame.
  * Works identically for 1D streams, 2D grids, higher-rank volumes, arbitrary `d`-D tensors,
- * or multi-channel vector telemetry with zero channel-type assumptions.
+ * or multi-channel vector measurements with zero channel-type assumptions.
  */
 export interface DiscretePatchFrame {
   readonly tick: bigint
@@ -439,6 +439,8 @@ export type CollapseReason =
   | 'constant_encoder'
   | 'insufficient_distinct_codes'
   | 'insufficient_pairwise_separation'
+  | 'low_code_entropy'
+  | 'degenerate_memorizer'
   | 'non_positive_mdl_gain'
 
 /** Configurable thresholds for the exact discrete anti-collapse certificate. */
@@ -447,6 +449,11 @@ export interface AntiCollapseThresholds {
   readonly minDistinctCodes?: bigint
   /** Minimum pairwise L1 separation required between distinct active prototypes (default `1n`). */
   readonly minSeparation?: bigint
+  /**
+   * Minimum scaled Shannon code entropy `H(Q) * 2^scaleBits` required across observations
+   * (default `2^(scaleBits - 2)` = `0.25` bits, rejecting degenerate `999:1` collapse).
+   */
+  readonly minCodeEntropyScaled?: bigint
   /** Whether strictly positive prefix-free MDL net gain is required (default `true`). */
   readonly requirePositiveMdlGain?: boolean
   /** Fixed-point fractional log2 precision bits for `exactLog2Scaled` (default `LOG2_SCALE_BITS`). */
@@ -464,6 +471,7 @@ export interface CodebookCollapseCertificate {
   readonly minPairwiseSeparation: bigint
   readonly minSeparationThreshold: bigint
   readonly codeEntropyScaled: bigint
+  readonly minCodeEntropyScaled: bigint
   readonly totalRawBitsScaled: bigint
   readonly totalEncodedBitsScaled: bigint
   readonly mdlGainScaled: bigint
@@ -534,13 +542,46 @@ function computeFloorMeanVector(vectors: readonly (readonly bigint[])[]): readon
 }
 
 /**
+ * Exact coordinatewise lower integer median minimizing `sum_i L1(v_i, m)` over all `m in Z^d`.
+ * Completely immune to arbitrary single-sample outliers.
+ */
+function computeCoordinatewiseMedianVector(
+  vectors: readonly (readonly bigint[])[],
+): readonly bigint[] {
+  if (vectors.length === 0) {
+    return Object.freeze([])
+  }
+  let dim = 0
+  for (let i = 0; i < vectors.length; i += 1) {
+    if (vectors[i]!.length > dim) {
+      dim = vectors[i]!.length
+    }
+  }
+  const out = new Array<bigint>(dim)
+  const col = new Array<bigint>(vectors.length)
+  const midIdx = (vectors.length - 1) >> 1
+  for (let k = 0; k < dim; k += 1) {
+    for (let i = 0; i < vectors.length; i += 1) {
+      col[i] = vectors[i]![k] ?? 0n
+    }
+    col.sort(compareBigInt)
+    out[k] = col[midIdx]!
+  }
+  return Object.freeze(out)
+}
+
+/**
  * Pure exact anti-collapse verifier over any discrete codebook and its observed assignments.
  *
- * Certifies three simultaneous mathematical invariants:
- *   1. Active code diversity: `distinctCodes >= minDistinctCodes` (immediately rejecting `q(x) = const`).
+ * Certifies five simultaneous mathematical invariants:
+ *   1. Active code diversity: `distinctCodes >= minDistinctCodes` (rejecting `q(x) = const`).
  *   2. Exact pairwise separation: `min_{a != b} L1(proto_a, proto_b) >= minSeparation`.
- *   3. Exact prefix-free MDL net gain (`mdlGainScaled = totalRawBitsScaled - totalEncodedBitsScaled > 0n`
- *      using `exactLog2Scaled`), rejecting BOTH constant collapse AND trivial `K = N` memorization.
+ *   3. Effective code utilization entropy: `codeEntropyScaled >= minCodeEntropyScaled`
+ *      (rejecting degenerate `999:1` near-constant collapse).
+ *   4. Non-memorization: rejects `distinctCodes >= totalObservations` (`K = N` singleton table).
+ *   5. Exact prefix-free MDL net gain against the tightest outlier-robust null baseline
+ *      (coordinatewise L1 median vs zero vs mean) with code prototypes encoded relative to
+ *      the shared null anchor, guaranteeing `mdlGainScaled < 0n` on every `K = N` memorizer.
  */
 export function verifyCodebookAntiCollapse(
   entries: readonly SparseCodebookEntry[],
@@ -552,6 +593,7 @@ export function verifyCodebookAntiCollapse(
   const requirePositiveMdlGain = thresholds?.requirePositiveMdlGain ?? true
   const scaleBits = thresholds?.scaleBits ?? LOG2_SCALE_BITS
   const scaleUnit = 1n << scaleBits
+  const minCodeEntropyScaled = thresholds?.minCodeEntropyScaled ?? (scaleUnit >> 2n)
 
   if (minDistinctCodes < 1n) {
     throw new RangeError(
@@ -561,6 +603,11 @@ export function verifyCodebookAntiCollapse(
   if (minSeparationThreshold < 0n) {
     throw new RangeError(
       `minSeparation must be non-negative, received ${minSeparationThreshold.toString()}`,
+    )
+  }
+  if (minCodeEntropyScaled < 0n) {
+    throw new RangeError(
+      `minCodeEntropyScaled must be non-negative, received ${minCodeEntropyScaled.toString()}`,
     )
   }
 
@@ -577,6 +624,7 @@ export function verifyCodebookAntiCollapse(
       minPairwiseSeparation: 0n,
       minSeparationThreshold,
       codeEntropyScaled: 0n,
+      minCodeEntropyScaled,
       totalRawBitsScaled: 0n,
       totalEncodedBitsScaled: 0n,
       mdlGainScaled: 0n,
@@ -592,9 +640,13 @@ export function verifyCodebookAntiCollapse(
 
   const groupedRaw = new Map<bigint, (readonly bigint[])[]>()
   const allRaw: (readonly bigint[])[] = new Array<readonly bigint[]>(observations.length)
+  let maxDim = 0
   for (let i = 0; i < observations.length; i += 1) {
     const obs = observations[i]!
     allRaw[i] = obs.rawVector
+    if (obs.rawVector.length > maxDim) {
+      maxDim = obs.rawVector.length
+    }
     let list = groupedRaw.get(obs.codeId)
     if (list === undefined) {
       list = []
@@ -606,14 +658,14 @@ export function verifyCodebookAntiCollapse(
   const activeCodeIds = [...groupedRaw.keys()].sort(compareBigInt)
   const distinctCodes = BigInt(activeCodeIds.length)
 
-  // Compute exact prototypes for active codes (preferring codebook entry prototype for pairwise separation,
-  // and exact group floor-mean for raw-space residual decoding).
+  // Compute exact L1-optimal coordinatewise median prototypes for active codes
+  // (preferring codebook entry prototype for pairwise separation, and exact group median for decoding).
   const activeEntryProtos: (readonly bigint[])[] = []
   const activeRawProtos = new Map<bigint, readonly bigint[]>()
   for (let i = 0; i < activeCodeIds.length; i += 1) {
     const cid = activeCodeIds[i]!
     const groupVecs = groupedRaw.get(cid)!
-    const rawProto = computeFloorMeanVector(groupVecs)
+    const rawProto = computeCoordinatewiseMedianVector(groupVecs)
     activeRawProtos.set(cid, rawProto)
     const entry = entryById.get(cid)
     activeEntryProtos.push(entry !== undefined ? entry.l1Prototype : rawProto)
@@ -633,19 +685,42 @@ export function verifyCodebookAntiCollapse(
     minPairwiseSeparation = bestSep ?? 0n
   }
 
-  // Null baseline (single global constant prototype p_global):
-  const globalProto = computeFloorMeanVector(allRaw)
-  let rawBitsTotal = prefixFreeVectorHeaderBits(globalProto)
-  for (let i = 0; i < allRaw.length; i += 1) {
-    rawBitsTotal += prefixFreeResidualBits(allRaw[i]!, globalProto)
-  }
-  const totalRawBitsScaled = rawBitsTotal * scaleUnit
+  // Outlier-robust null baseline: evaluate coordinatewise L1 median, zero anchor, and floor-mean,
+  // selecting the tightest Kraft-valid single-prototype encoding so outliers cannot inflate null cost.
+  const medianProto = computeCoordinatewiseMedianVector(allRaw)
+  const zeroProto = Object.freeze(new Array<bigint>(maxDim).fill(0n))
+  const meanProto = computeFloorMeanVector(allRaw)
+  const nullCandidates: readonly {
+    readonly proto: readonly bigint[]
+    readonly headerBits: bigint
+  }[] = [
+    { proto: medianProto, headerBits: prefixFreeVectorHeaderBits(medianProto) },
+    { proto: zeroProto, headerBits: 0n },
+    { proto: meanProto, headerBits: prefixFreeVectorHeaderBits(meanProto) },
+  ]
 
-  // Two-part codebook encoding:
-  // (a) Prototype headers for all K active codes
+  let nullProto: readonly bigint[] = medianProto
+  let nullHeaderBits = 0n
+  let rawBitsTotal: bigint | undefined
+  for (let c = 0; c < nullCandidates.length; c += 1) {
+    const cand = nullCandidates[c]!
+    let totalBits = cand.headerBits
+    for (let i = 0; i < allRaw.length; i += 1) {
+      totalBits += prefixFreeResidualBits(allRaw[i]!, cand.proto)
+    }
+    if (rawBitsTotal === undefined || totalBits < rawBitsTotal) {
+      rawBitsTotal = totalBits
+      nullProto = cand.proto
+      nullHeaderBits = cand.headerBits
+    }
+  }
+  const totalRawBitsScaled = (rawBitsTotal ?? 0n) * scaleUnit
+
+  // Two-part codebook encoding anchored at the exact same `nullProto`:
+  // (a) Shared `nullProto` header (`nullHeaderBits`) + K prototype deltas relative to `nullProto`
   // (b) Exact prefix-free code-index entropy + frequency-table overhead via exactLog2Scaled
-  // (c) Within-code residual bits relative to each code's raw prototype
-  let headerAndResidualBits = 0n
+  // (c) Within-code residual bits relative to each code's exact L1 median prototype
+  let headerAndResidualBits = nullHeaderBits
   let entropySumScaled = totalObservations * exactLog2Scaled(totalObservations, scaleBits)
 
   for (let i = 0; i < activeCodeIds.length; i += 1) {
@@ -654,7 +729,7 @@ export function verifyCodebookAntiCollapse(
     const count = BigInt(groupVecs.length)
     entropySumScaled -= count * exactLog2Scaled(count, scaleBits)
     const proto = activeRawProtos.get(cid)!
-    headerAndResidualBits += prefixFreeVectorHeaderBits(proto)
+    headerAndResidualBits += prefixFreeResidualBits(proto, nullProto)
     for (let j = 0; j < groupVecs.length; j += 1) {
       headerAndResidualBits += prefixFreeResidualBits(groupVecs[j]!, proto)
     }
@@ -679,6 +754,12 @@ export function verifyCodebookAntiCollapse(
   if (distinctCodes >= 2n && minPairwiseSeparation < minSeparationThreshold) {
     reasons.push('insufficient_pairwise_separation')
   }
+  if (distinctCodes >= 2n && codeEntropyScaled < minCodeEntropyScaled) {
+    reasons.push('low_code_entropy')
+  }
+  if (totalObservations > 1n && distinctCodes >= totalObservations) {
+    reasons.push('degenerate_memorizer')
+  }
   if (requirePositiveMdlGain && mdlGainScaled <= 0n) {
     reasons.push('non_positive_mdl_gain')
   }
@@ -696,6 +777,7 @@ export function verifyCodebookAntiCollapse(
     minPairwiseSeparation,
     minSeparationThreshold,
     codeEntropyScaled,
+    minCodeEntropyScaled,
     totalRawBitsScaled,
     totalEncodedBitsScaled,
     mdlGainScaled,
@@ -706,12 +788,31 @@ export function verifyCodebookAntiCollapse(
 interface MutableCodebookEntry {
   readonly codeId: bigint
   readonly coarseSignature: readonly bigint[]
-  readonly coordSums: bigint[]
+  /** Per-coordinate exact frequency multiset used when `mergeRadiusL1 > 0n` to compute exact L1 median. */
+  readonly coordValueCounts: readonly Map<bigint, bigint>[] | null
   l1Prototype: readonly bigint[]
   sampleCount: bigint
   firstSeenTick: bigint
   lastSeenTick: bigint
   prototypeRadiusL1: bigint
+}
+
+function computeMedianFromFrequencyMap(
+  freqMap: ReadonlyMap<bigint, bigint>,
+  totalCount: bigint,
+): bigint {
+  const keys = [...freqMap.keys()].sort(compareBigInt)
+  // Exact 1-indexed lower median position: floor((totalCount + 1) / 2)
+  const targetRank = (totalCount + 1n) >> 1n
+  let cumulative = 0n
+  for (let i = 0; i < keys.length; i += 1) {
+    const val = keys[i]!
+    cumulative += freqMap.get(val)!
+    if (cumulative >= targetRank) {
+      return val
+    }
+  }
+  return keys[keys.length - 1] ?? 0n
 }
 
 /**
@@ -964,13 +1065,16 @@ export class DiscreteLatentEncoder {
       if (bestDist > matched.prototypeRadiusL1) {
         matched.prototypeRadiusL1 = bestDist
       }
-      const nextProto = new Array<bigint>(matched.coordSums.length)
-      for (let k = 0; k < matched.coordSums.length; k += 1) {
-        const sumVal = matched.coordSums[k]! + (signature[k] ?? 0n)
-        matched.coordSums[k] = sumVal
-        nextProto[k] = bigintFloorDiv(sumVal, matched.sampleCount)
+      if (matched.coordValueCounts !== null) {
+        const nextProto = new Array<bigint>(matched.coordValueCounts.length)
+        for (let k = 0; k < matched.coordValueCounts.length; k += 1) {
+          const val = signature[k] ?? 0n
+          const fMap = matched.coordValueCounts[k]!
+          fMap.set(val, (fMap.get(val) ?? 0n) + 1n)
+          nextProto[k] = computeMedianFromFrequencyMap(fMap, matched.sampleCount)
+        }
+        matched.l1Prototype = Object.freeze(nextProto)
       }
-      matched.l1Prototype = Object.freeze(nextProto)
       if (recordObservation) {
         this.observations.push(Object.freeze({ codeId: matched.codeId, rawVector: rawVec }))
       }
@@ -986,10 +1090,18 @@ export class DiscreteLatentEncoder {
     const codeId = this.nextCodeId
     this.nextCodeId += 1n
     const frozenSig = Object.freeze([...signature])
+    let coordValueCounts: readonly Map<bigint, bigint>[] | null = null
+    if (this.mergeRadiusL1 > 0n) {
+      const maps = new Array<Map<bigint, bigint>>(signature.length)
+      for (let k = 0; k < signature.length; k += 1) {
+        maps[k] = new Map<bigint, bigint>([[signature[k]!, 1n]])
+      }
+      coordValueCounts = Object.freeze(maps)
+    }
     const mutableEntry: MutableCodebookEntry = {
       codeId,
       coarseSignature: frozenSig,
-      coordSums: [...signature],
+      coordValueCounts,
       l1Prototype: frozenSig,
       sampleCount: 1n,
       firstSeenTick: tick,
@@ -1015,7 +1127,9 @@ export class DiscreteLatentEncoder {
 
   /**
    * Read-only lookup of the closest existing codebook entry for a signature
-   * without mutating codebook state.
+   * without mutating codebook state. Measures L1 distance against the exact same
+   * anchor vector (`coarseSignature`) used by `encodeSignature` so encoding and
+   * read-only lookup never disagree when `mergeRadiusL1 > 0n`.
    */
   lookupSignature(signature: readonly bigint[]): {
     readonly codeId: bigint
@@ -1034,10 +1148,10 @@ export class DiscreteLatentEncoder {
     let bestDist: bigint | undefined
     for (let i = 0; i < this.entries.length; i += 1) {
       const e = this.entries[i]!
-      if (e.l1Prototype.length !== signature.length) {
+      if (e.coarseSignature.length !== signature.length) {
         continue
       }
-      const d = l1Distance(signature, e.l1Prototype)
+      const d = l1Distance(signature, e.coarseSignature)
       if (bestDist === undefined || d < bestDist) {
         bestDist = d
         bestId = e.codeId
@@ -1495,6 +1609,7 @@ export class DiscreteTropicalJepa {
     this.antiCollapseThresholds = Object.freeze({
       minDistinctCodes: config?.antiCollapseThresholds?.minDistinctCodes ?? 2n,
       minSeparation: config?.antiCollapseThresholds?.minSeparation ?? 1n,
+      minCodeEntropyScaled: config?.antiCollapseThresholds?.minCodeEntropyScaled,
       requirePositiveMdlGain: config?.antiCollapseThresholds?.requirePositiveMdlGain ?? true,
       scaleBits: config?.antiCollapseThresholds?.scaleBits ?? LOG2_SCALE_BITS,
     })
@@ -1623,8 +1738,9 @@ export class DiscreteTropicalJepa {
     }
 
     // Evaluate pre-update minimum directed Lawvere error across currently predicted branches
-    let predictionErrorEnergy: DiscreteCost = INF_COST
-    if (bucket.byCauseZ.size > 0) {
+    const hadPriorBranches = bucket.byCauseZ.size > 0
+    let predictionErrorEnergy: DiscreteCost = hadPriorBranches ? INF_COST : ZERO_COST
+    if (hadPriorBranches) {
       for (const rec of bucket.byCauseZ.values()) {
         const entry = this.targetEncoder.getEntry(rec.nextCode)
         if (entry === undefined) {
@@ -1685,7 +1801,7 @@ export class DiscreteTropicalJepa {
       contextCode,
       targetCode,
       assignedCauseZ,
-      predictionErrorEnergy: wasPreviouslySeenBranch ? predictionErrorEnergy : ZERO_COST,
+      predictionErrorEnergy,
       wasPreviouslySeenBranch,
       activeBranchCount: bucket.byCauseZ.size,
     })
@@ -2252,6 +2368,244 @@ interface LatentChannelSample {
   readonly codeId: bigint
 }
 
+interface ConditionalEntropySummary {
+  readonly condEntropySumScaled: bigint
+  readonly modelOverheadScaled: bigint
+  readonly totalCodeLenScaled: bigint
+  readonly contradictions: bigint
+  readonly sameCtxPairs: bigint
+}
+
+function computeMarginalEntropySumScaled(
+  targets: readonly bigint[],
+  scaleBits: bigint,
+): bigint {
+  const n = BigInt(targets.length)
+  if (n <= 1n) {
+    return 0n
+  }
+  const counts = new Map<bigint, bigint>()
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i]!
+    counts.set(t, (counts.get(t) ?? 0n) + 1n)
+  }
+  let sum = n * exactLog2Scaled(n, scaleBits)
+  for (const cnt of counts.values()) {
+    sum -= cnt * exactLog2Scaled(cnt, scaleBits)
+  }
+  return sum > 0n ? sum : 0n
+}
+
+function computeConditionalCodeLengthScaled(
+  pairs: readonly { readonly ctx: string; readonly tgt: bigint }[],
+  scaleBits: bigint,
+  extraPenaltyScaled: bigint,
+): ConditionalEntropySummary {
+  const n = BigInt(pairs.length)
+  if (n <= 1n) {
+    return {
+      condEntropySumScaled: 0n,
+      modelOverheadScaled: 0n,
+      totalCodeLenScaled: extraPenaltyScaled,
+      contradictions: 0n,
+      sameCtxPairs: 0n,
+    }
+  }
+  const ctxCounts = new Map<string, bigint>()
+  const tgtCounts = new Map<bigint, bigint>()
+  const jointCounts = new Map<string, Map<bigint, bigint>>()
+  for (let i = 0; i < pairs.length; i += 1) {
+    const p = pairs[i]!
+    ctxCounts.set(p.ctx, (ctxCounts.get(p.ctx) ?? 0n) + 1n)
+    tgtCounts.set(p.tgt, (tgtCounts.get(p.tgt) ?? 0n) + 1n)
+    let byTgt = jointCounts.get(p.ctx)
+    if (byTgt === undefined) {
+      byTgt = new Map<bigint, bigint>()
+      jointCounts.set(p.ctx, byTgt)
+    }
+    byTgt.set(p.tgt, (byTgt.get(p.tgt) ?? 0n) + 1n)
+  }
+
+  let condEntropySumScaled = 0n
+  let contradictions = 0n
+  let sameCtxPairs = 0n
+  for (const [ctxKey, nc] of ctxCounts.entries()) {
+    condEntropySumScaled += nc * exactLog2Scaled(nc, scaleBits)
+    const pairsForCtx = (nc * (nc - 1n)) >> 1n
+    sameCtxPairs += pairsForCtx
+    let remPairs = pairsForCtx
+    const byTgt = jointCounts.get(ctxKey)!
+    for (const ncy of byTgt.values()) {
+      condEntropySumScaled -= ncy * exactLog2Scaled(ncy, scaleBits)
+      remPairs -= (ncy * (ncy - 1n)) >> 1n
+    }
+    contradictions += remPairs
+  }
+  if (condEntropySumScaled < 0n) {
+    condEntropySumScaled = 0n
+  }
+
+  const distinctCtx = ctxCounts.size
+  const distinctTgt = tgtCounts.size
+  const scaleUnit = 1n << scaleBits
+  const detOverhead =
+    distinctTgt > 1
+      ? BigInt(distinctCtx) * exactLog2Scaled(BigInt(distinctTgt), scaleBits)
+      : 0n
+  const bicOverhead =
+    distinctCtx > 1 && distinctTgt > 1
+      ? (BigInt(distinctCtx - 1) * BigInt(distinctTgt - 1) * exactLog2Scaled(n, scaleBits)) >> 1n
+      : 0n
+  const modelOverheadScaled =
+    contradictions === 0n
+      ? detOverhead
+      : (detOverhead > bicOverhead ? detOverhead : bicOverhead) + scaleUnit
+
+  return {
+    condEntropySumScaled,
+    modelOverheadScaled,
+    totalCodeLenScaled: condEntropySumScaled + modelOverheadScaled + extraPenaltyScaled,
+    contradictions,
+    sameCtxPairs,
+  }
+}
+
+/**
+ * Computes exact pure-BigInt conditional predictive transfer-MDL gain of `sourceSamples`
+ * at `lagTicks` over `targetSamples`'s own self-history predictors (`Y[t - s]` for
+ * `s = 1..maxSelfLag` and 2-step Markov `(Y[t - 1], Y[t - 2])`).
+ *
+ * Strictly rejects independent periodic oscillators (whose target channel is already
+ * predicted with zero conditional entropy from its own past) and high-contradiction noise.
+ */
+function evaluateConditionalTransferGainOverSelf(
+  sourceSamples: readonly LatentChannelSample[],
+  targetSamples: readonly LatentChannelSample[],
+  lagTicks: bigint,
+  toleranceTicks: bigint,
+  minMatchedSamples: number,
+  numCandidateLags: bigint,
+  scaleBits: bigint,
+): {
+  readonly transferMdlGainScaled: bigint
+  readonly lowContradictionRate: boolean
+} {
+  const matched: { readonly tgtIdx: number; readonly srcCode: bigint; readonly tgtCode: bigint }[] = []
+  for (let i = 0; i < sourceSamples.length; i += 1) {
+    const src = sourceSamples[i]!
+    const targetStart = src.tick + lagTicks
+    const targetEnd = targetStart + toleranceTicks
+    const idx = findFirstLatentAtOrAfter(targetSamples, targetStart)
+    if (idx >= targetSamples.length) {
+      continue
+    }
+    const tgt = targetSamples[idx]!
+    if (tgt.tick > targetEnd) {
+      continue
+    }
+    matched.push({ tgtIdx: idx, srcCode: src.codeId, tgtCode: tgt.codeId })
+  }
+
+  if (matched.length < minMatchedSamples) {
+    return { transferMdlGainScaled: 0n, lowContradictionRate: false }
+  }
+
+  const searchPenaltyScaled =
+    numCandidateLags > 1n ? exactLog2Scaled(numCandidateLags, scaleBits) : 0n
+
+  // Unconditioned baseline: marginal H(Y) vs cross-channel prediction X -> Y
+  const allTargets = matched.map(m => m.tgtCode)
+  const margAll = computeMarginalEntropySumScaled(allTargets, scaleBits)
+  const crossAll = computeConditionalCodeLengthScaled(
+    matched.map(m => ({ ctx: m.srcCode.toString(), tgt: m.tgtCode })),
+    scaleBits,
+    searchPenaltyScaled,
+  )
+  const lowContradictionRate =
+    crossAll.sameCtxPairs > 0n &&
+    (crossAll.contradictions === 0n || crossAll.contradictions * 4n < crossAll.sameCtxPairs)
+
+  if (!lowContradictionRate || margAll <= crossAll.totalCodeLenScaled) {
+    return { transferMdlGainScaled: 0n, lowContradictionRate }
+  }
+
+  let worstCaseTransferGain = margAll - crossAll.totalCodeLenScaled
+
+  // Check self-lag predictors s = 1..maxSelfLag and 2-step Markov (t-1, t-2)
+  const quarterLen = targetSamples.length >> 2
+  const maxSelfLag = quarterLen < 12 ? quarterLen : 12
+
+  const checkSelfContext = (
+    minIdxRequired: number,
+    buildSelfKey: (tgtIdx: number) => string,
+  ): void => {
+    const sub = matched.filter(m => m.tgtIdx >= minIdxRequired)
+    if (sub.length < minMatchedSamples) {
+      return
+    }
+    const subMarg = computeMarginalEntropySumScaled(
+      sub.map(m => m.tgtCode),
+      scaleBits,
+    )
+    const selfRes = computeConditionalCodeLengthScaled(
+      sub.map(m => ({ ctx: buildSelfKey(m.tgtIdx), tgt: m.tgtCode })),
+      scaleBits,
+      0n,
+    )
+    // Only consider self-history predictors that genuinely compress target beyond marginal
+    if (selfRes.totalCodeLenScaled >= subMarg) {
+      return
+    }
+    const jointRes = computeConditionalCodeLengthScaled(
+      sub.map(m => ({ ctx: `${buildSelfKey(m.tgtIdx)}|${m.srcCode.toString()}`, tgt: m.tgtCode })),
+      scaleBits,
+      searchPenaltyScaled,
+    )
+    const crossSubRes = computeConditionalCodeLengthScaled(
+      sub.map(m => ({ ctx: m.srcCode.toString(), tgt: m.tgtCode })),
+      scaleBits,
+      searchPenaltyScaled,
+    )
+
+    // If target is already explained by its own past with zero conditional entropy reduction
+    // when adding source channel X, transfer gain is identically 0n.
+    const condEntropyDrop =
+      selfRes.condEntropySumScaled > jointRes.condEntropySumScaled
+        ? selfRes.condEntropySumScaled - jointRes.condEntropySumScaled
+        : 0n
+    const bestWithSourceCodeLen =
+      jointRes.totalCodeLenScaled < crossSubRes.totalCodeLenScaled
+        ? jointRes.totalCodeLenScaled
+        : crossSubRes.totalCodeLenScaled
+    const mdlOverSelf =
+      selfRes.totalCodeLenScaled > bestWithSourceCodeLen
+        ? selfRes.totalCodeLenScaled - bestWithSourceCodeLen
+        : 0n
+    const effectiveGain = condEntropyDrop > 0n ? mdlOverSelf : 0n
+    if (effectiveGain < worstCaseTransferGain) {
+      worstCaseTransferGain = effectiveGain
+    }
+  }
+
+  for (let s = 1; s <= maxSelfLag; s += 1) {
+    checkSelfContext(s, idx => targetSamples[idx - s]!.codeId.toString())
+    if (worstCaseTransferGain === 0n) {
+      return { transferMdlGainScaled: 0n, lowContradictionRate }
+    }
+  }
+  if (maxSelfLag >= 2) {
+    checkSelfContext(
+      2,
+      idx => `${targetSamples[idx - 1]!.codeId.toString()},${targetSamples[idx - 2]!.codeId.toString()}`,
+    )
+  }
+
+  return {
+    transferMdlGainScaled: worstCaseTransferGain,
+    lowContradictionRate,
+  }
+}
+
 function findFirstLatentAtOrAfter(
   samples: readonly LatentChannelSample[],
   targetTick: bigint,
@@ -2525,6 +2879,7 @@ export class CrossModalPredictiveBinder {
         const fwdEntry = fwdCal.channels[0]
         if (
           fwdEntry === undefined ||
+          !fwdEntry.uniquelyIdentified ||
           fwdEntry.matchedSamplesAtBest < this.minMatchedSamples ||
           fwdEntry.mdlNetGainScaledBits < this.minBindingMdlGainScaled
         ) {
@@ -2532,6 +2887,23 @@ export class CrossModalPredictiveBinder {
         }
 
         const estLag = fwdEntry.estimatedDelayTicks
+        const numForwardLags = this.maxLagTicks - this.minLagTicks + 1n
+        const fwdTransfer = evaluateConditionalTransferGainOverSelf(
+          srcSamples,
+          tgtSamples,
+          estLag,
+          this.toleranceTicks,
+          this.minMatchedSamples,
+          numForwardLags,
+          this.scaleBits,
+        )
+        if (
+          !fwdTransfer.lowContradictionRate ||
+          fwdTransfer.transferMdlGainScaled < this.minBindingMdlGainScaled
+        ) {
+          continue
+        }
+
         // Reverse predictive check at exact negated lag `-estLag`: q_tgt(t) -> q_src(t - estLag)
         const revCal = discoverCausalChannelDelays(tgtActs, srcSigs, {
           minLagTicks: -estLag,
@@ -2542,12 +2914,32 @@ export class CrossModalPredictiveBinder {
           scaleBits: this.scaleBits,
         })
         const revEntry = revCal.channels[0]
-        const reverseMdlGainScaled =
-          revEntry !== undefined && revEntry.matchedSamplesAtBest >= this.minMatchedSamples
+        const revTransfer = evaluateConditionalTransferGainOverSelf(
+          tgtSamples,
+          srcSamples,
+          -estLag,
+          this.toleranceTicks,
+          this.minMatchedSamples,
+          1n,
+          this.scaleBits,
+        )
+        const revRawGain =
+          revEntry !== undefined &&
+          revEntry.uniquelyIdentified &&
+          revEntry.matchedSamplesAtBest >= this.minMatchedSamples
             ? revEntry.mdlNetGainScaledBits
             : 0n
+        const reverseMdlGainScaled =
+          revTransfer.lowContradictionRate && revTransfer.transferMdlGainScaled > 0n
+            ? revRawGain < revTransfer.transferMdlGainScaled
+              ? revRawGain
+              : revTransfer.transferMdlGainScaled
+            : 0n
 
-        const forwardMdlGainScaled = fwdEntry.mdlNetGainScaledBits
+        const forwardMdlGainScaled =
+          fwdEntry.mdlNetGainScaledBits < fwdTransfer.transferMdlGainScaled
+            ? fwdEntry.mdlNetGainScaledBits
+            : fwdTransfer.transferMdlGainScaled
         const crossChannelMdlGainScaled = forwardMdlGainScaled + reverseMdlGainScaled
         const bidirectionalBound =
           forwardMdlGainScaled >= this.minBindingMdlGainScaled &&
@@ -2590,17 +2982,17 @@ export class CrossModalPredictiveBinder {
         continue
       }
       const comp: bigint[] = []
-      const queue: bigint[] = [start]
+      const bfsFrontier: bigint[] = [start]
       visited.add(start)
-      while (queue.length > 0) {
-        const cur = queue.shift()!
+      while (bfsFrontier.length > 0) {
+        const cur = bfsFrontier.shift()!
         comp.push(cur)
         const nbrs = [...(adj.get(cur) ?? [])].sort(compareBigInt)
         for (let k = 0; k < nbrs.length; k += 1) {
           const nb = nbrs[k]!
           if (!visited.has(nb)) {
             visited.add(nb)
-            queue.push(nb)
+            bfsFrontier.push(nb)
           }
         }
       }
@@ -2697,7 +3089,10 @@ export interface LazyUnpackStepResult {
   readonly predictionMatched: boolean
   readonly contradictionDetected: boolean
   readonly unpackTriggered: boolean
+  /** `true` when a contradiction occurred and no retained single or pairwise feature improved MDL/contradictions. */
+  readonly unsolvableContradiction?: boolean
   readonly newlyUnpackedFeature: UnpackedFeatureSpec | null
+  readonly newlyUnpackedFeatures?: readonly UnpackedFeatureSpec[]
   readonly refinementStepsUsed: number
   readonly activeUnpackedCount: number
   readonly ringStats: RingBufferStats
@@ -2731,46 +3126,58 @@ interface CandidateCoordinateScore {
   readonly coords: readonly bigint[]
   readonly pairContradictions: bigint
   readonly intraOutcomeSpread: bigint
+  readonly distinctValueCount: number
   readonly mdlGainScaled: bigint
   readonly liftedDetailDelta: bigint
+  readonly standalonePairContradictions: bigint
+  readonly standaloneIntraOutcomeSpread: bigint
+  readonly standaloneMdlGainScaled: bigint
 }
 
-function scoreFeatureDiscrimination(
-  samples: readonly { readonly value: bigint; readonly outcome: bigint }[],
-  scaleBits: bigint,
-): {
+interface FeatureDiscriminationScore {
   readonly pairContradictions: bigint
   readonly intraOutcomeSpread: bigint
+  readonly distinctValueCount: number
   readonly mdlGainScaled: bigint
-} {
+}
+
+function scoreFeatureKeyDiscrimination(
+  samples: readonly { readonly key: string; readonly outcome: bigint }[],
+  scaleBits: bigint,
+): FeatureDiscriminationScore {
   const n = BigInt(samples.length)
   if (n <= 1n) {
-    return { pairContradictions: 0n, intraOutcomeSpread: 0n, mdlGainScaled: 0n }
+    return {
+      pairContradictions: 0n,
+      intraOutcomeSpread: 0n,
+      distinctValueCount: samples.length,
+      mdlGainScaled: 0n,
+    }
   }
 
   const outcomeCounts = new Map<bigint, bigint>()
-  const valueCounts = new Map<bigint, bigint>()
-  const jointByValue = new Map<bigint, Map<bigint, bigint>>()
-  const distinctValsPerOutcome = new Map<bigint, Set<bigint>>()
+  const valueCounts = new Map<string, bigint>()
+  const jointByValue = new Map<string, Map<bigint, bigint>>()
+  const distinctValsPerOutcome = new Map<bigint, Set<string>>()
 
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i]!
     outcomeCounts.set(s.outcome, (outcomeCounts.get(s.outcome) ?? 0n) + 1n)
-    valueCounts.set(s.value, (valueCounts.get(s.value) ?? 0n) + 1n)
+    valueCounts.set(s.key, (valueCounts.get(s.key) ?? 0n) + 1n)
 
-    let byOut = jointByValue.get(s.value)
+    let byOut = jointByValue.get(s.key)
     if (byOut === undefined) {
       byOut = new Map<bigint, bigint>()
-      jointByValue.set(s.value, byOut)
+      jointByValue.set(s.key, byOut)
     }
     byOut.set(s.outcome, (byOut.get(s.outcome) ?? 0n) + 1n)
 
     let vSet = distinctValsPerOutcome.get(s.outcome)
     if (vSet === undefined) {
-      vSet = new Set<bigint>()
+      vSet = new Set<string>()
       distinctValsPerOutcome.set(s.outcome, vSet)
     }
-    vSet.add(s.value)
+    vSet.add(s.key)
   }
 
   let pairContradictions = 0n
@@ -2808,38 +3215,57 @@ function scoreFeatureDiscrimination(
     outcomeCounts.size > 1
       ? BigInt(valueCounts.size) * exactLog2Scaled(BigInt(outcomeCounts.size), scaleBits)
       : 0n
-  const mdlGainScaled = rawMiScaled > tableOverhead ? rawMiScaled - tableOverhead : 0n
+  // Strictly require valueCounts.size < samples.length so singleton timestamp memorizers yield 0n MDL gain.
+  const mdlGainScaled =
+    valueCounts.size < samples.length && rawMiScaled > tableOverhead
+      ? rawMiScaled - tableOverhead
+      : 0n
 
-  return { pairContradictions, intraOutcomeSpread, mdlGainScaled }
+  return {
+    pairContradictions,
+    intraOutcomeSpread,
+    distinctValueCount: valueCounts.size,
+    mdlGainScaled,
+  }
 }
 
 function compareCandidateCoordinateBetterFirst(
   a: CandidateCoordinateScore,
   b: CandidateCoordinateScore,
 ): -1 | 0 | 1 {
-  // 1. Fewest exact outcome contradictions (0n = perfect separator)
+  // 1. Strictly prefer genuine positive MDL compression over zero-gain memorizers
+  const aPosMdl = a.mdlGainScaled > 0n
+  const bPosMdl = b.mdlGainScaled > 0n
+  if (aPosMdl !== bPosMdl) {
+    return aPosMdl ? -1 : 1
+  }
+  // 2. Fewest exact outcome contradictions (0n = perfect separator)
   const cCmp = compareBigInt(a.pairContradictions, b.pairContradictions)
   if (cCmp !== 0) {
     return cCmp
   }
-  // 2. Lowest intra-outcome spread (0n = completely immune to texture churn within each outcome)
+  // 3. Lowest intra-outcome spread (0n = completely immune to texture churn within each outcome)
   const sCmp = compareBigInt(a.intraOutcomeSpread, b.intraOutcomeSpread)
   if (sCmp !== 0) {
     return sCmp
   }
-  // 3. Highest prefix-free MDL net gain
+  // 4. Highest prefix-free MDL net gain
   const mCmp = compareBigInt(b.mdlGainScaled, a.mdlGainScaled)
   if (mCmp !== 0) {
     return mCmp
   }
-  // 4. Strongest cross-outcome lifted detail energy contrast
+  // 5. Fewest distinct values (simplest discrete quotient)
+  if (a.distinctValueCount !== b.distinctValueCount) {
+    return a.distinctValueCount < b.distinctValueCount ? -1 : 1
+  }
+  // 6. Prefer raw_coord on exact ties for minimal decoding depth
+  if (a.featureKind !== b.featureKind) {
+    return a.featureKind === 'raw_coord' ? -1 : 1
+  }
+  // 7. Strongest cross-outcome lifted detail energy contrast
   const dCmp = compareBigInt(b.liftedDetailDelta, a.liftedDetailDelta)
   if (dCmp !== 0) {
     return dCmp
-  }
-  // 5. Prefer raw_coord on exact ties for minimal decoding depth
-  if (a.featureKind !== b.featureKind) {
-    return a.featureKind === 'raw_coord' ? -1 : 1
   }
   const chCmp = compareBigInt(a.channelId, b.channelId)
   if (chCmp !== 0) {
@@ -2892,88 +3318,164 @@ function reconstructChannelGridsFromWindow(
   return out
 }
 
-/**
- * Performs exact `O(log |coords|)` dyadic spatial bisection across the `d`-D lattice,
- * descending along the longest remaining axis at each step toward the winning discriminating
- * coordinate, returning the exact refinement trace and step count `ceil(log2(|coords|))`.
- */
-function runDyadicCoordinateLocalization(
+function computeBoxCoordCount(
+  boxLo: readonly number[],
+  boxHi: readonly number[],
+): bigint {
+  let prod = 1n
+  for (let ax = 0; ax < boxLo.length; ax += 1) {
+    prod *= BigInt(boxHi[ax]! - boxLo[ax]!)
+  }
+  return prod
+}
+
+function selectLongestSplitAxis(
+  boxLo: readonly number[],
+  boxHi: readonly number[],
+): number {
+  let splitAxis = -1
+  let maxSpan = 1
+  for (let ax = 0; ax < boxLo.length; ax += 1) {
+    const span = boxHi[ax]! - boxLo[ax]!
+    if (span > maxSpan) {
+      maxSpan = span
+      splitAxis = ax
+    }
+  }
+  return splitAxis
+}
+
+/** Builds the exact `ceil(log2(|coords|))` dyadic halving trace leading to `targetCoords`. */
+function buildDyadicTraceToCoords(
   shape: readonly bigint[],
-  candidatesByFlat: readonly CandidateCoordinateScore[],
+  targetCoords: readonly bigint[],
+): readonly DyadicRefinementStep[] {
+  const numShape = shapeBigIntToNumbers(shape)
+  const dims = numShape.length
+  const targetNums = new Array<number>(dims)
+  for (let ax = 0; ax < dims; ax += 1) {
+    targetNums[ax] = boundedNonNegBigIntToInt(
+      targetCoords[ax]!,
+      shape[ax]! - 1n,
+      `targetCoords[${String(ax)}]`,
+    )
+  }
+  const lo = new Array<number>(dims).fill(0)
+  const hi = [...numShape]
+  const trace: DyadicRefinementStep[] = []
+  let stepIndex = 0
+  while (true) {
+    const splitAxis = selectLongestSplitAxis(lo, hi)
+    if (splitAxis === -1) {
+      break
+    }
+    const mid = lo[splitAxis]! + ((hi[splitAxis]! - lo[splitAxis]!) >> 1)
+    if (targetNums[splitAxis]! < mid) {
+      hi[splitAxis] = mid
+    } else {
+      lo[splitAxis] = mid
+    }
+    trace.push(
+      Object.freeze({
+        stepIndex,
+        splitAxis,
+        blockStart: shapeNumbersToBigInt(lo),
+        blockEnd: shapeNumbersToBigInt(hi),
+        remainingCoordCount: computeBoxCoordCount(lo, hi),
+      }),
+    )
+    stepIndex += 1
+  }
+  return Object.freeze(trace)
+}
+
+function sumBoxValues(
+  grid: readonly bigint[],
+  boxLo: readonly number[],
+  boxHi: readonly number[],
+  strides: readonly number[],
+): bigint {
+  const dims = boxLo.length
+  let total = 0n
+  const visit = (ax: number, baseIdx: number): void => {
+    if (ax === dims) {
+      total += grid[baseIdx]!
+      return
+    }
+    const stride = strides[ax]!
+    for (let c = boxLo[ax]!; c < boxHi[ax]!; c += 1) {
+      visit(ax + 1, baseIdx + c * stride)
+    }
+  }
+  visit(0, 0)
+  return total
+}
+
+/**
+ * Stage 1: True `O(log |coords|)` block-sum dyadic bisection without any per-coordinate pre-scan.
+ * At each step, bisects the longest remaining axis and scores only the two half-box sums
+ * (`2 * ceil(log2 |coords|)` discriminator calls total). Returns the isolated flat index and
+ * dyadic trace whenever box sums cleanly disambiguate the discriminating half, or `null` if
+ * high-variance oscillatory noise masks linear box sums (triggering Stage 2 tournament fallback).
+ */
+function tryBlockSumDyadicHalving(
+  shape: readonly bigint[],
+  windowGrids: readonly (readonly bigint[])[],
+  existingKeys: readonly string[],
+  outcomes: readonly bigint[],
+  quantizationStep: bigint,
+  scaleBits: bigint,
+  excludedFlatIndices: ReadonlySet<number>,
 ): {
-  readonly winner: CandidateCoordinateScore
-  readonly refinementSteps: number
+  readonly flatIndex: number
   readonly refinementTrace: readonly DyadicRefinementStep[]
-} {
+} | null {
   const numShape = shapeBigIntToNumbers(shape)
   const dims = numShape.length
   const strides = computeLatticeStrides(numShape)
-
   const lo = new Array<number>(dims).fill(0)
   const hi = [...numShape]
   const trace: DyadicRefinementStep[] = []
   let stepIndex = 0
 
-  const bestInBox = (
+  const scoreBox = (
     boxLo: readonly number[],
     boxHi: readonly number[],
-  ): CandidateCoordinateScore | undefined => {
-    let best: CandidateCoordinateScore | undefined
-    const coords = new Array<number>(dims)
-    const visit = (ax: number, baseIdx: number): void => {
-      if (ax === dims) {
-        const cand = candidatesByFlat[baseIdx]!
-        if (best === undefined || compareCandidateCoordinateBetterFirst(cand, best) < 0) {
-          best = cand
-        }
-        return
-      }
-      const stride = strides[ax]!
-      for (let c = boxLo[ax]!; c < boxHi[ax]!; c += 1) {
-        coords[ax] = c
-        visit(ax + 1, baseIdx + c * stride)
-      }
+  ): FeatureDiscriminationScore => {
+    const samples = new Array<{ readonly key: string; readonly outcome: bigint }>(windowGrids.length)
+    for (let w = 0; w < windowGrids.length; w += 1) {
+      const boxSum = sumBoxValues(windowGrids[w]!, boxLo, boxHi, strides)
+      const qVal = bigintFloorDiv(boxSum, quantizationStep)
+      const prefix = existingKeys[w]!
+      const key = prefix.length === 0 ? qVal.toString() : `${prefix}|${qVal.toString()}`
+      samples[w] = { key, outcome: outcomes[w]! }
     }
-    visit(0, 0)
-    return best
-  }
-
-  const boxSize = (boxLo: readonly number[], boxHi: readonly number[]): bigint => {
-    let prod = 1n
-    for (let ax = 0; ax < dims; ax += 1) {
-      prod *= BigInt(boxHi[ax]! - boxLo[ax]!)
-    }
-    return prod
+    return scoreFeatureKeyDiscrimination(samples, scaleBits)
   }
 
   while (true) {
-    // Pick the longest remaining axis (> 1) to split in half
-    let splitAxis = -1
-    let maxSpan = 1
-    for (let ax = 0; ax < dims; ax += 1) {
-      const span = hi[ax]! - lo[ax]!
-      if (span > maxSpan) {
-        maxSpan = span
-        splitAxis = ax
-      }
-    }
+    const splitAxis = selectLongestSplitAxis(lo, hi)
     if (splitAxis === -1) {
       break
     }
-
     const mid = lo[splitAxis]! + ((hi[splitAxis]! - lo[splitAxis]!) >> 1)
     const leftHi = [...hi]
     leftHi[splitAxis] = mid
     const rightLo = [...lo]
     rightLo[splitAxis] = mid
 
-    const leftBest = bestInBox(lo, leftHi)!
-    const rightBest = bestInBox(rightLo, hi)!
+    const leftScore = scoreBox(lo, leftHi)
+    const rightScore = scoreBox(rightLo, hi)
+    const leftClean = leftScore.pairContradictions === 0n && leftScore.mdlGainScaled > 0n
+    const rightClean = rightScore.pairContradictions === 0n && rightScore.mdlGainScaled > 0n
 
-    if (compareCandidateCoordinateBetterFirst(leftBest, rightBest) <= 0) {
+    if (leftClean && !rightClean) {
       hi[splitAxis] = mid
-    } else {
+    } else if (rightClean && !leftClean) {
       lo[splitAxis] = mid
+    } else {
+      // High-variance texture noise or multi-site XOR masks linear block sums: fall back to Stage 2.
+      return null
     }
 
     trace.push(
@@ -2982,7 +3484,7 @@ function runDyadicCoordinateLocalization(
         splitAxis,
         blockStart: shapeNumbersToBigInt(lo),
         blockEnd: shapeNumbersToBigInt(hi),
-        remainingCoordCount: boxSize(lo, hi),
+        remainingCoordCount: computeBoxCoordCount(lo, hi),
       }),
     )
     stepIndex += 1
@@ -2992,9 +3494,119 @@ function runDyadicCoordinateLocalization(
   for (let ax = 0; ax < dims; ax += 1) {
     finalFlat += lo[ax]! * strides[ax]!
   }
+  if (excludedFlatIndices.has(finalFlat)) {
+    return null
+  }
 
   return Object.freeze({
-    winner: candidatesByFlat[finalFlat]!,
+    flatIndex: finalFlat,
+    refinementTrace: Object.freeze(trace),
+  })
+}
+
+interface DyadicTournamentNode {
+  readonly best: CandidateCoordinateScore | null
+  readonly splitAxis: number
+  readonly mid: number
+  readonly left: DyadicTournamentNode | null
+  readonly right: DyadicTournamentNode | null
+}
+
+/**
+ * Stage 2: Exact single-pass bottom-up dyadic tournament tree over non-excluded coordinates,
+ * eliminating repeated `bestInBox` rescans while descending along the exact `ceil(log2(|coords|))`
+ * longest-axis split path to the winning non-excluded coordinate.
+ */
+function runDyadicTournamentLocalization(
+  shape: readonly bigint[],
+  candidatesByFlat: readonly (CandidateCoordinateScore | null)[],
+): {
+  readonly winner: CandidateCoordinateScore
+  readonly refinementSteps: number
+  readonly refinementTrace: readonly DyadicRefinementStep[]
+} | null {
+  const numShape = shapeBigIntToNumbers(shape)
+  const dims = numShape.length
+  const strides = computeLatticeStrides(numShape)
+
+  const buildNode = (
+    boxLo: readonly number[],
+    boxHi: readonly number[],
+  ): DyadicTournamentNode => {
+    const splitAxis = selectLongestSplitAxis(boxLo, boxHi)
+    if (splitAxis === -1) {
+      let flatIdx = 0
+      for (let ax = 0; ax < dims; ax += 1) {
+        flatIdx += boxLo[ax]! * strides[ax]!
+      }
+      return {
+        best: candidatesByFlat[flatIdx] ?? null,
+        splitAxis: -1,
+        mid: -1,
+        left: null,
+        right: null,
+      }
+    }
+    const mid = boxLo[splitAxis]! + ((boxHi[splitAxis]! - boxLo[splitAxis]!) >> 1)
+    const leftHi = [...boxHi]
+    leftHi[splitAxis] = mid
+    const rightLo = [...boxLo]
+    rightLo[splitAxis] = mid
+
+    const leftNode = buildNode(boxLo, leftHi)
+    const rightNode = buildNode(rightLo, boxHi)
+    let best: CandidateCoordinateScore | null = null
+    if (leftNode.best !== null && rightNode.best !== null) {
+      best =
+        compareCandidateCoordinateBetterFirst(leftNode.best, rightNode.best) <= 0
+          ? leftNode.best
+          : rightNode.best
+    } else {
+      best = leftNode.best ?? rightNode.best
+    }
+    return { best, splitAxis, mid, left: leftNode, right: rightNode }
+  }
+
+  const root = buildNode(new Array<number>(dims).fill(0), numShape)
+  if (root.best === null) {
+    return null
+  }
+
+  const lo = new Array<number>(dims).fill(0)
+  const hi = [...numShape]
+  const trace: DyadicRefinementStep[] = []
+  let node: DyadicTournamentNode = root
+  let stepIndex = 0
+
+  while (node.splitAxis !== -1) {
+    const splitAxis = node.splitAxis
+    const mid = node.mid
+    const leftBest = node.left?.best ?? null
+    const rightBest = node.right?.best ?? null
+    const chooseLeft =
+      leftBest !== null &&
+      (rightBest === null || compareCandidateCoordinateBetterFirst(leftBest, rightBest) <= 0)
+    if (chooseLeft) {
+      hi[splitAxis] = mid
+      node = node.left!
+    } else {
+      lo[splitAxis] = mid
+      node = node.right!
+    }
+    trace.push(
+      Object.freeze({
+        stepIndex,
+        splitAxis,
+        blockStart: shapeNumbersToBigInt(lo),
+        blockEnd: shapeNumbersToBigInt(hi),
+        remainingCoordCount: computeBoxCoordCount(lo, hi),
+      }),
+    )
+    stepIndex += 1
+  }
+
+  return Object.freeze({
+    winner: root.best,
     refinementSteps: trace.length,
     refinementTrace: Object.freeze(trace),
   })
@@ -3006,11 +3618,12 @@ function runDyadicCoordinateLocalization(
  *
  * - Operates strictly in cheap coarse latent space (`unpackedCoordinates.length === 0`)
  *   while coarse transitions predict downstream target outcomes cleanly.
- * - On the very first `k = 1` contradiction, lazily unpacks retained raw windows from
- *   `CausalStreamBus` via `lifting53ForwardND`, isolates the exact sparse discriminating
- *   `(channelId, coords)` (raw site or lifted detail band) in `O(log |coords|)` dyadic
- *   refinement steps, and splits ONLY that feature into `q_refined` while continuing to
- *   ignore 99% unpredictable texture noise.
+ * - Anchors `CausalStreamBus` lazily to the first observed event tick (supporting negative
+ *   and large sparse timestamps with zero empty-window churn).
+ * - On `k = 1` contradiction, lazily unpacks retained raw windows via Stage-1 `O(log |coords|)`
+ *   block-sum dyadic halving (falling back to Stage-2 exact dyadic tournament localization under
+ *   high-variance noise and bounded `k = 2` joint-pair search for multi-coordinate XOR levers),
+ *   rejecting zero-gain unpacks on unsolvable frames.
  */
 export class JepaLazyUnpackBridge {
   readonly coarseEncoder: DiscreteLatentEncoder
@@ -3042,9 +3655,9 @@ export class JepaLazyUnpackBridge {
     )
     this.streamBus = new CausalStreamBus({
       windowTicks: config?.windowTicks ?? 1n,
-      originTick: 0n,
       maxRingWindows: config?.maxRingWindows ?? 24,
       maxRingEvents: config?.maxRingEvents ?? 4096,
+      skipEmptyGaps: true,
     })
     this.unpackLiftingLevels = config?.unpackLiftingLevels ?? 1
     assertNonNegativeSafeInt(this.unpackLiftingLevels, 'unpackLiftingLevels')
@@ -3152,20 +3765,25 @@ export class JepaLazyUnpackBridge {
 
   /**
    * Lazily unpacks retained raw windows from `CausalStreamBus` matching `(coarseCode, actionKey)`,
-   * runs `lifting53ForwardND` + `O(log |coords|)` dyadic spatial localization, and isolates
-   * the sparse discriminating `(channelId, coords)` feature.
+   * excluding already-unpacked coordinates, running Stage-1 `O(log |coords|)` block-sum dyadic
+   * halving, Stage-2 dyadic tournament localization, and bounded `k = 2` joint-pair refinement
+   * (for 2-cell XOR levers in noise) while enforcing strict positive MDL & contradiction reduction.
    */
   private lazyUnpackFromRingBuffer(
     coarseCode: bigint,
     actionKey: string,
     shape: readonly bigint[],
-  ): UnpackedFeatureSpec | null {
+  ): {
+    readonly features: readonly UnpackedFeatureSpec[]
+    readonly replaceExisting: boolean
+  } | null {
     this.pruneEvictedMetadata()
 
     const matching: {
       readonly meta: RetainedWindowMetadata
       readonly grids: ReadonlyMap<bigint, readonly bigint[]>
       readonly liftedGrids: ReadonlyMap<bigint, readonly bigint[]>
+      readonly existingKey: string
     }[] = []
 
     const numShape = shapeBigIntToNumbers(shape)
@@ -3189,16 +3807,138 @@ export class JepaLazyUnpackBridge {
         const lifted = lifting53ForwardND(grid, numShape, this.unpackLiftingLevels)
         liftedGrids.set(cid, lifted.coeffs)
       }
-      matching.push({ meta, grids, liftedGrids })
+      const existingVals = this.extractFeatureValuesFromWindow(rawWin, shape)
+      matching.push({
+        meta,
+        grids,
+        liftedGrids,
+        existingKey: serializeBigIntTuple(existingVals),
+      })
     }
 
     if (matching.length < 2 || channelIdSet.size === 0) {
       return null
     }
 
+    // Baseline contradiction count under current unpacked features
+    const baselineSamples = matching.map(item => ({
+      key: item.existingKey,
+      outcome: item.meta.outcome,
+    }))
+    const baselineScore = scoreFeatureKeyDiscrimination(baselineSamples, this.scaleBits)
+    const currentContradictions = baselineScore.pairContradictions
+    if (currentContradictions === 0n) {
+      return null
+    }
+
+    const existingKeys = matching.map(item => item.existingKey)
+    const outcomes = matching.map(item => item.meta.outcome)
     const channelIds = [...channelIdSet].sort(compareBigInt)
+
+    const scoreSingleCoord = (
+      channelId: bigint,
+      mode: UnpackedFeatureKind,
+      flat: number,
+    ): CandidateCoordinateScore => {
+      const coords = flatIndexToCoords(flat, numShape, strides)
+      const condSamples: { readonly key: string; readonly outcome: bigint }[] = []
+      const standaloneSamples: { readonly key: string; readonly outcome: bigint }[] = []
+      const liftedSumByOutcome = new Map<bigint, { sum: bigint; count: bigint }>()
+
+      for (let w = 0; w < matching.length; w += 1) {
+        const item = matching[w]!
+        const srcGrid =
+          mode === 'raw_coord'
+            ? item.grids.get(channelId)
+            : item.liftedGrids.get(channelId)
+        const liftedGrid = item.liftedGrids.get(channelId)
+        if (srcGrid === undefined || liftedGrid === undefined) {
+          continue
+        }
+        const qVal = bigintFloorDiv(srcGrid[flat]!, this.unpackedQuantizationStep)
+        const valStr = qVal.toString()
+        standaloneSamples.push({ key: valStr, outcome: item.meta.outcome })
+        const condKey =
+          item.existingKey.length === 0 ? valStr : `${item.existingKey}|${valStr}`
+        condSamples.push({ key: condKey, outcome: item.meta.outcome })
+
+        const liftVal = liftedGrid[flat]!
+        const prevAcc = liftedSumByOutcome.get(item.meta.outcome)
+        if (prevAcc === undefined) {
+          liftedSumByOutcome.set(item.meta.outcome, { sum: liftVal, count: 1n })
+        } else {
+          prevAcc.sum += liftVal
+          prevAcc.count += 1n
+        }
+      }
+
+      let minMean: bigint | undefined
+      let maxMean: bigint | undefined
+      for (const acc of liftedSumByOutcome.values()) {
+        const mean = bigintFloorDiv(acc.sum, acc.count)
+        if (minMean === undefined || mean < minMean) {
+          minMean = mean
+        }
+        if (maxMean === undefined || mean > maxMean) {
+          maxMean = mean
+        }
+      }
+      const liftedDetailDelta =
+        minMean !== undefined && maxMean !== undefined ? maxMean - minMean : 0n
+
+      const condScored = scoreFeatureKeyDiscrimination(condSamples, this.scaleBits)
+      const standaloneScored =
+        this.unpackedFeatures.length === 0
+          ? condScored
+          : scoreFeatureKeyDiscrimination(standaloneSamples, this.scaleBits)
+
+      // If standalone cleanly separates all windows with 0n contradictions and positive MDL,
+      // prefer standalone stats so self-healing can replace noisy prior features cleanly.
+      const useStandalone =
+        this.unpackedFeatures.length > 0 &&
+        standaloneScored.pairContradictions === 0n &&
+        standaloneScored.mdlGainScaled > 0n &&
+        standaloneScored.intraOutcomeSpread <= condScored.intraOutcomeSpread
+
+      const active = useStandalone ? standaloneScored : condScored
+      return Object.freeze({
+        featureKind: mode,
+        channelId,
+        flatIndex: flat,
+        coords,
+        pairContradictions: active.pairContradictions,
+        intraOutcomeSpread: active.intraOutcomeSpread,
+        distinctValueCount: active.distinctValueCount,
+        mdlGainScaled: active.mdlGainScaled,
+        liftedDetailDelta,
+        standalonePairContradictions: standaloneScored.pairContradictions,
+        standaloneIntraOutcomeSpread: standaloneScored.intraOutcomeSpread,
+        standaloneMdlGainScaled: standaloneScored.mdlGainScaled,
+      })
+    }
+
     let globalBestSpec: UnpackedFeatureSpec | null = null
     let globalBestScore: CandidateCoordinateScore | null = null
+    const pairPool: {
+      readonly channelId: bigint
+      readonly mode: UnpackedFeatureKind
+      readonly flat: number
+      readonly coords: readonly bigint[]
+      readonly featureId: string
+      readonly valuesByWindow: readonly bigint[]
+      readonly distinctCount: number
+      readonly intraSpread: bigint
+      readonly pairContras: bigint
+      readonly liftedDetailDelta: bigint
+    }[] = []
+
+    const scaleUnit = 1n << this.scaleBits
+    const liftedCoordIndexBits =
+      totalCoords > 1 ? exactLog2Scaled(BigInt(totalCoords), this.scaleBits) : scaleUnit
+    const minLiftedMdl =
+      liftedCoordIndexBits > (scaleUnit << 1n) ? liftedCoordIndexBits : scaleUnit << 1n
+    const minMdlForMode = (mode: UnpackedFeatureKind): bigint =>
+      mode === 'raw_coord' ? scaleUnit : minLiftedMdl
 
     for (let cIdx = 0; cIdx < channelIds.length; cIdx += 1) {
       const channelId = channelIds[cIdx]!
@@ -3206,73 +3946,121 @@ export class JepaLazyUnpackBridge {
 
       for (let mIdx = 0; mIdx < modes.length; mIdx += 1) {
         const mode = modes[mIdx]!
-        const scoresByFlat = new Array<CandidateCoordinateScore>(totalCoords)
-
+        const requiredSingleMdl = minMdlForMode(mode)
+        const excludedFlatSet = new Set<number>()
         for (let flat = 0; flat < totalCoords; flat += 1) {
           const coords = flatIndexToCoords(flat, numShape, strides)
-          const samples: { readonly value: bigint; readonly outcome: bigint }[] = []
-          const liftedSumByOutcome = new Map<bigint, { sum: bigint; count: bigint }>()
-
-          for (let w = 0; w < matching.length; w += 1) {
-            const item = matching[w]!
-            const srcGrid =
-              mode === 'raw_coord'
-                ? item.grids.get(channelId)
-                : item.liftedGrids.get(channelId)
-            const liftedGrid = item.liftedGrids.get(channelId)
-            if (srcGrid === undefined || liftedGrid === undefined) {
-              continue
-            }
-            const qVal = bigintFloorDiv(srcGrid[flat]!, this.unpackedQuantizationStep)
-            samples.push({ value: qVal, outcome: item.meta.outcome })
-
-            const liftVal = liftedGrid[flat]!
-            const prevAcc = liftedSumByOutcome.get(item.meta.outcome)
-            if (prevAcc === undefined) {
-              liftedSumByOutcome.set(item.meta.outcome, { sum: liftVal, count: 1n })
-            } else {
-              prevAcc.sum += liftVal
-              prevAcc.count += 1n
-            }
+          const fid = `${mode}:${channelId.toString()}:${serializeBigIntTuple(coords)}`
+          if (this.unpackedFeatureIds.has(fid)) {
+            excludedFlatSet.add(flat)
           }
-
-          // Cross-outcome lifted contrast: span between min and max per-outcome lifted averages
-          let minMean: bigint | undefined
-          let maxMean: bigint | undefined
-          for (const acc of liftedSumByOutcome.values()) {
-            const mean = bigintFloorDiv(acc.sum, acc.count)
-            if (minMean === undefined || mean < minMean) {
-              minMean = mean
-            }
-            if (maxMean === undefined || mean > maxMean) {
-              maxMean = mean
-            }
-          }
-          const liftedDetailDelta =
-            minMean !== undefined && maxMean !== undefined ? maxMean - minMean : 0n
-
-          const scored = scoreFeatureDiscrimination(samples, this.scaleBits)
-          scoresByFlat[flat] = Object.freeze({
-            featureKind: mode,
-            channelId,
-            flatIndex: flat,
-            coords,
-            pairContradictions: scored.pairContradictions,
-            intraOutcomeSpread: scored.intraOutcomeSpread,
-            mdlGainScaled: scored.mdlGainScaled,
-            liftedDetailDelta,
-          })
         }
 
-        // Exact O(log |coords|) dyadic localization across the d-D lattice
-        const localized = runDyadicCoordinateLocalization(shape, scoresByFlat)
-        const cand = localized.winner
-        const featureId = `${cand.featureKind}:${cand.channelId.toString()}:${serializeBigIntTuple(cand.coords)}`
-
-        if (this.unpackedFeatureIds.has(featureId)) {
+        const windowGrids: (readonly bigint[])[] = []
+        let allPresent = true
+        for (let w = 0; w < matching.length; w += 1) {
+          const item = matching[w]!
+          const g =
+            mode === 'raw_coord'
+              ? item.grids.get(channelId)
+              : item.liftedGrids.get(channelId)
+          if (g === undefined) {
+            allPresent = false
+            break
+          }
+          windowGrids.push(g)
+        }
+        if (!allPresent) {
           continue
         }
 
+        // Stage 1: True O(log |coords|) block-sum dyadic halving (zero per-coordinate pre-scan)
+        const fastHalving = tryBlockSumDyadicHalving(
+          shape,
+          windowGrids,
+          existingKeys,
+          outcomes,
+          this.unpackedQuantizationStep,
+          this.scaleBits,
+          excludedFlatSet,
+        )
+        if (fastHalving !== null) {
+          const fastCand = scoreSingleCoord(channelId, mode, fastHalving.flatIndex)
+          if (
+            fastCand.pairContradictions === 0n &&
+            fastCand.mdlGainScaled >= requiredSingleMdl &&
+            fastCand.intraOutcomeSpread === 0n
+          ) {
+            const featureId = `${fastCand.featureKind}:${fastCand.channelId.toString()}:${serializeBigIntTuple(fastCand.coords)}`
+            if (
+              globalBestScore === null ||
+              compareCandidateCoordinateBetterFirst(fastCand, globalBestScore) < 0
+            ) {
+              globalBestScore = fastCand
+              globalBestSpec = Object.freeze({
+                featureId,
+                featureKind: fastCand.featureKind,
+                channelId: fastCand.channelId,
+                coords: fastCand.coords,
+                liftingLevels: this.unpackLiftingLevels,
+                quantizationStep: this.unpackedQuantizationStep,
+                refinementSteps: fastHalving.refinementTrace.length,
+                refinementTrace: fastHalving.refinementTrace,
+                contradictionFreeOnWindow: true,
+                intraOutcomeSpread: fastCand.intraOutcomeSpread,
+                mdlGainScaled: fastCand.mdlGainScaled,
+                liftedDetailDelta: fastCand.liftedDetailDelta,
+              })
+            }
+            continue
+          }
+        }
+
+        // Stage 2: Score non-excluded coordinates for dyadic tournament & bounded pair pool
+        const scoresByFlat = new Array<CandidateCoordinateScore | null>(totalCoords).fill(null)
+        for (let flat = 0; flat < totalCoords; flat += 1) {
+          if (excludedFlatSet.has(flat)) {
+            continue
+          }
+          const cand = scoreSingleCoord(channelId, mode, flat)
+          scoresByFlat[flat] = cand
+
+          // Collect compact low-cardinality candidates (2 <= distinctValues < N) for joint k=2 pair search
+          const vals = new Array<bigint>(matching.length)
+          const distinctSet = new Set<bigint>()
+          for (let w = 0; w < matching.length; w += 1) {
+            const qv = bigintFloorDiv(windowGrids[w]![flat]!, this.unpackedQuantizationStep)
+            vals[w] = qv
+            distinctSet.add(qv)
+          }
+          if (distinctSet.size >= 2 && distinctSet.size < matching.length) {
+            const featureId = `${mode}:${channelId.toString()}:${serializeBigIntTuple(cand.coords)}`
+            pairPool.push({
+              channelId,
+              mode,
+              flat,
+              coords: cand.coords,
+              featureId,
+              valuesByWindow: vals,
+              distinctCount: distinctSet.size,
+              intraSpread: cand.standaloneIntraOutcomeSpread,
+              pairContras: cand.standalonePairContradictions,
+              liftedDetailDelta: cand.liftedDetailDelta,
+            })
+          }
+        }
+
+        const localized = runDyadicTournamentLocalization(shape, scoresByFlat)
+        if (localized === null) {
+          continue
+        }
+        const cand = localized.winner
+        // Strict zero-gain & positive-MDL guard (requires >= 1 bit for raw_coord, >= 2 bits for lifted_detail)
+        if (cand.pairContradictions >= currentContradictions || cand.mdlGainScaled < requiredSingleMdl) {
+          continue
+        }
+
+        const featureId = `${cand.featureKind}:${cand.channelId.toString()}:${serializeBigIntTuple(cand.coords)}`
         if (
           globalBestScore === null ||
           compareCandidateCoordinateBetterFirst(cand, globalBestScore) < 0
@@ -3296,7 +4084,195 @@ export class JepaLazyUnpackBridge {
       }
     }
 
-    return globalBestSpec
+    // If a single feature cleanly eliminates all contradictions with positive MDL, unpack k = 1 immediately.
+    if (globalBestSpec !== null && globalBestScore !== null && globalBestScore.pairContradictions === 0n) {
+      const replaceExisting =
+        this.unpackedFeatures.length > 0 &&
+        globalBestScore.standalonePairContradictions === 0n &&
+        globalBestScore.standaloneMdlGainScaled > 0n &&
+        globalBestScore.standaloneIntraOutcomeSpread === 0n
+      return {
+        features: Object.freeze([globalBestSpec]),
+        replaceExisting,
+      }
+    }
+
+    // Stage 3: Bounded pairwise (k = 2) joint lever search (isolates 2-cell XOR buried in texture noise)
+    if (pairPool.length >= 2) {
+      pairPool.sort((a, b) => {
+        if (a.mode !== b.mode) {
+          return a.mode === 'raw_coord' ? -1 : 1
+        }
+        if (a.distinctCount !== b.distinctCount) {
+          return a.distinctCount < b.distinctCount ? -1 : 1
+        }
+        const spCmp = compareBigInt(a.intraSpread, b.intraSpread)
+        if (spCmp !== 0) {
+          return spCmp
+        }
+        const cCmp = compareBigInt(a.pairContras, b.pairContras)
+        if (cCmp !== 0) {
+          return cCmp
+        }
+        const chCmp = compareBigInt(a.channelId, b.channelId)
+        if (chCmp !== 0) {
+          return chCmp
+        }
+        return compareBigIntTuples(a.coords, b.coords)
+      })
+
+      const maxPairCandidates = pairPool.length < 24 ? pairPool.length : 24
+      let bestPair: {
+        readonly idxA: number
+        readonly idxB: number
+        readonly score: FeatureDiscriminationScore
+        readonly standaloneScore: FeatureDiscriminationScore
+        readonly rawCount: number
+      } | null = null
+
+      for (let a = 0; a < maxPairCandidates; a += 1) {
+        const ca = pairPool[a]!
+        for (let b = a + 1; b < maxPairCandidates; b += 1) {
+          const cb = pairPool[b]!
+          if (ca.featureId === cb.featureId) {
+            continue
+          }
+          const standaloneSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(
+            matching.length,
+          )
+          const condSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(
+            matching.length,
+          )
+          for (let w = 0; w < matching.length; w += 1) {
+            const pairKey = `${ca.valuesByWindow[w]!.toString()},${cb.valuesByWindow[w]!.toString()}`
+            standaloneSamples[w] = { key: pairKey, outcome: outcomes[w]! }
+            const prefix = existingKeys[w]!
+            condSamples[w] = {
+              key: prefix.length === 0 ? pairKey : `${prefix}|${pairKey}`,
+              outcome: outcomes[w]!,
+            }
+          }
+          const standaloneScored = scoreFeatureKeyDiscrimination(standaloneSamples, this.scaleBits)
+          const condScored =
+            this.unpackedFeatures.length === 0
+              ? standaloneScored
+              : scoreFeatureKeyDiscrimination(condSamples, this.scaleBits)
+          const activeScored =
+            this.unpackedFeatures.length > 0 &&
+            standaloneScored.pairContradictions === 0n &&
+            standaloneScored.mdlGainScaled > 0n
+              ? standaloneScored
+              : condScored
+
+          const rawCount =
+            (ca.mode === 'raw_coord' ? 1 : 0) + (cb.mode === 'raw_coord' ? 1 : 0)
+          const requiredPairMdl = rawCount === 2 ? scaleUnit : scaleUnit << 1n
+
+          if (
+            activeScored.pairContradictions >= currentContradictions ||
+            activeScored.mdlGainScaled < requiredPairMdl
+          ) {
+            continue
+          }
+
+          let isBetter = false
+          if (bestPair === null) {
+            isBetter = true
+          } else {
+            const cCmp = compareBigInt(
+              activeScored.pairContradictions,
+              bestPair.score.pairContradictions,
+            )
+            if (cCmp !== 0) {
+              isBetter = cCmp < 0
+            } else {
+              const mCmp = compareBigInt(bestPair.score.mdlGainScaled, activeScored.mdlGainScaled)
+              if (mCmp !== 0) {
+                isBetter = mCmp < 0
+              } else {
+                const sCmp = compareBigInt(
+                  activeScored.intraOutcomeSpread,
+                  bestPair.score.intraOutcomeSpread,
+                )
+                if (sCmp !== 0) {
+                  isBetter = sCmp < 0
+                } else if (activeScored.distinctValueCount !== bestPair.score.distinctValueCount) {
+                  isBetter = activeScored.distinctValueCount < bestPair.score.distinctValueCount
+                } else if (rawCount !== bestPair.rawCount) {
+                  isBetter = rawCount > bestPair.rawCount
+                }
+              }
+            }
+          }
+
+          if (isBetter) {
+            bestPair = {
+              idxA: a,
+              idxB: b,
+              score: activeScored,
+              standaloneScore: standaloneScored,
+              rawCount,
+            }
+          }
+        }
+      }
+
+      if (
+        bestPair !== null &&
+        (globalBestScore === null ||
+          bestPair.score.pairContradictions < globalBestScore.pairContradictions)
+      ) {
+        const ca = pairPool[bestPair.idxA]!
+        const cb = pairPool[bestPair.idxB]!
+        const traceA = buildDyadicTraceToCoords(shape, ca.coords)
+        const traceB = buildDyadicTraceToCoords(shape, cb.coords)
+        const specA: UnpackedFeatureSpec = Object.freeze({
+          featureId: ca.featureId,
+          featureKind: ca.mode,
+          channelId: ca.channelId,
+          coords: ca.coords,
+          liftingLevels: this.unpackLiftingLevels,
+          quantizationStep: this.unpackedQuantizationStep,
+          refinementSteps: traceA.length,
+          refinementTrace: traceA,
+          contradictionFreeOnWindow: bestPair.score.pairContradictions === 0n,
+          intraOutcomeSpread: bestPair.score.intraOutcomeSpread,
+          mdlGainScaled: bestPair.score.mdlGainScaled,
+          liftedDetailDelta: ca.liftedDetailDelta,
+        })
+        const specB: UnpackedFeatureSpec = Object.freeze({
+          featureId: cb.featureId,
+          featureKind: cb.mode,
+          channelId: cb.channelId,
+          coords: cb.coords,
+          liftingLevels: this.unpackLiftingLevels,
+          quantizationStep: this.unpackedQuantizationStep,
+          refinementSteps: traceB.length,
+          refinementTrace: traceB,
+          contradictionFreeOnWindow: bestPair.score.pairContradictions === 0n,
+          intraOutcomeSpread: bestPair.score.intraOutcomeSpread,
+          mdlGainScaled: bestPair.score.mdlGainScaled,
+          liftedDetailDelta: cb.liftedDetailDelta,
+        })
+        const replaceExisting =
+          this.unpackedFeatures.length > 0 &&
+          bestPair.standaloneScore.pairContradictions === 0n &&
+          bestPair.standaloneScore.mdlGainScaled > 0n
+        return {
+          features: Object.freeze([specA, specB]),
+          replaceExisting,
+        }
+      }
+    }
+
+    if (globalBestSpec !== null) {
+      return {
+        features: Object.freeze([globalBestSpec]),
+        replaceExisting: false,
+      }
+    }
+
+    return null
   }
 
   private rebuildRefinedPredictorFromRing(): void {
@@ -3321,7 +4297,7 @@ export class JepaLazyUnpackBridge {
    * Ingests one frame, action, and observed downstream outcome into the bridge.
    * Stays strictly in coarse latent space until a `k = 1` contradiction occurs,
    * at which point it lazily unpacks from `CausalStreamBus` and splits ONLY the
-   * discriminating coordinate into `q_refined`.
+   * discriminating coordinate(s) into `q_refined`.
    */
   observeStep(
     frame: DiscretePatchFrame,
@@ -3378,7 +4354,9 @@ export class JepaLazyUnpackBridge {
     const predictionMatched = predictedOutcome !== null && predictedOutcome === outcome
 
     let unpackTriggered = false
+    let unsolvableContradiction = false
     let newlyUnpackedFeature: UnpackedFeatureSpec | null = null
+    let newlyUnpackedFeatures: readonly UnpackedFeatureSpec[] = Object.freeze([])
     let refinementStepsUsed = 0
 
     if (contradictionDetected) {
@@ -3387,28 +4365,36 @@ export class JepaLazyUnpackBridge {
         this.postSplitContradictions += 1n
       }
       const discovered = this.lazyUnpackFromRingBuffer(coarseCode, actionKey, frame.shape)
-      if (discovered !== null) {
-        // Self-healing: if a single newly isolated feature cleanly separates all retained windows
-        // with zero intra-outcome spread, prune any older noisy features that had contradicted.
-        if (
-          this.unpackedFeatures.length > 0 &&
-          discovered.contradictionFreeOnWindow &&
-          discovered.intraOutcomeSpread === 0n
-        ) {
+      if (discovered !== null && discovered.features.length > 0) {
+        if (discovered.replaceExisting) {
           this.unpackedFeatures.length = 0
           this.unpackedFeatureIds.clear()
         }
-        this.unpackedFeatures.push(discovered)
-        this.unpackedFeatureIds.add(discovered.featureId)
-        this.unpackCount += 1n
-        unpackTriggered = true
-        newlyUnpackedFeature = discovered
-        refinementStepsUsed = discovered.refinementSteps
+        const added: UnpackedFeatureSpec[] = []
+        for (let i = 0; i < discovered.features.length; i += 1) {
+          const feat = discovered.features[i]!
+          if (!this.unpackedFeatureIds.has(feat.featureId)) {
+            this.unpackedFeatures.push(feat)
+            this.unpackedFeatureIds.add(feat.featureId)
+            added.push(feat)
+          }
+        }
+        if (added.length > 0) {
+          this.unpackCount += 1n
+          unpackTriggered = true
+          newlyUnpackedFeature = added[0]!
+          newlyUnpackedFeatures = Object.freeze(added)
+          refinementStepsUsed = added[0]!.refinementSteps
 
-        // Rebuild compact refined quotient table over retained ring windows
-        this.rebuildRefinedPredictorFromRing()
-        const postFeatureVals = this.extractFeatureValuesFromFrame(frame)
-        refinedCode = this.assignRefinedCode(coarseCode, postFeatureVals)
+          // Rebuild compact refined quotient table over retained ring windows
+          this.rebuildRefinedPredictorFromRing()
+          const postFeatureVals = this.extractFeatureValuesFromFrame(frame)
+          refinedCode = this.assignRefinedCode(coarseCode, postFeatureVals)
+        } else {
+          unsolvableContradiction = true
+        }
+      } else {
+        unsolvableContradiction = true
       }
     }
 
@@ -3426,7 +4412,9 @@ export class JepaLazyUnpackBridge {
       predictionMatched,
       contradictionDetected,
       unpackTriggered,
+      unsolvableContradiction,
       newlyUnpackedFeature,
+      newlyUnpackedFeatures,
       refinementStepsUsed,
       activeUnpackedCount: this.unpackedFeatures.length,
       ringStats: this.streamBus.ringMemoryStats(),

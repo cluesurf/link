@@ -287,6 +287,8 @@ export interface DiscreteGroupTransform {
 export interface EgomotionConsensusResult {
   readonly bestTransform: DiscreteGroupTransform
   readonly inlierCount: bigint
+  readonly runnerUpInlierCount: bigint
+  readonly ambiguous: boolean
   readonly outlierCount: bigint
   readonly totalResidualL1: bigint
   readonly inlierCurrIndices: readonly number[]
@@ -375,6 +377,8 @@ export interface PoseHistoryEntry {
   readonly rawPose: readonly bigint[]
   readonly correctedPose: readonly bigint[]
   readonly edgeDeltaFromPrev: readonly bigint[]
+  readonly correctedEdgeDeltaFromPrev: readonly bigint[]
+  readonly relaxedInCycle: boolean
 }
 
 /** Exact certificate emitted whenever `TropicalSkillIndex` closes a topological loop. */
@@ -420,6 +424,7 @@ export interface WorldMapStepResult {
   readonly newlyReidentifiedEntityIds: readonly bigint[]
   readonly activePlaceId: string | null
   readonly loopClosure: LoopClosureReport | null
+  readonly loopClosureAmbiguous: boolean
   readonly activeSensingDirective: ActiveSensingDirective | null
 }
 
@@ -436,6 +441,8 @@ export interface GenericWorldMapConfig {
   readonly maxOcclusionRank?: bigint
   readonly placeSignatureDim?: number
   readonly loopClosureMaxSignatureDistance?: bigint
+  readonly loopClosureAmbiguityMargin?: bigint
+  readonly maxLoopClosureDriftL1?: bigint
   readonly minLoopClosureHops?: number
   readonly placeIndexMetric?: TropicalSkillMetricMode
   readonly isLocalCoordInAperture?: (localCoords: readonly bigint[]) => boolean
@@ -459,11 +466,14 @@ export class GenericWorldMapEngine {
   readonly maxOcclusionRank: bigint
   readonly placeSignatureDim: number
   readonly loopClosureMaxSignatureDistance: bigint
+  readonly loopClosureAmbiguityMargin: bigint
+  readonly maxLoopClosureDriftL1: bigint | null
   readonly minLoopClosureHops: number
   readonly placeIndexMetric: TropicalSkillMetricMode
   private readonly isLocalCoordInAperture?: (localCoords: readonly bigint[]) => boolean
 
   private currentPose: readonly bigint[]
+  private currentRawPose: readonly bigint[]
   private currentOrientation: bigint
   private prevObservations: readonly SparseLandmarkObservation[] = Object.freeze([])
   private prevPose: readonly bigint[]
@@ -478,11 +488,16 @@ export class GenericWorldMapEngine {
   private readonly places: PlaceNode[] = []
   private readonly placeById = new Map<string, PlaceNode>()
   private readonly placeStaticSignatures = new Map<string, readonly bigint[]>()
+  private readonly placeStaticLayout = new Map<
+    string,
+    readonly { readonly signature: bigint; readonly localCoords: readonly bigint[] }[]
+  >()
   private placeIndex: TropicalSkillIndex<PlaceNode> | null = null
   private readonly portals: PortalEdge[] = []
   private nextPortalEdgeId = 1n
   private activePlaceId: string | null = null
   private readonly poseHistory: PoseHistoryEntry[] = []
+  private readonly activeCycleFrontier: number[] = []
   private readonly loopClosures: LoopClosureReport[] = []
 
   constructor(config: GenericWorldMapConfig) {
@@ -498,9 +513,62 @@ export class GenericWorldMapEngine {
     this.maxOcclusionRank = config.maxOcclusionRank ?? 12n
     this.placeSignatureDim = config.placeSignatureDim ?? 8
     this.loopClosureMaxSignatureDistance = config.loopClosureMaxSignatureDistance ?? 0n
+    this.loopClosureAmbiguityMargin = config.loopClosureAmbiguityMargin ?? 1n
+    this.maxLoopClosureDriftL1 = config.maxLoopClosureDriftL1 ?? null
     this.minLoopClosureHops = config.minLoopClosureHops ?? 2
     this.placeIndexMetric = config.placeIndexMetric ?? 'symmetric_linf'
     this.isLocalCoordInAperture = config.isLocalCoordInAperture
+
+    if (this.occlusionRankStep <= 0n) {
+      throw new RangeError(
+        `occlusionRankStep must be positive (> 0n), received ${this.occlusionRankStep.toString()}`,
+      )
+    }
+    if (this.maxOcclusionRank < 0n) {
+      throw new RangeError(
+        `maxOcclusionRank must be non-negative (>= 0n), received ${this.maxOcclusionRank.toString()}`,
+      )
+    }
+    if (this.matchToleranceLinf < 0n) {
+      throw new RangeError(
+        `matchToleranceLinf must be non-negative, received ${this.matchToleranceLinf.toString()}`,
+      )
+    }
+    if (this.maxEntitySpeedLinf < 0n) {
+      throw new RangeError(
+        `maxEntitySpeedLinf must be non-negative, received ${this.maxEntitySpeedLinf.toString()}`,
+      )
+    }
+    if (this.reidentificationWindowLinf < 0n) {
+      throw new RangeError(
+        `reidentificationWindowLinf must be non-negative, received ${this.reidentificationWindowLinf.toString()}`,
+      )
+    }
+    if (!Number.isSafeInteger(this.placeSignatureDim) || this.placeSignatureDim <= 0) {
+      throw new RangeError(
+        `placeSignatureDim must be a positive integer, received ${String(this.placeSignatureDim)}`,
+      )
+    }
+    if (this.loopClosureMaxSignatureDistance < 0n) {
+      throw new RangeError(
+        `loopClosureMaxSignatureDistance must be non-negative, received ${this.loopClosureMaxSignatureDistance.toString()}`,
+      )
+    }
+    if (this.loopClosureAmbiguityMargin < 0n) {
+      throw new RangeError(
+        `loopClosureAmbiguityMargin must be non-negative, received ${this.loopClosureAmbiguityMargin.toString()}`,
+      )
+    }
+    if (this.maxLoopClosureDriftL1 !== null && this.maxLoopClosureDriftL1 < 0n) {
+      throw new RangeError(
+        `maxLoopClosureDriftL1 must be non-negative, received ${this.maxLoopClosureDriftL1.toString()}`,
+      )
+    }
+    if (!Number.isSafeInteger(this.minLoopClosureHops) || this.minLoopClosureHops < 1) {
+      throw new RangeError(
+        `minLoopClosureHops must be an integer >= 1, received ${String(this.minLoopClosureHops)}`,
+      )
+    }
 
     const initPose =
       config.initialPose !== undefined
@@ -508,6 +576,7 @@ export class GenericWorldMapEngine {
         : zeroCoordVector(this.coordDim)
     const initOri = bigintFloorMod(config.initialOrientation ?? 0n, this.orientationGroup.order)
     this.currentPose = initPose
+    this.currentRawPose = initPose
     this.currentOrientation = initOri
     this.prevPose = initPose
     this.prevOrientation = initOri
@@ -515,6 +584,10 @@ export class GenericWorldMapEngine {
 
   getCurrentPose(): readonly bigint[] {
     return this.currentPose
+  }
+
+  getCurrentRawPose(): readonly bigint[] {
+    return this.currentRawPose
   }
 
   getCurrentOrientation(): bigint {
@@ -618,6 +691,8 @@ export class GenericWorldMapEngine {
    * Exact group-equivariant egomotion consensus factorization over finite candidate group `G_ego`.
    * Finds the exact transform `g* ∈ G_ego` maximizing inlier static landmark alignment and
    * automatically separates static inliers (`Σ₀`) from non-conforming dynamic outliers (`Σ₁`).
+   * Known `Σ₁` dynamic signatures are strictly excluded from static consensus voting so moving
+   * entities can never outvote static `Σ₀` anchors and hijack ego pose.
    */
   estimateEgomotionConsensus(
     prevObs: readonly SparseLandmarkObservation[],
@@ -625,6 +700,7 @@ export class GenericWorldMapEngine {
     candidateTransforms: readonly DiscreteGroupTransform[],
     basePose: readonly bigint[] = this.currentPose,
     baseOri: bigint = this.currentOrientation,
+    excludeSignatures: ReadonlySet<bigint> = this.knownDynamicSignatures,
   ): EgomotionConsensusResult {
     if (candidateTransforms.length === 0) {
       throw new RangeError('candidateTransforms must contain at least one DiscreteGroupTransform')
@@ -634,8 +710,33 @@ export class GenericWorldMapEngine {
       compareBigInt(a.transformId, b.transformId),
     )
 
-    let bestResult: EgomotionConsensusResult | null = null
-    let bestTransformDispL1 = 0n
+    interface ScoredConsensusCandidate {
+      readonly cand: DiscreteGroupTransform
+      readonly inlierCount: bigint
+      readonly outlierCount: bigint
+      readonly totalResidualL1: bigint
+      readonly dispL1: bigint
+      readonly inlierCurrIndices: readonly number[]
+      readonly outlierCurrIndices: readonly number[]
+      readonly matchedPrevToCurr: ReadonlyMap<number, number>
+      readonly unmatchedPrevIndices: readonly number[]
+    }
+
+    const isBetterCandidate = (a: ScoredConsensusCandidate, b: ScoredConsensusCandidate): boolean => {
+      if (a.inlierCount !== b.inlierCount) {
+        return a.inlierCount > b.inlierCount
+      }
+      if (a.totalResidualL1 !== b.totalResidualL1) {
+        return a.totalResidualL1 < b.totalResidualL1
+      }
+      if (a.dispL1 !== b.dispL1) {
+        return a.dispL1 < b.dispL1
+      }
+      return compareBigInt(a.cand.transformId, b.cand.transformId) < 0
+    }
+
+    let bestCandidate: ScoredConsensusCandidate | null = null
+    let runnerUpCandidate: ScoredConsensusCandidate | null = null
 
     for (let cIdx = 0; cIdx < sortedCandidates.length; cIdx += 1) {
       const cand = sortedCandidates[cIdx]!
@@ -643,7 +744,7 @@ export class GenericWorldMapEngine {
       const dispL1 =
         coordVectorL1Distance(basePose, nextPose) + bigintAbs(cand.orientationDelta ?? 0n)
 
-      // Build all valid candidate pairs (prevIdx, currIdx) with matching signature within tolerance
+      // Build all valid static candidate pairs (prevIdx, currIdx), strictly excluding known Σ₁ dynamic signatures
       interface MatchPair {
         readonly prevIdx: number
         readonly currIdx: number
@@ -654,10 +755,13 @@ export class GenericWorldMapEngine {
       const pairs: MatchPair[] = []
       for (let p = 0; p < prevObs.length; p += 1) {
         const po = prevObs[p]!
+        if (excludeSignatures.has(po.signature)) {
+          continue
+        }
         const predLocal = this.predictNextLocalCoords(po.localCoords, basePose, baseOri, cand)
         for (let q = 0; q < currObs.length; q += 1) {
           const co = currObs[q]!
-          if (co.signature !== po.signature) {
+          if (co.signature !== po.signature || excludeSignatures.has(co.signature)) {
             continue
           }
           const dInf = coordVectorLinfDistance(predLocal, co.localCoords)
@@ -724,41 +828,47 @@ export class GenericWorldMapEngine {
         }
       }
 
-      const inlierCount = BigInt(inlierCurrIndices.length)
-      const outlierCount = BigInt(outlierCurrIndices.length)
-      const result: EgomotionConsensusResult = Object.freeze({
-        bestTransform: cand,
-        inlierCount,
-        outlierCount,
+      const scored: ScoredConsensusCandidate = {
+        cand,
+        inlierCount: BigInt(inlierCurrIndices.length),
+        outlierCount: BigInt(outlierCurrIndices.length),
         totalResidualL1,
+        dispL1,
         inlierCurrIndices: Object.freeze(inlierCurrIndices),
         outlierCurrIndices: Object.freeze(outlierCurrIndices),
         matchedPrevToCurr,
         unmatchedPrevIndices: Object.freeze(unmatchedPrevIndices),
-      })
-
-      if (bestResult === null) {
-        bestResult = result
-        bestTransformDispL1 = dispL1
-        continue
       }
 
-      const betterInliers = result.inlierCount > bestResult.inlierCount
-      const tiedInliers = result.inlierCount === bestResult.inlierCount
-      const betterResidual = tiedInliers && result.totalResidualL1 < bestResult.totalResidualL1
-      const tiedResidual = tiedInliers && result.totalResidualL1 === bestResult.totalResidualL1
-      const betterDisp = tiedResidual && dispL1 < bestTransformDispL1
-      const tiedDisp = tiedResidual && dispL1 === bestTransformDispL1
-      const betterId =
-        tiedDisp && compareBigInt(cand.transformId, bestResult.bestTransform.transformId) < 0
-
-      if (betterInliers || betterResidual || betterDisp || betterId) {
-        bestResult = result
-        bestTransformDispL1 = dispL1
+      if (bestCandidate === null) {
+        bestCandidate = scored
+      } else if (isBetterCandidate(scored, bestCandidate)) {
+        runnerUpCandidate = bestCandidate
+        bestCandidate = scored
+      } else if (runnerUpCandidate === null || isBetterCandidate(scored, runnerUpCandidate)) {
+        runnerUpCandidate = scored
       }
     }
 
-    return bestResult!
+    const best = bestCandidate!
+    const runnerUpInlierCount = runnerUpCandidate !== null ? runnerUpCandidate.inlierCount : 0n
+    const ambiguous =
+      runnerUpCandidate !== null &&
+      best.inlierCount === runnerUpCandidate.inlierCount &&
+      best.totalResidualL1 === runnerUpCandidate.totalResidualL1
+
+    return Object.freeze({
+      bestTransform: best.cand,
+      inlierCount: best.inlierCount,
+      runnerUpInlierCount,
+      ambiguous,
+      outlierCount: best.outlierCount,
+      totalResidualL1: best.totalResidualL1,
+      inlierCurrIndices: best.inlierCurrIndices,
+      outlierCurrIndices: best.outlierCurrIndices,
+      matchedPrevToCurr: best.matchedPrevToCurr,
+      unmatchedPrevIndices: best.unmatchedPrevIndices,
+    })
   }
 
   /**
@@ -879,6 +989,66 @@ export class GenericWorldMapEngine {
     })
   }
 
+  private exactCanonicalSignatureSetDistance(
+    querySorted: readonly bigint[],
+    storedSorted: readonly bigint[],
+  ): bigint | null {
+    if (querySorted.length !== storedSorted.length) {
+      return null
+    }
+    let maxDist = 0n
+    for (let i = 0; i < querySorted.length; i += 1) {
+      const q = querySorted[i]!
+      const s = storedSorted[i]!
+      let d: bigint
+      if (this.placeIndexMetric === 'symmetric_linf') {
+        d = bigintAbs(q - s)
+      } else {
+        d = q < s ? 2n * (s - q) : q - s
+      }
+      if (d > maxDist) {
+        maxDist = d
+      }
+    }
+    return maxDist
+  }
+
+  private verifyPlaceRelativeGeometry(
+    queryLayout: readonly { readonly signature: bigint; readonly localCoords: readonly bigint[] }[] | undefined,
+    storedLayout: readonly { readonly signature: bigint; readonly localCoords: readonly bigint[] }[] | undefined,
+  ): boolean {
+    if (queryLayout === undefined || storedLayout === undefined) {
+      return true
+    }
+    if (queryLayout.length !== storedLayout.length) {
+      return false
+    }
+    const n = queryLayout.length
+    if (n <= 1 || n > 32) {
+      return true
+    }
+    // Check uniqueness of signatures so index-aligned pairwise L1 comparison is unambiguous
+    for (let i = 1; i < n; i += 1) {
+      if (
+        queryLayout[i]!.signature === queryLayout[i - 1]!.signature ||
+        storedLayout[i]!.signature === storedLayout[i - 1]!.signature
+      ) {
+        return true
+      }
+    }
+    const pairTol = 2n * BigInt(this.coordDim) * this.matchToleranceLinf
+    for (let i = 0; i < n; i += 1) {
+      for (let j = i + 1; j < n; j += 1) {
+        const dQuery = coordVectorL1Distance(queryLayout[i]!.localCoords, queryLayout[j]!.localCoords)
+        const dStored = coordVectorL1Distance(storedLayout[i]!.localCoords, storedLayout[j]!.localCoords)
+        if (bigintAbs(dQuery - dStored) > pairTol) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
   private purgeDynamicSignatureFromPlaces(dynamicSignature: bigint): void {
     let anyChanged = false
     for (let i = 0; i < this.places.length; i += 1) {
@@ -892,6 +1062,13 @@ export class GenericWorldMapEngine {
         continue
       }
       this.placeStaticSignatures.set(place.placeId, Object.freeze(purified))
+      const layout = this.placeStaticLayout.get(place.placeId)
+      if (layout !== undefined) {
+        const purifiedLayout = layout.filter(entry => entry.signature !== dynamicSignature)
+        if (purifiedLayout.length > 0) {
+          this.placeStaticLayout.set(place.placeId, Object.freeze(purifiedLayout))
+        }
+      }
       const updatedNode: PlaceNode = Object.freeze({
         ...place,
         signatureVector: this.buildPlaceSignatureVector(purified),
@@ -905,21 +1082,71 @@ export class GenericWorldMapEngine {
     }
   }
 
+  private findFrontierCycleAnchor(
+    placeId: string,
+  ): {
+    readonly frontierPos: number
+    readonly startHistIdx: number
+    readonly unrelaxedIndicesBeforeCurr: readonly number[]
+  } | null {
+    for (let fPos = this.activeCycleFrontier.length - 1; fPos >= 0; fPos -= 1) {
+      const fHistIdx = this.activeCycleFrontier[fPos]!
+      const entry = this.poseHistory[fHistIdx]
+      if (entry === undefined || entry.placeId !== placeId) {
+        continue
+      }
+      const unrelaxed: number[] = []
+      for (let h = fHistIdx + 1; h < this.poseHistory.length; h += 1) {
+        if (!this.poseHistory[h]!.relaxedInCycle) {
+          unrelaxed.push(h)
+        }
+      }
+      // Plus the incoming closing edge at `currHistIdx = this.poseHistory.length`
+      if (unrelaxed.length + 1 >= this.minLoopClosureHops) {
+        return {
+          frontierPos: fPos,
+          startHistIdx: fHistIdx,
+          unrelaxedIndicesBeforeCurr: unrelaxed,
+        }
+      }
+    }
+    return null
+  }
+
   /**
-   * Registers or matches the current topological place (`Σ₂`) via `TropicalSkillIndex`.
-   * On returning to an existing place after a cycle with accumulated integer pose drift,
-   * runs exact integer pose-graph cycle relaxation distributing `-Δ_drift` cleanly across
-   * the cycle edges so post-relaxation residual is identically `0n`.
+   * Registers or matches the current topological place (`Σ₂`) via `TropicalSkillIndex`
+   * followed by exact full canonical landmark-set verification, relative-geometry verification,
+   * and a `k = 2` ambiguity margin. On returning to a frontier-anchored place after a cycle,
+   * runs exact integer pose-graph cycle relaxation across ONLY unrelaxed cycle edges so
+   * post-relaxation residual is identically `0n` across sequential, Figure-8, and nested loops.
    */
   recordPlaceAndCheckLoopClosure(
     tick: bigint,
     staticSignatures: readonly bigint[],
     actionId: bigint,
     poseDeltaFromPrevEntry: readonly bigint[],
-  ): { readonly placeId: string; readonly loopClosure: LoopClosureReport | null } {
+    staticLayout?: readonly { readonly signature: bigint; readonly localCoords: readonly bigint[] }[],
+  ): {
+    readonly placeId: string
+    readonly loopClosure: LoopClosureReport | null
+    readonly ambiguous: boolean
+  } {
     const filteredSigs = staticSignatures.filter(sig => !this.knownDynamicSignatures.has(sig))
     const effectiveSigs = filteredSigs.length > 0 ? filteredSigs : staticSignatures
-    const sigVec = this.buildPlaceSignatureVector(effectiveSigs)
+    const canonicalSortedSigs = Object.freeze([...new Set(effectiveSigs)].sort(compareBigInt))
+    const sigVec = this.buildPlaceSignatureVector(canonicalSortedSigs)
+
+    const canonicalLayout =
+      staticLayout !== undefined
+        ? Object.freeze(
+            staticLayout
+              .filter(e =>
+                filteredSigs.length > 0 ? !this.knownDynamicSignatures.has(e.signature) : true,
+              )
+              .slice()
+              .sort((a, b) => compareBigInt(a.signature, b.signature)),
+          )
+        : undefined
 
     let matchedPlace: PlaceNode | null = null
     let matchedDistance = 0n
@@ -927,13 +1154,125 @@ export class GenericWorldMapEngine {
     let indexSubtreesPruned = 0n
 
     if (this.placeIndex !== null) {
-      const queryRes = this.placeIndex.queryNearest(sigVec, 1)
+      const initialK = this.places.length < 4 ? this.places.length : 4
+      let queryRes = this.placeIndex.queryNearest(sigVec, initialK)
+      // If all `initialK` returned candidates sit within the signature threshold (e.g. overflow-hash collision flood),
+      // expand retrieval to ensure no exact candidate is masked behind lossy-projection collisions.
+      const lastMatch = queryRes.matches[queryRes.matches.length - 1]
+      if (
+        this.places.length > initialK &&
+        lastMatch !== undefined &&
+        lastMatch.distance <= this.loopClosureMaxSignatureDistance
+      ) {
+        queryRes = this.placeIndex.queryNearest(sigVec, this.places.length)
+      }
       indexSkillsEvaluated = queryRes.skillsEvaluated
       indexSubtreesPruned = queryRes.subtreesPruned
-      const top = queryRes.matches[0]
-      if (top !== undefined && top.distance <= this.loopClosureMaxSignatureDistance) {
-        matchedPlace = top.skill.payload
-        matchedDistance = top.distance
+
+      interface VerifiedPlaceCandidate {
+        readonly place: PlaceNode
+        readonly exactDist: bigint
+        readonly driftL1: bigint
+      }
+      const verifiedCandidates: VerifiedPlaceCandidate[] = []
+      const zeroVec = zeroCoordVector(this.coordDim)
+
+      for (let i = 0; i < queryRes.matches.length; i += 1) {
+        const m = queryRes.matches[i]!
+        const candPlace = m.skill.payload
+        const storedSigs = this.placeStaticSignatures.get(candPlace.placeId)
+        if (storedSigs === undefined) {
+          continue
+        }
+        // 1. Exact full canonical signature-set verification (eliminates overflowSum hash collisions)
+        const exactDist = this.exactCanonicalSignatureSetDistance(canonicalSortedSigs, storedSigs)
+        if (exactDist === null || exactDist > this.loopClosureMaxSignatureDistance) {
+          continue
+        }
+        // 2. Relative landmark geometry check
+        const storedLayout = this.placeStaticLayout.get(candPlace.placeId)
+        if (!this.verifyPlaceRelativeGeometry(canonicalLayout, storedLayout)) {
+          continue
+        }
+        // 3. Geometric drift & plausibility bounds
+        const frontierAnchor = this.findFrontierCycleAnchor(candPlace.placeId)
+        const anchorPose =
+          frontierAnchor !== null
+            ? this.poseHistory[frontierAnchor.startHistIdx]!.correctedPose
+            : candPlace.estimatedPose
+        const driftL1 = coordVectorL1Distance(this.currentPose, anchorPose)
+
+        if (
+          this.maxLoopClosureDriftL1 !== null &&
+          candPlace.placeId !== this.activePlaceId &&
+          driftL1 > this.maxLoopClosureDriftL1
+        ) {
+          continue
+        }
+
+        if (exactDist > 0n && candPlace.placeId !== this.activePlaceId) {
+          let pathLenL1 = coordVectorL1Distance(zeroVec, poseDeltaFromPrevEntry)
+          let pathStartIdx = frontierAnchor !== null ? frontierAnchor.startHistIdx : -1
+          if (pathStartIdx < 0) {
+            for (let h = this.poseHistory.length - 1; h >= 0; h -= 1) {
+              if (this.poseHistory[h]!.placeId === candPlace.placeId) {
+                pathStartIdx = h
+                break
+              }
+            }
+          }
+          if (pathStartIdx >= 0) {
+            for (let h = pathStartIdx + 1; h < this.poseHistory.length; h += 1) {
+              pathLenL1 += coordVectorL1Distance(zeroVec, this.poseHistory[h]!.correctedEdgeDeltaFromPrev)
+            }
+          }
+          // Reject fuzzy inexact signature matches when drift is >= 50% of walked path (e.g. straight-line walk)
+          if (driftL1 > 0n && (pathLenL1 === 0n || driftL1 * 2n >= pathLenL1)) {
+            continue
+          }
+        }
+
+        verifiedCandidates.push({
+          place: candPlace,
+          exactDist,
+          driftL1,
+        })
+      }
+
+      verifiedCandidates.sort((a, b) => {
+        const dCmp = compareBigInt(a.exactDist, b.exactDist)
+        if (dCmp !== 0) {
+          return dCmp
+        }
+        const gCmp = compareBigInt(a.driftL1, b.driftL1)
+        if (gCmp !== 0) {
+          return gCmp
+        }
+        return compareBigInt(a.place.placeIndex, b.place.placeIndex)
+      })
+
+      if (verifiedCandidates.length === 1) {
+        matchedPlace = verifiedCandidates[0]!.place
+        matchedDistance = verifiedCandidates[0]!.exactDist
+      } else if (verifiedCandidates.length >= 2) {
+        const first = verifiedCandidates[0]!
+        const second = verifiedCandidates[1]!
+        const sigMargin = second.exactDist - first.exactDist
+        if (sigMargin >= this.loopClosureAmbiguityMargin) {
+          matchedPlace = first.place
+          matchedDistance = first.exactDist
+        } else if (first.driftL1 < second.driftL1 && first.driftL1 * 2n <= second.driftL1) {
+          // Disambiguated cleanly by expected pose consistency
+          matchedPlace = first.place
+          matchedDistance = first.exactDist
+        } else {
+          // k = 2 ambiguity gate: refuse to snap pose falsely
+          return {
+            placeId: this.activePlaceId ?? '',
+            loopClosure: null,
+            ambiguous: true,
+          }
+        }
       }
     }
 
@@ -964,25 +1303,32 @@ export class GenericWorldMapEngine {
       }
       this.places.push(node)
       this.placeById.set(placeId, node)
-      this.placeStaticSignatures.set(placeId, Object.freeze([...new Set(effectiveSigs)].sort(compareBigInt)))
+      this.placeStaticSignatures.set(placeId, canonicalSortedSigs)
+      if (canonicalLayout !== undefined && canonicalLayout.length > 0) {
+        this.placeStaticLayout.set(placeId, canonicalLayout)
+      }
       this.activePlaceId = placeId
+      const newHistIdx = this.poseHistory.length
       this.poseHistory.push(
         Object.freeze({
-          stepIndex: this.poseHistory.length,
+          stepIndex: newHistIdx,
           tick,
           placeId,
-          rawPose: this.currentPose,
+          rawPose: this.currentRawPose,
           correctedPose: this.currentPose,
           edgeDeltaFromPrev: poseDeltaFromPrevEntry,
+          correctedEdgeDeltaFromPrev: poseDeltaFromPrevEntry,
+          relaxedInCycle: false,
         }),
       )
+      this.activeCycleFrontier.push(newHistIdx)
       this.rebuildPlaceIndex()
-      return { placeId, loopClosure: null }
+      return { placeId, loopClosure: null, ambiguous: false }
     }
 
     // Staying within the same active place does not trigger a loop closure
     if (matchedPlace.placeId === this.activePlaceId) {
-      return { placeId: matchedPlace.placeId, loopClosure: null }
+      return { placeId: matchedPlace.placeId, loopClosure: null, ambiguous: false }
     }
 
     // Record portal edge into the matched prior place
@@ -1000,17 +1346,9 @@ export class GenericWorldMapEngine {
       this.nextPortalEdgeId += 1n
     }
 
-    // Find the most recent prior history entry visiting `matchedPlace.placeId`
-    let startHistIdx = -1
-    for (let i = this.poseHistory.length - 1; i >= 0; i -= 1) {
-      if (this.poseHistory[i]!.placeId === matchedPlace.placeId) {
-        startHistIdx = i
-        break
-      }
-    }
-
+    // Check active cycle frontier BEFORE pushing current entry so closed cycles never overlap stale relaxed edges
+    const frontierAnchor = this.findFrontierCycleAnchor(matchedPlace.placeId)
     const currHistIdx = this.poseHistory.length
-    const cycleLength = startHistIdx >= 0 ? currHistIdx - startHistIdx : 0
 
     // Append pre-relaxation history entry
     this.poseHistory.push(
@@ -1018,9 +1356,11 @@ export class GenericWorldMapEngine {
         stepIndex: currHistIdx,
         tick,
         placeId: matchedPlace.placeId,
-        rawPose: this.currentPose,
+        rawPose: this.currentRawPose,
         correctedPose: this.currentPose,
         edgeDeltaFromPrev: poseDeltaFromPrevEntry,
+        correctedEdgeDeltaFromPrev: poseDeltaFromPrevEntry,
+        relaxedInCycle: false,
       }),
     )
 
@@ -1031,16 +1371,24 @@ export class GenericWorldMapEngine {
     this.replacePlaceNode(updatedVisited)
     this.activePlaceId = matchedPlace.placeId
 
-    if (startHistIdx < 0 || cycleLength < this.minLoopClosureHops) {
-      return { placeId: matchedPlace.placeId, loopClosure: null }
+    if (frontierAnchor === null) {
+      this.activeCycleFrontier.push(currHistIdx)
+      return { placeId: matchedPlace.placeId, loopClosure: null, ambiguous: false }
     }
+
+    const startHistIdx = frontierAnchor.startHistIdx
+    const unrelaxedCycleIndices: readonly number[] = [
+      ...frontierAnchor.unrelaxedIndicesBeforeCurr,
+      currHistIdx,
+    ]
+    const cycleLength = unrelaxedCycleIndices.length
 
     // Compute exact integer drift residual `Δ_drift = currentPose - anchorPose`
     const anchorPose = this.poseHistory[startHistIdx]!.correctedPose
     const driftBefore = subCoordVectors(this.currentPose, anchorPose)
 
-    // Exact integer cycle relaxation: distribute `-Δ_drift` across the `cycleLength` cycle edges
-    // via Euclidean floor division + unit remainder allocation so Σ corrections === -Δ_drift exactly.
+    // Exact integer cycle relaxation: distribute `-Δ_drift` across ONLY the `cycleLength` unrelaxed
+    // cycle edges via Euclidean floor division + unit remainder allocation so Σ corrections === -Δ_drift.
     const cycleBig = BigInt(cycleLength)
     const edgeCorrections: (readonly bigint[])[] = []
     for (let k = 0; k < cycleLength; k += 1) {
@@ -1055,16 +1403,27 @@ export class GenericWorldMapEngine {
       edgeCorrections.push(Object.freeze(corr))
     }
 
-    // Apply cumulative exact corrections to every node along the closed cycle
-    let runningPose = anchorPose
+    const correctionByHistIdx = new Map<number, readonly bigint[]>()
     for (let k = 0; k < cycleLength; k += 1) {
-      const histIdx = startHistIdx + 1 + k
+      correctionByHistIdx.set(unrelaxedCycleIndices[k]!, edgeCorrections[k]!)
+    }
+
+    // Apply cumulative exact corrections to every unrelaxed edge and rigidly shift any already-closed
+    // inner sub-cycles so BOTH inner and outer cycles maintain exact 0n residual simultaneously.
+    let runningPose = anchorPose
+    for (let histIdx = startHistIdx + 1; histIdx <= currHistIdx; histIdx += 1) {
       const entry = this.poseHistory[histIdx]!
-      const correctedEdge = addCoordVectors(entry.edgeDeltaFromPrev, edgeCorrections[k]!)
-      runningPose = addCoordVectors(runningPose, correctedEdge)
+      const edgeCorr = correctionByHistIdx.get(histIdx)
+      const nextCorrEdge =
+        edgeCorr !== undefined
+          ? addCoordVectors(entry.correctedEdgeDeltaFromPrev, edgeCorr)
+          : entry.correctedEdgeDeltaFromPrev
+      runningPose = addCoordVectors(runningPose, nextCorrEdge)
       this.poseHistory[histIdx] = Object.freeze({
         ...entry,
         correctedPose: runningPose,
+        correctedEdgeDeltaFromPrev: nextCorrEdge,
+        relaxedInCycle: edgeCorr !== undefined ? true : entry.relaxedInCycle,
       })
       const pNode = this.placeById.get(entry.placeId)
       if (pNode !== undefined && entry.placeId !== matchedPlace.placeId) {
@@ -1076,6 +1435,10 @@ export class GenericWorldMapEngine {
         )
       }
     }
+
+    // Collapse closed cycle interior on the active frontier stack, keeping the closed endpoint anchored
+    this.activeCycleFrontier.length = frontierAnchor.frontierPos
+    this.activeCycleFrontier.push(currHistIdx)
 
     // Snap active observer pose to exact relaxed closure pose
     this.currentPose = runningPose
@@ -1096,7 +1459,7 @@ export class GenericWorldMapEngine {
       indexSubtreesPruned,
     })
     this.loopClosures.push(report)
-    return { placeId: matchedPlace.placeId, loopClosure: report }
+    return { placeId: matchedPlace.placeId, loopClosure: report, ambiguous: false }
   }
 
   private replacePlaceNode(updated: PlaceNode): void {
@@ -1195,6 +1558,7 @@ export class GenericWorldMapEngine {
         poseDeltaUsed = subCoordVectors(nextPose, poseBefore)
         this.currentPose = nextPose
       }
+      this.currentRawPose = addCoordVectors(this.currentRawPose, poseDeltaUsed)
       if (input.rawOrientationDeltaOverride !== undefined) {
         this.currentOrientation = bigintFloorMod(
           orientationBefore + input.rawOrientationDeltaOverride,
@@ -1207,6 +1571,7 @@ export class GenericWorldMapEngine {
 
     // Partition observations: inliers -> Σ₀ static map; outliers -> candidate dynamic entities Σ₁
     const staticSignaturesThisTick: bigint[] = []
+    const staticLayoutThisTick: { readonly signature: bigint; readonly localCoords: readonly bigint[] }[] = []
     const outlierObservations: {
       readonly obs: SparseLandmarkObservation
       readonly frameCoords: readonly bigint[]
@@ -1214,7 +1579,9 @@ export class GenericWorldMapEngine {
 
     if (consensus === null) {
       for (let i = 0; i < normalizedObs.length; i += 1) {
-        staticSignaturesThisTick.push(normalizedObs[i]!.signature)
+        const obs = normalizedObs[i]!
+        staticSignaturesThisTick.push(obs.signature)
+        staticLayoutThisTick.push({ signature: obs.signature, localCoords: obs.localCoords })
       }
     } else {
       const inlierSet = new Set<number>(consensus.inlierCurrIndices)
@@ -1238,6 +1605,7 @@ export class GenericWorldMapEngine {
           } else {
             this.recordStaticObservation(obs.signature, fc, input.tick)
             staticSignaturesThisTick.push(obs.signature)
+            staticLayoutThisTick.push({ signature: obs.signature, localCoords: obs.localCoords })
           }
         } else {
           outlierObservations.push({ obs, frameCoords: fc })
@@ -1430,32 +1798,38 @@ export class GenericWorldMapEngine {
               predictedNextCoords: addCoordVectors(cand.frameCoords, vel),
             }),
           )
-        } else {
+        } else if (!this.knownDynamicSignatures.has(cand.obs.signature)) {
           // Newly revealed static landmark entering observation aperture -> add to Σ₀
           this.recordStaticObservation(cand.obs.signature, cand.frameCoords, input.tick)
           staticSignaturesThisTick.push(cand.obs.signature)
+          staticLayoutThisTick.push({ signature: cand.obs.signature, localCoords: cand.obs.localCoords })
         }
       }
     }
 
     // Σ₂ Update: Topological place matching & exact loop closure via TropicalSkillIndex
     let loopClosure: LoopClosureReport | null = null
+    let loopClosureAmbiguous = false
     const shouldCheckPlace =
       staticSignaturesThisTick.length > 0 &&
       (this.activePlaceId === null || input.checkPlaceTransition !== false)
     if (shouldCheckPlace) {
-      const prevHistPose =
+      const deltaSinceLastPlace =
         this.poseHistory.length > 0
-          ? this.poseHistory[this.poseHistory.length - 1]!.rawPose
-          : zeroCoordVector(this.coordDim)
-      const deltaSinceLastPlace = subCoordVectors(this.currentPose, prevHistPose)
+          ? subCoordVectors(
+              this.currentRawPose,
+              this.poseHistory[this.poseHistory.length - 1]!.rawPose,
+            )
+          : subCoordVectors(this.currentPose, zeroCoordVector(this.coordDim))
       const placeRes = this.recordPlaceAndCheckLoopClosure(
         input.tick,
         staticSignaturesThisTick,
         input.actionTakenId ?? 0n,
         deltaSinceLastPlace,
+        staticLayoutThisTick,
       )
       loopClosure = placeRes.loopClosure
+      loopClosureAmbiguous = placeRes.ambiguous
     }
 
     // Cross-channel bearing salience check (Active-Sensing trigger)
@@ -1492,6 +1866,7 @@ export class GenericWorldMapEngine {
       newlyReidentifiedEntityIds: Object.freeze(newlyReidentifiedEntityIds),
       activePlaceId: this.activePlaceId,
       loopClosure,
+      loopClosureAmbiguous,
       activeSensingDirective,
     })
   }
@@ -1509,7 +1884,13 @@ export interface HybridTrajectoryStream {
 }
 
 export type BoundaryGuardKind = 'at_or_below' | 'at_or_above' | 'exact_value' | 'regime_eq'
-export type BoundaryVelocityDirection = 'non_positive' | 'non_negative' | 'negative' | 'positive' | 'any'
+export type BoundaryVelocityDirection =
+  | 'negative'
+  | 'zero'
+  | 'positive'
+  | 'non_positive'
+  | 'non_negative'
+  | 'any'
 
 /** Exact integer switching rule applied when a channel enters a sharp discrete boundary. */
 export interface DiscoveredBoundaryRule {
@@ -1534,6 +1915,9 @@ export interface DiscoveredChannelHybridLaw {
   readonly boundaryRules: readonly DiscoveredBoundaryRule[]
   readonly trainingResidualL1: bigint
   readonly lawDescriptionBits: bigint
+  readonly exactFit: boolean
+  readonly lawCompressed: boolean
+  readonly generalizable: boolean
 }
 
 /** Complete multi-channel discovered hybrid system law with MDL compression accounting. */
@@ -1546,6 +1930,8 @@ export interface DiscoveredHybridSystemLaw {
   readonly rawTrainingBits: bigint
   readonly discoveredHybridLawBits: bigint
   readonly mdlCompressionRatio: ExactRatio
+  readonly lawCompressed: boolean
+  readonly generalizable: boolean
 }
 
 /** Exact replay verification result on a held-out integer trajectory stream. */
@@ -1599,9 +1985,62 @@ function matchesVelocityDirection(vIn: bigint, dir: BoundaryVelocityDirection): 
       return vIn >= 0n
     case 'negative':
       return vIn < 0n
+    case 'zero':
+      return vIn === 0n
     case 'positive':
       return vIn > 0n
   }
+}
+
+function velocityDirectionSpecificityRank(dir: BoundaryVelocityDirection): number {
+  switch (dir) {
+    case 'negative':
+      return 0
+    case 'zero':
+      return 1
+    case 'positive':
+      return 2
+    case 'non_positive':
+      return 3
+    case 'non_negative':
+      return 4
+    case 'any':
+      return 5
+  }
+}
+
+function guardKindSpecificityRank(kind: BoundaryGuardKind): number {
+  switch (kind) {
+    case 'regime_eq':
+      return 0
+    case 'exact_value':
+      return 1
+    case 'at_or_below':
+      return 2
+    case 'at_or_above':
+      return 3
+  }
+}
+
+function compareBoundaryRuleSpecificity(
+  a: DiscoveredBoundaryRule,
+  b: DiscoveredBoundaryRule,
+): number {
+  const dirA = velocityDirectionSpecificityRank(a.velocityDirection)
+  const dirB = velocityDirectionSpecificityRank(b.velocityDirection)
+  if (dirA !== dirB) {
+    return dirA < dirB ? -1 : 1
+  }
+  const guardA = guardKindSpecificityRank(a.guardKind)
+  const guardB = guardKindSpecificityRank(b.guardKind)
+  if (guardA !== guardB) {
+    return guardA < guardB ? -1 : 1
+  }
+  const threshCmp = compareBigInt(a.thresholdValue, b.thresholdValue)
+  if (threshCmp !== 0) {
+    return threshCmp
+  }
+  return compareBigInt(a.descriptionBits, b.descriptionBits)
 }
 
 function matchesBoundaryRule(
@@ -1818,6 +2257,9 @@ export class HybridPhysicsDiscoverer {
         boundaryRules: Object.freeze([]),
         trainingResidualL1: 0n,
         lawDescriptionBits: eliasGammaSignedBits(0n) + 2n,
+        exactFit: true,
+        lawCompressed: false,
+        generalizable: false,
       })
     }
 
@@ -1890,7 +2332,6 @@ export class HybridPhysicsDiscoverer {
     }
 
     // 3. Collect all anomalous transitions not already explained by smooth mode + clamping
-    const smoothNonAnomalies: ChannelTransitionSample[] = []
     const anomalies: ChannelTransitionSample[] = []
 
     for (let i = 0; i < samples.length; i += 1) {
@@ -1902,9 +2343,7 @@ export class HybridPhysicsDiscoverer {
       if (clampMax !== null && predNext > clampMax) {
         predNext = clampMax
       }
-      if (predNext === s.xNext) {
-        smoothNonAnomalies.push(s)
-      } else {
+      if (predNext !== s.xNext) {
         anomalies.push(s)
       }
     }
@@ -1922,7 +2361,7 @@ export class HybridPhysicsDiscoverer {
     }
 
     const sortedAnomalyCoords = [...anomaliesByCoord.keys()].sort(compareBigInt)
-    const boundaryRules: DiscoveredBoundaryRule[] = []
+    const candidateRules: DiscoveredBoundaryRule[] = []
 
     for (let i = 0; i < sortedAnomalyCoords.length; i += 1) {
       const bCoord = sortedAnomalyCoords[i]!
@@ -1932,6 +2371,7 @@ export class HybridPhysicsDiscoverer {
       let allNonNeg = true
       let allNeg = true
       let allPos = true
+      let allZero = true
       for (let j = 0; j < group.length; j += 1) {
         const vin = group[j]!.vIn
         if (vin > 0n) {
@@ -1946,96 +2386,254 @@ export class HybridPhysicsDiscoverer {
         if (vin <= 0n) {
           allPos = false
         }
+        if (vin !== 0n) {
+          allZero = false
+        }
       }
 
-      // Check whether any smooth (non-anomalous) sample shares this boundary coordinate
-      const smoothAtCoord = smoothNonAnomalies.filter(s => s.xCurr === bCoord)
+      const direction: BoundaryVelocityDirection = allNeg
+        ? 'negative'
+        : allPos
+          ? 'positive'
+          : allZero
+            ? 'zero'
+            : allNonPos
+              ? 'non_positive'
+              : allNonNeg
+                ? 'non_negative'
+                : 'any'
 
-      const chooseDirection = (): BoundaryVelocityDirection => {
-        if (allNonPos && smoothAtCoord.every(s => s.vIn > 0n)) {
-          return allNeg && !group.some(s => s.vIn === 0n) ? 'non_positive' : 'non_positive'
-        }
-        if (allNonNeg && smoothAtCoord.every(s => s.vIn < 0n)) {
-          return allPos ? 'positive' : 'non_negative'
-        }
-        if (allNeg && smoothAtCoord.every(s => s.vIn >= 0n)) {
-          return 'negative'
-        }
-        if (allPos && smoothAtCoord.every(s => s.vIn <= 0n)) {
-          return 'positive'
-        }
-        return 'any'
-      }
-
-      const direction = chooseDirection()
-
-      // Generalize exact boundary point into `at_or_below` / `at_or_above` when consistent with all smooth samples
-      let guardKind: BoundaryGuardKind = 'exact_value'
+      // Generalize exact boundary point into `at_or_below` / `at_or_above` when consistent with all covered samples
       const isGlobalLow = globalMinVal !== null && bCoord === globalMinVal
       const isGlobalHigh = globalMaxVal !== null && bCoord === globalMaxVal
+      const guardCandidates: BoundaryGuardKind[] = []
 
-      if (
-        isGlobalLow &&
-        (direction === 'non_positive' || direction === 'negative') &&
-        smoothNonAnomalies.every(s => !(s.xCurr <= bCoord && matchesVelocityDirection(s.vIn, direction)))
-      ) {
-        guardKind = 'at_or_below'
-      } else if (
-        isGlobalHigh &&
-        (direction === 'non_negative' || direction === 'positive') &&
-        smoothNonAnomalies.every(s => !(s.xCurr >= bCoord && matchesVelocityDirection(s.vIn, direction)))
-      ) {
-        guardKind = 'at_or_above'
+      if (isGlobalLow && (direction === 'negative' || direction === 'non_positive')) {
+        guardCandidates.push('at_or_below', 'exact_value')
+      } else if (isGlobalHigh && (direction === 'positive' || direction === 'non_negative')) {
+        guardCandidates.push('at_or_above', 'exact_value')
+      } else {
+        guardCandidates.push('exact_value')
       }
 
-      // If a rule at bCoord also matches smooth samples with `vIn === 0n` (e.g. settled at rest),
-      // include them in the fit so the single rule stays exact for both incoming and settled states.
-      const coveredSamples =
-        guardKind === 'at_or_below'
-          ? samples.filter(s => s.xCurr <= bCoord && matchesVelocityDirection(s.vIn, direction))
-          : guardKind === 'at_or_above'
-            ? samples.filter(s => s.xCurr >= bCoord && matchesVelocityDirection(s.vIn, direction))
-            : samples.filter(s => s.xCurr === bCoord && matchesVelocityDirection(s.vIn, direction))
+      let fitted: DiscoveredBoundaryRule | null = null
+      for (let gIdx = 0; gIdx < guardCandidates.length; gIdx += 1) {
+        const guardKind = guardCandidates[gIdx]!
+        const coveredSamples =
+          guardKind === 'at_or_below'
+            ? samples.filter(s => s.xCurr <= bCoord && matchesVelocityDirection(s.vIn, direction))
+            : guardKind === 'at_or_above'
+              ? samples.filter(s => s.xCurr >= bCoord && matchesVelocityDirection(s.vIn, direction))
+              : samples.filter(s => s.xCurr === bCoord && matchesVelocityDirection(s.vIn, direction))
+        fitted = this.fitExactSwitchingRule(coveredSamples, guardKind, bCoord, direction)
+        if (fitted !== null) {
+          // If smooth acceleration pushes a zero-velocity resting state past an unclamped global boundary,
+          // and the fitted rule preserves equilibrium (`bias === 0n` => `vOut(0) === 0n`) without contradicting
+          // any training sample at `vIn === 0n`, extend strict sign guard to include `vIn === 0n`.
+          if (
+            fitted.guardKind === 'at_or_below' &&
+            fitted.velocityDirection === 'negative' &&
+            smoothSecondDiff < 0n &&
+            clampMin === null &&
+            fitted.bias === 0n &&
+            samples.every(s => !(s.xCurr <= bCoord && s.vIn === 0n && s.vOut !== 0n))
+          ) {
+            fitted = Object.freeze({ ...fitted, velocityDirection: 'non_positive' })
+          } else if (
+            fitted.guardKind === 'at_or_above' &&
+            fitted.velocityDirection === 'positive' &&
+            smoothSecondDiff > 0n &&
+            clampMax === null &&
+            fitted.bias === 0n &&
+            samples.every(s => !(s.xCurr >= bCoord && s.vIn === 0n && s.vOut !== 0n))
+          ) {
+            fitted = Object.freeze({ ...fitted, velocityDirection: 'non_negative' })
+          }
+          break
+        }
+      }
 
-      let fitted = this.fitExactSwitchingRule(coveredSamples, guardKind, bCoord, direction)
       if (fitted === null) {
-        // Fallback: split by incoming velocity sign (`< 0n`, `=== 0n`, `> 0n`) if opposite directions differ
-        const negGroup = group.filter(s => s.vIn < 0n)
-        const zeroGroup = group.filter(s => s.vIn === 0n)
-        const posGroup = group.filter(s => s.vIn > 0n)
-        if (negGroup.length > 0) {
-          const rNeg = this.fitExactSwitchingRule(negGroup, 'exact_value', bCoord, 'negative')
-          if (rNeg !== null) {
-            boundaryRules.push(rNeg)
+        // Fallback: split strictly by exact velocity sign (`< 0n`, `=== 0n`, `> 0n`) so `'zero'` never shadows `'positive'`
+        const signSpecs: readonly {
+          readonly dir: 'negative' | 'zero' | 'positive'
+          readonly hasAnom: boolean
+        }[] = [
+          { dir: 'negative', hasAnom: group.some(s => s.vIn < 0n) },
+          { dir: 'zero', hasAnom: group.some(s => s.vIn === 0n) },
+          { dir: 'positive', hasAnom: group.some(s => s.vIn > 0n) },
+        ]
+        for (let sIdx = 0; sIdx < signSpecs.length; sIdx += 1) {
+          const spec = signSpecs[sIdx]!
+          if (!spec.hasAnom) {
+            continue
           }
-        }
-        if (zeroGroup.length > 0) {
-          const rZero = this.fitExactSwitchingRule(zeroGroup, 'exact_value', bCoord, 'any')
-          if (rZero !== null) {
-            boundaryRules.push(rZero)
-          }
-        }
-        if (posGroup.length > 0) {
-          const rPos = this.fitExactSwitchingRule(posGroup, 'exact_value', bCoord, 'positive')
-          if (rPos !== null) {
-            boundaryRules.push(rPos)
+          const coveredSignSamples = samples.filter(
+            s => s.xCurr === bCoord && matchesVelocityDirection(s.vIn, spec.dir),
+          )
+          const rSign = this.fitExactSwitchingRule(coveredSignSamples, 'exact_value', bCoord, spec.dir)
+          if (rSign !== null) {
+            candidateRules.push(rSign)
           }
         }
       } else {
-        boundaryRules.push(fitted)
+        candidateRules.push(fitted)
       }
     }
 
-    // 5. Compute exact training residual & description length
+    // Order rules strictly from most specific directional guard (`< 0`, `=== 0`, `> 0`) to half-line to `'any'`
+    candidateRules.sort(compareBoundaryRuleSpecificity)
+
+    const computeChannelLawBits = (rules: readonly DiscoveredBoundaryRule[]): bigint => {
+      let bits =
+        eliasGammaSignedBits(smoothSecondDiff) +
+        (clampMin === null ? 1n : 1n + eliasGammaSignedBits(clampMin)) +
+        (clampMax === null ? 1n : 1n + eliasGammaSignedBits(clampMax)) +
+        eliasGammaNonNegBits(BigInt(rules.length))
+      for (let i = 0; i < rules.length; i += 1) {
+        bits += rules[i]!.descriptionBits
+      }
+      return bits
+    }
+
+    const evaluateChannelMdl = (
+      rules: readonly DiscoveredBoundaryRule[],
+    ): { readonly encodedBits: bigint; readonly openLoopError: bigint } => {
+      const tempLaw: DiscoveredChannelHybridLaw = Object.freeze({
+        channelIndex,
+        smoothSecondDiff,
+        smoothSupportCount,
+        clampMin,
+        clampMax,
+        boundaryRules: Object.freeze([...rules]),
+        trainingResidualL1: 0n,
+        lawDescriptionBits: 0n,
+        exactFit: false,
+        lawCompressed: false,
+        generalizable: false,
+      })
+      let encodedBits = computeChannelLawBits(rules)
+      let openLoopError = 0n
+      for (let sIdx = 0; sIdx < streams.length; sIdx += 1) {
+        const st = streams[sIdx]!
+        const len = st.states.length
+        if (len === 0) {
+          continue
+        }
+        const x0 = st.states[0]![channelIndex] ?? 0n
+        let initBits = eliasGammaNonNegBits(BigInt(len)) + eliasGammaSignedBits(x0)
+        const predicted: bigint[] = [x0]
+        if (len >= 2) {
+          const x1 = st.states[1]![channelIndex] ?? 0n
+          predicted.push(x1)
+          initBits += eliasGammaSignedBits(x1 - x0)
+        }
+        let streamErr = 0n
+        let streamErrCount = 0n
+        let streamResBits = 0n
+        let lastErrStep = 0
+        for (let t = 1; t + 1 < len; t += 1) {
+          const prevP = predicted[t - 1]!
+          const currP = predicted[t]!
+          const regime = st.regimeObservables !== undefined ? (st.regimeObservables[t] ?? null) : null
+          const step = this.stepChannelPrediction(tempLaw, currP, currP - prevP, regime)
+          predicted.push(step.xNext)
+          const actualNext = st.states[t + 1]![channelIndex] ?? 0n
+          const err = actualNext - step.xNext
+          if (err !== 0n) {
+            streamErr += bigintAbs(err)
+            streamErrCount += 1n
+            const deltaStep = BigInt(t - lastErrStep)
+            lastErrStep = t
+            streamResBits += eliasGammaNonNegBits(deltaStep) + eliasGammaSignedBits(err)
+          }
+        }
+        openLoopError += streamErr
+        const sparseResTotal =
+          streamErr === 0n ? 1n : 1n + eliasGammaNonNegBits(streamErrCount) + streamResBits
+        encodedBits += initBits + sparseResTotal
+      }
+      return { encodedBits, openLoopError }
+    }
+
+    // 5. Anti-memorization MDL gate: bound rule count relative to sample count and prune any rule
+    // that fails to strictly compress open-loop trajectory description length.
+    let activeRules: DiscoveredBoundaryRule[] = [...candidateRules]
+    const maxAllowedRules = samples.length >= 2 ? samples.length >> 1 : 0
+
+    const pickBestRuleIndexToDrop = (
+      rules: readonly DiscoveredBoundaryRule[],
+    ): { readonly dropIdx: number; readonly afterBits: bigint } => {
+      let bestDropIdx = 0
+      let bestAfterBits: bigint | null = null
+      for (let rIdx = 0; rIdx < rules.length; rIdx += 1) {
+        const without = rules.filter((_, idx) => idx !== rIdx)
+        const evalWithout = evaluateChannelMdl(without)
+        if (
+          bestAfterBits === null ||
+          evalWithout.encodedBits < bestAfterBits ||
+          (evalWithout.encodedBits === bestAfterBits &&
+            rules[rIdx]!.supportCount < rules[bestDropIdx]!.supportCount) ||
+          (evalWithout.encodedBits === bestAfterBits &&
+            rules[rIdx]!.supportCount === rules[bestDropIdx]!.supportCount &&
+            rules[rIdx]!.descriptionBits > rules[bestDropIdx]!.descriptionBits)
+        ) {
+          bestDropIdx = rIdx
+          bestAfterBits = evalWithout.encodedBits
+        }
+      }
+      return { dropIdx: bestDropIdx, afterBits: bestAfterBits ?? 0n }
+    }
+
+    while (activeRules.length > maxAllowedRules) {
+      const { dropIdx } = pickBestRuleIndexToDrop(activeRules)
+      activeRules = activeRules.filter((_, idx) => idx !== dropIdx)
+    }
+
+    while (activeRules.length > 0) {
+      const currentEval = evaluateChannelMdl(activeRules)
+      const { dropIdx, afterBits } = pickBestRuleIndexToDrop(activeRules)
+      if (afterBits <= currentEval.encodedBits) {
+        activeRules = activeRules.filter((_, idx) => idx !== dropIdx)
+      } else {
+        break
+      }
+    }
+
+    if (activeRules.length > 0) {
+      const keptEval = evaluateChannelMdl(activeRules)
+      const emptyEval = evaluateChannelMdl([])
+      if (keptEval.encodedBits >= emptyEval.encodedBits) {
+        activeRules = []
+      }
+    }
+
+    activeRules.sort(compareBoundaryRuleSpecificity)
+
+    // 6. Compute exact training residual, open-loop MDL compression, and generalizability certificate
+    const finalEval = evaluateChannelMdl(activeRules)
+    let channelRawBits = 0n
+    for (let sIdx = 0; sIdx < streams.length; sIdx += 1) {
+      const st = streams[sIdx]!
+      channelRawBits += eliasGammaNonNegBits(BigInt(st.states.length))
+      for (let t = 0; t < st.states.length; t += 1) {
+        channelRawBits += eliasGammaSignedBits(st.states[t]![channelIndex] ?? 0n)
+      }
+    }
+
+    const lawBits = computeChannelLawBits(activeRules)
     const provisionalLaw: DiscoveredChannelHybridLaw = Object.freeze({
       channelIndex,
       smoothSecondDiff,
       smoothSupportCount,
       clampMin,
       clampMax,
-      boundaryRules: Object.freeze(boundaryRules),
+      boundaryRules: Object.freeze(activeRules),
       trainingResidualL1: 0n,
-      lawDescriptionBits: 0n,
+      lawDescriptionBits: lawBits,
+      exactFit: false,
+      lawCompressed: false,
+      generalizable: false,
     })
 
     let trainingResidualL1 = 0n
@@ -2045,19 +2643,20 @@ export class HybridPhysicsDiscoverer {
       trainingResidualL1 += bigintAbs(pred.xNext - s.xNext)
     }
 
-    let lawBits =
-      eliasGammaSignedBits(smoothSecondDiff) +
-      (clampMin === null ? 1n : 1n + eliasGammaSignedBits(clampMin)) +
-      (clampMax === null ? 1n : 1n + eliasGammaSignedBits(clampMax)) +
-      eliasGammaNonNegBits(BigInt(boundaryRules.length))
-    for (let i = 0; i < boundaryRules.length; i += 1) {
-      lawBits += boundaryRules[i]!.descriptionBits
-    }
+    const exactFit = trainingResidualL1 === 0n && finalEval.openLoopError === 0n
+    const lawCompressed = exactFit && finalEval.encodedBits < channelRawBits
+    const generalizable =
+      exactFit &&
+      (activeRules.length === 0 ||
+        (activeRules.length * 2 <= samples.length && finalEval.encodedBits < channelRawBits))
 
     return Object.freeze({
       ...provisionalLaw,
       trainingResidualL1,
       lawDescriptionBits: lawBits,
+      exactFit,
+      lawCompressed,
+      generalizable,
     })
   }
 
@@ -2109,6 +2708,8 @@ export class HybridPhysicsDiscoverer {
       rawTrainingBits: 0n,
       discoveredHybridLawBits: totalLawBits,
       mdlCompressionRatio: ONE_RATIO,
+      lawCompressed: false,
+      generalizable: false,
     })
 
     let totalSamples = 0n
@@ -2130,6 +2731,10 @@ export class HybridPhysicsDiscoverer {
       totalSeedAndResidualBits > 0n
         ? makeRatio(totalRawBits, totalSeedAndResidualBits)
         : ZERO_RATIO
+    const allChannelsExact = channelLaws.every(c => c.exactFit)
+    const lawCompressed =
+      allChannelsExact && totalReplayErr === 0n && totalSeedAndResidualBits < totalRawBits
+    const generalizable = lawCompressed && channelLaws.every(c => c.generalizable)
 
     return Object.freeze({
       dimension: dim,
@@ -2140,6 +2745,8 @@ export class HybridPhysicsDiscoverer {
       rawTrainingBits: totalRawBits,
       discoveredHybridLawBits: totalSeedAndResidualBits,
       mdlCompressionRatio,
+      lawCompressed,
+      generalizable,
     })
   }
 
@@ -2187,7 +2794,9 @@ export class HybridPhysicsDiscoverer {
     }
 
     const channelErrors = new Array<bigint>(dim).fill(0n)
+    let residualCount = 0n
     let residualBits = 0n
+    let lastResidualSlot = 0
 
     for (let t = 1; t + 1 < len; t += 1) {
       const prevPred = predicted[t - 1]!
@@ -2205,7 +2814,11 @@ export class HybridPhysicsDiscoverer {
         const err = actualNext[k]! - step.xNext
         if (err !== 0n) {
           channelErrors[k] = channelErrors[k]! + bigintAbs(err)
-          residualBits += eliasGammaSignedBits(err)
+          residualCount += 1n
+          const slot = t * dim + k
+          const deltaSlot = BigInt(slot - lastResidualSlot)
+          lastResidualSlot = slot
+          residualBits += eliasGammaNonNegBits(deltaSlot) + eliasGammaSignedBits(err)
         }
       }
       predicted.push(Object.freeze(nextPred))
@@ -2220,7 +2833,10 @@ export class HybridPhysicsDiscoverer {
     for (let k = 0; k < dim; k += 1) {
       lawOnlyBits += law.channelLaws[k]!.lawDescriptionBits
     }
-    const encodedWithLawBits = lawOnlyBits + initBits + (replayError === 0n ? 1n : 1n + residualBits)
+    const encodedWithLawBits =
+      lawOnlyBits +
+      initBits +
+      (replayError === 0n ? 1n : 1n + eliasGammaNonNegBits(residualCount) + residualBits)
     const mdlCompressionRatio =
       encodedWithLawBits > 0n ? makeRatio(rawTrajectoryBits, encodedWithLawBits) : ZERO_RATIO
 
@@ -2287,9 +2903,22 @@ export interface AnytimeStepInput<S> {
 /** Full audited decision output from `ThreeTierAnytimeController.step`. */
 export interface AnytimeStepDecision {
   readonly tick: bigint
-  readonly chosenActionId: bigint
-  readonly tier2ProposedActionId: bigint
-  readonly decisionSource: 'tier1_override' | 'tier2_active_probe' | 'tier2_tropical_planner'
+  readonly chosenActionId: bigint | null
+  readonly tier2ProposedActionId: bigint | null
+  readonly decisionSource:
+    | 'tier1_override'
+    | 'tier1_safe_halt'
+    | 'tier2_active_probe'
+    | 'tier2_tropical_planner'
+  readonly safetyStatus:
+    | 'certified_viable'
+    | 'certified_fallback'
+    | 'all_candidates_unsafe'
+    | 'budget_exhausted'
+  readonly viableActionCertified: boolean
+  readonly abstained: boolean
+  readonly allCandidatesUnsafe: boolean
+  readonly tier1BudgetExhausted: boolean
   readonly tier1OverrideTriggered: boolean
   readonly blockedActionId: bigint | null
   readonly blockReason: string | null
@@ -2308,6 +2937,7 @@ export interface AnytimeStepDecision {
 export interface AnytimeControllerStats {
   readonly totalTicks: bigint
   readonly tier1Overrides: bigint
+  readonly tier1SafeHalts: bigint
   readonly tier1MaxStepsObserved: bigint
   readonly maxTier1StepsAllowed: bigint
   readonly tier2ActiveProbesExecuted: bigint
@@ -2386,6 +3016,7 @@ export class ThreeTierAnytimeController<S> {
 
   private totalTicks = 0n
   private tier1Overrides = 0n
+  private tier1SafeHalts = 0n
   private tier1MaxStepsObserved = 0n
   private tier2ActiveProbesExecuted = 0n
   private tier3RefinementsCompleted = 0n
@@ -2416,6 +3047,7 @@ export class ThreeTierAnytimeController<S> {
     return Object.freeze({
       totalTicks: this.totalTicks,
       tier1Overrides: this.tier1Overrides,
+      tier1SafeHalts: this.tier1SafeHalts,
       tier1MaxStepsObserved: this.tier1MaxStepsObserved,
       maxTier1StepsAllowed: this.maxTier1Steps,
       tier2ActiveProbesExecuted: this.tier2ActiveProbesExecuted,
@@ -2426,15 +3058,56 @@ export class ThreeTierAnytimeController<S> {
     })
   }
 
-  /** Executes one strictly budgeted Tier-2 -> Tier-1 Barrier -> Tier-3 Anytime control tick. */
+  /**
+   * Executes one strictly budgeted Tier-2 -> Tier-1 Barrier -> Tier-3 Anytime control tick.
+   * Fail-closed guarantee: NEVER returns an uncertified or blocked unsafe action ID. Whenever
+   * `totalBudgetSteps <= 0n`, all candidates violate Tier-1 viability, or `maxTier1Steps` is
+   * exhausted before certifying a viable action, returns `chosenActionId: null` with
+   * `decisionSource: 'tier1_safe_halt'` and `abstained: true`.
+   */
   step(input: AnytimeStepInput<S>): AnytimeStepDecision {
     if (input.candidateActions.length === 0) {
       throw new RangeError('ThreeTierAnytimeController.step requires at least one candidateAction')
     }
-    if (input.totalBudgetSteps < this.maxTier1Steps) {
-      throw new RangeError(
-        `totalBudgetSteps (${input.totalBudgetSteps.toString()}) must be >= maxTier1Steps (${this.maxTier1Steps.toString()})`,
-      )
+
+    const hasTier3Work =
+      input.tier3WorldMapRefinement !== undefined || input.tier3HybridLawRefinement !== undefined
+
+    // Fail-closed safe halt when total budget is non-positive (zero steps available to certify any action)
+    if (input.totalBudgetSteps <= 0n) {
+      const budgetRespected = input.totalBudgetSteps >= 0n
+      this.totalTicks += 1n
+      this.tier1Overrides += 1n
+      this.tier1SafeHalts += 1n
+      if (hasTier3Work) {
+        this.tier3DeferredCount += 1n
+      }
+      if (!budgetRespected) {
+        this.budgetNeverExceeded = false
+      }
+      return Object.freeze({
+        tick: input.tick,
+        chosenActionId: null,
+        tier2ProposedActionId: null,
+        decisionSource: 'tier1_safe_halt',
+        safetyStatus: 'budget_exhausted',
+        viableActionCertified: false,
+        abstained: true,
+        allCandidatesUnsafe: false,
+        tier1BudgetExhausted: true,
+        tier1OverrideTriggered: true,
+        blockedActionId: null,
+        blockReason: 'total_budget_exhausted',
+        tier1StepsUsed: 0n,
+        tier2StepsUsed: 0n,
+        tier3StepsUsed: 0n,
+        totalStepsUsed: 0n,
+        budgetSteps: input.totalBudgetSteps,
+        budgetRespected,
+        tier1BoundRespected: true,
+        tier3Ran: false,
+        tier3Deferred: hasTier3Work,
+      })
     }
 
     const sortedCandidates = [...input.candidateActions].sort((a, b) =>
@@ -2442,7 +3115,10 @@ export class ThreeTierAnytimeController<S> {
     )
 
     // Reserve hard Tier-1 budget first so Tier-2 can NEVER starve Tier-1 safety
-    const availableForTier2 = input.totalBudgetSteps - this.maxTier1Steps
+    const effectiveTier1Cap =
+      input.totalBudgetSteps < this.maxTier1Steps ? input.totalBudgetSteps : this.maxTier1Steps
+    const availableForTier2 =
+      input.totalBudgetSteps > this.maxTier1Steps ? input.totalBudgetSteps - this.maxTier1Steps : 0n
     const tier2Cap =
       availableForTier2 < this.maxTier2Steps ? availableForTier2 : this.maxTier2Steps
 
@@ -2531,50 +3207,93 @@ export class ThreeTierAnytimeController<S> {
       tier2ProposedActionId = bestActionId
     }
 
-    // Tier-1 Fast Safety Reflex Gate (`O(1)` viability verification)
+    // Tier-1 Fast Safety Reflex Gate (`O(1)` viability verification, strictly fail-closed)
     let tier1StepsUsed = 0n
-    let chosenActionId = tier2ProposedActionId
+    let chosenActionId: bigint | null = null
     let tier1OverrideTriggered = false
     let blockedActionId: bigint | null = null
     let blockReason: string | null = null
+    let allCandidatesUnsafe = false
+    let tier1BudgetExhausted = false
 
-    const primaryCheck = input.checkViability(input.state, tier2ProposedActionId)
-    tier1StepsUsed += primaryCheck.stepsUsed > 0n ? primaryCheck.stepsUsed : 1n
+    const designatedFallbacks: bigint[] = []
+    if (input.safeFallbackActionIds !== undefined) {
+      const seenDesig = new Set<bigint>()
+      for (let i = 0; i < input.safeFallbackActionIds.length; i += 1) {
+        const aid = input.safeFallbackActionIds[i]!
+        if (!seenDesig.has(aid)) {
+          seenDesig.add(aid)
+          designatedFallbacks.push(aid)
+        }
+      }
+    }
 
-    if (!primaryCheck.viable) {
+    // When only 1 Tier-1 step is available AND a designated safe fallback distinct from Tier-2 exists,
+    // reserve that single verification step to certify the safe fallback directly rather than risking
+    // exhausting the entire Tier-1 budget on an uncertified ambitious Tier-2 candidate.
+    const firstDistinctSafeFallback = designatedFallbacks.find(aid => aid !== tier2ProposedActionId)
+    if (effectiveTier1Cap === 1n && firstDistinctSafeFallback !== undefined) {
       tier1OverrideTriggered = true
       blockedActionId = tier2ProposedActionId
-      blockReason = primaryCheck.reason ?? 'viability_barrier_violated'
+      blockReason = 'tier1_budget_reserved_for_safe_fallback'
+      const fbCheck = input.checkViability(input.state, firstDistinctSafeFallback)
+      tier1StepsUsed += fbCheck.stepsUsed > 0n ? fbCheck.stepsUsed : 1n
+      if (fbCheck.viable) {
+        chosenActionId = firstDistinctSafeFallback
+      } else {
+        tier1BudgetExhausted = true
+        allCandidatesUnsafe =
+          sortedCandidates.length === 1 && sortedCandidates[0]!.actionId === firstDistinctSafeFallback
+      }
+    } else {
+      const primaryCheck = input.checkViability(input.state, tier2ProposedActionId)
+      tier1StepsUsed += primaryCheck.stepsUsed > 0n ? primaryCheck.stepsUsed : 1n
 
-      const fallbackOrder: bigint[] = []
-      const seenFallback = new Set<bigint>([tier2ProposedActionId])
-      if (input.safeFallbackActionIds !== undefined) {
-        for (let i = 0; i < input.safeFallbackActionIds.length; i += 1) {
-          const aid = input.safeFallbackActionIds[i]!
+      if (primaryCheck.viable) {
+        chosenActionId = tier2ProposedActionId
+      } else {
+        tier1OverrideTriggered = true
+        blockedActionId = tier2ProposedActionId
+        blockReason = primaryCheck.reason ?? 'viability_barrier_violated'
+
+        const fallbackOrder: bigint[] = []
+        const seenFallback = new Set<bigint>([tier2ProposedActionId])
+        for (let i = 0; i < designatedFallbacks.length; i += 1) {
+          const aid = designatedFallbacks[i]!
           if (!seenFallback.has(aid)) {
             seenFallback.add(aid)
             fallbackOrder.push(aid)
           }
         }
-      }
-      for (let i = 0; i < sortedCandidates.length; i += 1) {
-        const aid = sortedCandidates[i]!.actionId
-        if (!seenFallback.has(aid)) {
-          seenFallback.add(aid)
-          fallbackOrder.push(aid)
+        for (let i = 0; i < sortedCandidates.length; i += 1) {
+          const aid = sortedCandidates[i]!.actionId
+          if (!seenFallback.has(aid)) {
+            seenFallback.add(aid)
+            fallbackOrder.push(aid)
+          }
         }
-      }
 
-      for (let i = 0; i < fallbackOrder.length && tier1StepsUsed < this.maxTier1Steps; i += 1) {
-        const candId = fallbackOrder[i]!
-        const fbCheck = input.checkViability(input.state, candId)
-        tier1StepsUsed += fbCheck.stepsUsed > 0n ? fbCheck.stepsUsed : 1n
-        if (fbCheck.viable) {
-          chosenActionId = candId
-          break
+        let fallbacksTried = 0
+        for (let i = 0; i < fallbackOrder.length && tier1StepsUsed < effectiveTier1Cap; i += 1) {
+          const candId = fallbackOrder[i]!
+          fallbacksTried += 1
+          const fbCheck = input.checkViability(input.state, candId)
+          tier1StepsUsed += fbCheck.stepsUsed > 0n ? fbCheck.stepsUsed : 1n
+          if (fbCheck.viable) {
+            chosenActionId = candId
+            break
+          }
+        }
+
+        if (chosenActionId === null) {
+          allCandidatesUnsafe = fallbacksTried === fallbackOrder.length
+          tier1BudgetExhausted = !allCandidatesUnsafe
         }
       }
     }
+
+    const viableActionCertified = chosenActionId !== null
+    const abstained = chosenActionId === null
 
     // Tier-3 Background Model Refinement strictly within leftover per-tick budget
     const usedSoFar = tier1StepsUsed + tier2StepsUsed
@@ -2584,8 +3303,6 @@ export class ThreeTierAnytimeController<S> {
     let tier3Ran = false
     let tier3Deferred = false
 
-    const hasTier3Work =
-      input.tier3WorldMapRefinement !== undefined || input.tier3HybridLawRefinement !== undefined
     if (hasTier3Work) {
       if (remainingBudget < this.minTier3Budget) {
         tier3Deferred = true
@@ -2619,10 +3336,13 @@ export class ThreeTierAnytimeController<S> {
     if (tier1OverrideTriggered) {
       this.tier1Overrides += 1n
     }
+    if (abstained) {
+      this.tier1SafeHalts += 1n
+    }
     if (tier1StepsUsed > this.tier1MaxStepsObserved) {
       this.tier1MaxStepsObserved = tier1StepsUsed
     }
-    if (!tier1OverrideTriggered && proposedFromActiveProbe) {
+    if (!tier1OverrideTriggered && !abstained && proposedFromActiveProbe) {
       this.tier2ActiveProbesExecuted += 1n
     }
     if (!budgetRespected) {
@@ -2632,17 +3352,32 @@ export class ThreeTierAnytimeController<S> {
       this.tier1BoundNeverExceeded = false
     }
 
-    const decisionSource: AnytimeStepDecision['decisionSource'] = tier1OverrideTriggered
-      ? 'tier1_override'
-      : proposedFromActiveProbe
-        ? 'tier2_active_probe'
-        : 'tier2_tropical_planner'
+    const decisionSource: AnytimeStepDecision['decisionSource'] = abstained
+      ? 'tier1_safe_halt'
+      : tier1OverrideTriggered
+        ? 'tier1_override'
+        : proposedFromActiveProbe
+          ? 'tier2_active_probe'
+          : 'tier2_tropical_planner'
+
+    const safetyStatus: AnytimeStepDecision['safetyStatus'] = abstained
+      ? allCandidatesUnsafe
+        ? 'all_candidates_unsafe'
+        : 'budget_exhausted'
+      : tier1OverrideTriggered
+        ? 'certified_fallback'
+        : 'certified_viable'
 
     return Object.freeze({
       tick: input.tick,
       chosenActionId,
       tier2ProposedActionId,
       decisionSource,
+      safetyStatus,
+      viableActionCertified,
+      abstained,
+      allCandidatesUnsafe,
+      tier1BudgetExhausted,
       tier1OverrideTriggered,
       blockedActionId,
       blockReason,
@@ -3623,10 +4358,14 @@ export function runPhysical3DWorldBenchmark(): Physical3DBenchmarkReport {
     discoveredGravitySecondDiff === -2n &&
     discoveredFloorBounceScaleNum === -1n &&
     discoveredFloorBounceScaleDen === 2n &&
+    discoveredLaw.lawCompressed &&
+    discoveredLaw.generalizable &&
     heldOutReplay.replayError === 0n &&
     leverSinglePixelDetected &&
     liftingLosslessVerified &&
     safetyDecision.tier1OverrideTriggered &&
+    safetyDecision.viableActionCertified &&
+    safetyDecision.chosenActionId !== null &&
     safetyDecision.chosenActionId !== PHYSICAL_ACTION_STEP_FORWARD &&
     stats.budgetNeverExceeded &&
     stats.tier1BoundNeverExceeded &&
@@ -4175,8 +4914,11 @@ export function runNonPhysicalTelemetryBenchmark(): TelemetryBenchmarkReport {
     qLaw.smoothSecondDiff === 0n &&
     overflowRuleBias === -4n &&
     resetRuleBias === 3n &&
+    discoveredLaw.lawCompressed &&
+    discoveredLaw.generalizable &&
     heldOutReplay.replayError === 0n &&
     overloadDecision.tier1OverrideTriggered &&
+    overloadDecision.viableActionCertified &&
     overloadDecision.chosenActionId === TELEMETRY_ACTION_THROTTLE_SAFE &&
     stats.budgetNeverExceeded &&
     stats.tier1BoundNeverExceeded
