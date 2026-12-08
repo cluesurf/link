@@ -9,7 +9,7 @@
  * 5. Fixed-Resource Saturation vs Open-Ended Framework Expansion.
  * 6. Fail-Closed Negative-Control Mutants (3/3 killed).
  *
- * Strictly deterministic (seeded PRNG only).
+ * Strictly deterministic (zero random numbers, zero PRNGs).
  */
 
 import assert from 'node:assert/strict'
@@ -23,7 +23,6 @@ import {
   type ProblemFamily,
   type ProblemFamilyParams,
   type ProblemInstance,
-  SeededPrng,
   computeAbstractionBreakEven,
   computeDiscoveryReach,
   simulateSaturationVsExpansion,
@@ -80,18 +79,20 @@ function verifyBreakEvenEconomics(): {
   assert.equal(noSavings.profitable, false)
   assert.equal(noSavings.verdict, 'never_amortizes_no_per_problem_savings')
 
-  // 100 deterministic parameter combinations testing exact threshold n* = floor(C / delta) + 1
-  const prng = new SeededPrng(20261208)
+  // 100 deterministic parameter combinations over an exact 10x10 arithmetic lattice
+  // testing exact threshold n* = floor(C / delta) + 1
   const totalCombos = 100
   for (let i = 0; i < totalCombos; i += 1) {
-    const cReuse = prng.nextInt(1, 80)
-    const delta = prng.nextInt(1, 120)
+    const row = Math.floor(i / 10)
+    const col = i % 10
+    const cReuse = 1 + ((row * 7 + col * 3) % 79)
+    const delta = 1 + ((row * 11 + col * 13) % 119)
     const cBase = cReuse + delta
-    // Mix exact multiples and fractional ratios
+    // Mix exact multiples and fractional ratios deterministically
     const cDiscover =
       i % 5 === 0
-        ? delta * prng.nextInt(1, 25)
-        : prng.nextInt(1, 5000)
+        ? delta * (1 + ((row * 3 + col * 2) % 24))
+        : 1 + ((i * 53 + row * 197 + col * 31) % 4999)
 
     const expectedNStar = Math.floor(cDiscover / delta) + 1
 
@@ -467,11 +468,10 @@ function makeSeriesFamily(
   xi: number,
   admissible = true,
 ): ProblemFamily {
-  const prng = new SeededPrng(xi ^ (params.scale * 2654435761))
   const instances: ProblemInstance[] = []
   for (let i = 0; i < 5; i += 1) {
-    const a = prng.nextInt(1, 7)
-    const b = prng.nextInt(0, 11)
+    const a = 1 + ((Math.abs(xi) + i * 3 + params.scale) % 6)
+    const b = (Math.abs(xi) + i * 5 + params.constraintLevel) % 11
     const n = params.scale
     const exactSum = Math.trunc((a * n * (n + 1)) / 2 + b * n)
     instances.push({
@@ -634,9 +634,8 @@ function buildCausalLab(): {
     name: 'Held-Out Graph Planning',
     isTransferDomain: false,
     evaluate: (config, seed) => {
-      const prng = new SeededPrng(seed * 7919)
-      const taskJitter = (prng.nextFloat() - 0.5) * 0.02
-      let score = 0.15 + taskJitter
+      const taskOffset = (((seed % 5) - 2) * 0.004)
+      let score = 0.15 + taskOffset
       // True cross-domain causal mechanism
       if (config.macro_abstraction) {
         score += 0.48
@@ -659,9 +658,8 @@ function buildCausalLab(): {
     name: 'Held-Out Symbolic Rewriting Transfer',
     isTransferDomain: true,
     evaluate: (config, seed) => {
-      const prng = new SeededPrng(seed * 104729)
-      const taskJitter = (prng.nextFloat() - 0.5) * 0.02
-      let score = 0.12 + taskJitter
+      const taskOffset = ((((seed + 2) % 5) - 2) * 0.004)
+      let score = 0.12 + taskOffset
       // Only macro_abstraction transfers across domains
       if (config.macro_abstraction) {
         score += 0.52
@@ -670,8 +668,7 @@ function buildCausalLab(): {
     },
   })
 
-  // Generate 60 observational logs where passenger_telemetry_tag strongly confounds macro_abstraction
-  const prng = new SeededPrng(314159)
+  // Generate 60 deterministic observational logs where passenger_telemetry_tag strongly confounds macro_abstraction
   const observationalConfigs: ArchitectureConfig[] = []
   for (let i = 0; i < 60; i += 1) {
     const macroOn = i % 2 === 0
@@ -681,8 +678,8 @@ function buildCausalLab(): {
     observationalConfigs.push({
       macro_abstraction: macroOn,
       passenger_telemetry_tag: passengerOn,
-      graph_cache_index: prng.nextFloat() < 0.5,
-      macro_pruner: macroOn && prng.nextFloat() < 0.6,
+      graph_cache_index: i % 4 === 1 || i % 4 === 2,
+      macro_pruner: macroOn && i % 5 !== 0,
     })
   }
 

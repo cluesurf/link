@@ -86,21 +86,54 @@ function stableSoftmax(logits: readonly number[]): number[] {
   return exps.map(e => e / denom)
 }
 
-function fnv1aHash32(text: string, seed = 0x811c9dc5): number {
-  let h = seed >>> 0
+function canonicalKeyDigestHex(text: string): string {
+  let h1 = 17
+  let h2 = 31
   for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i)
-    h = Math.imul(h, 0x01000193) >>> 0
+    const ch = text.charCodeAt(i)
+    h1 = (h1 * 131 + ch + i + 1) % 2147483647
+    h2 = (h2 * 257 + ch * 3 + i + 7) % 2147483647
   }
-  return h >>> 0
+  return `${h1.toString(16)}_${h2.toString(16)}`
 }
 
-function splitMix32Next(stateRef: { value: number }): number {
-  let z = (stateRef.value + 0x9e3779b9) >>> 0
-  stateRef.value = z
-  z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0
-  z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0
-  return (z ^ (z >>> 16)) >>> 0
+function isPrimeInt(n: number): boolean {
+  if (n < 2) {
+    return false
+  }
+  if (n === 2 || n === 3) {
+    return true
+  }
+  if (n % 2 === 0 || n % 3 === 0) {
+    return false
+  }
+  for (let f = 5; f * f <= n; f += 6) {
+    if (n % f === 0 || n % (f + 2) === 0) {
+      return false
+    }
+  }
+  return true
+}
+
+function nextPrimeAtLeast(n: number): number {
+  let cand = Math.max(17, n % 2 === 0 ? n + 1 : n)
+  while (!isPrimeInt(cand)) {
+    cand += 2
+  }
+  return cand
+}
+
+function buildLegendreTable(prime: number): Int8Array {
+  const table = new Int8Array(prime)
+  table.fill(-1)
+  table[0] = 1
+  const half = (prime - 1) >> 1
+  const bigP = BigInt(prime)
+  for (let x = 1; x <= half; x += 1) {
+    const sq = Number((BigInt(x) * BigInt(x)) % bigP)
+    table[sq] = 1
+  }
+  return table
 }
 
 // ============================================================================
@@ -386,7 +419,8 @@ function mod3ToBalanced(m: number): BalancedTrit {
 
 /**
  * Deterministic balanced ternary Vector Symbolic Architecture over {-1, 0, +1}^D:
- * - Atomic symbols deterministically hashed into dense bipolar vectors in {-1, +1}^D
+ * - Atomic symbols generated algebraically via finite-field Legendre cubic characters
+ *   over F_p (Weil character-sum quasi-orthogonality under dot, bind, and cyclic permute; zero PRNG)
  * - Exact multiplicative bind / unbind (distributing over ternary bundle)
  * - Exact modular Z_3 bindModular / unbindModular (bijective even with zeros)
  * - Unbiased symmetric ternary threshold bundle producing {-1, 0, +1}^D
@@ -395,6 +429,8 @@ function mod3ToBalanced(m: number): BalancedTrit {
 export class TernaryVsa {
   readonly dimension: number
   private readonly seed: number
+  private readonly fieldPrime: number
+  private readonly legendreTable: Int8Array
   private readonly codebook = new Map<string, readonly BalancedTrit[]>()
 
   constructor(dimension = 1024, seed = 202607) {
@@ -402,7 +438,24 @@ export class TernaryVsa {
       throw new Error(`TernaryVsa dimension must be an integer >= 16, received ${dimension}`)
     }
     this.dimension = dimension
-    this.seed = seed >>> 0
+    this.seed = Math.abs(Math.trunc(seed))
+    this.fieldPrime = nextPrimeAtLeast(dimension)
+    this.legendreTable = buildLegendreTable(this.fieldPrime)
+  }
+
+  private symbolPolyCoeffs(tag: string): readonly [number, number, number] {
+    const p = this.fieldPrime
+    const seedMod = this.seed % p
+    let b = (1 + seedMod) % p
+    let c = (3 + seedMod * 7) % p
+    let d = (5 + seedMod * 13) % p
+    for (let i = 0; i < tag.length; i += 1) {
+      const ch = tag.charCodeAt(i)
+      b = (b * 131 + ch + i + 1) % p
+      c = (c * 257 + ch * (i + 3) + 7) % p
+      d = (d * 521 + ch * (i + 5) + 19) % p
+    }
+    return [b, c, d]
   }
 
   symbol(name: string): readonly BalancedTrit[] {
@@ -410,14 +463,15 @@ export class TernaryVsa {
     if (cached !== undefined) {
       return cached
     }
-    const stateRef = { value: (fnv1aHash32(name, 0x811c9dc5 ^ this.seed) ^ this.seed) >>> 0 }
-    if (stateRef.value === 0) {
-      stateRef.value = 0x6d2b79f5
-    }
+    const p = this.fieldPrime
+    const [b, c, d] = this.symbolPolyCoeffs(name)
     const vec = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const r = splitMix32Next(stateRef)
-      vec[i] = (r & 1) === 0 ? 1 : -1
+      // Exact monic cubic f(i) = i^3 + b*i^2 + c*i + d (mod p) evaluated via Horner's rule
+      const t1 = (i + b) % p
+      const t2 = (t1 * i + c) % p
+      const val = (t2 * i + d) % p
+      vec[i] = this.legendreTable[val] === 1 ? 1 : -1
     }
     this.codebook.set(name, vec)
     return vec
@@ -429,14 +483,22 @@ export class TernaryVsa {
       return cached
     }
     const clamped = Math.max(0.1, Math.min(1, density))
-    const stateRef = { value: (fnv1aHash32(`sparse:${name}`, 0x811c9dc5 ^ this.seed) ^ this.seed) >>> 0 }
+    const p = this.fieldPrime
+    const cutoff = Math.round(clamped * p)
+    const [b, c, d] = this.symbolPolyCoeffs(`sparse:${name}`)
+    const [sb, sc, sd] = this.symbolPolyCoeffs(`mask:${name}`)
+    const maskA = 1 + (sb % (p - 1))
     const vec = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const u = (splitMix32Next(stateRef) + 0.5) / 4294967296
-      if (u > clamped) {
+      const m1 = (maskA * i + sc) % p
+      const maskVal = (m1 * i + sd) % p
+      if (maskVal >= cutoff) {
         vec[i] = 0
       } else {
-        vec[i] = (splitMix32Next(stateRef) & 1) === 0 ? 1 : -1
+        const t1 = (i + b) % p
+        const t2 = (t1 * i + c) % p
+        const val = (t2 * i + d) % p
+        vec[i] = this.legendreTable[val] === 1 ? 1 : -1
       }
     }
     this.codebook.set(name, vec)
@@ -1422,7 +1484,7 @@ export class NineSystemMemory {
       if (stats.successCount < minEpisodeSupport || rate < minSuccessRate) {
         continue
       }
-      const skillId = `skill_${fnv1aHash32(key).toString(16)}`
+      const skillId = `skill_${canonicalKeyDigestHex(key)}`
       const existingIdx = this.proceduralStore.findIndex(
         p => p.id === skillId || (p.domain === stats.domain && p.actionSequence.join('>') === stats.actions.join('>')),
       )

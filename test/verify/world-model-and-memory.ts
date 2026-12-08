@@ -25,28 +25,36 @@ import {
   type BalancedTrit,
 } from '../../code/memory/nine-system'
 
-class SeededStreamRng {
-  private state: number
-
-  constructor(seed: number) {
-    this.state = seed >>> 0
-    if (this.state === 0) {
-      this.state = 0x12345678
+/**
+ * Exact combinatorial De Bruijn sequence B(alphabetSize, order) via the
+ * Fredricksen-Kessler-Maiorana Lyndon word algorithm (zero random numbers, zero PRNGs).
+ * Every k-tuple over {0..alphabetSize-1}^order occurs with exact uniform frequency.
+ */
+function deBruijnSequence(alphabetSize: number, order: number): readonly number[] {
+  const a = new Array<number>(alphabetSize * order).fill(0)
+  const sequence: number[] = []
+  const generate = (t: number, p: number): void => {
+    if (t > order) {
+      if (order % p === 0) {
+        for (let i = 1; i <= p; i += 1) {
+          sequence.push(a[i] ?? 0)
+        }
+      }
+    } else {
+      a[t] = a[t - p] ?? 0
+      generate(t + 1, p)
+      for (let j = (a[t - p] ?? 0) + 1; j < alphabetSize; j += 1) {
+        a[t] = j
+        generate(t + 1, t)
+      }
     }
   }
-
-  nextFloat(): number {
-    let z = (this.state + 0x9e3779b9) >>> 0
-    this.state = z
-    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0
-    z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0
-    return (((z ^ (z >>> 16)) >>> 0) + 0.5) / 4294967296
-  }
-
-  nextInt(maxExclusive: number): number {
-    return Math.floor(this.nextFloat() * maxExclusive)
-  }
+  generate(1, 1)
+  return sequence
 }
+
+const BINARY_DE_BRUIJN_10 = deBruijnSequence(2, 10)
+const TERNARY_DE_BRUIJN_6 = deBruijnSequence(3, 6)
 
 // ============================================================================
 // 1. LatentWorldModel (V-JEPA 2 + LeJEPA anti-collapse + MPC)
@@ -269,13 +277,16 @@ function verifyLatentWorldModel(): {
 // 2. Crutchfield Computational Mechanics CSSR
 // ============================================================================
 
-function generateGoldenMeanStream(length: number, seed: number): StreamEvent[] {
-  const rng = new SeededStreamRng(seed)
+function generateGoldenMeanStream(length: number, phaseOffset: number): StreamEvent[] {
   const out: StreamEvent[] = []
+  const seq = BINARY_DE_BRUIJN_10
+  let cursor = Math.abs(phaseOffset) % seq.length
   let state: 'A' | 'B' = 'A' // A: last was 1 (P(0)=0.5, P(1)=0.5); B: last was 0 (P(1)=1.0)
   for (let t = 0; t < length; t += 1) {
     if (state === 'A') {
-      if (rng.nextFloat() < 0.5) {
+      const bit = seq[cursor] ?? 0
+      cursor = (cursor + 1) % seq.length
+      if (bit === 0) {
         out.push({ observation: '0' })
         state = 'B'
       } else {
@@ -290,14 +301,17 @@ function generateGoldenMeanStream(length: number, seed: number): StreamEvent[] {
   return out
 }
 
-function generateEvenProcessStream(length: number, seed: number): StreamEvent[] {
+function generateEvenProcessStream(length: number, phaseOffset: number): StreamEvent[] {
   // Standard Even Process: runs of '1' between '0's always have even length
-  const rng = new SeededStreamRng(seed)
   const out: StreamEvent[] = []
+  const seq = BINARY_DE_BRUIJN_10
+  let cursor = Math.abs(phaseOffset) % seq.length
   let state: 'EVEN' | 'ODD' = 'EVEN'
   for (let t = 0; t < length; t += 1) {
     if (state === 'EVEN') {
-      if (rng.nextFloat() < 0.5) {
+      const bit = seq[cursor] ?? 0
+      cursor = (cursor + 1) % seq.length
+      if (bit === 0) {
         out.push({ observation: '0' })
         state = 'EVEN'
       } else {
@@ -312,14 +326,17 @@ function generateEvenProcessStream(length: number, seed: number): StreamEvent[] 
   return out
 }
 
-function generateThreeStateEvenPairStream(length: number, seed: number): StreamEvent[] {
+function generateThreeStateEvenPairStream(length: number, phaseOffset: number): StreamEvent[] {
   // 3-state Even-Pair-Reset process: S0 -0(0.5)-> S0, S0 -1(0.5)-> S1 -1(1.0)-> S2 -0(1.0)-> S0
-  const rng = new SeededStreamRng(seed)
   const out: StreamEvent[] = []
+  const seq = BINARY_DE_BRUIJN_10
+  let cursor = Math.abs(phaseOffset) % seq.length
   let state: 0 | 1 | 2 = 0
   for (let t = 0; t < length; t += 1) {
     if (state === 0) {
-      if (rng.nextFloat() < 0.5) {
+      const bit = seq[cursor] ?? 0
+      cursor = (cursor + 1) % seq.length
+      if (bit === 0) {
         out.push({ observation: '0' })
         state = 0
       } else {
@@ -337,19 +354,19 @@ function generateThreeStateEvenPairStream(length: number, seed: number): StreamE
   return out
 }
 
-function generateHiddenDoorStream(length: number, seed: number): StreamEvent[] {
+function generateHiddenDoorStream(length: number, phaseOffset: number): StreamEvent[] {
   // 3-state action-conditioned combination-lock hidden-door automaton: LOCKED -> ARMED -> UNLOCKED.
-  // Under a pure memoryless uniform i.i.d. policy over {turn, push, reset}:
-  // - Both LOCKED and ARMED emit identical 1-step observations (turn->click, push->thud, reset->hall),
-  //   so length-1 '(turn, click)' is genuinely ambiguous and CSSR must combine morph splitting + unifilar
-  //   determinization to discover the exact 3 hidden causal states {LOCKED, ARMED, UNLOCKED}.
-  const rng = new SeededStreamRng(seed)
+  // Driven by the exact ternary De Bruijn sequence B(3, 6) visiting every 6-action tuple uniformly.
   const out: StreamEvent[] = []
+  const seq = TERNARY_DE_BRUIJN_6
+  let cursor = Math.abs(phaseOffset) % seq.length
   let hidden: 'LOCKED' | 'ARMED' | 'UNLOCKED' = 'LOCKED'
   const actions = ['turn', 'push', 'reset'] as const
 
   for (let t = 0; t < length; t += 1) {
-    const act = actions[rng.nextInt(actions.length)] ?? 'reset'
+    const actIdx = seq[cursor] ?? 0
+    cursor = (cursor + 1) % seq.length
+    const act = actions[actIdx] ?? 'reset'
     let obs = 'hall'
     if (hidden === 'LOCKED') {
       if (act === 'turn') {
@@ -676,18 +693,24 @@ function verifyBisimulationQuotient(): {
 // ============================================================================
 
 function verifyHopfieldMemory(): { exactRecallRate: number; betaSeparationLow: number; betaSeparationHigh: number } {
-  const rng = new SeededStreamRng(777)
   const dim = 64
   const patternCount = 12
   const hopfield = new ModernHopfieldMemory(16.0)
   const stored: { id: string; vec: number[] }[] = []
 
-  // Generate 12 deterministic normalized bipolar patterns
+  // Generate 12 exact mutually orthogonal Sylvester Walsh-Hadamard bipolar patterns (rows 1..12)
   const scale = 1 / Math.sqrt(dim)
   for (let p = 0; p < patternCount; p += 1) {
+    const row = p + 1
     const vec: number[] = []
     for (let i = 0; i < dim; i += 1) {
-      vec.push(rng.nextFloat() < 0.5 ? scale : -scale)
+      let bits = row & i
+      let parity = 0
+      while (bits > 0) {
+        parity ^= bits & 1
+        bits >>>= 1
+      }
+      vec.push(parity === 0 ? scale : -scale)
     }
     const id = `pat_${p}`
     stored.push({ id, vec })

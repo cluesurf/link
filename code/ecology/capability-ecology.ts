@@ -4,64 +4,8 @@
  * Interventional Causal Science over Solver Architectures,
  * and Fixed-Space Saturation vs Framework Expansion Dynamics.
  *
- * Pure zero-dependency deterministic TypeScript (strictly seeded PRNG).
+ * Pure zero-dependency deterministic TypeScript (zero random numbers, zero PRNGs).
  */
-
-// ---------------------------------------------------------------------------
-// 0. Deterministic Seeded PRNG (Mulberry32)
-// ---------------------------------------------------------------------------
-
-export class SeededPrng {
-  private state: number
-
-  constructor(seed: number) {
-    this.state = seed >>> 0
-  }
-
-  nextUint32(): number {
-    this.state = (this.state + 0x6d2b79f5) >>> 0
-    let t = Math.imul(this.state ^ (this.state >>> 15), 1 | this.state)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return (t ^ (t >>> 14)) >>> 0
-  }
-
-  nextFloat(): number {
-    return this.nextUint32() / 4294967296
-  }
-
-  nextInt(minInclusive: number, maxExclusive: number): number {
-    if (maxExclusive <= minInclusive) {
-      throw new Error(`Invalid integer range [${minInclusive}, ${maxExclusive})`)
-    }
-    const span = maxExclusive - minInclusive
-    return minInclusive + (this.nextUint32() % span)
-  }
-
-  pick<T>(items: readonly T[]): T {
-    if (items.length === 0) {
-      throw new Error('Cannot pick from an empty array')
-    }
-    const chosen = items[this.nextInt(0, items.length)]
-    if (chosen === undefined) {
-      throw new Error('PRNG index out of bounds')
-    }
-    return chosen
-  }
-
-  shuffle<T>(items: readonly T[]): T[] {
-    const out = [...items]
-    for (let i = out.length - 1; i > 0; i -= 1) {
-      const j = this.nextInt(0, i + 1)
-      const tmp = out[i]
-      const swap = out[j]
-      if (tmp !== undefined && swap !== undefined) {
-        out[i] = swap
-        out[j] = tmp
-      }
-    }
-    return out
-  }
-}
 
 // ---------------------------------------------------------------------------
 // 1. Capability Algebra and Eight-Dimensional Pareto Stepping-Stone Archive
@@ -894,7 +838,7 @@ export class CoEvolutionMatrix {
     const minHigh = options.minCriterionHigh ?? 0.99
     const minSeparation = options.minSeparation ?? 0.25
     const enforceAdmissibility = options.enforceAdmissibility ?? true
-    const prng = new SeededPrng(options.seed ?? 1337)
+    const baseIndex = options.seed ?? 1
 
     const tiedPairs = this.findTiedAgents()
     let targetPair: TiedAgentPair | null = null
@@ -927,7 +871,7 @@ export class CoEvolutionMatrix {
 
     for (const theta of candidateGrid) {
       candidatesEvaluated += 1
-      const xi = prng.nextUint32()
+      const xi = baseIndex + candidatesEvaluated
       const candidate = generator(theta, xi)
 
       if (enforceAdmissibility && !candidate.referenceSolvable()) {

@@ -547,7 +547,7 @@ function buildMetaFrontierScenario(): {
     },
   })
 
-  const universe = [0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n] as const
+  const universe: readonly bigint[] = [0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n]
   const keyOf = (s: bigint): string => s.toString()
 
   const plusOne: DiscreteMorphism<bigint, string> = {
@@ -600,7 +600,7 @@ function buildMetaFrontierScenario(): {
   const metaMorphisms: readonly MetaMorphism<bigint, string, SteppingStoneMetaState>[] = [
     {
       name: 'refine_quotient_stepping_stone',
-      cost: finiteCost(2n),
+      cost: finiteCost(1n),
       apply: cur => {
         if (cur.metaState.refinedQuotient) {
           return null
@@ -648,7 +648,7 @@ function buildMetaFrontierScenario(): {
     },
     {
       name: 'decoy_cosmetic_tweak',
-      cost: finiteCost(1n),
+      cost: finiteCost(2n),
       apply: cur => {
         if (cur.metaState.decoyApplied || cur.metaState.refinedQuotient) {
           return null

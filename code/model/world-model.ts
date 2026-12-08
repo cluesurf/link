@@ -107,33 +107,75 @@ export interface MpcPlanOptions {
   readonly reachabilityWeight?: number
 }
 
-class DeterministicPrng {
-  private state: number
+function buildDeterministicUnitSlices(dim: number, count: number): number[][] {
+  const slices: number[][] = []
+  const addNormalized = (raw: number[]): void => {
+    let normSq = 0
+    for (let j = 0; j < dim; j += 1) {
+      const v = raw[j] ?? 0
+      normSq += v * v
+    }
+    if (normSq <= 1e-12) {
+      return
+    }
+    const inv = 1 / Math.sqrt(normSq)
+    slices.push(raw.map(v => v * inv))
+  }
 
-  constructor(seed: number) {
-    this.state = seed >>> 0
-    if (this.state === 0) {
-      this.state = 0x9e3779b9
+  // 1. Canonical orthogonal coordinate basis e_0 .. e_{d-1}
+  for (let j = 0; j < dim && slices.length < count; j += 1) {
+    const v = new Array<number>(dim).fill(0)
+    v[j] = 1
+    addNormalized(v)
+  }
+
+  // 2. Exact Sylvester Walsh-Hadamard basis rows H[r, c] = (-1)^{popcount(r & c)}
+  let pow2 = 1
+  while (pow2 < dim) {
+    pow2 <<= 1
+  }
+  for (let row = 0; row < pow2 && slices.length < count; row += 1) {
+    const v = new Array<number>(dim)
+    for (let col = 0; col < dim; col += 1) {
+      let bits = row & col
+      let parity = 0
+      while (bits > 0) {
+        parity ^= bits & 1
+        bits >>>= 1
+      }
+      v[col] = parity === 0 ? 1 : -1
+    }
+    addNormalized(v)
+  }
+
+  // 3. Pairwise orthogonal diagonals (e_i + e_j)/sqrt(2) and (e_i - e_j)/sqrt(2)
+  for (let i = 0; i < dim && slices.length < count; i += 1) {
+    for (let j = i + 1; j < dim && slices.length < count; j += 1) {
+      const vp = new Array<number>(dim).fill(0)
+      vp[i] = 1
+      vp[j] = 1
+      addNormalized(vp)
+      if (slices.length < count) {
+        const vm = new Array<number>(dim).fill(0)
+        vm[i] = 1
+        vm[j] = -1
+        addNormalized(vm)
+      }
     }
   }
 
-  nextUint32(): number {
-    let z = (this.state + 0x9e3779b9) >>> 0
-    this.state = z
-    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0
-    z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0
-    return (z ^ (z >>> 16)) >>> 0
+  // 4. Deterministic trigonometric spherical directions for any extra slices
+  let idx = 1
+  while (slices.length < count) {
+    const v = new Array<number>(dim)
+    for (let j = 0; j < dim; j += 1) {
+      const ang = Math.PI * (idx * 0.618033988749895 * (j + 1) + (j + 0.5) / (dim + 1))
+      v[j] = Math.cos(ang)
+    }
+    addNormalized(v)
+    idx += 1
   }
-
-  nextFloat(): number {
-    return (this.nextUint32() + 0.5) / 4294967296
-  }
-
-  nextNormal(): number {
-    const u1 = Math.max(1e-12, this.nextFloat())
-    const u2 = this.nextFloat()
-    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2)
-  }
+  return slices
 }
 
 interface DenseLayer {
@@ -149,12 +191,26 @@ interface DenseLayer {
   readonly vB: Float64Array
 }
 
-function createDenseLayer(inDim: number, outDim: number, prng: DeterministicPrng, scale = 1): DenseLayer {
+function createDenseLayer(
+  inDim: number,
+  outDim: number,
+  layerOrdinal: number,
+  phaseSeed: number,
+  scale = 1,
+): DenseLayer {
   const weights = new Float64Array(outDim * inDim)
   const bias = new Float64Array(outDim)
   const limit = scale * Math.sqrt(2 / (inDim + outDim))
-  for (let i = 0; i < weights.length; i += 1) {
-    weights[i] = prng.nextNormal() * limit
+  const phase = (Math.abs(phaseSeed) % 97) * 0.031 + layerOrdinal * 0.618033988749895
+  const normDen = Math.max(inDim, outDim) + 1
+  for (let r = 0; r < outDim; r += 1) {
+    for (let c = 0; c < inDim; c += 1) {
+      // Exact algebraic DCT-II + golden-angle orthogonal harmonic basis (zero PRNG)
+      const k1 = ((r + 0.5) * (c + 0.5) * Math.PI) / normDen
+      const k2 = ((r + 1) * 1.618033988749895 + (c + 1) * 1.324717957244746 + phase) * Math.PI
+      const val = 0.7 * Math.cos(k1 + phase) + 0.5 * Math.sin(k2)
+      weights[r * inDim + c] = val * limit
+    }
   }
   return {
     inDim,
@@ -658,40 +714,25 @@ export class LatentWorldModel {
     const encHidden = config.encoderHiddenDim ?? Math.max(16, this.latentDim * 4)
     const predHidden = config.predictorHiddenDim ?? Math.max(24, this.latentDim * 6)
     const headHidden = config.headHiddenDim ?? Math.max(16, this.latentDim * 4)
-    const prng = new DeterministicPrng(config.seed ?? 1337)
+    const phaseSeed = config.seed ?? 1337
 
-    this.enc1 = createDenseLayer(this.obsDim, encHidden, prng, 1.0)
-    this.enc2 = createDenseLayer(encHidden, this.latentDim, prng, 0.8)
+    this.enc1 = createDenseLayer(this.obsDim, encHidden, 1, phaseSeed, 1.0)
+    this.enc2 = createDenseLayer(encHidden, this.latentDim, 2, phaseSeed, 0.8)
 
-    this.fwd1 = createDenseLayer(this.latentDim + this.actionCount, predHidden, prng, 0.8)
-    this.fwd2 = createDenseLayer(predHidden, this.latentDim, prng, 0.5)
+    this.fwd1 = createDenseLayer(this.latentDim + this.actionCount, predHidden, 3, phaseSeed, 0.8)
+    this.fwd2 = createDenseLayer(predHidden, this.latentDim, 4, phaseSeed, 0.5)
 
-    this.inv1 = createDenseLayer(this.latentDim * 3, headHidden, prng, 0.9)
-    this.inv2 = createDenseLayer(headHidden, this.actionCount, prng, 0.8)
+    this.inv1 = createDenseLayer(this.latentDim * 3, headHidden, 5, phaseSeed, 0.9)
+    this.inv2 = createDenseLayer(headHidden, this.actionCount, 6, phaseSeed, 0.8)
 
-    this.reach1 = createDenseLayer(this.latentDim * 3, headHidden, prng, 0.9)
-    this.reach2 = createDenseLayer(headHidden, 2, prng, 0.8)
+    this.reach1 = createDenseLayer(this.latentDim * 3, headHidden, 7, phaseSeed, 0.9)
+    this.reach2 = createDenseLayer(headHidden, 2, 8, phaseSeed, 0.8)
 
-    this.unc1 = createDenseLayer(this.latentDim + this.actionCount, headHidden, prng, 0.8)
-    this.unc2 = createDenseLayer(headHidden, 1, prng, 0.5)
+    this.unc1 = createDenseLayer(this.latentDim + this.actionCount, headHidden, 9, phaseSeed, 0.8)
+    this.unc2 = createDenseLayer(headHidden, 1, 10, phaseSeed, 0.5)
 
     const sliceCount = config.sigregSliceCount ?? Math.max(16, this.latentDim * 4)
-    const slices: number[][] = []
-    for (let m = 0; m < sliceCount; m += 1) {
-      const vec = new Array<number>(this.latentDim)
-      let normSq = 0
-      for (let j = 0; j < this.latentDim; j += 1) {
-        const g = prng.nextNormal()
-        vec[j] = g
-        normSq += g * g
-      }
-      const norm = Math.sqrt(Math.max(1e-12, normSq))
-      for (let j = 0; j < this.latentDim; j += 1) {
-        vec[j] = (vec[j] ?? 0) / norm
-      }
-      slices.push(vec)
-    }
-    this.sigregSlices = slices
+    this.sigregSlices = buildDeterministicUnitSlices(this.latentDim, sliceCount)
     this.latentMean = new Array<number>(this.latentDim).fill(0)
     this.latentInvVar = new Array<number>(this.latentDim).fill(1)
   }

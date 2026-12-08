@@ -9,30 +9,6 @@ interface SuiteResult {
   mutant_caught: boolean
 }
 
-class DeterministicRng {
-  private state: number
-
-  constructor(seed: number) {
-    this.state = seed >>> 0
-  }
-
-  nextUint32(): number {
-    let t = (this.state + 0x6d2b79f5) >>> 0
-    this.state = t
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return (t ^ (t >>> 14)) >>> 0
-  }
-
-  nextFloat(): number {
-    return this.nextUint32() / 4294967296
-  }
-
-  nextInt(bound: number): number {
-    return this.nextUint32() % bound
-  }
-}
-
 function assertCondition(condition: boolean, message: string): asserts condition {
   if (!condition) {
     throw new Error(`Verification failed: ${message}`)
@@ -146,7 +122,6 @@ function verifyLawvereYonedaAndOptimalTransport(): SuiteResult {
   }
 
   // 1B. 40 deterministic asymmetric disconnected weighted graphs (n = 4..12)
-  const rng = new DeterministicRng(20261208)
   let totalPairs = 0
   let totalInfinitePairs = 0
   let maxFiniteError = 0
@@ -169,8 +144,9 @@ function verifyLawvereYonedaAndOptimalTransport(): SuiteResult {
         if (g % 5 === 0 && (u === n - 1 || v === n - 1)) {
           continue
         }
-        if (rng.nextFloat() < 0.28) {
-          const weight = rng.nextInt(7) // allows 0-cost edges too
+        const residue = (g * 19 + u * 31 + v * 13 + u * v * 7) % 100
+        if (residue < 28) {
+          const weight = (g + 3 * u + 5 * v) % 7 // allows 0-cost edges too
           edges.push({ from: u, to: v, weight })
         }
       }
@@ -389,15 +365,17 @@ function verifyL1ZeroCurlObstructionVsTropicalLinfAndLp(): SuiteResult {
   ])
 
   // 2A. Verify Zero-Curl Conservation Law across 100 deterministic L1 parameterizations (k = 16)
-  const rng = new DeterministicRng(777123)
   let maxCurlDeviation = 0
   let minObservedAdditiveErr = Infinity
   let minObservedDistortion = Infinity
 
   for (let trial = 0; trial < 100; trial++) {
     const k = 16
-    const feats: number[][] = Array.from({ length: k }, () =>
-      Array.from({ length: 4 }, () => (rng.nextFloat() - 0.5) * 4),
+    const feats: number[][] = Array.from({ length: k }, (_, i) =>
+      Array.from({ length: 4 }, (_, j) => {
+        const idx = (trial * 7 + i * 11 + j * 13 + trial * j * 3) % 17
+        return (idx - 8) / 4
+      }),
     )
     let fwd = 0
     let rev = 0

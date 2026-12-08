@@ -2,6 +2,11 @@
 //! - `ProblemGraph` with deterministic A* and bidirectional shortest-path search
 //! - `ReversibleTernaryEmbedding` realizing `U_R(x, y) = (x, (y + R(x)) mod 3)` with `U_R^3 = I`
 //! - `CegarSplitter` performing failure-driven state abstraction refinement with guaranteed termination
+//! - `shaders`: production WebGPU WGSL compute shaders over integer semilattices
+//! - `engine`: lock-free multi-threaded CPU mirror, tropical `L_inf` potentials, `Pow(S)` belief bitsets, and `LinkEvolutionEngine`
+
+pub mod engine;
+pub mod shaders;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};

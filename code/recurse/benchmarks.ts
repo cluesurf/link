@@ -47,34 +47,7 @@ import {
 } from './protected-kernel'
 
 // ---------------------------------------------------------------------------
-// Deterministic Integer Stream (Zero Math.random)
-// ---------------------------------------------------------------------------
-
-export interface DeterministicStream {
-  readonly nextUint32: () => number
-  readonly nextInt: (minInclusive: number, maxInclusive: number) => number
-}
-
-export function createDeterministicStream(seed: number): DeterministicStream {
-  let state = (seed >>> 0) || 0x9e3779b9
-  const nextUint32 = (): number => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = Math.imul(state ^ (state >>> 15), 1 | state)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return (t ^ (t >>> 14)) >>> 0
-  }
-  const nextInt = (minInclusive: number, maxInclusive: number): number => {
-    const span = maxInclusive - minInclusive + 1
-    if (span <= 1) {
-      return minInclusive
-    }
-    return minInclusive + (nextUint32() % span)
-  }
-  return { nextUint32, nextInt }
-}
-
-// ---------------------------------------------------------------------------
-// Uniform Benchmark Budget & Solver Feature Flags
+// Uniform Benchmark Budget & Solver Feature Flags (Zero PRNGs, Algebraic Indexing)
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_BENCHMARK_BUDGET: ResourceBudget = Object.freeze({
@@ -227,7 +200,6 @@ function buildAsymmetricGraphInstance(
   seed: number,
   index: number,
 ): AsymmetricGraphInstance {
-  const rng = createDeterministicStream(seed + index * 1009)
   // Instance 0 is small so uninformed BFS solves 1/5; instances 1..4 have deep one-way traps (> 72 BFS ops)
   const corridorLen = index === 0 ? 3 : 6 + (index % 3)
   const decoyBranches = index === 0 ? 1 : 4
@@ -261,7 +233,7 @@ function buildAsymmetricGraphInstance(
   }
 
   // Long asymmetric return chute (making reverse distance strictly longer than forward distance!)
-  const returnExtra = corridorLen + 3 + rng.nextInt(1, 3)
+  const returnExtra = corridorLen + 4 + ((Math.abs(seed) + index) % 3)
   let prevRet = `c_${corridorLen}`
   for (let r = 0; r < returnExtra; r += 1) {
     const rId = `ret_${r}`
@@ -487,17 +459,17 @@ function shortestGridPath(
 }
 
 function buildKeyDoorInstance(seed: number, index: number): KeyDoorInstance {
-  const rng = createDeterministicStream(seed + 5003 + index * 211)
+  const s = Math.abs(seed)
   const width = 6 + (index % 2)
   const height = 6 + ((index + 1) % 2)
   const wallX = Math.floor(width / 2)
-  const doorY = rng.nextInt(1, 2)
-  const startY = rng.nextInt(0, 1)
+  const doorY = 1 + ((s + index) % 2)
+  const startY = (s + index * 3) % 2
   // Place key in the opposite corner of Room 1 strictly off the direct start-to-door corridor
-  const keyX = rng.nextInt(0, wallX - 1)
+  const keyX = (s + index * 2) % wallX
   const keyY = height - 1
   const goalX = width - 1
-  const goalY = rng.nextInt(0, height - 1)
+  const goalY = (s + index * 5) % height
 
   const walls = new Set<string>()
   for (let y = 0; y < height; y += 1) {
@@ -779,12 +751,12 @@ export function generateOptimalHanoiActions(
 }
 
 function buildHanoiInstance(seed: number, index: number): HanoiInstance {
-  const rng = createDeterministicStream(seed + 9001 + index * 137)
+  const s = Math.abs(seed)
   // 5 instances: n = 3, 4, 4, 5, 5 (BFS solves n=3 <= 72 ops, fails n=4 (~78 ops) and n=5 (~235 ops))
   const diskCounts = [3, 4, 4, 5, 5] as const
   const diskCount = diskCounts[index] ?? 4
-  const startPeg = rng.nextInt(0, 2)
-  const goalPeg = (startPeg + 1 + rng.nextInt(0, 1)) % 3
+  const startPeg = (s + index) % 3
+  const goalPeg = (startPeg + 1 + ((s + index) % 2)) % 3
   const startState = String(startPeg).repeat(diskCount)
   const goalState = String(goalPeg).repeat(diskCount)
   return {
@@ -948,10 +920,10 @@ function reduceZ2xZ2Word(raw: string): string {
 }
 
 function buildEquationalInstance(seed: number, index: number): EquationalInstance {
-  const rng = createDeterministicStream(seed + 13007 + index * 313)
-  const k1 = rng.nextInt(2, 9)
-  const k2 = rng.nextInt(3, 11)
-  const k3 = rng.nextInt(1, 7)
+  const s = Math.abs(seed)
+  const k1 = 2 + ((s + index * 2) % 8)
+  const k2 = 3 + ((s + index * 3) % 9)
+  const k3 = 1 + ((s + index * 5) % 7)
 
   const testEnvs: Readonly<Record<string, number>>[] = [
     { x: k1, y: k2, z: k3 },
@@ -1248,13 +1220,13 @@ function exactCayleyOptimalLength(
 }
 
 function buildCayleyInstance(seed: number, index: number): CayleyInstance {
-  const rng = createDeterministicStream(seed + 17011 + index * 257)
+  const s = Math.abs(seed)
 
   switch (index) {
     case 0: {
       // S_3 (order 6 — BFS solves within 6 ops)
       const targets = ['210', '102', '201'] as const
-      const target = targets[rng.nextInt(0, targets.length - 1)] ?? '210'
+      const target = targets[(s + index) % targets.length] ?? '210'
       const gens = ['r', 's'] as const
       return {
         id: 'cayley_group_0_S3',
@@ -1269,7 +1241,7 @@ function buildCayleyInstance(seed: number, index: number): CayleyInstance {
     }
     case 1: {
       // D_4 (order 8 — BFS solves within 8 ops)
-      const target = `r${rng.nextInt(1, 3)}_f1`
+      const target = `r${1 + ((s + index) % 3)}_f1`
       const gens = ['r', 's'] as const
       return {
         id: 'cayley_group_1_D4',
@@ -1286,8 +1258,8 @@ function buildCayleyInstance(seed: number, index: number): CayleyInstance {
       // Z_10 x Z_10 (order 100, target at (8, 9) — BFS expands ~95 states > budget 72!)
       const m = 10
       const n = 10
-      const tx = 8 + rng.nextInt(0, 1)
-      const ty = 8 + rng.nextInt(0, 1)
+      const tx = 8 + ((s + index) % 2)
+      const ty = 8 + ((s + index + 1) % 2)
       const gens = ['a', 'b'] as const
       const step = (e: string, a: string): string | null => stepZmZn(m, n, e, a)
       return {
@@ -1305,8 +1277,8 @@ function buildCayleyInstance(seed: number, index: number): CayleyInstance {
       // Z_11 x Z_11 (order 121, start=(2,2) -> target=(1,1) requiring cyclic wraparound / inverse discovery!)
       const m = 11
       const n = 11
-      const sx = 2 + rng.nextInt(0, 1)
-      const sy = 2 + rng.nextInt(0, 1)
+      const sx = 2 + ((s + index) % 2)
+      const sy = 2 + ((s + index + 1) % 2)
       const tx = sx - 1
       const ty = sy - 1
       const gens = ['a', 'b'] as const
@@ -1325,7 +1297,7 @@ function buildCayleyInstance(seed: number, index: number): CayleyInstance {
     default: {
       // D_4 x Z_12 (order 96 — non-abelian dihedral x cyclic wraparound, BFS expands ~88 states > 72!)
       const k = 12
-      const tz = 10 + rng.nextInt(0, 1)
+      const tz = 10 + ((s + index) % 2)
       const target = `r3_f1|${tz}`
       const gens = ['r', 's', 't'] as const
       const step = (e: string, a: string): string | null => stepD4Zk(k, e, a)

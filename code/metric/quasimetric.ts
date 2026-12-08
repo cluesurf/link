@@ -205,25 +205,21 @@ class IndexMinHeap {
   }
 }
 
-function fnv1a32(input: string, seed = 0x811c9dc5): number {
-  let hash = seed >>> 0
+function canonicalCode(input: string): number {
+  let acc = 0
   for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193) >>> 0
+    acc = (acc * 131 + input.charCodeAt(i) + i + 1) % 65521
   }
-  return hash >>> 0
+  return acc
 }
 
-function deterministicUnitSigned(key: string, dimIndex: number, seed: number): number {
-  const h = fnv1a32(`${key}#${dimIndex}`, (seed ^ 0x9e3779b9) >>> 0)
-  // Mix bits with Murmur3 finalizer for uniform deterministic spread in [-1, 1]
-  let z = h
-  z ^= z >>> 16
-  z = Math.imul(z, 0x85ebca6b) >>> 0
-  z ^= z >>> 13
-  z = Math.imul(z, 0xc2b2ae35) >>> 0
-  z ^= z >>> 16
-  return (z / 0xffffffff) * 2 - 1
+function algebraicHarmonicWeight(key: string, dimIndex: number, phaseIndex: number): number {
+  const code = canonicalCode(key)
+  const phase = Math.abs(phaseIndex) % 997
+  const angle =
+    ((code + 1) * (dimIndex + 1) * 1.618033988749895 + (phase + 1) * (dimIndex + 0.5)) *
+    0.7853981633974483
+  return Math.cos(angle)
 }
 
 function isProblemGraphLike(input: DirectedWeightedGraphInput): input is ProblemGraphLike {
@@ -564,7 +560,7 @@ export class AsymmetricQuasimetric {
     const w = new Float64Array(this.embeddingDim * fDim)
     for (let i = 0; i < this.embeddingDim; i += 1) {
       for (let j = 0; j < fDim; j += 1) {
-        w[i * fDim + j] = deterministicUnitSigned(`w:${i}:${j}`, i * fDim + j, this.seed) * this.initScale
+        w[i * fDim + j] = algebraicHarmonicWeight(`w:${i}:${j}`, i * fDim + j, this.seed) * this.initScale
       }
     }
     this.weights = w
@@ -588,7 +584,7 @@ export class AsymmetricQuasimetric {
     }
     const vec = new Float64Array(this.embeddingDim)
     for (let i = 0; i < this.embeddingDim; i += 1) {
-      vec[i] = deterministicUnitSigned(state, i, this.seed) * this.initScale
+      vec[i] = algebraicHarmonicWeight(state, i, this.seed) * this.initScale
     }
     this.tabular.set(state, vec)
     return vec
@@ -1095,7 +1091,7 @@ export function trainQuasimetricFromTrajectories(
           }
         } else if (residual < 0) {
           // Dead-channel revival when prediction collapsed to 0 while target > 0
-          const reviveIdx = bestDiff > -1e-12 ? fnv1a32(pairId(p.from, p.to)) % k : bestIdx
+          const reviveIdx = bestDiff > -1e-12 ? canonicalCode(pairId(p.from, p.to)) % k : bestIdx
           const rowOffset = reviveIdx * fDim
           for (let j = 0; j < fDim; j += 1) {
             const deltaPhi = (phiTo[j] ?? 0) - (phiFrom[j] ?? 0)
@@ -1141,7 +1137,7 @@ export function trainQuasimetricFromTrajectories(
             }
           }
         } else if (residual < 0) {
-          const reviveIdx = bestDiff > -1e-12 ? fnv1a32(pairId(p.from, p.to)) % k : bestIdx
+          const reviveIdx = bestDiff > -1e-12 ? canonicalCode(pairId(p.from, p.to)) % k : bestIdx
           gy[reviveIdx] = (gy[reviveIdx] ?? 0) + gScalar
           gx[reviveIdx] = (gx[reviveIdx] ?? 0) - gScalar
         }
