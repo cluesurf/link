@@ -2531,9 +2531,11 @@ function evaluateConditionalTransferGainOverSelf(
 
   let worstCaseTransferGain = margAll - crossAll.totalCodeLenScaled
 
-  // Check self-lag predictors s = 1..maxSelfLag and 2-step Markov (t-1, t-2)
-  const quarterLen = targetSamples.length >> 2
-  const maxSelfLag = quarterLen < 12 ? quarterLen : 12
+  // Check self-lag predictors s = 1..maxSelfLag (up to min(N >> 1, 64)) and 2-step Markov (t-1, t-2)
+  const halfLen = targetSamples.length >> 1
+  const maxSelfLag = halfLen < 64 ? halfLen : 64
+  const selfSearchPenaltyScaled =
+    maxSelfLag > 1 ? exactLog2Scaled(BigInt(maxSelfLag), scaleBits) : 0n
 
   const checkSelfContext = (
     minIdxRequired: number,
@@ -2550,7 +2552,7 @@ function evaluateConditionalTransferGainOverSelf(
     const selfRes = computeConditionalCodeLengthScaled(
       sub.map(m => ({ ctx: buildSelfKey(m.tgtIdx), tgt: m.tgtCode })),
       scaleBits,
-      0n,
+      selfSearchPenaltyScaled,
     )
     // Only consider self-history predictors that genuinely compress target beyond marginal
     if (selfRes.totalCodeLenScaled >= subMarg) {
@@ -3634,8 +3636,12 @@ export class JepaLazyUnpackBridge {
 
   private readonly unpackedFeatures: UnpackedFeatureSpec[] = []
   private readonly unpackedFeatureIds = new Set<string>()
+  private readonly bucketUnpackedFeatures = new Map<string, UnpackedFeatureSpec[]>()
   private readonly retainedMeta: RetainedWindowMetadata[] = []
   private readonly refinedCodeIds = new Map<string, bigint>()
+  private readonly refinedKeyBuckets = new Map<string, Set<string>>()
+  private readonly bucketRefinedKeys = new Map<string, Set<string>>()
+  private readonly bucketPredictorKeys = new Map<string, Set<string>>()
   private nextRefinedCodeId = 0n
   private readonly predictorTable = new Map<string, bigint>()
 
@@ -3709,8 +3715,33 @@ export class JepaLazyUnpackBridge {
     return bigintFloorDiv(lifted.coeffs[flatIdx]!, feature.quantizationStep)
   }
 
-  private extractFeatureValuesFromFrame(frame: DiscretePatchFrame): readonly bigint[] {
-    if (this.unpackedFeatures.length === 0) {
+  private bucketKey(coarseCode: bigint, actionKey: string): string {
+    return `${coarseCode.toString()}\u001f${actionKey}`
+  }
+
+  private getBucketFeatures(coarseCode: bigint, actionKey: string): readonly UnpackedFeatureSpec[] {
+    return this.bucketUnpackedFeatures.get(this.bucketKey(coarseCode, actionKey)) ?? []
+  }
+
+  private recomputeActiveFeatureUnion(): void {
+    this.unpackedFeatures.length = 0
+    this.unpackedFeatureIds.clear()
+    for (const feats of this.bucketUnpackedFeatures.values()) {
+      for (let i = 0; i < feats.length; i += 1) {
+        const f = feats[i]!
+        if (!this.unpackedFeatureIds.has(f.featureId)) {
+          this.unpackedFeatureIds.add(f.featureId)
+          this.unpackedFeatures.push(f)
+        }
+      }
+    }
+  }
+
+  private extractFeatureValuesFromFrame(
+    frame: DiscretePatchFrame,
+    features: readonly UnpackedFeatureSpec[],
+  ): readonly bigint[] {
+    if (features.length === 0) {
       return Object.freeze([])
     }
     const byChannel = new Map<bigint, readonly bigint[]>()
@@ -3718,9 +3749,9 @@ export class JepaLazyUnpackBridge {
       const ch = frame.channels[i]!
       byChannel.set(ch.channelId, ch.values)
     }
-    const vals = new Array<bigint>(this.unpackedFeatures.length)
-    for (let i = 0; i < this.unpackedFeatures.length; i += 1) {
-      const feat = this.unpackedFeatures[i]!
+    const vals = new Array<bigint>(features.length)
+    for (let i = 0; i < features.length; i += 1) {
+      const feat = features[i]!
       const grid = byChannel.get(feat.channelId)
       vals[i] =
         grid !== undefined ? this.evaluateFeatureOnGrid(grid, frame.shape, feat) : 0n
@@ -3731,31 +3762,56 @@ export class JepaLazyUnpackBridge {
   private extractFeatureValuesFromWindow(
     windowRecord: CausalWindow,
     shape: readonly bigint[],
+    features: readonly UnpackedFeatureSpec[],
   ): readonly bigint[] {
-    if (this.unpackedFeatures.length === 0) {
+    if (features.length === 0) {
       return Object.freeze([])
     }
     const grids = reconstructChannelGridsFromWindow(windowRecord, shape)
-    const vals = new Array<bigint>(this.unpackedFeatures.length)
-    for (let i = 0; i < this.unpackedFeatures.length; i += 1) {
-      const feat = this.unpackedFeatures[i]!
+    const vals = new Array<bigint>(features.length)
+    for (let i = 0; i < features.length; i += 1) {
+      const feat = features[i]!
       const grid = grids.get(feat.channelId)
       vals[i] = grid !== undefined ? this.evaluateFeatureOnGrid(grid, shape, feat) : 0n
     }
     return Object.freeze(vals)
   }
 
-  private assignRefinedCode(coarseCode: bigint, featureValues: readonly bigint[]): bigint {
-    const key =
-      featureValues.length === 0
-        ? `c:${coarseCode.toString()}`
-        : `c:${coarseCode.toString()}|u:${serializeBigIntTuple(featureValues)}`
+  private makeRefinedCodeKey(
+    coarseCode: bigint,
+    actionKey: string,
+    featureValues: readonly bigint[],
+  ): string {
+    return featureValues.length === 0
+      ? `c:${coarseCode.toString()}`
+      : `c:${coarseCode.toString()}|a:${actionKey}|u:${serializeBigIntTuple(featureValues)}`
+  }
+
+  private assignRefinedCode(
+    coarseCode: bigint,
+    actionKey: string,
+    featureValues: readonly bigint[],
+  ): bigint {
+    const bKey = this.bucketKey(coarseCode, actionKey)
+    const key = this.makeRefinedCodeKey(coarseCode, actionKey, featureValues)
     let id = this.refinedCodeIds.get(key)
     if (id === undefined) {
       id = this.nextRefinedCodeId
       this.nextRefinedCodeId += 1n
       this.refinedCodeIds.set(key, id)
     }
+    let owners = this.refinedKeyBuckets.get(key)
+    if (owners === undefined) {
+      owners = new Set<string>()
+      this.refinedKeyBuckets.set(key, owners)
+    }
+    owners.add(bKey)
+    let owned = this.bucketRefinedKeys.get(bKey)
+    if (owned === undefined) {
+      owned = new Set<string>()
+      this.bucketRefinedKeys.set(bKey, owned)
+    }
+    owned.add(key)
     return id
   }
 
@@ -3763,11 +3819,29 @@ export class JepaLazyUnpackBridge {
     return `${refinedCode.toString()}\u001f${actionKey}`
   }
 
+  private setBucketPrediction(
+    coarseCode: bigint,
+    actionKey: string,
+    refinedCode: bigint,
+    outcome: bigint,
+  ): void {
+    const bKey = this.bucketKey(coarseCode, actionKey)
+    const pKey = this.predictorKey(refinedCode, actionKey)
+    this.predictorTable.set(pKey, outcome)
+    let pKeys = this.bucketPredictorKeys.get(bKey)
+    if (pKeys === undefined) {
+      pKeys = new Set<string>()
+      this.bucketPredictorKeys.set(bKey, pKeys)
+    }
+    pKeys.add(pKey)
+  }
+
   /**
    * Lazily unpacks retained raw windows from `CausalStreamBus` matching `(coarseCode, actionKey)`,
-   * excluding already-unpacked coordinates, running Stage-1 `O(log |coords|)` block-sum dyadic
-   * halving, Stage-2 dyadic tournament localization, and bounded `k = 2` joint-pair refinement
-   * (for 2-cell XOR levers in noise) while enforcing strict positive MDL & contradiction reduction.
+   * scoped strictly to that bucket's own unpacked coordinates so unrelated buckets never wipe each
+   * other's levers. Runs Stage-1 `O(log |coords|)` block-sum dyadic halving, Stage-2 dyadic
+   * tournament localization with search-MDL & uniqueness gating, and fast two-pass `k = 2` joint
+   * pair search (up to 128 `raw_coord` + 32 `lifted_detail` candidates) for 2-cell XOR in noise.
    */
   private lazyUnpackFromRingBuffer(
     coarseCode: bigint,
@@ -3778,6 +3852,12 @@ export class JepaLazyUnpackBridge {
     readonly replaceExisting: boolean
   } | null {
     this.pruneEvictedMetadata()
+
+    const bucketFeats = this.getBucketFeatures(coarseCode, actionKey)
+    const bucketFeatIds = new Set<string>()
+    for (let i = 0; i < bucketFeats.length; i += 1) {
+      bucketFeatIds.add(bucketFeats[i]!.featureId)
+    }
 
     const matching: {
       readonly meta: RetainedWindowMetadata
@@ -3807,7 +3887,7 @@ export class JepaLazyUnpackBridge {
         const lifted = lifting53ForwardND(grid, numShape, this.unpackLiftingLevels)
         liftedGrids.set(cid, lifted.coeffs)
       }
-      const existingVals = this.extractFeatureValuesFromWindow(rawWin, shape)
+      const existingVals = this.extractFeatureValuesFromWindow(rawWin, shape, bucketFeats)
       matching.push({
         meta,
         grids,
@@ -3820,7 +3900,7 @@ export class JepaLazyUnpackBridge {
       return null
     }
 
-    // Baseline contradiction count under current unpacked features
+    // Baseline contradiction count under this bucket's current unpacked features
     const baselineSamples = matching.map(item => ({
       key: item.existingKey,
       outcome: item.meta.outcome,
@@ -3888,14 +3968,14 @@ export class JepaLazyUnpackBridge {
 
       const condScored = scoreFeatureKeyDiscrimination(condSamples, this.scaleBits)
       const standaloneScored =
-        this.unpackedFeatures.length === 0
+        bucketFeats.length === 0
           ? condScored
           : scoreFeatureKeyDiscrimination(standaloneSamples, this.scaleBits)
 
-      // If standalone cleanly separates all windows with 0n contradictions and positive MDL,
-      // prefer standalone stats so self-healing can replace noisy prior features cleanly.
+      // If standalone cleanly separates all windows in this bucket with 0n contradictions and positive MDL,
+      // prefer standalone stats so bucket-local self-healing can replace noisy prior features cleanly.
       const useStandalone =
-        this.unpackedFeatures.length > 0 &&
+        bucketFeats.length > 0 &&
         standaloneScored.pairContradictions === 0n &&
         standaloneScored.mdlGainScaled > 0n &&
         standaloneScored.intraOutcomeSpread <= condScored.intraOutcomeSpread
@@ -3917,20 +3997,28 @@ export class JepaLazyUnpackBridge {
       })
     }
 
-    let globalBestSpec: UnpackedFeatureSpec | null = null
-    let globalBestScore: CandidateCoordinateScore | null = null
-    const pairPool: {
+    interface PairPoolCandidate {
       readonly channelId: bigint
       readonly mode: UnpackedFeatureKind
       readonly flat: number
       readonly coords: readonly bigint[]
       readonly featureId: string
       readonly valuesByWindow: readonly bigint[]
+      readonly valueIds: readonly number[]
       readonly distinctCount: number
       readonly intraSpread: bigint
       readonly pairContras: bigint
       readonly liftedDetailDelta: bigint
-    }[] = []
+    }
+
+    let globalBestSpec: UnpackedFeatureSpec | null = null
+    let globalBestScore: CandidateCoordinateScore | null = null
+    let globalBestFromFastHalving = false
+    const allZeroContraSingles: CandidateCoordinateScore[] = []
+    let rawLowCardCount = 0
+    let liftedLowCardCount = 0
+    const rawPairPool: PairPoolCandidate[] = []
+    const liftedPairPool: PairPoolCandidate[] = []
 
     const scaleUnit = 1n << this.scaleBits
     const liftedCoordIndexBits =
@@ -3951,7 +4039,7 @@ export class JepaLazyUnpackBridge {
         for (let flat = 0; flat < totalCoords; flat += 1) {
           const coords = flatIndexToCoords(flat, numShape, strides)
           const fid = `${mode}:${channelId.toString()}:${serializeBigIntTuple(coords)}`
-          if (this.unpackedFeatureIds.has(fid)) {
+          if (bucketFeatIds.has(fid)) {
             excludedFlatSet.add(flat)
           }
         }
@@ -3997,6 +4085,7 @@ export class JepaLazyUnpackBridge {
               compareCandidateCoordinateBetterFirst(fastCand, globalBestScore) < 0
             ) {
               globalBestScore = fastCand
+              globalBestFromFastHalving = true
               globalBestSpec = Object.freeze({
                 featureId,
                 featureKind: fastCand.featureKind,
@@ -4024,29 +4113,51 @@ export class JepaLazyUnpackBridge {
           }
           const cand = scoreSingleCoord(channelId, mode, flat)
           scoresByFlat[flat] = cand
+          if (cand.pairContradictions === 0n && cand.mdlGainScaled >= requiredSingleMdl) {
+            allZeroContraSingles.push(cand)
+          }
 
           // Collect compact low-cardinality candidates (2 <= distinctValues < N) for joint k=2 pair search
           const vals = new Array<bigint>(matching.length)
-          const distinctSet = new Set<bigint>()
+          const valIdMap = new Map<bigint, number>()
+          const valIds = new Array<number>(matching.length)
+          let nextValId = 0
           for (let w = 0; w < matching.length; w += 1) {
             const qv = bigintFloorDiv(windowGrids[w]![flat]!, this.unpackedQuantizationStep)
             vals[w] = qv
-            distinctSet.add(qv)
+            let vid = valIdMap.get(qv)
+            if (vid === undefined) {
+              vid = nextValId
+              nextValId += 1
+              valIdMap.set(qv, vid)
+            }
+            valIds[w] = vid
           }
-          if (distinctSet.size >= 2 && distinctSet.size < matching.length) {
+          if (nextValId >= 2 && nextValId < matching.length) {
+            if (mode === 'raw_coord') {
+              rawLowCardCount += 1
+            } else {
+              liftedLowCardCount += 1
+            }
             const featureId = `${mode}:${channelId.toString()}:${serializeBigIntTuple(cand.coords)}`
-            pairPool.push({
+            const entry: PairPoolCandidate = {
               channelId,
               mode,
               flat,
               coords: cand.coords,
               featureId,
               valuesByWindow: vals,
-              distinctCount: distinctSet.size,
+              valueIds: valIds,
+              distinctCount: nextValId,
               intraSpread: cand.standaloneIntraOutcomeSpread,
               pairContras: cand.standalonePairContradictions,
               liftedDetailDelta: cand.liftedDetailDelta,
-            })
+            }
+            if (mode === 'raw_coord') {
+              rawPairPool.push(entry)
+            } else {
+              liftedPairPool.push(entry)
+            }
           }
         }
 
@@ -4066,6 +4177,7 @@ export class JepaLazyUnpackBridge {
           compareCandidateCoordinateBetterFirst(cand, globalBestScore) < 0
         ) {
           globalBestScore = cand
+          globalBestFromFastHalving = false
           globalBestSpec = Object.freeze({
             featureId,
             featureKind: cand.featureKind,
@@ -4084,134 +4196,320 @@ export class JepaLazyUnpackBridge {
       }
     }
 
-    // If a single feature cleanly eliminates all contradictions with positive MDL, unpack k = 1 immediately.
+    // Multiple-testing & uniqueness gate on single-coordinate k = 1 unpack so dense binary-noise
+    // lattices cannot prematurely unpack a lucky single noise coordinate before k = 2 XOR settles.
+    const singleLowCardCountFor = (mode: UnpackedFeatureKind): number =>
+      mode === 'raw_coord' ? rawLowCardCount : liftedLowCardCount
+    const singleSearchPenaltyFor = (mode: UnpackedFeatureKind): bigint => {
+      const cnt = singleLowCardCountFor(mode)
+      return cnt > 1 ? exactLog2Scaled(BigInt(cnt), this.scaleBits) : 0n
+    }
+
     if (globalBestSpec !== null && globalBestScore !== null && globalBestScore.pairContradictions === 0n) {
-      const replaceExisting =
-        this.unpackedFeatures.length > 0 &&
-        globalBestScore.standalonePairContradictions === 0n &&
-        globalBestScore.standaloneMdlGainScaled > 0n &&
-        globalBestScore.standaloneIntraOutcomeSpread === 0n
-      return {
-        features: Object.freeze([globalBestSpec]),
-        replaceExisting,
+      const modeLowCard = singleLowCardCountFor(globalBestScore.featureKind)
+      const singleSearchPenalty = singleSearchPenaltyFor(globalBestScore.featureKind)
+      let topSingleZeroTieCount = 0
+      for (let i = 0; i < allZeroContraSingles.length; i += 1) {
+        const s = allZeroContraSingles[i]!
+        if (
+          s.featureKind === globalBestScore.featureKind &&
+          s.intraOutcomeSpread === globalBestScore.intraOutcomeSpread &&
+          s.mdlGainScaled === globalBestScore.mdlGainScaled &&
+          s.distinctValueCount === globalBestScore.distinctValueCount
+        ) {
+          topSingleZeroTieCount += 1
+        }
+      }
+      const passesSingleGate =
+        globalBestFromFastHalving ||
+        (modeLowCard >= 8
+          ? globalBestScore.mdlGainScaled >= singleSearchPenalty
+          : topSingleZeroTieCount <= 1 || globalBestScore.mdlGainScaled >= singleSearchPenalty)
+
+      if (passesSingleGate) {
+        const replaceExisting =
+          bucketFeats.length > 0 &&
+          globalBestScore.standalonePairContradictions === 0n &&
+          globalBestScore.standaloneMdlGainScaled > 0n &&
+          globalBestScore.standaloneIntraOutcomeSpread === 0n
+        return {
+          features: Object.freeze([globalBestSpec]),
+          replaceExisting,
+        }
       }
     }
 
-    // Stage 3: Bounded pairwise (k = 2) joint lever search (isolates 2-cell XOR buried in texture noise)
-    if (pairPool.length >= 2) {
-      pairPool.sort((a, b) => {
-        if (a.mode !== b.mode) {
-          return a.mode === 'raw_coord' ? -1 : 1
-        }
-        if (a.distinctCount !== b.distinctCount) {
-          return a.distinctCount < b.distinctCount ? -1 : 1
-        }
-        const spCmp = compareBigInt(a.intraSpread, b.intraSpread)
-        if (spCmp !== 0) {
-          return spCmp
-        }
-        const cCmp = compareBigInt(a.pairContras, b.pairContras)
-        if (cCmp !== 0) {
-          return cCmp
-        }
-        const chCmp = compareBigInt(a.channelId, b.channelId)
-        if (chCmp !== 0) {
-          return chCmp
-        }
-        return compareBigIntTuples(a.coords, b.coords)
-      })
+    // Stage 3: Fast two-pass pairwise (k = 2) joint lever search (isolates 2-cell XOR buried in
+    // multi-level or 98% binary texture noise anywhere in up to 128 raw coordinates).
+    const comparePairPool = (a: PairPoolCandidate, b: PairPoolCandidate): number => {
+      if (a.distinctCount !== b.distinctCount) {
+        return a.distinctCount < b.distinctCount ? -1 : 1
+      }
+      const spCmp = compareBigInt(a.intraSpread, b.intraSpread)
+      if (spCmp !== 0) {
+        return spCmp
+      }
+      const cCmp = compareBigInt(a.pairContras, b.pairContras)
+      if (cCmp !== 0) {
+        return cCmp
+      }
+      const chCmp = compareBigInt(a.channelId, b.channelId)
+      if (chCmp !== 0) {
+        return chCmp
+      }
+      return compareBigIntTuples(a.coords, b.coords)
+    }
 
-      const maxPairCandidates = pairPool.length < 24 ? pairPool.length : 24
-      let bestPair: {
+    rawPairPool.sort(comparePairPool)
+    liftedPairPool.sort(comparePairPool)
+    const maxRawPairCandidates = rawPairPool.length < 128 ? rawPairPool.length : 128
+    const maxLiftedPairCandidates = liftedPairPool.length < 32 ? liftedPairPool.length : 32
+    const boundedPairPool: PairPoolCandidate[] = []
+    for (let i = 0; i < maxRawPairCandidates; i += 1) {
+      boundedPairPool.push(rawPairPool[i]!)
+    }
+    for (let i = 0; i < maxLiftedPairCandidates; i += 1) {
+      boundedPairPool.push(liftedPairPool[i]!)
+    }
+
+    let zeroContraPairCandidatesAmbiguous = false
+
+    if (boundedPairPool.length >= 2) {
+      const mLen = matching.length
+      const outcomeIdMap = new Map<bigint, number>()
+      const outcomeIds = new Array<number>(mLen)
+      let nextOutId = 0
+      for (let w = 0; w < mLen; w += 1) {
+        const out = outcomes[w]!
+        let oid = outcomeIdMap.get(out)
+        if (oid === undefined) {
+          oid = nextOutId
+          nextOutId += 1
+          outcomeIdMap.set(out, oid)
+        }
+        outcomeIds[w] = oid
+      }
+
+      const hasExisting = bucketFeats.length > 0
+      const existingIdMap = new Map<string, number>()
+      const existingIds = new Array<number>(mLen)
+      let numExisting = 0
+      if (hasExisting) {
+        for (let w = 0; w < mLen; w += 1) {
+          const ek = existingKeys[w]!
+          let eid = existingIdMap.get(ek)
+          if (eid === undefined) {
+            eid = numExisting
+            numExisting += 1
+            existingIdMap.set(ek, eid)
+          }
+          existingIds[w] = eid
+        }
+      }
+
+      let maxDistinct = 1
+      for (let i = 0; i < boundedPairPool.length; i += 1) {
+        if (boundedPairPool[i]!.distinctCount > maxDistinct) {
+          maxDistinct = boundedPairPool[i]!.distinctCount
+        }
+      }
+      const scratchCap =
+        maxDistinct * maxDistinct * (hasExisting ? numExisting : 1) <= 16384
+          ? maxDistinct * maxDistinct * (hasExisting ? numExisting : 1)
+          : 0
+      const seenStamp = scratchCap > 0 ? new Int32Array(scratchCap) : null
+      const seenOutcome = scratchCap > 0 ? new Int32Array(scratchCap) : null
+      let stamp = 0
+
+      const checkZeroContraFast = (
+        ca: PairPoolCandidate,
+        cb: PairPoolCandidate,
+        useExisting: boolean,
+      ): boolean => {
+        const dA = ca.distinctCount
+        const dB = cb.distinctCount
+        const va = ca.valueIds
+        const vb = cb.valueIds
+        const needed = useExisting ? numExisting * dA * dB : dA * dB
+        if (seenStamp !== null && seenOutcome !== null && needed <= scratchCap) {
+          stamp += 1
+          if (stamp >= 1_000_000_000) {
+            seenStamp.fill(0)
+            stamp = 1
+          }
+          for (let w = 0; w < mLen; w += 1) {
+            const bucket = useExisting
+              ? (existingIds[w]! * dA + va[w]!) * dB + vb[w]!
+              : va[w]! * dB + vb[w]!
+            if (seenStamp[bucket] !== stamp) {
+              seenStamp[bucket] = stamp
+              seenOutcome[bucket] = outcomeIds[w]!
+            } else if (seenOutcome[bucket] !== outcomeIds[w]!) {
+              return false
+            }
+          }
+          return true
+        }
+        const seenMap = new Map<number, number>()
+        for (let w = 0; w < mLen; w += 1) {
+          const bucket = useExisting
+            ? (existingIds[w]! * dA + va[w]!) * dB + vb[w]!
+            : va[w]! * dB + vb[w]!
+          const prev = seenMap.get(bucket)
+          if (prev === undefined) {
+            seenMap.set(bucket, outcomeIds[w]!)
+          } else if (prev !== outcomeIds[w]!) {
+            return false
+          }
+        }
+        return true
+      }
+
+      const poolLen = boundedPairPool.length
+      const numPairsEvaluated = (BigInt(poolLen) * BigInt(poolLen - 1)) >> 1n
+      const pairSearchPenaltyScaled =
+        numPairsEvaluated > 1n ? exactLog2Scaled(numPairsEvaluated, this.scaleBits) : 0n
+
+      interface ScoredPairChoice {
         readonly idxA: number
         readonly idxB: number
         readonly score: FeatureDiscriminationScore
         readonly standaloneScore: FeatureDiscriminationScore
         readonly rawCount: number
-      } | null = null
+      }
 
-      for (let a = 0; a < maxPairCandidates; a += 1) {
-        const ca = pairPool[a]!
-        for (let b = a + 1; b < maxPairCandidates; b += 1) {
-          const cb = pairPool[b]!
+      const scorePairFull = (
+        a: number,
+        b: number,
+        minMdlFloor: bigint,
+      ): ScoredPairChoice | null => {
+        const ca = boundedPairPool[a]!
+        const cb = boundedPairPool[b]!
+        const standaloneSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(mLen)
+        const condSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(mLen)
+        for (let w = 0; w < mLen; w += 1) {
+          const pairKey = `${ca.valuesByWindow[w]!.toString()},${cb.valuesByWindow[w]!.toString()}`
+          standaloneSamples[w] = { key: pairKey, outcome: outcomes[w]! }
+          const prefix = existingKeys[w]!
+          condSamples[w] = {
+            key: prefix.length === 0 ? pairKey : `${prefix}|${pairKey}`,
+            outcome: outcomes[w]!,
+          }
+        }
+        const standaloneScored = scoreFeatureKeyDiscrimination(standaloneSamples, this.scaleBits)
+        const condScored = !hasExisting
+          ? standaloneScored
+          : scoreFeatureKeyDiscrimination(condSamples, this.scaleBits)
+        const activeScored =
+          hasExisting &&
+          standaloneScored.pairContradictions === 0n &&
+          standaloneScored.mdlGainScaled > 0n
+            ? standaloneScored
+            : condScored
+
+        const rawCount =
+          (ca.mode === 'raw_coord' ? 1 : 0) + (cb.mode === 'raw_coord' ? 1 : 0)
+        const requiredPairMdl = rawCount === 2 ? scaleUnit : scaleUnit << 1n
+        const effectiveFloor = minMdlFloor > requiredPairMdl ? minMdlFloor : requiredPairMdl
+
+        if (
+          activeScored.pairContradictions >= currentContradictions ||
+          activeScored.mdlGainScaled < effectiveFloor
+        ) {
+          return null
+        }
+
+        return {
+          idxA: a,
+          idxB: b,
+          score: activeScored,
+          standaloneScore: standaloneScored,
+          rawCount,
+        }
+      }
+
+      const comparePairQuality = (a: ScoredPairChoice, b: ScoredPairChoice): -1 | 0 | 1 => {
+        const cCmp = compareBigInt(a.score.pairContradictions, b.score.pairContradictions)
+        if (cCmp !== 0) {
+          return cCmp
+        }
+        const mCmp = compareBigInt(b.score.mdlGainScaled, a.score.mdlGainScaled)
+        if (mCmp !== 0) {
+          return mCmp
+        }
+        const sCmp = compareBigInt(a.score.intraOutcomeSpread, b.score.intraOutcomeSpread)
+        if (sCmp !== 0) {
+          return sCmp
+        }
+        if (a.score.distinctValueCount !== b.score.distinctValueCount) {
+          return a.score.distinctValueCount < b.score.distinctValueCount ? -1 : 1
+        }
+        if (a.rawCount !== b.rawCount) {
+          return a.rawCount > b.rawCount ? -1 : 1
+        }
+        return 0
+      }
+
+      // Pass 1: Exhaustive fast O(M) zero-contradiction scan across the full bounded pair pool
+      let bestPair: ScoredPairChoice | null = null
+      let bestZeroContraTieCount = 0
+
+      for (let a = 0; a < poolLen; a += 1) {
+        const ca = boundedPairPool[a]!
+        for (let b = a + 1; b < poolLen; b += 1) {
+          const cb = boundedPairPool[b]!
           if (ca.featureId === cb.featureId) {
             continue
           }
-          const standaloneSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(
-            matching.length,
-          )
-          const condSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(
-            matching.length,
-          )
-          for (let w = 0; w < matching.length; w += 1) {
-            const pairKey = `${ca.valuesByWindow[w]!.toString()},${cb.valuesByWindow[w]!.toString()}`
-            standaloneSamples[w] = { key: pairKey, outcome: outcomes[w]! }
-            const prefix = existingKeys[w]!
-            condSamples[w] = {
-              key: prefix.length === 0 ? pairKey : `${prefix}|${pairKey}`,
-              outcome: outcomes[w]!,
-            }
-          }
-          const standaloneScored = scoreFeatureKeyDiscrimination(standaloneSamples, this.scaleBits)
-          const condScored =
-            this.unpackedFeatures.length === 0
-              ? standaloneScored
-              : scoreFeatureKeyDiscrimination(condSamples, this.scaleBits)
-          const activeScored =
-            this.unpackedFeatures.length > 0 &&
-            standaloneScored.pairContradictions === 0n &&
-            standaloneScored.mdlGainScaled > 0n
-              ? standaloneScored
-              : condScored
-
-          const rawCount =
-            (ca.mode === 'raw_coord' ? 1 : 0) + (cb.mode === 'raw_coord' ? 1 : 0)
-          const requiredPairMdl = rawCount === 2 ? scaleUnit : scaleUnit << 1n
-
-          if (
-            activeScored.pairContradictions >= currentContradictions ||
-            activeScored.mdlGainScaled < requiredPairMdl
-          ) {
+          const zeroStandalone = checkZeroContraFast(ca, cb, false)
+          const zeroCond = !zeroStandalone && hasExisting ? checkZeroContraFast(ca, cb, true) : false
+          if (!zeroStandalone && !zeroCond) {
             continue
           }
-
-          let isBetter = false
+          const scored = scorePairFull(a, b, 0n)
+          if (scored === null || scored.score.pairContradictions !== 0n) {
+            continue
+          }
           if (bestPair === null) {
-            isBetter = true
+            bestPair = scored
+            bestZeroContraTieCount = 1
           } else {
-            const cCmp = compareBigInt(
-              activeScored.pairContradictions,
-              bestPair.score.pairContradictions,
-            )
-            if (cCmp !== 0) {
-              isBetter = cCmp < 0
-            } else {
-              const mCmp = compareBigInt(bestPair.score.mdlGainScaled, activeScored.mdlGainScaled)
-              if (mCmp !== 0) {
-                isBetter = mCmp < 0
-              } else {
-                const sCmp = compareBigInt(
-                  activeScored.intraOutcomeSpread,
-                  bestPair.score.intraOutcomeSpread,
-                )
-                if (sCmp !== 0) {
-                  isBetter = sCmp < 0
-                } else if (activeScored.distinctValueCount !== bestPair.score.distinctValueCount) {
-                  isBetter = activeScored.distinctValueCount < bestPair.score.distinctValueCount
-                } else if (rawCount !== bestPair.rawCount) {
-                  isBetter = rawCount > bestPair.rawCount
-                }
-              }
+            const qCmp = comparePairQuality(scored, bestPair)
+            if (qCmp < 0) {
+              bestPair = scored
+              bestZeroContraTieCount = 1
+            } else if (qCmp === 0) {
+              bestZeroContraTieCount += 1
             }
           }
+        }
+      }
 
-          if (isBetter) {
-            bestPair = {
-              idxA: a,
-              idxB: b,
-              score: activeScored,
-              standaloneScore: standaloneScored,
-              rawCount,
+      if (bestPair !== null) {
+        // Require either a unique 0n-contradiction pair survivor or full multiple-testing MDL significance.
+        if (
+          bestZeroContraTieCount > 1 &&
+          bestPair.score.mdlGainScaled < pairSearchPenaltyScaled
+        ) {
+          zeroContraPairCandidatesAmbiguous = true
+          bestPair = null
+        }
+      } else {
+        // Pass 2: Partial contradiction-reduction fallback over top 24 candidates, gated by pair search MDL
+        const partialLimit = poolLen < 24 ? poolLen : 24
+        for (let a = 0; a < partialLimit; a += 1) {
+          const ca = boundedPairPool[a]!
+          for (let b = a + 1; b < partialLimit; b += 1) {
+            const cb = boundedPairPool[b]!
+            if (ca.featureId === cb.featureId) {
+              continue
+            }
+            const scored = scorePairFull(a, b, pairSearchPenaltyScaled)
+            if (scored === null) {
+              continue
+            }
+            if (bestPair === null || comparePairQuality(scored, bestPair) < 0) {
+              bestPair = scored
             }
           }
         }
@@ -4220,10 +4518,13 @@ export class JepaLazyUnpackBridge {
       if (
         bestPair !== null &&
         (globalBestScore === null ||
-          bestPair.score.pairContradictions < globalBestScore.pairContradictions)
+          bestPair.score.pairContradictions < globalBestScore.pairContradictions ||
+          (bestPair.score.pairContradictions === 0n &&
+            singleLowCardCountFor(globalBestScore.featureKind) >= 8 &&
+            globalBestScore.mdlGainScaled < singleSearchPenaltyFor(globalBestScore.featureKind)))
       ) {
-        const ca = pairPool[bestPair.idxA]!
-        const cb = pairPool[bestPair.idxB]!
+        const ca = boundedPairPool[bestPair.idxA]!
+        const cb = boundedPairPool[bestPair.idxB]!
         const traceA = buildDyadicTraceToCoords(shape, ca.coords)
         const traceB = buildDyadicTraceToCoords(shape, cb.coords)
         const specA: UnpackedFeatureSpec = Object.freeze({
@@ -4255,7 +4556,7 @@ export class JepaLazyUnpackBridge {
           liftedDetailDelta: cb.liftedDetailDelta,
         })
         const replaceExisting =
-          this.unpackedFeatures.length > 0 &&
+          bucketFeats.length > 0 &&
           bestPair.standaloneScore.pairContradictions === 0n &&
           bestPair.standaloneScore.mdlGainScaled > 0n
         return {
@@ -4265,31 +4566,64 @@ export class JepaLazyUnpackBridge {
       }
     }
 
-    if (globalBestSpec !== null) {
-      return {
-        features: Object.freeze([globalBestSpec]),
-        replaceExisting: false,
+    if (
+      !zeroContraPairCandidatesAmbiguous &&
+      globalBestSpec !== null &&
+      globalBestScore !== null &&
+      globalBestScore.pairContradictions > 0n
+    ) {
+      const singleSearchPenalty = singleSearchPenaltyFor(globalBestScore.featureKind)
+      if (globalBestScore.mdlGainScaled >= singleSearchPenalty) {
+        return {
+          features: Object.freeze([globalBestSpec]),
+          replaceExisting: false,
+        }
       }
     }
 
     return null
   }
 
-  private rebuildRefinedPredictorFromRing(): void {
+  private rebuildRefinedPredictorForBucket(coarseCode: bigint, actionKey: string): void {
     this.pruneEvictedMetadata()
-    this.refinedCodeIds.clear()
-    this.nextRefinedCodeId = 0n
-    this.predictorTable.clear()
+    const bKey = this.bucketKey(coarseCode, actionKey)
 
+    const oldPredKeys = this.bucketPredictorKeys.get(bKey)
+    if (oldPredKeys !== undefined) {
+      for (const pk of oldPredKeys) {
+        this.predictorTable.delete(pk)
+      }
+      oldPredKeys.clear()
+    }
+
+    const oldRefKeys = this.bucketRefinedKeys.get(bKey)
+    if (oldRefKeys !== undefined) {
+      for (const rk of oldRefKeys) {
+        const owners = this.refinedKeyBuckets.get(rk)
+        if (owners !== undefined) {
+          owners.delete(bKey)
+          if (owners.size === 0) {
+            this.refinedKeyBuckets.delete(rk)
+            this.refinedCodeIds.delete(rk)
+          }
+        }
+      }
+      oldRefKeys.clear()
+    }
+
+    const bucketFeats = this.getBucketFeatures(coarseCode, actionKey)
     for (let i = 0; i < this.retainedMeta.length; i += 1) {
       const meta = this.retainedMeta[i]!
+      if (meta.coarseCode !== coarseCode || meta.actionKey !== actionKey) {
+        continue
+      }
       const rawWin = this.streamBus.getRawWindow(meta.windowIndex)
       if (rawWin === undefined) {
         continue
       }
-      const featVals = this.extractFeatureValuesFromWindow(rawWin, meta.shape)
-      const rCode = this.assignRefinedCode(meta.coarseCode, featVals)
-      this.predictorTable.set(this.predictorKey(rCode, meta.actionKey), meta.outcome)
+      const featVals = this.extractFeatureValuesFromWindow(rawWin, meta.shape, bucketFeats)
+      const rCode = this.assignRefinedCode(meta.coarseCode, meta.actionKey, featVals)
+      this.setBucketPrediction(meta.coarseCode, meta.actionKey, rCode, meta.outcome)
     }
   }
 
@@ -4297,7 +4631,7 @@ export class JepaLazyUnpackBridge {
    * Ingests one frame, action, and observed downstream outcome into the bridge.
    * Stays strictly in coarse latent space until a `k = 1` contradiction occurs,
    * at which point it lazily unpacks from `CausalStreamBus` and splits ONLY the
-   * discriminating coordinate(s) into `q_refined`.
+   * discriminating coordinate(s) for that `(coarseCode, actionKey)` bucket into `q_refined`.
    */
   observeStep(
     frame: DiscretePatchFrame,
@@ -4343,13 +4677,15 @@ export class JepaLazyUnpackBridge {
     )
     this.pruneEvictedMetadata()
 
-    // 3. Evaluate current refined quotient (identical to coarseCode when unpackedFeatures is empty)
-    const preFeatureVals = this.extractFeatureValuesFromFrame(frame)
-    let refinedCode = this.assignRefinedCode(coarseCode, preFeatureVals)
+    // 3. Evaluate current bucket-scoped refined quotient (identical to coarseCode before bucket unpack)
+    const bKey = this.bucketKey(coarseCode, actionKey)
+    const preBucketFeats = this.getBucketFeatures(coarseCode, actionKey)
+    const preFeatureVals = this.extractFeatureValuesFromFrame(frame, preBucketFeats)
+    let refinedCode = this.assignRefinedCode(coarseCode, actionKey, preFeatureVals)
     const predKey = this.predictorKey(refinedCode, actionKey)
     const predictedOutcome = this.predictorTable.get(predKey) ?? null
 
-    const hadPriorSplit = this.unpackedFeatures.length > 0
+    const hadPriorSplit = preBucketFeats.length > 0
     const contradictionDetected = predictedOutcome !== null && predictedOutcome !== outcome
     const predictionMatched = predictedOutcome !== null && predictedOutcome === outcome
 
@@ -4366,30 +4702,37 @@ export class JepaLazyUnpackBridge {
       }
       const discovered = this.lazyUnpackFromRingBuffer(coarseCode, actionKey, frame.shape)
       if (discovered !== null && discovered.features.length > 0) {
-        if (discovered.replaceExisting) {
-          this.unpackedFeatures.length = 0
-          this.unpackedFeatureIds.clear()
+        let bucketList = this.bucketUnpackedFeatures.get(bKey)
+        if (bucketList === undefined) {
+          bucketList = []
+          this.bucketUnpackedFeatures.set(bKey, bucketList)
         }
+        if (discovered.replaceExisting) {
+          bucketList.length = 0
+        }
+        const existingBucketIds = new Set<string>(bucketList.map(f => f.featureId))
         const added: UnpackedFeatureSpec[] = []
         for (let i = 0; i < discovered.features.length; i += 1) {
           const feat = discovered.features[i]!
-          if (!this.unpackedFeatureIds.has(feat.featureId)) {
-            this.unpackedFeatures.push(feat)
-            this.unpackedFeatureIds.add(feat.featureId)
+          if (!existingBucketIds.has(feat.featureId)) {
+            bucketList.push(feat)
+            existingBucketIds.add(feat.featureId)
             added.push(feat)
           }
         }
         if (added.length > 0) {
+          this.recomputeActiveFeatureUnion()
           this.unpackCount += 1n
           unpackTriggered = true
           newlyUnpackedFeature = added[0]!
           newlyUnpackedFeatures = Object.freeze(added)
           refinementStepsUsed = added[0]!.refinementSteps
 
-          // Rebuild compact refined quotient table over retained ring windows
-          this.rebuildRefinedPredictorFromRing()
-          const postFeatureVals = this.extractFeatureValuesFromFrame(frame)
-          refinedCode = this.assignRefinedCode(coarseCode, postFeatureVals)
+          // Rebuild compact refined quotient table strictly for this bucket over retained ring windows
+          this.rebuildRefinedPredictorForBucket(coarseCode, actionKey)
+          const postBucketFeats = this.getBucketFeatures(coarseCode, actionKey)
+          const postFeatureVals = this.extractFeatureValuesFromFrame(frame, postBucketFeats)
+          refinedCode = this.assignRefinedCode(coarseCode, actionKey, postFeatureVals)
         } else {
           unsolvableContradiction = true
         }
@@ -4398,7 +4741,7 @@ export class JepaLazyUnpackBridge {
       }
     }
 
-    this.predictorTable.set(this.predictorKey(refinedCode, actionKey), outcome)
+    this.setBucketPrediction(coarseCode, actionKey, refinedCode, outcome)
     this.totalSteps += 1n
 
     return Object.freeze({
@@ -4429,11 +4772,9 @@ export class JepaLazyUnpackBridge {
     if (found === null) {
       return null
     }
-    const featVals = this.extractFeatureValuesFromFrame(frame)
-    const key =
-      featVals.length === 0
-        ? `c:${found.codeId.toString()}`
-        : `c:${found.codeId.toString()}|u:${serializeBigIntTuple(featVals)}`
+    const bucketFeats = this.getBucketFeatures(found.codeId, actionKey)
+    const featVals = this.extractFeatureValuesFromFrame(frame, bucketFeats)
+    const key = this.makeRefinedCodeKey(found.codeId, actionKey, featVals)
     const rCode = this.refinedCodeIds.get(key)
     if (rCode === undefined) {
       return null

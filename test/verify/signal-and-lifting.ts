@@ -650,6 +650,65 @@ function checkAdversarialDelayDiscoveryHardening(): void {
   })
   assert.equal(repNegLag.allUniquelyIdentified, true)
   assert.equal(repNegLag.channelDelays.get(hugeNegChannel), -3n)
+
+  // 6. Sparse irregular impulse train MUST stay uniquely identifiable (never misclassified as period=1n)
+  const pulseTicks = new Set<number>([3, 10, 14, 25, 31, 44])
+  const pulseActs: DiscreteActionEvent[] = []
+  const pulseSigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 55; t += 1) {
+    pulseActs.push(makeDiscreteActionEvent(1n, pulseTicks.has(t) ? 1n : 0n, BigInt(t)))
+    pulseSigs.push(
+      makeDiscreteSignalEvent(10n, [0n], t >= 3 && pulseTicks.has(t - 3) ? 100n : 0n, BigInt(t)),
+    )
+  }
+  const repPulse = discoverCausalChannelDelays(pulseActs, pulseSigs, {
+    minLagTicks: 0n,
+    maxLagTicks: 10n,
+    mode: 'value',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repPulse.channels[0]!.uniquelyIdentified, true)
+  assert.equal(repPulse.channels[0]!.estimatedDelayTicks, 3n)
+  assert.equal(repPulse.channels[0]!.contradictionCountAtBest, 0n)
+
+  // 7. Non-periodic piecewise-constant hold-5 step driver MUST stay uniquely identifiable
+  const stepLevels: readonly bigint[] = [0n, 1n, 3n, 2n, 0n, 3n, 1n, 2n, 3n, 0n]
+  const stepActs: DiscreteActionEvent[] = []
+  const stepSigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 50; t += 1) {
+    const idx = (t - (t % 5)) / 5
+    stepActs.push(makeDiscreteActionEvent(1n, stepLevels[idx]!, BigInt(t)))
+    const prevIdx = t >= 4 ? ((t - 4) - ((t - 4) % 5)) / 5 : -1
+    stepSigs.push(
+      makeDiscreteSignalEvent(20n, [0n], prevIdx >= 0 ? stepLevels[prevIdx]! * 10n : 0n, BigInt(t)),
+    )
+  }
+  const repStep = discoverCausalChannelDelays(stepActs, stepSigs, {
+    minLagTicks: 0n,
+    maxLagTicks: 10n,
+    mode: 'value',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repStep.channels[0]!.uniquelyIdentified, true)
+  assert.equal(repStep.channels[0]!.estimatedDelayTicks, 4n)
+  assert.equal(repStep.channels[0]!.contradictionCountAtBest, 0n)
+
+  // 8. Genuine square-wave periodic P=6 driver with 1 glitch MUST fail unique identification
+  const sqActs: DiscreteActionEvent[] = []
+  const sqSigs: DiscreteSignalEvent[] = []
+  for (let t = 0; t < 48; t += 1) {
+    sqActs.push(makeDiscreteActionEvent(1n, (t % 6) < 3 ? 0n : 1n, BigInt(t)))
+    const y =
+      t === 25 ? 777n : t >= 2 && (((t - 2) % 6) < 3) ? 0n : 10n
+    sqSigs.push(makeDiscreteSignalEvent(10n, [0n], y, BigInt(t)))
+  }
+  const repSq = discoverCausalChannelDelays(sqActs, sqSigs, {
+    minLagTicks: 0n,
+    maxLagTicks: 12n,
+    mode: 'value',
+    minMatchedSamples: 8,
+  })
+  assert.equal(repSq.channels[0]!.uniquelyIdentified, false)
 }
 
 function checkNegativeTickBusParityTruncationAndCrossLagHardening(): void {
@@ -739,6 +798,26 @@ function checkNegativeTickBusParityTruncationAndCrossLagHardening(): void {
   const xShort = estimateCrossChannelLagAndLevel([1n, 2n], [2n, 1n], 5)
   assert.equal(xShort.candidates.length, 0)
   assert.equal(xShort.bestLag, 0)
+
+  // 7. Census interior trimming MUST preserve censusOverlapCount >= minOverlap (blocks 1-sample lag=7 trap)
+  const cTrapA: readonly bigint[] = [10n, 20n, 30n, 40n, 50n, 100n, 20n, 120n, 10n, 130n, 5n, 140n]
+  const cTrapB: readonly bigint[] = [10n, 20n, 30n, 40n, 50n, 100n, 20n, 1n, 2n, 3n, 4n, 5n]
+  const xCensusTrap = estimateCrossChannelLagAndLevel(cTrapA, cTrapB, 7, {
+    useGainInvariantCensus: true,
+    censusRadius: 2,
+    minOverlap: 3,
+  })
+  for (let i = 0; i < xCensusTrap.candidates.length; i += 1) {
+    assert.ok(
+      xCensusTrap.candidates[i]!.censusOverlapCount >= 3,
+      'Every scored lag must maintain censusOverlapCount >= minOverlap',
+    )
+  }
+  const lag7Cand = xCensusTrap.candidates.find(c => c.lag === 7)
+  assert.ok(lag7Cand !== undefined)
+  assert.equal(lag7Cand.censusOverlapCount, 5)
+  assert.ok(lag7Cand.censusMismatchSum > 0n)
+  assert.equal(xCensusTrap.bestCensusLag, 0)
 }
 
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {

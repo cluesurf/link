@@ -997,6 +997,47 @@ function checkAdversarialHybridPhysicsDirectionsRestingAndAntiMemorization(): vo
   assert.equal(cubicLaw.lawCompressed, false)
   assert.equal(cubicLaw.generalizable, false)
   assert.equal(cubicLaw.mdlCompressionRatio.num < cubicLaw.mdlCompressionRatio.den, true)
+
+  // 5. Explicit regimeObservables (`regime_eq`) discovery + unseen regime schedule replay + fake-regime rejection
+  const regTrainSeq: readonly bigint[] = [
+    0n, 0n, 0n, 0n, 1n, 1n, 1n, 0n, 0n, 0n, 1n, 1n, 0n, 0n, 1n, 1n, 0n, 0n, 0n, 0n,
+  ]
+  const buildRegimeStates = (regs: readonly bigint[]): readonly (readonly bigint[])[] => {
+    const out: (readonly bigint[])[] = [[0n], [regs[0] === 0n ? 2n : -3n]]
+    for (let t = 1; t + 1 < regs.length; t += 1) {
+      out.push([out[t]![0]! + (regs[t] === 0n ? 2n : -3n)])
+    }
+    return out
+  }
+  const regLaw = disc.discover([
+    { streamId: 'regime_train', states: buildRegimeStates(regTrainSeq), regimeObservables: regTrainSeq },
+  ])
+  assert.equal(regLaw.trainingReplayError, 0n)
+  assert.equal(regLaw.lawCompressed, true)
+  assert.equal(regLaw.generalizable, true)
+  const regRules = regLaw.channelLaws[0]!.boundaryRules
+  assert.equal(regRules.length, 2)
+  assert.equal(regRules.every(r => r.guardKind === 'regime_eq'), true)
+
+  const regHeldSeq: readonly bigint[] = [1n, 1n, 0n, 1n, 0n, 0n, 0n, 1n, 1n, 1n, 0n, 0n, 1n, 0n, 0n]
+  const regHeldRep = disc.replayTrajectory(regLaw, {
+    streamId: 'regime_held',
+    states: buildRegimeStates(regHeldSeq),
+    regimeObservables: regHeldSeq,
+  })
+  assert.equal(regHeldRep.replayError, 0n)
+  assert.equal(regHeldRep.zeroErrorExact, true)
+
+  // Adversarial unique-per-tick fake regimeObservables on cubic t^3 MUST still reject memorization
+  const cubicFakeRegLaw = disc.discover([
+    {
+      streamId: 'cubic_fake_regime',
+      states: cubicStream.states,
+      regimeObservables: Array.from({ length: 10 }, (_, t) => BigInt(t)),
+    },
+  ])
+  assert.equal(cubicFakeRegLaw.lawCompressed, false)
+  assert.equal(cubicFakeRegLaw.generalizable, false)
 }
 
 function checkAdversarialWorldMapConstructorValidation(): void {

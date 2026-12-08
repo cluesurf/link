@@ -1104,41 +1104,81 @@ function findFirstSampleAtOrAfter(
   return lo
 }
 
-function detectApproximateDriverPeriod(
+function detectApproximateDriverPeriods(
   actionTimeline: readonly { readonly tick: bigint; readonly actionKey: string }[],
   minLagTicks: bigint,
   maxLagTicks: bigint,
   lagStepTicks: bigint,
   minMatchedSamples: number,
-): bigint | null {
+): readonly bigint[] {
   const lagSpan = maxLagTicks - minLagTicks
   if (lagSpan <= 0n || actionTimeline.length < 4) {
-    return null
+    return Object.freeze([])
   }
-  const tickToAction = new Map<bigint, string>()
+  const tickToIndex = new Map<bigint, number>()
   for (let i = 0; i < actionTimeline.length; i += 1) {
-    const item = actionTimeline[i]!
-    tickToAction.set(item.tick, item.actionKey)
+    tickToIndex.set(actionTimeline[i]!.tick, i)
   }
   const minPairs = BigInt(minNumber(minMatchedSamples, maxNumber(4, actionTimeline.length >> 2)))
+  const detectedPeriods: bigint[] = []
+
   for (let period = lagStepTicks; period <= lagSpan; period += lagStepTicks) {
     let pairCount = 0n
     let matchCount = 0n
+    const leftCounts = new Map<string, bigint>()
+    const rightCounts = new Map<string, bigint>()
+    let transPairs = 0n
+    let transMatches = 0n
+
     for (let i = 0; i < actionTimeline.length; i += 1) {
       const item = actionTimeline[i]!
-      const shifted = tickToAction.get(item.tick + period)
-      if (shifted !== undefined) {
-        pairCount += 1n
-        if (shifted === item.actionKey) {
-          matchCount += 1n
+      const shiftedIdx = tickToIndex.get(item.tick + period)
+      if (shiftedIdx === undefined) {
+        continue
+      }
+      const shiftedItem = actionTimeline[shiftedIdx]!
+      pairCount += 1n
+      leftCounts.set(item.actionKey, (leftCounts.get(item.actionKey) ?? 0n) + 1n)
+      rightCounts.set(shiftedItem.actionKey, (rightCounts.get(shiftedItem.actionKey) ?? 0n) + 1n)
+      if (shiftedItem.actionKey === item.actionKey) {
+        matchCount += 1n
+      }
+      // Track non-plateau transition repetition so sparse pulses and held step plateaus
+      // are never conflated with genuine periodic driver oscillation.
+      if (i > 0 && item.actionKey !== actionTimeline[i - 1]!.actionKey) {
+        transPairs += 1n
+        const shiftedIsTransition =
+          shiftedIdx > 0 && shiftedItem.actionKey !== actionTimeline[shiftedIdx - 1]!.actionKey
+        if (shiftedItem.actionKey === item.actionKey && shiftedIsTransition) {
+          transMatches += 1n
         }
       }
     }
-    if (pairCount >= minPairs && matchCount * 4n >= pairCount * 3n) {
-      return period
+
+    if (pairCount < minPairs) {
+      continue
+    }
+
+    let expectedMatchNum = 0n
+    for (const [sym, lCnt] of leftCounts.entries()) {
+      const rCnt = rightCounts.get(sym) ?? 0n
+      expectedMatchNum += lCnt * rCnt
+    }
+    const totalPairsSq = pairCount * pairCount
+    const kappaDen = totalPairsSq - expectedMatchNum
+    if (kappaDen <= 0n) {
+      continue
+    }
+    const kappaNum = pairCount * matchCount - expectedMatchNum
+    // Require BOTH chance-adjusted agreement (Cohen's kappa >= 3/4) AND repeated transitions (>= 3/4).
+    const highChanceAdjustedAgreement = kappaNum > 0n && kappaNum * 4n >= kappaDen * 3n
+    const highTransitionRepetition = transPairs >= 2n && transMatches * 4n >= transPairs * 3n
+    if (highChanceAdjustedAgreement && highTransitionRepetition) {
+      detectedPeriods.push(period)
     }
   }
-  return null
+
+  return Object.freeze(detectedPeriods)
 }
 
 function scoreCandidateDelay(
@@ -1363,7 +1403,7 @@ export function discoverCausalChannelDelays(
     modeSetting === 'auto' ? ['value', 'delta'] : [modeSetting]
   const numCandidateLags = (maxLagTicks - minLagTicks) / lagStepTicks + 1n
   const numCandidateHypotheses = numCandidateLags * BigInt(modes.length)
-  const approxDriverPeriod = detectApproximateDriverPeriod(
+  const approxDriverPeriods = detectApproximateDriverPeriods(
     actionTimeline,
     minLagTicks,
     maxLagTicks,
@@ -1430,12 +1470,53 @@ export function discoverCausalChannelDelays(
       bestSamePairs > 0n &&
       (best.contradictionCount === 0n || best.contradictionCount * 4n < bestSamePairs)
 
+    // Only reject uniqueness on approximate driver periodicity when an actual competing lag
+    // at `best.lagTicks ± k * P` inside `[minLagTicks, maxLagTicks]` aliases `best` in
+    // normalized per-sample MDL (or ties at zero contradictions).
+    let hasPeriodicAlias = false
+    if (
+      approxDriverPeriods.length > 0 &&
+      best.matchedSamples >= minMatchedSamples &&
+      best.mdlNetGainScaledBits > 0n
+    ) {
+      const bestPerSample = bigintFloorDiv(best.mdlNetGainScaledBits, BigInt(best.matchedSamples))
+      for (let i = 1; i < perLagBest.length && !hasPeriodicAlias; i += 1) {
+        const cand = perLagBest[i]!
+        if (cand.matchedSamples < minMatchedSamples || cand.lagTicks === best.lagTicks) {
+          continue
+        }
+        const lagGap = bigintAbs(cand.lagTicks - best.lagTicks)
+        let isPeriodMultiple = false
+        for (let pIdx = 0; pIdx < approxDriverPeriods.length; pIdx += 1) {
+          const period = approxDriverPeriods[pIdx]!
+          if (lagGap >= period && lagGap % period === 0n) {
+            isPeriodMultiple = true
+            break
+          }
+        }
+        if (!isPeriodMultiple) {
+          continue
+        }
+        if (best.contradictionCount === 0n && cand.contradictionCount === 0n) {
+          hasPeriodicAlias = true
+        } else if (cand.mdlNetGainScaledBits > 0n) {
+          const candPerSample = bigintFloorDiv(
+            cand.mdlNetGainScaledBits,
+            BigInt(cand.matchedSamples),
+          )
+          if (candPerSample * 4n >= bestPerSample * 3n) {
+            hasPeriodicAlias = true
+          }
+        }
+      }
+    }
+
     let uniquelyIdentified = false
     if (
       best.matchedSamples >= minMatchedSamples &&
       best.mdlNetGainScaledBits > 0n &&
       lowContradictionRate &&
-      approxDriverPeriod === null
+      !hasPeriodicAlias
     ) {
       if (
         competingSecond === undefined ||
@@ -2687,11 +2768,12 @@ export function estimateCrossChannelLagAndLevel(
     }
     const sadAverage = makeRatio(sadSum, BigInt(overlapCount))
 
-    // Prefer strictly interior indices for census cross-match to avoid boundary clamping bias.
-    const cStart =
-      tEnd - tStart > 2 * censusRadius ? tStart + censusRadius : tStart
-    const cEnd =
-      tEnd - tStart > 2 * censusRadius ? tEnd - censusRadius : tEnd
+    // Prefer strictly interior indices for census cross-match only when at least `minOverlap`
+    // interior samples remain; otherwise preserve full overlap (`>= minOverlap`) so short
+    // edge overlaps cannot collapse to a 1-sample census collision trap.
+    const canTrimInterior = overlapCount >= 2 * censusRadius + minOverlap
+    const cStart = canTrimInterior ? tStart + censusRadius : tStart
+    const cEnd = canTrimInterior ? tEnd - censusRadius : tEnd
     const censusOverlapCount = cEnd - cStart
 
     let censusMismatchSum = 0n

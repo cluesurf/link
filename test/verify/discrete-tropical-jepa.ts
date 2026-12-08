@@ -711,6 +711,93 @@ function checkCrossModalBinderRejectsPeriodicClocksAndBinaryNoise(): void {
   const gNoisy = binderNoisy.discoverBindings()
   assert.equal(gNoisy.edges.length, 0, 'Unrelated noisy binary channels must produce 0 edges')
   assert.deepEqual(gNoisy.commonCauseClusters, [[1n], [2n]])
+
+  // 4. Independent non-Markov period-13 & period-17 clocks MUST produce 0 spurious cross-channel edges
+  const cyc13: readonly number[] = [0, 0, 1, 0, 0, 2, 0, 1, 1, 2, 1, 3, 2]
+  const binderP13 = new CrossModalPredictiveBinder({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    minLagTicks: 0n,
+    maxLagTicks: 8n,
+    minMatchedSamples: 8,
+  })
+  for (let t = 0; t < 78; t += 1) {
+    binderP13.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[cyc13[t % 13]!]! })
+    binderP13.observeChannel({ channelId: 2n, tick: BigInt(t), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[cyc13[(t + 3) % 13]!]! })
+  }
+  const gP13 = binderP13.discoverBindings()
+  assert.equal(gP13.edges.length, 0, 'Independent period-13 non-Markov clocks must produce 0 edges')
+  assert.deepEqual(gP13.commonCauseClusters, [[1n], [2n]])
+
+  const cyc17: readonly number[] = [0, 0, 1, 0, 0, 2, 0, 1, 1, 2, 1, 3, 2, 3, 3, 1, 2]
+  const binderP17 = new CrossModalPredictiveBinder({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    minLagTicks: 0n,
+    maxLagTicks: 8n,
+    minMatchedSamples: 8,
+  })
+  for (let t = 0; t < 102; t += 1) {
+    binderP17.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[cyc17[t % 17]!]! })
+    binderP17.observeChannel({ channelId: 2n, tick: BigInt(t), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[cyc17[(t + 4) % 17]!]! })
+  }
+  const gP17 = binderP17.discoverBindings()
+  assert.equal(gP17.edges.length, 0, 'Independent period-17 non-Markov clocks must produce 0 edges')
+  assert.deepEqual(gP17.commonCauseClusters, [[1n], [2n]])
+
+  // 5. Positive controls: sparse irregular impulse train & hold-5 step driver MUST bind cleanly
+  const pulseTicks = new Set<number>([3, 10, 14, 25, 31, 44])
+  const binderPulse = new CrossModalPredictiveBinder({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    minLagTicks: 0n,
+    maxLagTicks: 10n,
+    minMatchedSamples: 8,
+  })
+  for (let t = 0; t < 55; t += 1) {
+    const aIdx = pulseTicks.has(t) ? 1 : 0
+    const yIdx = t >= 3 && pulseTicks.has(t - 3) ? 1 : 0
+    binderPulse.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[aIdx]! })
+    binderPulse.observeChannel({ channelId: 2n, tick: BigInt(t), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[yIdx]! })
+  }
+  const gPulse = binderPulse.discoverBindings()
+  assert.equal(gPulse.edges.length, 1)
+  assert.equal(gPulse.edges[0]!.estimatedLagTicks, 3n)
+  assert.deepEqual(gPulse.commonCauseClusters, [[1n, 2n]])
+
+  const holdLevels: readonly number[] = [0, 1, 3, 2, 0, 3, 1, 2, 3, 0]
+  const binderStep = new CrossModalPredictiveBinder({
+    encoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 1n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    minLagTicks: 0n,
+    maxLagTicks: 10n,
+    minMatchedSamples: 8,
+  })
+  for (let t = 0; t < 50; t += 1) {
+    const lv = holdLevels[(t - (t % 5)) / 5]!
+    binderStep.observeChannel({ channelId: 1n, tick: BigInt(t), shape: [4n], values: CAUSE_PATTERNS_1D[lv]! })
+    binderStep.observeChannel({ channelId: 2n, tick: BigInt(t + 3), shape: [2n, 2n], values: CAUSE_PATTERNS_2D[lv]! })
+  }
+  const gStep = binderStep.discoverBindings()
+  assert.equal(gStep.edges.length, 1)
+  assert.equal(gStep.edges[0]!.estimatedLagTicks, 3n)
+  assert.deepEqual(gStep.commonCauseClusters, [[1n, 2n]])
 }
 
 function checkLazyUnpackXorUnsolvableNegativeLargeAndIncremental(): void {
@@ -853,6 +940,107 @@ function checkLazyUnpackXorUnsolvableNegativeLargeAndIncremental(): void {
   bigBridge.observeStep(makeSimpleFrame(10_000_000n, 1n, [4n], [0n, 0n, 0n, 0n], 1n), 10n, 'a')
   assert.equal(bigBridge.streamBus.ringWindowCount(), 1)
   assert.equal(bigBridge.streamBus.ringMemoryStats().evictedWindowCount, 0n)
+
+  // 6. Multi-action & multi-coarse-regime non-thrashing (bucket-scoped unpack, 0 ping-pong wipes, 100% held-out)
+  const multiActBridge = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 32,
+    maxRingEvents: 4096,
+  })
+  for (let t = 0; t < 60; t += 1) {
+    const isA = t < 6 ? true : t < 12 ? false : t % 2 === 0
+    const c0 = t % 3 === 0 ? 2n : 0n
+    const c3 = ((t >> 1) % 2) === 0 ? 2n : 0n
+    const out = isA ? (c0 === 0n ? 10n : 20n) : (c3 === 0n ? 100n : 200n)
+    multiActBridge.observeStep(
+      makeSimpleFrame(BigInt(t), 1n, [4n], [c0, 0n, 0n, c3], isA ? 1n : 2n),
+      out,
+      isA ? 'A' : 'B',
+    )
+  }
+  assert.equal(multiActBridge.getStats().postSplitContradictions, 0n)
+  assert.equal(multiActBridge.getStats().unpackCount, 2n)
+  assert.deepEqual(multiActBridge.unpackedCoordinates.map(u => u.featureId), ['raw_coord:1:0', 'raw_coord:1:3'])
+  assert.equal(multiActBridge.predictOutcome(makeSimpleFrame(200n, 1n, [4n], [0n, 0n, 0n, 9n], 1n), 'A'), 10n)
+  assert.equal(multiActBridge.predictOutcome(makeSimpleFrame(201n, 1n, [4n], [2n, 0n, 0n, 9n], 1n), 'A'), 20n)
+  assert.equal(multiActBridge.predictOutcome(makeSimpleFrame(202n, 1n, [4n], [9n, 0n, 0n, 0n], 2n), 'B'), 100n)
+  assert.equal(multiActBridge.predictOutcome(makeSimpleFrame(203n, 1n, [4n], [9n, 0n, 0n, 2n], 2n), 'B'), 200n)
+
+  const multiRegimeBridge = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 1,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 32,
+    maxRingEvents: 4096,
+  })
+  for (let t = 0; t < 60; t += 1) {
+    const dark = t < 6 ? true : t < 12 ? false : t % 2 === 0
+    const base = dark ? 0n : 500n
+    const c0 = t % 3 === 0 ? 2n : 0n
+    const c3 = ((t >> 1) % 2) === 0 ? 2n : 0n
+    const out = dark ? (c0 === 0n ? 10n : 20n) : (c3 === 0n ? 100n : 200n)
+    multiRegimeBridge.observeStep(
+      makeSimpleFrame(BigInt(t), 1n, [4n], [base + c0, base, base, base + c3], 1n),
+      out,
+      'same_action',
+    )
+  }
+  assert.equal(multiRegimeBridge.getStats().coarseDistinctCodes, 2n)
+  assert.equal(multiRegimeBridge.getStats().postSplitContradictions, 0n)
+  assert.equal(multiRegimeBridge.getStats().unpackCount, 2n)
+  assert.deepEqual(multiRegimeBridge.unpackedCoordinates.map(u => u.featureId), ['raw_coord:1:0', 'raw_coord:1:3'])
+
+  // 7. 10x10 2-cell XOR inside 98% binary noise at high coordinates (8,7) & (9,9)
+  const binXorPairs: readonly (readonly [bigint, bigint])[] = [
+    [0n, 0n], [1n, 1n], [0n, 1n], [1n, 0n],
+    [0n, 0n], [0n, 1n], [1n, 0n], [1n, 1n],
+    [1n, 1n], [0n, 1n], [0n, 0n], [1n, 0n],
+    [0n, 1n], [1n, 0n], [1n, 1n], [0n, 0n],
+  ]
+  const bBinXor = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 2,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 32,
+    maxRingEvents: 8192,
+  })
+  const mkBinXor = (t: number, a: bigint, b: bigint): DiscretePatchFrame => {
+    const vals = new Array<bigint>(100).fill(0n)
+    for (let i = 0; i < 100; i += 1) {
+      const bit = ((BigInt(t) * 131n + BigInt(i) * 37n + BigInt(t * i) * 17n + 19n) >> 2n) & 1n
+      vals[i] = bit === 0n ? -1n : 1n
+    }
+    vals[87] = a * 2n
+    vals[99] = b * 2n
+    return makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n)
+  }
+  for (let t = 0; t < binXorPairs.length; t += 1) {
+    const [a, b] = binXorPairs[t]!
+    bBinXor.observeStep(mkBinXor(t, a, b), (a ^ b) === 0n ? 10n : 20n, '1:1')
+  }
+  assert.equal(bBinXor.getStats().postSplitContradictions, 0n)
+  assert.deepEqual(
+    bBinXor.unpackedCoordinates.map(u => u.featureId).sort(),
+    ['raw_coord:7:8,7', 'raw_coord:7:9,9'],
+  )
+  for (let k = 0; k < testPairs.length; k += 1) {
+    const [a, b] = testPairs[k]!
+    assert.equal(bBinXor.predictOutcome(mkBinXor(200 + k, a, b), '1:1'), (a ^ b) === 0n ? 10n : 20n)
+  }
 }
 
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {
