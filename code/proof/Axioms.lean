@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 80 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 85 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -123,6 +123,13 @@ set_option autoImplicit false
 #print axioms Link.lazy_unpack_finite_convergence
 #print axioms Link.levin_mdl_bicost_anti_frog_boiling
 
+-- Link.DiscreteJepaAndSignals (5)
+#print axioms Link.lifting_53_exact_integer_invertible
+#print axioms Link.census_monotone_gain_invariance
+#print axioms Link.discrete_jepa_dispersion_prevents_collapse
+#print axioms Link.tropical_jepa_spohn_uncertainty_sound
+#print axioms Link.multi_rate_causal_delay_identifiability
+
 -- Manifest count check (1)
 #print axioms manifest_total_count
 
@@ -208,7 +215,12 @@ open Lean in
     ``Link.k_xor_balanced_marginal_barrier,
     ``Link.yield_weighted_dovetailed_overhead_bound,
     ``Link.lazy_unpack_finite_convergence,
-    ``Link.levin_mdl_bicost_anti_frog_boiling
+    ``Link.levin_mdl_bicost_anti_frog_boiling,
+    ``Link.lifting_53_exact_integer_invertible,
+    ``Link.census_monotone_gain_invariance,
+    ``Link.discrete_jepa_dispersion_prevents_collapse,
+    ``Link.tropical_jepa_spohn_uncertainty_sound,
+    ``Link.multi_rate_causal_delay_identifiability
   ]
   let allowed : List Name := [``propext, ``Quot.sound]
   let mut emptyCount := 0

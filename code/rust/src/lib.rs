@@ -8,8 +8,10 @@
 //! - `engine`: persistent multi-threaded CPU kernels, `[N][K]` forward/reverse tropical ALT + cyclic
 //!   potentials, sparse CSR Spohn ranked beliefs, contingent policy trees, integer E-Graphs,
 //!   Ski-Rental trace macro mining, arbitrary-width tiled Pareto, and opaque `ProtectedKernel`
+//! - `sense`: modality-agnostic CDF 5/3 integer lifting, invariance kernels, tropical JEPA with `k = 1` lazy unpack, and sparse 3D metric-portal loop closure
 
 pub mod engine;
+pub mod sense;
 pub mod shaders;
 pub mod tropical_rrtn;
 pub mod vm;

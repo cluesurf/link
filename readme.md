@@ -79,8 +79,8 @@ kernel control laws**, and **one self-application recursion**:
   `|2 · passCount(P) − |F_front||`, and exact integer `do`-ablations tests
   evolution and meta-learning with zero extra primitives.
 
-Built directly on this minimal base, the discrete discovery and recursive
-self-improvement engines span seven integrated capabilities:
+Built directly on this minimal base, the discrete discovery, sensory grounding,
+and recursive self-improvement engines span these integrated capabilities:
 
 - **Adhesive Graph Rewriting and Cospan Decomposition (`code/graph/`):**
   double-pushout (DPO) typed attributed graph rewriting with dangling-edge
@@ -117,6 +117,15 @@ self-improvement engines span seven integrated capabilities:
   `k = 1` contradiction unpacking, recursive renormalization towers, exact
   `𝔽₂` Gaussian elimination, and honest hard-wall refusal on nonlinear and
   high-conductance cubic expander controls.
+- **Modality-Agnostic Sensory Grounding (`code/sense/`, `code/rust/`):**
+  strictly discrete `d`-D lossless CDF 5/3 integer lifting wavelets, strictly
+  monotone-invariant `d`-D ordinal Census signatures, memory-bounded
+  asynchronous multi-rate event alignment with causal transport-delay
+  discovery, directed Lawvere and Spohn-ranked Discrete Tropical H-JEPA with
+  anti-collapse dispersion certificates and lazy `k = 1` contradiction
+  unpacking, plus multi-scale `Σ₀ → Σ₁ → Σ₂` world mapping, hybrid law
+  discovery, and three-tier anytime viability control validated across both
+  physical audiovisual and non-spatial telemetry worlds.
 
 Link states its proved mathematical scope boundaries upfront, including the
 Adversarial Determinism Minimax Obstruction (`Ω(T)` regret in simultaneous
@@ -152,9 +161,10 @@ Every top-level directory follows the four-letter repository vocabulary:
   base and modules exported from `code/index.ts` (`code/base/`, `code/metric/`,
   `code/search/`, `code/model/`, `code/memory/`, `code/abstract/`,
   `code/recurse/`, `code/ecology/`, `code/agent/`, `code/graph/`, `code/guide/`,
-  `code/evolve/`, `code/vm/`, `code/science/`, and `code/discover/`), the pure
-  constructive Lean `4.35.0` formal proof suite (`code/proof/`), and the
-  zero-dependency Rust plus 2D-dispatched WGSL crate (`code/rust/`).
+  `code/evolve/`, `code/vm/`, `code/science/`, `code/discover/`, and
+  `code/sense/`), the pure constructive Lean `4.35.0` formal proof suite
+  (`code/proof/`), and the zero-dependency Rust plus 2D-dispatched WGSL crate
+  (`code/rust/`).
 - [`test/`](test/) holds standalone deterministic verification suites
   (`test/verify/`) with fail-closed negative-control mutants, falsification
   probes, and equal-budget ablation benchmarks.

@@ -119,6 +119,12 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'From-scratch untyped raw-stream ontology and symmetry-group induction, closed-loop scientific invariant conjecture/refutation/conditional `k = 1` refinement (`GF(2)` and Smith Normal Form `mod p`) with sound exhaustive `O(1)` unreachability pruner, asymmetric directed Lawvere `TropicalSkillIndex` (`100%` exact recall), global parametric refactoring, and bounded-shadow regime-shift eviction.',
   'code/discover/multiscale-renormalization.ts':
     'Multi-scale renormalization discovery-speed engine implementing exact Levin-MDL bi-cost free energy `F_B`, yield-weighted dovetailed `AdaptiveBiasLadder` (7 structural families), `SpohnContradictionGuard` lazy `k = 1` unpack with cross-module bit recovery, recursive `RenormalizationTower`, exact `F_2` Gaussian elimination vs nonlinear hard-wall controls, and `40 -> 3` anti-swamping refactoring.',
+  'code/sense/signal-and-lifting.ts':
+    'Modality-agnostic pure-discrete signal front-end: strictly memory-bounded asynchronous `CausalStreamBus`, `discoverCausalChannelDelays` transport-delay identification via exact `BigInt` contradiction and MDL gain scoring, lossless `d`-D separable CDF 5/3 integer lifting (`lifting53ForwardND`/`lifting53InverseND`), strictly monotone-invariant `d`-D `computeCensusTransformND`, sparse temporal change differencing, pure-integer AMDF period estimation, and cross-channel lag/level estimation.',
+  'code/sense/discrete-tropical-jepa.ts':
+    'Pure-discrete `DiscreteTropicalJepa` unifying latent-space invariance (`DiscreteLatentEncoder` with exact anti-collapse `verifyCodebookAntiCollapse`), directed `1`-Lipschitz Lawvere quasimetric energy separating irreversible forward vs reverse transitions, Spohn-ranked multi-modal cause branching (`predictRankedLatents`) eliminating blurry mean-latent regression, anonymous `CrossModalPredictiveBinder`, and `JepaLazyUnpackBridge` isolating a 1-site causal lever inside 99% texture noise in `O(log |coords|)` dyadic steps.',
+  'code/sense/world-map-and-physics.ts':
+    'Modality-agnostic multi-scale `GenericWorldMapEngine` (`Σ₀` group-equivariant egomotion consensus and static map, `Σ₁` Spohn-ranked dynamic persistence with occlusion re-identification, `Σ₂` `TropicalSkillIndex` place-portal loop closure snapping drift to `0n`, cross-channel active-sensing probes), `HybridPhysicsDiscoverer` exact smooth + boundary switching discovery, and `ThreeTierAnytimeController` `O(1)` viability barrier validated identically on `Physical3DAudiovisualWorld` and `AsynchronousTelemetryWorld`.',
 })
 
 const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
@@ -160,6 +166,12 @@ const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Verifies raw-stream ontology induction and symmetry witnesses, closed-loop scientific invariant discovery (`GF(2)` and Smith Normal Form `mod p`) with exhaustive-only `O(1)` unreachability pruning, `1,024`-skill directed Lawvere `TropicalSkillIndex` `100%` exact recall, global MDL refactoring, bounded-shadow `L_cold` regime eviction, and 4 negative-control mutants.',
   'test/verify/multiscale-renormalization.ts':
     'Verifies exact Levin-MDL `F_B` corpus-product free energy, `0/12` frog-boiling decoy rejection, `40 -> 3` anti-swamping refactoring, `SpohnContradictionGuard` transient glitch absorption and lazy `k = 1` cross-module unpack, recursive `RenormalizationTower`, metered 7-family `AdaptiveBiasLadder`, `F_2` Gaussian elimination vs nonlinear hard-wall and 3-regular expander refusal, and 4 negative-control mutants.',
+  'test/verify/signal-and-lifting.ts':
+    'Verifies memory-bounded asynchronous `CausalStreamBus` window slicing and eviction, exact `discoverCausalChannelDelays` transport-delay identification across multi-rate channels, bit-exact 1D/2D/`d`-D CDF 5/3 integer lifting invertibility and linear-ramp vanishing detail, strictly monotone gain/cubic invariance of `computeCensusTransformND`, sparse temporal change round-trip, AMDF fundamental period recovery, cross-channel lag/level estimation, and negative-control mutants.',
+  'test/verify/discrete-tropical-jepa.ts':
+    'Verifies `DiscreteLatentEncoder` exact anti-collapse dispersion certificates (rejecting constant collapse and memorization), directed Lawvere `DiscreteTropicalJepa` irreversible arrow-of-time separation vs symmetric `L_1` zero-curl blindness, Spohn-ranked multi-modal branching vs naive mean-latent blur, anonymous `CrossModalPredictiveBinder`, `JepaLazyUnpackBridge` `k = 1` isolation of a 1-site causal lever inside 99% texture noise, and negative-control mutants.',
+  'test/verify/world-map-and-physics.ts':
+    'Verifies modality-agnostic `GenericWorldMapEngine` (`Σ₀` static/dynamic consensus separation, `Σ₁` occlusion re-identification, cross-channel active-sensing probe, `Σ₂` `TropicalSkillIndex` 3-place loop closure snapping drift to `0n`), `HybridPhysicsDiscoverer` exact zero-error held-out replay, `ThreeTierAnytimeController` `O(1)` Tier-1 safety overrides across both `Physical3DAudiovisualWorld` and `AsynchronousTelemetryWorld`, and negative-control mutants.',
 })
 
 function sanitizeProse(text: string): string {
@@ -477,6 +489,7 @@ function inspectRustModules(pkgRoot: string): {
     'code/rust/src/engine.rs',
     'code/rust/src/vm.rs',
     'code/rust/src/tropical_rrtn.rs',
+    'code/rust/src/sense.rs',
   ]
   const summaries: RustModuleSummary[] = []
 
@@ -550,6 +563,29 @@ function inspectRustModules(pkgRoot: string): {
         relPath,
         summary:
           'Pure-discrete checked `i128` order-preserving `1`-Lipschitz Tropical RRTN kernel (`MaxPlus`, `MinPlus`, `Coupled`) verifying exact symmetric `L_inf` and directed Lawvere non-expansiveness, adaptive fixed-point depth, constant `B_dl` across graph sizes, and admissible weighted A* search.',
+        highlights,
+      })
+    } else if (relPath === 'code/rust/src/sense.rs') {
+      const targetSymbols = [
+        'Lifting53Level1D',
+        'Lifting53Grid2D',
+        'Lifting53TensorND',
+        'ChangeEvent',
+        'AmdfPeriodEstimate',
+        'CrossChannelEstimate',
+        'CausalDelayEstimate',
+        'DispersionReport',
+        'DiscreteTropicalJepa',
+        'EgomotionConsensus3D',
+        'SparseMetricPortalMap',
+      ]
+      const highlights = targetSymbols.filter(name =>
+        new RegExp(`\\bpub\\s+(?:struct|enum)\\s+${name}\\b`).test(text),
+      )
+      summaries.push({
+        relPath,
+        summary:
+          'Pure-discrete checked `i128` modality-agnostic sensory kernel: lossless 1D/2D/`d`-D CDF 5/3 lifting wavelets, strictly monotone-invariant ternary Census transform, sparse change events, exact rational AMDF period and cross-channel ITD/ILD lag estimation, contradiction-minimizing causal channel delay discovery, `1`-Lipschitz `DiscreteTropicalJepa` with Spohn cause energy and `k = 1` lazy unpack, `SE(3)`-discrete egomotion consensus, and `SparseMetricPortalMap` with exact Lawvere loop closure.',
         highlights,
       })
     } else {
@@ -767,6 +803,9 @@ function renderLedger(
   )
   lines.push(
     '- **Base v3/v4 Live Discovery Showdown & Reflective Benchmarks (`task/demo-discovery.ts`, `code/evolve/self-improving-engine.ts`, `code/vm/self-hosting-vm.ts`, `code/discover/multiscale-renormalization.ts`):** equal-budget 5-domain `G0 -> G3` compounding and causal `do`-ablations with zero `F_eval` training leaks, 5 reflective bytecode passes certified by sealed `F_val` Blum-Hardt Ladder on held-out `F_eval`, and 4-way multi-scale renormalization showdown with lazy `k = 1` unpack, honest `F_2` / nonlinear hard-wall controls, and `40 -> 3` anti-swamping.',
+  )
+  lines.push(
+    '- **Modality-Agnostic Sensory Grounding & Dual-Domain Showdown (`task/demo-discovery.ts --scene sense`, `code/sense/signal-and-lifting.ts`, `code/sense/discrete-tropical-jepa.ts`, `code/sense/world-map-and-physics.ts`):** lossless 2D CDF 5/3 lifting, monotone Census invariance, multi-rate causal transport-delay calibration, Discrete Tropical H-JEPA + Spohn `k = 1` lazy unpack vs naive patch-average JEPA on a 1-site lever in 99% noisy texture, and identical core validation across both `Physical3DAudiovisualWorld` and `AsynchronousTelemetryWorld`.',
   )
   lines.push('')
 

@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 80 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 15 theorem-bearing library modules.
+Referee-auditable manifest referencing all 85 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 16 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -153,6 +153,15 @@ private def manifest_SelfImprovingDiscovery : List Unit := [
   checkHeadline (@Link.yield_weighted_dovetailed_overhead_bound),
   checkHeadline (@Link.lazy_unpack_finite_convergence),
   checkHeadline (@Link.levin_mdl_bicost_anti_frog_boiling)
+]
+
+/-- `Link.DiscreteJepaAndSignals` (5 headline theorems). -/
+private def manifest_DiscreteJepaAndSignals : List Unit := [
+  checkHeadline (@Link.lifting_53_exact_integer_invertible),
+  checkHeadline (@Link.census_monotone_gain_invariance),
+  checkHeadline (@Link.discrete_jepa_dispersion_prevents_collapse),
+  checkHeadline (@Link.tropical_jepa_spohn_uncertainty_sound),
+  checkHeadline (@Link.multi_rate_causal_delay_identifiability)
 ]
 
 /-- Exact pinned-type assertions for load-bearing theorems verifying non-weakening inside the Lean kernel. -/
@@ -372,10 +381,46 @@ private def pinnedTypeChecks : List Unit := [
       1 ≤ b → 2 ≤ d → 1 ≤ μ → dl ≤ dl' + S → S < μ * d * b ^ (d - 1) →
         Link.biCostFreeEnergy dl μ b d < Link.biCostFreeEnergy dl' μ (b + 1) d) ∧
     (∀ (S μ d b : Nat), 1 ≤ μ → 2 ≤ d → S + 1 ≤ b → S < μ * d * b ^ (d - 1)) ∧
-    ∀ (b : Nat), 1 ≤ b → (b + 2) * b < (b + 1) * (b + 1))
+    ∀ (b : Nat), 1 ≤ b → (b + 2) * b < (b + 1) * (b + 1)),
+  checkHeadline (Link.lifting_53_exact_integer_invertible :
+    (∀ {n m : Nat}
+      (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+      (even : Fin n → Int) (odd : Fin m → Int),
+      Link.lifting53Inv leftE rightE leftD rightD
+        (Link.lifting53Fwd leftE rightE leftD rightD (even, odd)) = (even, odd)) ∧
+    (∀ {n m : Nat}
+      (leftE rightE : Fin m → Fin n) (leftD rightD : Fin n → Fin m)
+      (s : Fin n → Int) (d : Fin m → Int),
+      Link.lifting53Fwd leftE rightE leftD rightD
+        (Link.lifting53Inv leftE rightE leftD rightD (s, d)) = (s, d)) ∧
+    (∀ (a b k : Int),
+      (a + b * (2 * k + 1)) - Int.ediv ((a + b * (2 * k)) + (a + b * (2 * k + 2))) 2 = 0) ∧
+    (let fwd := Link.lifting53Fwd id Link.witnessRightE Link.witnessLeftD id
+       (Link.witnessEven, Link.witnessOdd)
+     let recov := Link.lifting53Inv id Link.witnessRightE Link.witnessLeftD id fwd
+     (∀ i : Fin 3, recov.1 i = Link.witnessEven i ∧ recov.2 i = Link.witnessOdd i) ∧
+     fwd.2 ⟨0, by decide⟩ = -1 ∧ fwd.2 ⟨1, by decide⟩ = -7 ∧ fwd.2 ⟨2, by decide⟩ = 1 ∧
+     let rampFwd := Link.lifting53Fwd id Link.witnessRightE Link.witnessLeftD id
+       (Link.witnessRampEven, Link.witnessRampOdd)
+     rampFwd.2 ⟨0, by decide⟩ = 0 ∧ rampFwd.2 ⟨1, by decide⟩ = 0)),
+  checkHeadline (Link.discrete_jepa_dispersion_prevents_collapse :
+    (∀ {N K : Nat} (enc : Fin N → Fin K),
+      ((List.finRange K).map (Link.codeOcc enc)).sum = N ∧
+      Link.separatedPairCount enc + Link.collidingPairCount enc = N * N) ∧
+    (∀ {N K : Nat} (enc : Fin N → Fin K),
+      2 ≤ K → (∃ c0 : Fin K, ∀ x : Fin N, enc x = c0) →
+      (∃ c1 : Fin K, Link.codeOcc enc c1 = 0) ∧
+      ¬ Link.IsDispersed enc 1 ∧
+      Link.separatedPairCount enc = 0 ∧
+      Link.collidingPairCount enc = N * N) ∧
+    (∀ {N K m : Nat} (enc : Fin N → Fin K),
+      2 ≤ K → 1 ≤ m → Link.IsDispersed enc m →
+      K * m ≤ N ∧
+      K * (K - 1) * m * m ≤ Link.separatedPairCount enc ∧
+      0 < Link.separatedPairCount enc))
 ]
 
-/-- Total headline theorem manifest across all 15 Link modules (80 headline theorems). -/
+/-- Total headline theorem manifest across all 16 Link modules (85 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_ReversibleAssociative,
@@ -391,10 +436,11 @@ def allManifests : List (List Unit) := [
   manifest_GraphAndPartialOrder,
   manifest_RankedPsrAndAtlas,
   manifest_TropicalRrtn,
-  manifest_SelfImprovingDiscovery
+  manifest_SelfImprovingDiscovery,
+  manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`80`) and pinned type checks (`14`). -/
+/-- Certified total headline theorem count (`85`) and pinned type checks (`16`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 80 ∧ pinnedTypeChecks.length = 14 :=
+    (allManifests.map List.length).sum = 85 ∧ pinnedTypeChecks.length = 16 :=
   ⟨rfl, rfl⟩

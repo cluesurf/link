@@ -31,6 +31,9 @@ type SuiteGroup =
   | 'reflective-vm'
   | 'science-skill-index'
   | 'discovery-speed'
+  | 'signal-lifting'
+  | 'discrete-jepa'
+  | 'world-map-physics'
 
 interface SuiteSpec {
   readonly group: SuiteGroup
@@ -66,6 +69,9 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'reflective-vm', relPath: 'test/verify/self-hosting-vm.ts' },
   { group: 'science-skill-index', relPath: 'test/verify/ontology-and-skill-index.ts' },
   { group: 'discovery-speed', relPath: 'test/verify/multiscale-renormalization.ts' },
+  { group: 'signal-lifting', relPath: 'test/verify/signal-and-lifting.ts' },
+  { group: 'discrete-jepa', relPath: 'test/verify/discrete-tropical-jepa.ts' },
+  { group: 'world-map-physics', relPath: 'test/verify/world-map-and-physics.ts' },
 ]
 
 function findTsxBinary(pkgRoot: string): string {

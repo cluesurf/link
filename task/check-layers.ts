@@ -544,6 +544,7 @@ const FORBIDDEN_BASE_IMPORT_PREFIXES: readonly string[] = [
   '../vm',
   '../science',
   '../discover',
+  '../sense',
   'vibe',
 ]
 

@@ -1,7 +1,7 @@
 /**
- * Link Pure-Discrete 7-Engine Live Discovery Showcase CLI.
+ * Link Pure-Discrete 8-Engine Live Discovery Showcase CLI.
  *
- * Runs live, zero-mock demonstrations across all 7 Link Base v3/v4 engines:
+ * Runs live, zero-mock demonstrations across all 8 Link discrete engines:
  *   1. dpo      - Adhesive DPO rewriting, Local Church-Rosser, sleep-set (W, D) plans, cospans
  *   2. psr      - Sparse SE(2) tracking, Active Minimax Ranked PSR, 4-Chart Atlas, analogy
  *   3. tropical - 1-Lipschitz Tropical Max-Plus RRTN, scale transfer, ProgramGraphRepairer
@@ -9,6 +9,7 @@
  *   5. vm       - 19-opcode self-hosting Bytecode VM + 5 reflective passes under Ladder gating
  *   6. science  - Ontology induction, invariant discovery/refutation, 1,024-skill index, eviction
  *   7. discover - 4-way Discovery Speed Showdown, lazy k=1 unpack, XOR hard-wall, anti-swamping
+ *   8. sense    - CDF 5/3 lifting, causal delay calibration, Tropical H-JEPA, 3D & telemetry worlds
  *
  * Strictly discrete and 100% deterministic:
  * - Pure integer / BigInt arithmetic only (zero float literals, zero Math.*, zero PRNGs).
@@ -105,12 +106,36 @@ import {
   type IndexedSkill,
 } from '../code/science/ontology-and-skill-index'
 import { runDiscoverySpeedShowdown } from '../code/discover/multiscale-renormalization'
+import {
+  CausalStreamBus,
+  computeCensusTransformND,
+  discoverCausalChannelDelays,
+  extractLiftedSubbandTokensFromResult,
+  lifting53ForwardND,
+  lifting53InverseND,
+  makeDiscreteActionEvent,
+  makeDiscreteSignalEvent,
+  makeHyperCubeNeighborOffsets,
+  type DiscreteActionEvent,
+  type DiscreteSignalEvent,
+} from '../code/sense/signal-and-lifting'
+import {
+  compareAgainstPatchAverageJepa,
+  runNoisyTextureLeverComparison,
+} from '../code/sense/discrete-tropical-jepa'
+import {
+  PHYSICAL_ACTION_IDLE,
+  Physical3DAudiovisualWorld,
+  coordVectorL1Distance,
+  runNonPhysicalTelemetryBenchmark,
+  runPhysical3DWorldBenchmark,
+} from '../code/sense/world-map-and-physics'
 
 // ============================================================================
 // 0. Pure-Integer Terminal Formatting & Table Rendering Helpers
 // ============================================================================
 
-type SceneSlug = 'dpo' | 'psr' | 'tropical' | 'evolve' | 'vm' | 'science' | 'discover'
+type SceneSlug = 'dpo' | 'psr' | 'tropical' | 'evolve' | 'vm' | 'science' | 'discover' | 'sense'
 
 interface SceneDescriptor {
   readonly index: number
@@ -1913,6 +1938,296 @@ function runScene7Discover(): SceneOutcome {
 }
 
 // ============================================================================
+// SCENE 8: Modality-Agnostic Sensory Lifting, Tropical H-JEPA & World Mapping
+// ============================================================================
+
+function formatSignedBigInt(v: bigint): string {
+  return v >= 0n ? `+${v.toString()}` : v.toString()
+}
+
+function formatTuple(vals: readonly bigint[]): string {
+  return `[${vals.map(v => v.toString()).join(', ')}]`
+}
+
+function runScene8Sense(): SceneOutcome {
+  printSceneHeader(
+    8,
+    'sense',
+    'Modality-Agnostic Sensory Grounding',
+    'code/sense/{signal-and-lifting,discrete-tropical-jepa,world-map-and-physics}',
+  )
+
+  // 8A. Live 3D Raycast Audiovisual Frame + Stereo PCM + IMU -> 2D CDF 5/3 Lifting, Census & Delay Calibration
+  const previewWorld = new Physical3DAudiovisualWorld()
+  previewWorld.triggerRearAcousticKnock(true)
+  const previewFrame = previewWorld.step(PHYSICAL_ACTION_IDLE, true)
+  const gridShape: readonly number[] = [previewFrame.height, previewFrame.width]
+
+  const lifted2d = lifting53ForwardND(previewFrame.lumaPlane, gridShape, 2)
+  const restored2d = lifting53InverseND(lifted2d)
+  let maxLiftingDiff = 0n
+  for (let i = 0; i < previewFrame.lumaPlane.length; i += 1) {
+    const d = restored2d[i]! - previewFrame.lumaPlane[i]!
+    const absD = d < 0n ? -d : d
+    if (absD > maxLiftingDiff) {
+      maxLiftingDiff = absD
+    }
+  }
+  const sparseSubband = extractLiftedSubbandTokensFromResult(
+    lifted2d,
+    4n,
+    1n,
+    previewFrame.state.tick,
+  )
+
+  const offsets2d = makeHyperCubeNeighborOffsets(2, 1)
+  const baseCensus = computeCensusTransformND(previewFrame.lumaPlane, gridShape, offsets2d)
+  const affineLuma = previewFrame.lumaPlane.map(v => 3n * v + 17n)
+  const cubicLuma = previewFrame.lumaPlane.map(v => v * v * v + v)
+  const affineCensus = computeCensusTransformND(affineLuma, gridShape, offsets2d)
+  const cubicCensus = computeCensusTransformND(cubicLuma, gridShape, offsets2d)
+  let affineCensusMismatches = 0
+  let cubicCensusMismatches = 0
+  for (let i = 0; i < baseCensus.length; i += 1) {
+    if (affineCensus[i] !== baseCensus[i]) {
+      affineCensusMismatches += 1
+    }
+    if (cubicCensus[i] !== baseCensus[i]) {
+      cubicCensusMismatches += 1
+    }
+  }
+
+  // Multi-rate asynchronous causal channel delay discovery over 3 anonymous delayed channels
+  const delayBus = new CausalStreamBus({
+    windowTicks: 4n,
+    originTick: 0n,
+    maxRingWindows: 8,
+    maxRingEvents: 128,
+  })
+  const delayActions: DiscreteActionEvent[] = []
+  const delaySignals: DiscreteSignalEvent[] = []
+  const totalDelayTicks = 64
+  for (let t = 0; t < totalDelayTicks; t += 1) {
+    const tick = BigInt(t)
+    const actVal =
+      (tick * 17n + (tick / 3n) * 5n + (tick / 7n) * 11n + ((tick * tick) / 13n) * 3n) % 5n
+    delayActions.push(makeDiscreteActionEvent(1n, actVal, tick))
+    // Channel 10 (delay 0), Channel 20 (delay 2), Channel 30 (delay 5)
+    delaySignals.push(makeDiscreteSignalEvent(10n, [0n], actVal * 7n + 3n, tick))
+    delaySignals.push(makeDiscreteSignalEvent(20n, [0n], actVal * actVal * 3n + 5n, tick + 2n))
+    delaySignals.push(makeDiscreteSignalEvent(30n, [0n], actVal * 11n - 4n, tick + 5n))
+  }
+  delayBus.ingestActions(delayActions)
+  delayBus.ingestEvents(delaySignals)
+  delayBus.sliceWindows()
+  const ringStats = delayBus.ringMemoryStats()
+  const delayReport = discoverCausalChannelDelays(delayActions, delaySignals, {
+    maxLagTicks: 8n,
+    minMatchedSamples: 10,
+  })
+  const dCh10 = delayReport.channelDelays.get(10n)
+  const dCh20 = delayReport.channelDelays.get(20n)
+  const dCh30 = delayReport.channelDelays.get(30n)
+  const zeroDelayContradictions = delayReport.channels.every(c => c.contradictionCountAtBest === 0n)
+  const delaysExact =
+    delayReport.allUniquelyIdentified &&
+    dCh10 === 0n &&
+    dCh20 === 2n &&
+    dCh30 === 5n &&
+    zeroDelayContradictions &&
+    ringStats.windowCount <= ringStats.maxRingWindows &&
+    ringStats.eventCount <= ringStats.maxRingEvents
+
+  printSubhead(
+    '8A. Pure-Discrete 3D Audiovisual Signal Front-End (2D CDF 5/3 Lifting, Census, Delay Calibration)',
+  )
+  printTable(
+    ['Front-End Kernel', 'Live Pure-Discrete Observation', 'Gate'],
+    [
+      [
+        '3D DDA RGB + Stereo PCM + IMU',
+        `${previewFrame.width}x${previewFrame.height} RGB (${previewFrame.rgbPixels.length} ints), stereo PCM=${previewFrame.stereoLeftPcm.length}x2, IMU=${formatTuple(previewFrame.imuDelta)}`,
+        previewFrame.rgbPixels.length === previewFrame.width * previewFrame.height * 3 &&
+        previewFrame.stereoLeftPcm.length === 64
+          ? 'PASS'
+          : 'FAIL',
+      ],
+      [
+        '2-Level 2D CDF 5/3 Lifting',
+        `max_recon_err=${maxLiftingDiff.toString()}, sparse_tokens=${sparseSubband.tokens.length}/${sparseSubband.totalCoefficients} (${formatIntegerMultipleTenths(sparseSubband.compressionRatio.num, sparseSubband.compressionRatio.den)} compact)`,
+        maxLiftingDiff === 0n && sparseSubband.tokens.length < sparseSubband.totalCoefficients
+          ? 'PASS'
+          : 'FAIL',
+      ],
+      [
+        '2D Ternary Census Invariance',
+        `affine(3v+17) mismatches=${affineCensusMismatches}/${baseCensus.length}, cubic(v^3+v) mismatches=${cubicCensusMismatches}/${baseCensus.length}`,
+        affineCensusMismatches === 0 && cubicCensusMismatches === 0 ? 'PASS' : 'FAIL',
+      ],
+      [
+        'Multi-Rate Causal Delay + Ring Bus',
+        `delays=[ch10:${dCh10?.toString() ?? '?'}, ch20:${dCh20?.toString() ?? '?'}, ch30:${dCh30?.toString() ?? '?'}] (true [0,2,5]), contra=0, ring=${ringStats.windowCount}/${ringStats.maxRingWindows}w ${ringStats.eventCount}/${ringStats.maxRingEvents}ev`,
+        delaysExact ? 'PASS' : 'FAIL',
+      ],
+    ],
+  )
+
+  // 8B. Discrete Tropical H-JEPA + Spohn k=1 Lazy Unpack vs Naive Patch-Average JEPA
+  const jepaComp = compareAgainstPatchAverageJepa()
+  const leverComp = runNoisyTextureLeverComparison()
+
+  printSubhead(
+    '8B. Discrete Tropical H-JEPA & Spohn k = 1 Lazy Unpack vs Naive Patch-Average JEPA (99% Noise)',
+  )
+  printTable(
+    ['Method / Structural Test', 'Live Pure-Discrete Metrics', 'Gate'],
+    [
+      [
+        'Irreversible Arrow of Time',
+        `Lawvere fwd=${formatDiscreteCost(jepaComp.irreversibility.forwardLawvereEnergy)} < rev=${formatDiscreteCost(jepaComp.irreversibility.reverseLawvereEnergy)} (graph ${formatDiscreteCost(jepaComp.irreversibility.forwardGraphCost)} vs ${formatDiscreteCost(jepaComp.irreversibility.reverseGraphCost)}) vs Sym-L1 asym=${jepaComp.irreversibility.symmetricL1Asymmetry.toString()}`,
+        jepaComp.irreversibilityTheoremHolds ? 'PASS' : 'FAIL',
+      ],
+      [
+        'Multi-Modal Branching (Spohn z)',
+        `Tropical JEPA: ${jepaComp.multimodalBranching.branchCount} branches, err=${jepaComp.multimodalBranching.tropicalJepaTotalError.toString()} vs Naive Mean-Latent: err=${jepaComp.multimodalBranching.naiveMeanTotalError.toString()} (invalid midpoint=${jepaComp.multimodalBranching.naiveMeanIsInvalidMidpoint})`,
+        jepaComp.multimodalBranchingTheoremHolds && jepaComp.antiCollapsePassed ? 'PASS' : 'FAIL',
+      ],
+      [
+        'Naive Patch-Average JEPA (99% noise)',
+        `coarse_states=${leverComp.naiveCoarseDistinctStates.toString()}, contradictions=${leverComp.naiveCoarseContradictions.toString()} (permanently blind to 1-site lever)`,
+        leverComp.naiveCoarseRemainsContradicted ? 'BLIND (expected)' : 'UNEXPECTED',
+      ],
+      [
+        'Raw Site Memorizer (99% noise)',
+        `distinct_states=${leverComp.rawMemorizerDistinctStates.toString()}/${leverComp.totalSteps} steps, hits=${leverComp.rawMemorizerPredictionHits.toString()} (state explosion)`,
+        leverComp.compactQuotientBeatsRawMemorizer ? 'BLOWUP (expected)' : 'UNEXPECTED',
+      ],
+      [
+        'Spohn k = 1 Lazy Unpack Bridge',
+        `pre_flip_unpacked=${leverComp.bridgePreFlipUnpackedCount}, trigger=t${leverComp.bridgeTriggerStep}, isolated=ch${leverComp.bridgeIsolatedChannelId?.toString() ?? '?'}${formatTuple(leverComp.bridgeIsolatedCoords ?? [])} in ${leverComp.bridgeRefinementSteps} dyadic steps (<=log2=${leverComp.bridgeTheoreticalLog2Bound.toString()}), post_contra=${leverComp.bridgePostSplitContradictions.toString()}, states=${leverComp.bridgeRefinedDistinctStates.toString()}`,
+        leverComp.allCriteriaPassed ? 'PASS' : 'FAIL',
+      ],
+    ],
+  )
+
+  // 8C & 8D. Dual-Domain Zero-Modality-Hardcoding Proof: Physical 3D World vs Asynchronous Telemetry World
+  const phys = runPhysical3DWorldBenchmark()
+  const tele = runNonPhysicalTelemetryBenchmark()
+
+  printSubhead(
+    '8C. Physical 3D Audiovisual World (GenericWorldMapEngine + HybridPhysicsDiscoverer + Anytime Tier-1)',
+  )
+  printTable(
+    ['Physical 3D Capability', 'Live Verified Result', 'Gate'],
+    [
+      [
+        'Σ₀/Σ₁ Static-Dynamic + Pillar Occlusion Re-ID',
+        `static=${phys.staticLandmarksMapped}, dynamic=${phys.dynamicEntitiesTracked}, re_id=${phys.occludedEntityReidentified} (entity #${phys.reidentifiedEntityId?.toString() ?? '?'}), 1px_lever=${phys.leverSinglePixelDetected} (${phys.leverChangedPixelCount}px)`,
+        phys.staticLandmarksMapped >= 4 &&
+        phys.dynamicEntitiesTracked >= 1 &&
+        phys.occludedEntityReidentified &&
+        phys.leverSinglePixelDetected &&
+        phys.liftingLosslessVerified
+          ? 'PASS'
+          : 'FAIL',
+      ],
+      [
+        'Rear Acoustic Knock Active-Sensing Look',
+        `probe_triggered=${phys.acousticProbeTriggered}, stereo_ITD_lag=${formatSignedBigInt(phys.acousticEstimatedLag)}, rear_target_in_RGB_FOV=${phys.rearTargetBroughtIntoView}`,
+        phys.acousticProbeTriggered && phys.acousticEstimatedLag !== 0n && phys.rearTargetBroughtIntoView
+          ? 'PASS'
+          : 'FAIL',
+      ],
+      [
+        'Σ₂ TropicalSkillIndex 3-Room Loop Closure',
+        `closed=${phys.loopClosureDetected}, drift_before=${formatTuple(phys.loopClosureDriftBefore)} -> residual_after=${phys.loopClosureResidualAfter.toString()}`,
+        phys.loopClosureDetected &&
+        coordVectorL1Distance(phys.loopClosureDriftBefore, [0n, 0n]) > 0n &&
+        phys.loopClosureResidualAfter === 0n
+          ? 'PASS'
+          : 'FAIL',
+      ],
+      [
+        'Hybrid Gravity + Bounce Law Discovery',
+        `Δ²z=${phys.discoveredGravitySecondDiff.toString()}, bounce=${phys.discoveredFloorBounceScaleNum.toString()}/${phys.discoveredFloorBounceScaleDen.toString()}, heldout_err=${phys.heldOutGravityReplayError.toString()}, MDL=${formatRatioWithPercent(phys.physicsMdlCompressionRatio)}`,
+        phys.discoveredGravitySecondDiff === -2n &&
+        phys.discoveredFloorBounceScaleNum === -1n &&
+        phys.discoveredFloorBounceScaleDen === 2n &&
+        phys.heldOutGravityReplayError === 0n
+          ? 'PASS'
+          : 'FAIL',
+      ],
+      [
+        'Three-Tier Anytime Tier-1 Wall Barrier',
+        `collision_blocked=${phys.tier1CollisionBlocked}, tier1_max_steps=${phys.tier1MaxStepsObserved.toString()}, budget_respected=${phys.tier3BudgetNeverExceeded}`,
+        phys.tier1CollisionBlocked && phys.tier3BudgetNeverExceeded ? 'PASS' : 'FAIL',
+      ],
+    ],
+  )
+
+  printSubhead(
+    '8D. Zero-Modality-Hardcoding Proof: EXACT SAME Core on Non-Spatial AsynchronousTelemetryWorld',
+  )
+  printTable(
+    ['Shared Unchanged Core Engine', 'Physical3DAudiovisualWorld', 'AsynchronousTelemetryWorld', 'Gate'],
+    [
+      [
+        'Σ₀/Σ₁ Static/Dynamic + Occlusion Re-ID',
+        `static=${phys.staticLandmarksMapped}, sphere_re_id=#${phys.reidentifiedEntityId?.toString() ?? '?'}`,
+        `anchors=${tele.staticNodesMapped}, fault_blackout_re_id=#${tele.reidentifiedFaultId?.toString() ?? '?'}`,
+        phys.occludedEntityReidentified && tele.occludedFaultReidentified ? 'PASS' : 'FAIL',
+      ],
+      [
+        'Cross-Channel Active-Sensing Probe',
+        `rear_knock lag=${formatSignedBigInt(phys.acousticEstimatedLag)} -> in_FOV=${phys.rearTargetBroughtIntoView}`,
+        `replica_alert lag=${formatSignedBigInt(tele.alertEstimatedLag)} -> shard_inspected=${tele.alertShardInspected}`,
+        phys.rearTargetBroughtIntoView && tele.alertShardInspected ? 'PASS' : 'FAIL',
+      ],
+      [
+        'Σ₂ TropicalSkillIndex Loop Closure',
+        `3-room drift ${formatTuple(phys.loopClosureDriftBefore)} -> ${phys.loopClosureResidualAfter.toString()}`,
+        `3-regime drift ${formatTuple(tele.loopClosureDriftBefore)} -> ${tele.loopClosureResidualAfter.toString()}`,
+        phys.loopClosureResidualAfter === 0n && tele.loopClosureResidualAfter === 0n ? 'PASS' : 'FAIL',
+      ],
+      [
+        'HybridPhysicsDiscoverer Held-Out Replay',
+        `Δ²z=${phys.discoveredGravitySecondDiff.toString()}, bounce=${phys.discoveredFloorBounceScaleNum.toString()}/${phys.discoveredFloorBounceScaleDen.toString()}, err=${phys.heldOutGravityReplayError.toString()}`,
+        `Δ²q=${tele.discoveredQueueSecondDiff.toString()}, ovf=${tele.discoveredOverflowRuleBias.toString()}, rst=${formatSignedBigInt(tele.discoveredResetRuleBias)}, err=${tele.heldOutQueueReplayError.toString()}`,
+        phys.heldOutGravityReplayError === 0n && tele.heldOutQueueReplayError === 0n ? 'PASS' : 'FAIL',
+      ],
+      [
+        'ThreeTierAnytimeController Tier-1 Gate',
+        `wall_blocked=${phys.tier1CollisionBlocked}, steps=${phys.tier1MaxStepsObserved.toString()}`,
+        `overload_blocked=${tele.tier1OverloadBlocked}, steps=${tele.tier1MaxStepsObserved.toString()}`,
+        phys.tier1CollisionBlocked && tele.tier1OverloadBlocked ? 'PASS' : 'FAIL',
+      ],
+    ],
+  )
+
+  const passed =
+    maxLiftingDiff === 0n &&
+    affineCensusMismatches === 0 &&
+    cubicCensusMismatches === 0 &&
+    delaysExact &&
+    jepaComp.allTheoremsHold &&
+    leverComp.allCriteriaPassed &&
+    phys.allChecksPassed &&
+    tele.allChecksPassed
+
+  const headlineMetric = `5/3 err=0, delays=[0,2,5], k=1 lever ${formatTuple(leverComp.bridgeIsolatedCoords ?? [])} in ${leverComp.bridgeRefinementSteps} steps, 3D+Telemetry drift->0 & err=0`
+  const gateSummary = 'CDF 5/3, Census, delays, Tropical H-JEPA + k=1 unpack, 3D + Telemetry dual-world'
+  printGateBanner(8, 'sense', passed, headlineMetric)
+  return {
+    index: 8,
+    slug: 'sense',
+    title: 'Modality-Agnostic Sensory Grounding',
+    passed,
+    headlineMetric,
+    gateSummary,
+  }
+}
+
+// ============================================================================
 // CLI Registry, Argument Parsing & Final Scorecard
 // ============================================================================
 
@@ -1966,10 +2281,17 @@ const SCENES: readonly SceneDescriptor[] = Object.freeze([
     engine: 'code/discover/multiscale-renormalization',
     run: runScene7Discover,
   },
+  {
+    index: 8,
+    slug: 'sense',
+    title: 'Modality-Agnostic Sensory Grounding',
+    engine: 'code/sense/{signal-and-lifting,discrete-tropical-jepa,world-map-and-physics}',
+    run: runScene8Sense,
+  },
 ])
 
 function printUsage(): void {
-  console.log('Usage: tsx task/demo-discovery.ts [--scene=all | 1..7 | dpo|psr|tropical|evolve|vm|science|discover] [--help]')
+  console.log('Usage: tsx task/demo-discovery.ts [--scene=all | 1..8 | dpo|psr|tropical|evolve|vm|science|discover|sense] [--help]')
   console.log('')
   console.log('Scenes:')
   for (const s of SCENES) {
@@ -1981,6 +2303,9 @@ function parseSelectedScenes(argv: readonly string[]): readonly SceneDescriptor[
   let rawSelector = 'all'
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!
+    if (arg === '--') {
+      continue
+    }
     if (arg === '--help' || arg === '-h') {
       return 'help'
     }
@@ -2017,7 +2342,7 @@ function main(): void {
   }
 
   printBanner(
-    'LINK PURE-DISCRETE 7-ENGINE LIVE DISCOVERY SHOWCASE',
+    'LINK PURE-DISCRETE 8-ENGINE LIVE DISCOVERY SHOWCASE',
     'Zero floats | Zero Math.* | Zero PRNGs | Zero wall-clock gates | Live verified engines',
   )
 

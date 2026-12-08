@@ -107,6 +107,18 @@
     "./multiscale-renormalization": {
       "types": "./host/code/discover/multiscale-renormalization.d.ts",
       "import": "./host/code/discover/multiscale-renormalization.js"
+    },
+    "./signal-and-lifting": {
+      "types": "./host/code/sense/signal-and-lifting.d.ts",
+      "import": "./host/code/sense/signal-and-lifting.js"
+    },
+    "./discrete-tropical-jepa": {
+      "types": "./host/code/sense/discrete-tropical-jepa.d.ts",
+      "import": "./host/code/sense/discrete-tropical-jepa.js"
+    },
+    "./world-map-and-physics": {
+      "types": "./host/code/sense/world-map-and-physics.d.ts",
+      "import": "./host/code/sense/world-map-and-physics.js"
     }
   },
   "files": [

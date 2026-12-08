@@ -261,6 +261,23 @@
       "ts_module": "code/discover/multiscale-renormalization.ts",
       "verify_suite": "test/verify/multiscale-renormalization.ts",
       "rust_module": "code/rust/src/vm.rs"
+    },
+    {
+      "id": "discrete_jepa_and_signals",
+      "name": "Exact Integer CDF 5/3 Lifting, Monotone Census Invariance, Discrete JEPA Anti-Collapse Dispersion, Spohn-Ranked Tropical JEPA, and Multi-Rate Causal Delay Identifiability",
+      "group": "discrete-jepa",
+      "verdict": "proved",
+      "lean_module": "Link.DiscreteJepaAndSignals",
+      "lean_theorems": [
+        "Link.lifting_53_exact_integer_invertible",
+        "Link.census_monotone_gain_invariance",
+        "Link.discrete_jepa_dispersion_prevents_collapse",
+        "Link.tropical_jepa_spohn_uncertainty_sound",
+        "Link.multi_rate_causal_delay_identifiability"
+      ],
+      "ts_module": "code/sense/discrete-tropical-jepa.ts",
+      "verify_suite": "test/verify/discrete-tropical-jepa.ts",
+      "rust_module": "code/rust/src/sense.rs"
     }
   ]
 }

@@ -96,3 +96,8 @@ export * as selfImprovingEngine from './evolve/self-improving-engine'
 export * as selfHostingVm from './vm/self-hosting-vm'
 export * as ontologyAndSkillIndex from './science/ontology-and-skill-index'
 export * as multiscaleRenormalization from './discover/multiscale-renormalization'
+
+// Modality-agnostic pure-discrete sensory lifting, Discrete Tropical H-JEPA, world mapping, hybrid physics & anytime control
+export * as signalAndLifting from './sense/signal-and-lifting'
+export * as discreteTropicalJepa from './sense/discrete-tropical-jepa'
+export * as worldMapAndPhysics from './sense/world-map-and-physics'

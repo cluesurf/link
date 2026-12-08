@@ -13,3 +13,4 @@ import Link.GraphAndPartialOrder
 import Link.RankedPsrAndAtlas
 import Link.TropicalRrtn
 import Link.SelfImprovingDiscovery
+import Link.DiscreteJepaAndSignals
