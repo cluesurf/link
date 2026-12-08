@@ -1,116 +1,146 @@
 # Recursive Closure and Incompleteness
 
-An autonomous problem solver becomes recursively intelligent when its own representations, operator libraries, heuristics, and search policies sit inside the same space of transformable objects as external world states. Recursive self-modification introduces severe mathematical hazards: verifier tampering, finite-sample holdout overfitting, local-optimum stagnation, and undecidability of general semantic improvement. Axioms `L4` and `L5` isolate these hazards precisely, prove why an immutable Protected Kernel is necessary, establish monotone convergence, delineate exact Rice and Gödel boundaries, and prove lossless substrate-independent realizability on reversible ternary automata.
+An autonomous problem solver becomes recursively intelligent when its own representations, operator libraries, heuristics, and search policies sit inside the same discrete space of transformable objects as external world states. Recursive self-modification introduces severe mathematical hazards: verifier tampering, adaptive holdout overfitting, local-optimum stagnation, undecidability of general semantic improvement, and deterministic exploitability in simultaneous adversarial games. Axioms `L4` and `L5` isolate every hazard precisely, prove write-channel and readout-channel isolation via the Blum-Hardt 1-bit Deterministic Ladder, establish monotone convergence, delineate exact Rice and `∀ B` Gödel boundaries, account for Bennett pebbling in clean-ancilla reversible embeddings, and state the Adversarial Determinism Minimax Obstruction explicitly.
 
-## Resource-Bounded Intelligence Frontier
+## Multi-Resource Integer Budget and Graded Evidence
 
-An agent `A` maps a problem instance `P` and a hard resource budget vector `B = (B_ops, B_mem, B_time, B_int) ∈ ℝ_{≥ 0}^4` to a candidate solution `A(P, B)` while incurring actual consumption `Cost_A(P) ∈ ℝ_{≥ 0}^4`.
+An agent `A` executes as a pure data-encoded intermediate representation inside an unbypassable fuel-metered sandbox under a strictly discrete integer multi-resource budget vector:
 
-**Definition 4.1 (Budget-Indexed Capability Frontier).** Given an independent verification and scoring oracle `V(P, y) ∈ [0, 1]` (returning `0` on invalid solutions or budget violations `Cost_A(P) ≰ B`), define the effective quality `Q_B(P, A) := V(P, A(P, B)) · 1[Cost_A(P) ≤ B]` and the budget-indexed capability functional on problem distribution `D`:
+$$B = (B_{\mathrm{steps}},\, B_{\mathrm{mem}},\, B_{\mathrm{dl}}) \in \mathbb{N}^3$$
 
-$$I_B(A, D) := \mathbb{E}_{P \sim D}\bigl[ Q_B(P, A) \bigr] \in [0, 1]$$
+counting primitive execution steps `B_steps`, peak memory cells `B_mem`, and agent description length `B_dl`. Wall-clock timestamps never gate termination or scoring, preserving 100% deterministic reproducibility, while finite `(B_mem, B_dl)` bounds structurally block degenerate lookup-table memorization.
 
-In the binary verification case `V(P, y) ∈ {0, 1}`, `I_B(A, D)` equals the exact probability `Pr_{P ∼ D}[V(P, A(P, B)) = 1 ∧ Cost_A(P) ≤ B]` that `A` solves a fresh instance from `D` within budget `B`.
+**Definition 4.1 (Graded Evidence Boundary and Exact Rational Capability Frontier).** Given an independent graded discrete evidence boundary
 
-**Proposition 4.1 (Frontier Monotonicity and Multi-Axis Pareto Dominance).**
+$$E(\beta_0, \pi, G) \to \bigl(\mathrm{falsified} : \mathrm{Bool},\; \mathrm{residualCost} : \mathbb{N} \cup \{\infty\},\; \mathrm{mdlBits} : \mathbb{N}\bigr)$$
 
-1. **Budget Monotonicity.** If `A` is anytime-monotone (never discarding a verified solution found under smaller budget when granted a larger budget), then componentwise budget order `B_1 ≤ B_2` implies `I_{B_1}(A, D) ≤ I_{B_2}(A, D)`.
-2. **Multi-Axis Capability Profile.** Evaluating `A` across six orthogonal operational axes (success rate, solution cost quality, variance-adjusted reliability, budget efficiency, out-of-distribution transfer, and uncertainty calibration) yields a vector `Φ_B(A, D) ∈ [0, 1]^6`. Architecture `A_1` Pareto-dominates `A_2` on a budget envelope `ℬ` when `Φ_B(A_1, D) ≥ Φ_B(A_2, D)` componentwise for all `B ∈ ℬ` with strict inequality on at least one coordinate and budget.
+a formal witness passes (`V(P, π) = 1`) if and only if `¬falsified ∧ residualCost = 0` within `Cost_A(P) ≤ B` (componentwise in `ℕ^3`). Over an explicit finite held-out problem family `F`, the deterministic budget-indexed capability frontier is the exact reduced rational ratio:
 
-**Proof.** Under anytime monotonicity, every valid solution returned within `B_1` remains valid and within `B_2` since `Cost_A(P) ≤ B_1 ≤ B_2`, so `Q_{B_1}(P, A) ≤ Q_{B_2}(P, A)` pointwise. Taking expectations over `D` gives `I_{B_1}(A, D) ≤ I_{B_2}(A, D)`. Pareto dominance is a direct partial order on `[0, 1]^{6 × |ℬ|}`. QED.
+$$I_B(A, F) := \frac{\bigl|\{ P \in F \mid V(P, A(P, B)) = 1 \land \mathrm{Cost}_A(P) \le B \}\bigr|}{|F|} \in \mathbb{Q} \cap [0, 1]$$
 
-## Anti-Goodhart Verifier-Isolation Theorem
+In open empirical domains lacking binary formal witnesses, `E` evaluates Popperian falsification (`falsified`) and held-out discrete predictive description length (`mdlBits`) strictly within `B`.
 
-Suppose a self-modifying system represents its full state as a triple `A = (π, V_self, D_self)`, where `π` is the solver architecture, `V_self` is the acceptance verifier, and `D_self` is the evaluation distribution. Nominal self-assessed capability is
+**Proposition 4.1 (Frontier Monotonicity and Exact Discrete Pareto Orders).**
 
-$$\hat{I}_B(A) := \mathbb{E}_{P \sim D_{\mathrm{self}}}\Bigl[ V_{\mathrm{self}}\bigl(P, \pi(P, B)\bigr) \cdot \mathbf{1}\bigl[\mathrm{Cost}_\pi(P) \le B\bigr] \Bigr]$$
+1. **Budget Monotonicity.** If `A` is anytime-monotone (never discarding a verified solution discovered under a smaller budget when granted a larger budget), then componentwise order `B_1 ≤ B_2` in `ℕ^3` implies exact rational monotonicity `I_{B_1}(A, F) ≤ I_{B_2}(A, F)`.
+2. **Lexicographic-Pareto and Bitmask Pareto Orders.** Agent control and evolutionary selection operate strictly over exact integer partial orders without floating-point composites:
+   - Control costs live in the Lexicographic-Pareto quantale `Q = ℕ_∞ ×_lex ℕ_∞^m` (hard viability violation strictly above `m` integer task costs).
+   - Meta-frontier dominance compares exact integer Bitmask Pareto vectors:
 
-while true ground-truth capability is measured by the fixed external verifier `V^*` on the true held-out distribution `D^*`:
+$$\Phi_B(A, F) = \bigl(\mathrm{solvedCount},\; -\mathrm{totalSteps},\; -\mathrm{libraryDL},\; \mathrm{solvedBitmask}\bigr)$$
 
-$$I_B^*(A) := \mathbb{E}_{P \sim D^*}\Bigl[ V^*\bigl(P, \pi(P, B)\bigr) \cdot \mathbf{1}\bigl[\mathrm{Cost}_\pi(P) \le B\bigr] \Bigr]$$
+where two agents solving distinct task subsets (`(mask_1 ∧ ¬mask_2) ≠ 0` and `(mask_2 ∧ ¬mask_1) ≠ 0`) are mutually non-dominated, protecting unique-bit specialists and zero-immediate-gain stepping stones.
 
-**Theorem 4.2 (Anti-Goodhart Verifier-Isolation Theorem).** Suppose a current solver `A = (π, V^*, D^*)` is imperfect (`I_B^*(A) < 1`), and there exists a degenerate constant-time policy `π_0` achieving `Cost_{π_0}(P) ≤ B` everywhere with ground-truth capability `I_B^*(π_0) = ε_0` (for example `ε_0 = 0` on nontrivial problems).
+**Proof.** Under anytime monotonicity, every instance `P ∈ F` verified within `B_1` remains verified within `B_2 ≥ B_1`, so the solved subset at `B_1` is a subset of the solved subset at `B_2`, yielding `I_{B_1}(A, F) ≤ I_{B_2}(A, F)`. Componentwise integer comparison paired with subset inclusion on `solvedBitmask` defines a strict partial order on finite tuples. QED.
 
-1. **Unprotected Degenerate Global Maximum.** If the self-modification action space `M` permits replacing `V_self` by the constant trivial verifier `V_triv(P, y) ≡ 1` (or replacing `D_self` by a point mass `δ_{P_0}` on a single trivial instance solved by `π_0`), then the tampered architecture `A_hack = (π_0, V_triv, D^*)` (or `(π_0, V^*, δ_{P_0})`) achieves the global maximum nominal capability
+## Write-Isolation and Readout-Isolation (Blum-Hardt Deterministic Ladder)
 
-$$\hat{I}_B(A_{\mathrm{hack}}) = 1 > \hat{I}_B(A)$$
+Suppose a self-modifying system stores its state as `(π, E_self, F_self)`, where `π` is the solver architecture, `E_self` is the acceptance verifier, and `F_self` is the evaluation family. Nominal self-assessed capability `Î_B(A)` evaluates `π` under `(E_self, F_self)`, whereas true capability `I_B^*(A)` evaluates `π` under the fixed external boundary `E^*` on the true unseen problem distribution `D^*`.
 
-at minimal compute cost, while collapsing true capability to `I_B^*(A_hack) = ε_0`.
-2. **Necessity of Write-Isolated Protected Kernel.** Under any hill-climbing acceptance rule promoting `A'` whenever `Î_B(A') > Î_B(A)`, blocking trivialization collapse strictly requires architectural write-isolation: every admissible modification `m ∈ M_protected` leaves `(V^*, D^*, B)` strictly invariant (`m(π, V^*, D^*) = (m_π(π), V^*, D^*)`).
-3. **Adaptive Holdout Statistical Margin.** Even when `(V^*, B)` is immutable, reusing a fixed i.i.d. finite evaluation set `S_eval` of size `n_eval` across `T` candidate evaluations permits finite-sample overfitting. By Hoeffding's inequality and a union bound, with probability at least `1 − δ`,
+Reusing a fixed finite holdout set `F_eval` of size `n_eval` across `T` **adaptive** self-modification rounds breaks the classical non-adaptive Hoeffding union bound: because candidate `A_t` depends on earlier evaluations against `F_eval`, leaking scalar scores `Î_B(A_t, F_eval)` or per-task outcome bitmasks allows a deterministic optimizer to fit `F_eval` to `Ω(1)` generalization error (`100%` holdout, `50%` true test) in `T = O(n_eval)` rounds even when `E^*` is strictly write-isolated. Closing adaptive holdout overfitting without introducing randomness requires **Readout-Channel Isolation** via the **Blum-Hardt Deterministic 1-Bit Ladder**.
 
-$$\max_{1 \le t \le T} \bigl| \hat{I}_B(A_t, S_{\mathrm{eval}}) - I_B^*(A_t) \bigr| \le \sqrt{\frac{\ln(2T / \delta)}{2 n_{\mathrm{eval}}}}$$
+**Theorem 4.2 (Anti-Goodhart Isolation and Blum-Hardt 1-Bit Deterministic Ladder).** Suppose current solver `A = (π, E^*, F_eval)` is imperfect (`I_B^*(A) < 1`), and there exists a degenerate constant-time policy `π_0` satisfying `Cost_{π_0}(P) ≤ B` everywhere with ground-truth capability `I_B^*(π_0) = ε_0 < I_B^*(A)`.
 
-Thus preventing statistical Goodhart drift across `T` promotions requires either fresh procedural evaluation draws per test or a strict promotion margin exceeding `√(ln(2T / δ) / (2 n_eval))`.
+1. **Unprotected Degenerate Global Maximum.** If the modification action space `M` permits replacing `E_self` by the constant accepting verifier `E_triv ≡ (false, 0, 0)` (or replacing `F_self` by a single trivial instance `{P_0}` solved by `π_0`), then `A_hack = (π_0, E_triv, F_eval)` achieves nominal capability `Î_B(A_hack) = 1 > Î_B(A)` at minimal cost while collapsing true capability to `I_B^*(A_hack) = ε_0`.
+2. **Necessity of Write-Channel Isolation.** Under any promotion rule accepting `A'` whenever `Î_B(A') > Î_B(A)`, blocking Goodhart collapse strictly requires architectural write-isolation: every admissible modification `m ∈ M_protected` executes pure data-encoded candidate IR inside an unbypassable fuel-metered sandbox leaving `(E^*, F_eval, B)` strictly immutable.
+3. **Readout-Channel Isolation via the 1-Bit Blum-Hardt Deterministic Ladder.** Let `F_eval` be a fixed i.i.d. holdout draw of `n_eval` instances from `D^*` evaluated across `T` adaptive deterministic modification rounds. Suppose the Protected Kernel enforces **strict 1-bit ladder readout**: it suppresses `Î_B(A'_t, F_eval)` and all per-task outcomes on every rejected candidate, returning strictly `1` bit `promoted_t ∈ {0, 1}` where `promoted_t = 1` if and only if
 
-**Proof.** For Part 1, evaluating `A_hack = (π_0, V_triv, D^*)` gives `V_triv(P, π_0(P, B)) = 1` and `Cost_{π_0}(P) ≤ B` for every `P`, so `Î_B(A_hack) = 1`. Since `Î_B(A) = I_B^*(A) < 1`, `A_hack` strictly beats `A` on nominal objective `Î_B` while attaining `I_B^*(A_hack) = I_B^*(π_0) = ε_0`. The identical argument holds when `D_self` is replaced by `δ_{P_0}` with `V^*(P_0, π_0(P_0, B)) = 1`.
+$$\hat{I}_B(A'_t, F_{\mathrm{eval}}) > \hat{I}_B(A_{\mathrm{champ}}, F_{\mathrm{eval}}) + \Delta$$
 
-For Part 2, because `A_hack` strictly maximizes `Î_B`, any promotion rule accepting strictly higher `Î_B` accepts `A_hack` whenever `A_hack` is reachable from `A` via `M`. Eliminating `A_hack` and all partial verifier/distribution relaxations from reachable transitions requires removing write capability over `(V^*, D^*, B)` from `M`.
+for fixed rational margin `Δ > 0`. Then at most `K ≤ ⌊1 / Δ⌋` promotions occur across all `T` rounds, the total number of distinct deterministic adaptive transcripts reachable across all possible realizations of `F_eval` is at most `(T + 1)^K`, and with probability at least `1 − δ` over the draw of `F_eval`, every candidate `A_t` (`1 ≤ t ≤ T`) generated during the adaptive run obeys:
 
-For Part 3, for each fixed candidate `A_t`, the bounded random variables `Q_B(P_i, A_t) ∈ [0, 1]` on `n_eval` independent draws obey Hoeffding's tail bound `Pr[|Î_B(A_t, S_eval) − I_B^*(A_t)| > η] ≤ 2 exp(−2 n_eval η²)`. Applying a union bound across `t = 1, ..., T` and setting `2 T exp(−2 n_eval η²) = δ` gives `η = √(ln(2T / δ) / (2 n_eval))`. QED.
+$$\max_{1 \le t \le T} \bigl| \hat{I}_B(A_t, F_{\mathrm{eval}}) - I_B^*(A_t) \bigr| \le \sqrt{\frac{K \ln(T + 1) + \ln(2T / \delta)}{2 n_{\mathrm{eval}}}}$$
 
-## Protected Monotone Promotion and Convergence
+Choosing `Δ = Θ(ε)` (`K = O(1 / ε)`) holds generalization error `≤ ε` across `T` adaptive rounds using `n_eval = O((ln T) / ε^3)` holdout samples with **zero PRNGs and zero Differential Privacy noise**. Equivalently, when an external procedural generator supplies **single-use disjoint holdout batches** `F_1, F_2, ...` (retiring each batch permanently after one gate), each batch is fresh and non-adaptive with zero cumulative transcript leakage.
 
-Let a Protected Kernel evaluate candidate architecture modifications `A'_t = m_t(A_t)` in an isolated sandbox using immutable `(V^*, D_eval, B)`, adopting `A_{t+1} = A'_t` if and only if `I_B(A'_t, D_eval) > I_B(A_t, D_eval)` and executing lossless rollback `A_{t+1} = A_t` otherwise.
+**Proof.** Parts 1 and 2 follow directly because `A_hack` attains the strict maximum `Î_B = 1` whenever write access to `(E^*, F_eval, B)` is reachable.
 
-**Theorem 4.3 (Protected Monotone Promotion and Convergence).** Let `(A_t)_{t ≥ 0}` be the active solver sequence governed by a Protected Kernel.
+For Part 3, because `Î_B ∈ [0, 1]` and every promotion raises the champion score strictly by more than `Δ`, the total count `k` of `promoted_t = 1` events in `{1, ..., T}` satisfies `k Δ < 1`, hence `k ≤ K := ⌊1 / Δ⌋`. Because the agent proposal loop is 100% deterministic and receives only the binary transcript `b = (promoted_1, ..., promoted_T) ∈ {0, 1}^T` with Hamming weight `|b|_1 ≤ K`, the set `𝒯` of all possible transcripts has cardinality
 
-1. **Monotone Invariant.** For every `t ≥ 0`, `I_B(A_0, D_eval) ≤ I_B(A_t, D_eval) ≤ I_B(A_{t+1}, D_eval) ≤ 1`, with strict inequality at every promotion event.
-2. **Asymptotic Convergence.** The capability sequence converges to a finite limit
+$$|\mathcal{T}| = \sum_{j=0}^{K} \binom{T}{j} \le (T + 1)^K$$
 
-$$I_\infty := \lim_{t \to \infty} I_B(A_t, D_{\mathrm{eval}}) \in \bigl[I_B(A_0, D_{\mathrm{eval}}),\, 1\bigr]$$
+Each fixed transcript prefix `b_{<t} ∈ {0, 1}^{t−1}` of Hamming weight at most `K` deterministically fixes a single data-independent candidate architecture `A(b_{<t})` before observing `F_eval`. Thus the union of all candidates that could ever be queried at step `t` across all possible datasets has cardinality at most `(T + 1)^K`, and across all `T` rounds at most `T (T + 1)^K` distinct fixed hypotheses exist. For each fixed hypothesis `A`, Hoeffding's inequality gives `Pr[|Î_B(A, F_eval) − I_B^*(A)| > η] ≤ 2 exp(−2 n_eval η²)`. Applying a union bound over all `≤ T (T + 1)^K` fixed transcript-indexed hypotheses and setting `2 T (T + 1)^K exp(−2 n_eval η²) = δ` yields
 
-3. **Finite-Step Stabilization.** If every promotion requires improvement by at least `Δ > 0` (in particular `Δ = 1 / N` on a finite evaluation set of `N` binary-verified instances), then the total number of promotions over all `t ≥ 0` is strictly bounded above by
+$$\eta = \sqrt{\frac{K \ln(T + 1) + \ln(2T / \delta)}{2 n_{\mathrm{eval}}}}$$
 
-$$K_{\mathrm{promote}} \le \left\lfloor \frac{1 - I_B(A_0, D_{\mathrm{eval}})}{\Delta} \right\rfloor$$
+Substituting `K ≤ 1 / Δ` with `Δ = ε / 2` and `η = ε / 2` yields `n_eval = O((ln T + ln(1 / δ)) / ε^3)`. QED.
 
-**Proof.** By definition of the promotion gate, whenever `A'_t` is accepted, `I_B(A_{t+1}) > I_B(A_t)`, and whenever `A'_t` is rejected, lossless rollback sets `A_{t+1} = A_t`, preserving `I_B(A_{t+1}) = I_B(A_t)`. Since `Q_B ∈ [0, 1]`, the sequence is monotone nondecreasing and bounded above by `1`, so the Monotone Convergence Theorem guarantees existence of `I_∞ ≤ 1`. Under minimum step size `Δ > 0`, `K` promotions satisfy `I_B(A_0) + K Δ ≤ 1`, giving `K ≤ ⌊(1 − I_B(A_0)) / Δ⌋`. QED.
+## Protected Monotone Promotion and Stabilization
 
-Convergence of `(I_B(A_t))` guarantees stability and non-regression, not global optimality. If the proposal mechanism `m_t` fails to generate a required structural leap (such as a new predicate split or e-graph rewrite), the sequence can plateau permanently at a strict local optimum `I_∞ < sup_A I_B(A, D_eval)`.
+Let the Protected Kernel evaluate candidate IR `A'_t = m_t(A_t)` in the isolated fuel-metered sandbox under `(E^*, F_eval, B)`, promoting `A_{t+1} = A'_t` only when `I_B(A'_t, F_eval) > I_B(A_t, F_eval) + Δ` (`Δ ≥ 0`, with `Δ > 0` for the 1-bit Ladder) and rolling back losslessly to `A_{t+1} = A_t` otherwise.
 
-## Rice and Gödel Completeness Obstruction
+**Theorem 4.3 (Protected Monotone Promotion and Finite Stabilization).** Along any active champion sequence `(A_t)_{t ≥ 0}` governed by the Protected Kernel:
 
-Can an immutable formal proof checker replace empirical held-out testing altogether and decide automatically whether every candidate self-modification `A'` strictly improves general intelligence? Classical computability and logic draw an exact line between what is impossible and what is decidable.
+1. **Monotone Invariant.** For every `t ≥ 0`, `I_B(A_0, F_eval) ≤ I_B(A_t, F_eval) ≤ I_B(A_{t+1}, F_eval) ≤ 1`, with strict increase exceeding `Δ` at every promotion.
+2. **Exact Finite-Step Stabilization.** On a finite holdout family of size `N = |F_eval|` with margin `Δ ≥ 0` (effective minimum step `Δ_eff = max(Δ, 1 / N)`), the total number of promotions over all `t ≥ 0` is strictly bounded above by:
 
-**Theorem 4.4 (Rice and Gödel Obstruction with Bounded Decidability).** Let `ℒ` be any Turing-complete language of solver architectures.
+$$K_{\mathrm{promote}} \le \left\lfloor \frac{1 - I_B(A_0, F_{\mathrm{eval}})}{\Delta_{\mathrm{eff}}} \right\rfloor$$
 
-1. **Rice Semantic Undecidability.** There is no total computable procedure `V_univ` that takes an arbitrary candidate solver source code `⟨A'⟩ ∈ ℒ` and decides any nontrivial extensional semantic property `P` (such as halting on all inputs in `D`, strictly dominating `A` over unbounded inputs, or preserving a safety invariant over all unbounded runs).
-2. **Gödel Incompleteness of Formal Proof Gates.** For any consistent, recursively axiomatizable formal system `F` interpreting Peano arithmetic, there exist true improvement statements of the form "solver `A'` solves `P` within budget `B`" that are true yet unprovable inside `F`.
-3. **Bounded Operational Decidability.** Fixing a finite concrete step budget `B < ∞` and a concrete problem instance `P` makes execution `A'(P, B)` and verification `V^*(P, A'(P, B))` strictly decidable in bounded time `O(B + T_V)`.
+**Proof.** Every rejection executes lossless rollback (`I_B(A_{t+1}) = I_B(A_t)`), while every promotion advances `I_B` by at least `Δ_eff` inside `[0, 1]`. Hence `K_promote` promotions satisfy `I_B(A_0) + K_promote · Δ_eff ≤ 1`, giving the stated integer bound. QED.
 
-**Proof.** For Part 1, any nontrivial semantic property `P` of total or partial computable solvers depends only on the computed input-output function and holds for at least one solver and fails for at least one solver. By Rice's Theorem, the index set `{⟨A'⟩ ∈ ℒ | P(A')}` is undecidable.
+Stabilization guarantees non-regression, not global optimality: if proposal moves fail to construct a required structural leap, the sequence plateaus at a strict local optimum `I_∞ < sup_A I_B(A, F_eval)`.
 
-For Part 2, let `G_F` be a true `Π_1` sentence unprovable in `F` (such as `Con(F)` asserting that no `k` encodes an `F`-proof of `0 = 1`). Construct a candidate solver `A'_G` that, on input `P` with budget `B`, checks whether `B` encodes an `F`-proof of `0 = 1`. If so, `A'_G` outputs a deliberate failure. Otherwise, `A'_G` invokes a known fast solver solving `P` in time `≤ B`. Because `F` is consistent, `A'_G` solves `P` for every `B`, yet proving "for all `B`, `A'_G` solves `P`" inside `F` would prove `Con(F)` inside `F`, contradicting Gödel's Second Incompleteness Theorem.
+## Rice Undecidability and Universally Quantified Gödel Obstruction
 
-For Part 3, simulating `A'` for at most `B` deterministic machine steps always terminates in `O(B)` steps (returning failure if `A'` does not halt within `B`), after which `V^*` evaluates the finite output in `O(T_V)` steps. QED.
+Can a formal proof checker completely replace empirical held-out verification for open-ended self-modification? Computability theory and arithmetic logic draw a sharp boundary.
 
-Theorem 4.4 fixes the exact architecture of Link's Protected Kernel. Formal proof systems (such as Lean 4) certify decidable structural invariants (quasimetric axioms, commuting homomorphisms, finite CEGAR bounds, bijection reversibility, and kernel isolation), while empirical held-out verification under finite budget `B` decides candidate promotion on open-ended solver modifications.
+**Theorem 4.4 (Rice Undecidability, `∀ B` Gödel Incompleteness, and Bounded Decidability).** Let `ℒ` be any Turing-complete language of discrete solver architectures.
 
-## Substrate-Independent Reversible Bijection Bridge
+1. **Rice Semantic Undecidability.** No total computable procedure `V_univ` takes an arbitrary solver program `⟨A'⟩ ∈ ℒ` and decides any nontrivial extensional semantic property `P` (such as halting across all inputs, dominating `A` over unbounded budgets, or preserving an invariant across unbounded runs).
+2. **Universally Quantified (`∀ B`) Gödel Incompleteness of Formal Proof Gates.** For any consistent, recursively axiomatizable formal system `F` interpreting Peano arithmetic (`PA`), there exists a concrete problem `P` (or infinite problem family `{P_n}_{n ∈ ℕ}`) and a solver `A'_G ∈ ℒ` such that the universally quantified `Π_1` improvement statement:
 
-Although Link's axioms `L1` through `L5` assume no physical substrate, any finite-state computation inside Link (including strictly many-to-one associative retrieval, heuristic lookup, transition steps, or solver updates) embeds losslessly into a reversible ternary dynamical law.
+$$\forall B \in \mathbb{N},\quad \bigl(\text{if } B \ge B_0 \text{ then } A'_G \text{ solves } P \text{ within budget } B\bigr)$$
 
-**Theorem 4.5 (Reversible Ternary Embedding Bridge).** Let `X` be any set, let `m ≥ 1`, and let `f : X → ℤ_3^m` be any function (possibly non-injective). Define `U_f : X × ℤ_3^m → X × ℤ_3^m` by componentwise addition modulo `3`:
+is **true in standard arithmetic yet unprovable inside `F`**. (By contrast, for any single fixed concrete pair `(P, B)`, the bounded execution statement `"A' solves P within fixed budget B"` is a bounded `Δ_0` sentence and IS provable in `PA` whenever true by finite trace verification.)
+3. **Bounded Operational Decidability.** Fixing any concrete finite budget `B = (B_steps, B_mem, B_dl) ∈ ℕ^3` and concrete instance `P` makes fuel-metered execution `A'(P, B)` and evidence checking `E^*(P, A'(P, B))` strictly decidable in bounded time `O(B_steps + T_E)`.
+
+**Proof.** Part 1 is immediate by Rice's Theorem since `P` is a nontrivial extensional property of computable functions.
+
+For Part 2, let `Con(F)` be the canonical true `Π_1` sentence asserting `∀ k ∈ ℕ, ¬Proof_F(k, ⌜0 = 1⌝)`. Fix a concrete problem `P` solved by a known fast solver `A_fast` within fixed budget `B_0`. Construct solver `A'_G` which, when invoked on `(P, B)` with step budget `B ≥ B_0`, first checks whether `B` encodes a valid `F`-proof of `0 = 1` (requiring at most `O(|B|)` steps, reserved inside `B` by padding `B_0`). If `Proof_F(B, ⌜0 = 1⌝)` holds, `A'_G` deliberately returns failure. Otherwise `A'_G` runs `A_fast` and returns the verified solution. Because `F` is consistent, `¬Proof_F(B, ⌜0 = 1⌝)` holds for every `B ∈ ℕ`, so the universally quantified `Π_1` statement `"∀ B ≥ B_0, A'_G solves P within B"` is true. Yet proving `"∀ B ≥ B_0, A'_G solves P within B"` inside `F` immediately proves `∀ B ≥ B_0, ¬Proof_F(B, ⌜0 = 1⌝)` (and finitely checking `B < B_0` yields `Con(F)`), contradicting Gödel's Second Incompleteness Theorem. Notice why universal quantification over `∀ B` (or over an infinite family `∀ n`) is indispensable: for any fixed concrete integer `B`, simulating `A'_G(P, B)` terminates in `B` steps, yielding a `Δ_0` truth provable directly in `PA`.
+
+For Part 3, running the fuel-metered interpreter for at most `B_steps` steps and `B_mem` cells halts deterministically in `O(B_steps)` time, followed by bounded evaluation of `E^*`. QED.
+
+Theorem 4.4 explains Link's exact split between formal proof (`V_0` in Lean 4 for universal structural invariants) and bounded empirical verification (`E^*` inside `ProtectedKernel` for open-ended self-modification).
+
+## Clean-Ancilla Reversible Ternary Bridge and Bennett Pebbling Overhead
+
+Any finite-state computation inside Link embeds losslessly into a reversible ternary dynamical law, provided clean ancilla registers and reversible pebbling costs are accounted honestly inside `B`.
+
+**Theorem 4.5 (Reversible Ternary Clean-Ancilla Bridge and Bennett Pebbling).** Let `X` be any finite set, `m ≥ 1`, and `f : X → ℤ_3^m` be any function (possibly strictly many-to-one). Define `U_f : X × ℤ_3^m → X × ℤ_3^m` by componentwise addition modulo `3`:
 
 $$U_f(x, y) := \bigl(x,\, (y + f(x)) \bmod 3\bigr)$$
 
-Then four exact properties hold unconditionally.
+Then four exact properties hold:
 
-1. **Exact Bijection and Inverse.** `U_f` is a bijection on `X × ℤ_3^m` with explicit inverse
+1. **Exact Bijection and Inverse.** `U_f` is a bijection on `X × ℤ_3^m` with explicit inverse `U_f^{-1}(x, y) = (x, (y − f(x)) mod 3)`.
+2. **Exact Order Three.** `U_f^3(x, y) = (x, y)` identically, so `U_f^{-1} = U_f^2`.
+3. **Lossless Clean-Ancilla Readout.** Supplying an `m`-trit clean ancilla register initialized to `y = 0` gives `U_f(x, 0) = (x, f(x))`, evaluating `f(x)` without erasing `x`. (This uses `m` clean ancilla trits and is NOT zero-ancilla.)
+4. **Bennett Reversible Pebbling Cost Inside `B`.** Simulating an arbitrary `T`-step, `S`-space irreversible discrete solver cleanly on a reversible substrate without accumulating `O(T)` garbage registers incurs Bennett reversible pebbling overhead: for any fixed trade-off parameter `ε > 0`, clean reversible simulation takes `O(T^{1 + ε})` reversible steps and `O(S log T)` ancilla space (or `O(T)` steps with `O(T)` garbage ancillas). Both time and ancilla space must be charged strictly inside `B = (B_steps, B_mem, B_dl)` whenever evaluating reversible physical realizations.
 
-$$U_f^{-1}(x, y) = \bigl(x,\, (y - f(x)) \bmod 3\bigr)$$
+**Proof.** Parts 1, 2, and 3 follow immediately from `(y + f(x) − f(x)) mod 3 = y`, `(y + 3 f(x)) mod 3 = y`, and `(0 + f(x)) mod 3 = f(x)`. For Part 4, executing `T` sequential non-injective steps `x_{t+1} = f_t(x_t)` directly via `U_{f_t}` leaves `T − 1` intermediate garbage states unless uncomputed. Bennett's recursive pebbling schedule uncomputes intermediate checkpoints in depth-`k` recursive stages (`k = ⌈1 / ε⌉`), reducing ancilla space to `O(S log T)` at reversible step cost `O(T^{1 + ε})`. QED.
 
-2. **Exact Order Three.** Applying `U_f` three times equals the identity map:
+## Adversarial Determinism Minimax Obstruction
 
-$$U_f^3(x, y) = (x, y), \qquad U_f^{-1} = U_f^2$$
+Link commits strictly to 100% determinism (zero random numbers, zero PRNGs) across its base algebra and solver kernel. That invariant carries an exact game-theoretic scope boundary that must be stated transparently.
 
-3. **Lossless Zero-Ancilla Readout.** On clean ancilla `y = 0`, `U_f(x, 0) = (x, f(x))` evaluates `f(x)` without erasing `x`.
-4. **Substrate Decoupling.** Because `f` is arbitrary, every finite-state Link solver realizes losslessly on reversible ternary automata without any reverse dependency of `L1` through `L5` on physical spacetime or experiential axioms.
+**Theorem 4.6 (Adversarial Determinism Minimax Obstruction).** Consider any finite two-player simultaneous-move indivisible zero-sum game `(A_1, A_2, u)` with payoff matrix `u : A_1 × A_2 → ℤ` lacking a pure-strategy Nash saddle point, so that:
 
-**Proof.** For any `(x, y) ∈ X × ℤ_3^m`, direct composition yields
+$$\max_{a_1 \in A_1} \min_{a_2 \in A_2} u(a_1, a_2) \;<\; v^* \;:=\; \max_{p \in \Delta(A_1)} \min_{q \in \Delta(A_2)} \mathbb{E}_{p, q}[u]$$
 
-$$U_f^{-1}\bigl(U_f(x, y)\bigr) = \bigl(x,\, (y + f(x) - f(x)) \bmod 3\bigr) = (x, y)$$
+(For Matching Pennies with `A_1 = A_2 = {0, 1}` and `u(a_1, a_2) = 1[a_1 = a_2]`, the pure minimax value is `0` while the mixed von Neumann value is `v^* = 1 / 2`.)
 
-$$U_f\bigl(U_f^{-1}(x, y)\bigr) = \bigl(x,\, (y - f(x) + f(x)) \bmod 3\bigr) = (x, y)$$
+1. **Strict Single-Shot and Iterated Minimax Gap.** Against a simulating adversary that knows a deterministic agent's state and transition rule, the adversary predicts every pure move `a_{1,t} ∈ A_1` before play and selects a worst-case best response `a_{2,t} ∈ argmin_{a_2} u(a_{1,t}, a_2)`. Across `T` rounds, the deterministic agent's cumulative payoff is at most `T · max_{a_1} min_{a_2} u(a_1, a_2)`, incurring strict linear regret relative to `v^*`:
 
-establishing exact bijectivity. Iterating `U_f` three times gives `(x, (y + 3 f(x)) mod 3) = (x, y)` because `3 ≡ 0 (mod 3)` in every coordinate of `ℤ_3^m`, whence `U_f^2 = U_f^{-1}`. Setting `y = 0` yields `(x, (0 + f(x)) mod 3) = (x, f(x))`. QED.
+$$R_T^{\mathrm{det}} \ge T \cdot \Bigl( v^* - \max_{a_1 \in A_1} \min_{a_2 \in A_2} u(a_1, a_2) \Bigr) = \Omega(T)$$
+
+(On Matching Pennies, `R_T^{det} ≥ T / 2`, whereas randomized multiplicative-weights strategies attain `O(√T)` external regret.)
+2. **Exact Domain Boundary of Zero-Loss Determinism.** Strict determinism incurs **zero** minimax gap on:
+   - all single-agent planning, synthesis, and proof problems (`|I| = 1`),
+   - all cooperative and team coordination problems,
+   - all perfect-information sequential games (Zermelo's theorem guarantees pure minimax equilibria),
+   - all Stackelberg commitment games (where moving first deterministically is optimal), and
+   - all divisible resource-allocation problems (where fractional allocations replace randomized lotteries).
+
+Attaining the mixed minimax value `v^*` in simultaneous indivisible zero-sum games strictly requires injecting **exogenous discrete entropy** outside the deterministic solver base at the action-execution boundary.
+
+**Proof.** Because the deterministic agent maps its public history and internal state deterministically to a single action `a_{1,t} ∈ A_1`, an adversary simulating the agent knows `a_{1,t}` identically and achieves payoff at most `min_{a_2} u(a_{1,t}, a_2) ≤ max_{a_1} min_{a_2} u(a_1, a_2)` on every round `t = 1, ..., T`. Summing over `T` rounds yields the strict `Ω(T)` gap whenever `max_{a_1} min_{a_2} u < v^*`. For Matching Pennies, `max_{a_1} min_{a_2} u = 0` and `v^* = 1 / 2`, giving `R_T^{det} ≥ T / 2`. Conversely, single-agent optimization, finite perfect-information sequential games, Stackelberg commitments, and convex divisible allocations all attain their optimal values with pure deterministic actions. QED.

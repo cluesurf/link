@@ -1,82 +1,80 @@
-# Discovering the General Model of Intelligence and How Intelligence Evolves
+# How Intelligence Evolves and Discovers
 
-This note lays out the scientific methodology for discovering the minimal general model of intelligence (defined as resource-bounded problem-solving capability) and the concrete mechanisms by which an intelligent system can evolve, avoid stagnation, and discover genuinely new concepts, algorithms, and representational frameworks.
+This note outlines the scientific methodology behind Link's minimal discrete model of general intelligence (defined as resource-bounded problem-solving capability), the four exhaustive structural levers that compress discovery cost, five mathematical traps that stall evolution alongside their Base v2 escapes, and the falsifiable `E0 → E9` scaffolding-removal ladder.
 
-## 1. The Shannon-Turing Methodology for Discovering the Base Model
+## 1. The Shannon-Turing Methodology
 
-Shannon did not discover information theory by listing thirty telecommunications engineering tricks, and Turing did not discover computability by copying biological tissue. Both isolated the **minimal mathematical invariant** shared by every instance of the phenomenon, proved exact **conservation and impossibility bounds**, and tested every candidate extension against falsifying counterexamples.
+Information theory and computability did not emerge by cataloging thirty engineering heuristics or imitating biological tissue. Both isolated the **minimal mathematical invariant** shared across every realization of the phenomenon, proved exact **conservation and impossibility walls**, and refined the base whenever a counterexample broke it.
 
-Applying that exact method to intelligence as problem-solving capability separates three fundamentally distinct distances on any weighted directed problem space `(S, Mor, C_exec)`:
+Applying that exact discipline to intelligence separates three distinct distances on any discrete action-game space `((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`:
 
-1. **Surface distance `d_S(s, g)`**: How close two states appear under a raw representation or embedding (symmetric, blind to bottlenecks and one-way transitions).
-2. **Transformational distance `d_T(s, g) = d*(s, g)`**: The minimum primitive execution cost along any admissible path or policy from `s` to `g` (an extended directed Lawvere quasimetric where `d*(s, g) ≠ d*(g, s)` and unreachable pairs have distance `∞`).
-3. **Discovery cost `d_C(A, P)`**: The computational work an agent `A` must expend to *find and verify* an admissible solution `γ` to problem `P`.
+1. **Surface distance `d_S(s, g)`**: raw observational or syntactic discrepancy (symmetric, blind to bottlenecks and one-way traps).
+2. **Transformational distance `d_T(s, g) = d*(s, g)`**: minimum primitive execution cost along any admissible trajectory (or minimax `r`-plausible contingent policy tree `π` under partial observation), living in the discrete Lawvere quantale `ℕ ∪ {∞}` (or Lexicographic-Pareto `ℕ_∞ ×_lex ℕ_∞^m`).
+3. **Discovery cost `d_C(A, P)`**: exact integer work `(B_steps, B_mem, B_dl)` an agent `A` expends to discover and verify a valid solution `π` to problem `P`.
 
-A fundamental clarification follows immediately. An agent rarely changes the underlying laws of the domain (`d_T`), and surface proximity (`d_S`) often misleads it. **Intelligence is the structured compression of discovery cost `d_C` across unseen problem distributions `D` under a finite budget `B`, measured by the capability frontier `I_B(A, D) = Pr_{P ~ D}[C_A(P) ≤ B]`.**
+An agent rarely alters the external transition laws (`d_T`), and surface proximity (`d_S`) routinely misleads it. **Intelligence is the structured compression of discovery cost `d_C` across unseen problem families `F` under pure integer budget `B = (B_steps, B_mem, B_dl)`, measured by the exact rational capability frontier `I_B(A, F)`.**
 
 ## 2. The Four Exhaustive Discovery Levers
 
-By the No-Free-Lunch Conservation Theorem, no deterministic solver outperforms blind enumeration across uniformly random unstructured problems. Strictly above-chance intelligence is therefore possible if and only if the agent exploits structure in `D` through four mathematically distinct levers:
+By exact finite adaptive No-Free-Lunch conservation (Theorem 2.4), no non-repeating deterministic solver beats blind enumeration on uniformly permuted unstructured problems. Every above-chance gain exploits domain regularity through four distinct Base v2 levers:
 
-| Lever | Formal Mechanism | What Cost It Shrinks | Mathematical Guarantee |
+| Lever | Base v2 Mechanism | Cost Reduced | Mathematical Guarantee |
 | --- | --- | --- | --- |
-| **1. Quotient & Distinction (`E: S → Z`)** | Behavioral bisimulation `∼_bisim`, Crutchfield causal states `ε(h)`, and CEGAR predicate splitting | State-space size (`|S| → |S / ∼_bisim|`) | Unique minimal sound state count; CEGAR terminates in `≤ |S| - 1` splits on finite spaces |
-| **2. Asymmetric Geometry (`D(s, g)`)** | Lawvere-Yoneda `1`-Lipschitz potentials `d_θ(s, g) ≤ d*(s, g)` and successor measures `M^π` | Search branching (`O(b^d)` toward guided descent) | Exact Yoneda isometry with `∞` states via monus `a ∸ b`; admissible and consistent heuristics |
-| **3. Path & Skill Compression (`L → L ∪ {m}`)** | Wake-sleep library learning, macro-options, hierarchical Skill-JEPA | Description length `DL_L(γ)` and search horizon `H → H/k` | Levin amplification `2^{ΔDL}` on discovery speed; chaotic rollout exponent shrinks `L_F^H → L_F^{H/k}` |
-| **4. Equational & Analogical Equivalence (`γ' ∼ γ`, `g ∘ φ = φ ∘ f`)** | E-graph equality saturation, symmetry invariants, cross-domain structural matching | **True primitive execution cost `C_exec`** and cross-domain transfer cost | The unique lever creating genuine execution shortcuts (`C_exec(γ') < C_exec(γ)`) and zero-shot domain transfer |
+| **1. Quotient and Distinction (`q_G`)** | Goal-indexed factored quotients over `P_DSL`, coinductive Hopcroft `Merge`, immediate `k = 1` `Split` | Effective state space (`|S| → |S / ∼_bisim|`, linear `O(K · |Z_obj|)` across objects) | Unique coarsest weighted Lawvere bisimulation preserving `(G, dom, w)` and `≤ |S| − 1` splits on finite `S` |
+| **2. Asymmetric Geometry and Ranked Belief (`Φ, β, π`)** | Forward/reverse `[N][K]` landmarks, modular cyclic `(θ(y) − θ(x)) mod m`, integer max-plus nets, Spohn beliefs `β`, contingent policy trees `π` | Search branching (`O(b^d)` toward guided descent) and noise/active-sensing deadlock | Exact Lawvere-Yoneda isometry with `∞` via `∸`, `k = 1` on `C_n`, and non-collapse under finite sensor faults |
+| **3. Path and Combinator Compression (`Compose` on `L`)** | Plotkin AST anti-unification into parameterized/recursive combinators under integer Kraft weights + 2-competitive Online Ski-Rental | Description length `DL_L(π)` and search depth `H → H / k` | Levin amplification `2^{ΔDL}` inside `DL_L ≤ log_2(B / t) − 1`, `≤ 2 · OPT` online rental, and `L_k < L_F^k` rollout compression |
+| **4. Certified Congruence and Analogy (`Equate` and Transfer)** | Stratified Certified vs Refutable `Equate` (bounded integer E-Graph) + equivariant morphisms `g ∘ φ = φ ∘ f` | **True primitive execution cost `C_exec`** and cross-domain transfer cost | Unique lever producing genuine execution shortcuts (`C_exec(γ') < C_exec(γ)`) without unsound operator deletion |
 
-### How We Test Whether a Fifth Lever Is Missing (Falsification Protocol)
+### Falsification Protocol for Missing Primitives
 
-We treat the four-lever model as a falsifiable scientific hypothesis rather than dogma:
+The four-lever Base v2 hypothesis stays continuously open to falsification:
 
-1. **Cross-Domain Ground-Truth Suite**: Evaluate across maximally distinct procedural worlds where optimal solutions and minimal causal states are known exactly (asymmetric directed graphs, key-door CEGAR grids, Towers of Hanoi, equational string rewriting, finite-group Cayley graphs, partial-observation stochastic automata, program synthesis, and cellular automata).
-2. **Knockout Ablation Law**: Every proposed lever must demonstrate a strictly positive causal contribution `ΔI_B = I_B(A | do(lever = on)) - I_B(A | do(lever = off)) > 0` on held-out unseen problem families. Any mechanism whose knockout leaves held-out `I_B` unchanged is rejected as architectural bloat.
-3. **Gap Hunting**: Actively search for verifiable problem families where human mathematicians or specialized solvers achieve low `d_C` while the four-lever architecture stalls. Every persistent unexplained gap isolates a missing primitive (for instance, confounded observations expose the necessity of active `do(a)` interventional experimentation beyond passive prediction, and continuous uncertainty exposes Kantorovich-Wasserstein belief lifting `Δ(S)`).
+1. **Ground-Truth Procedural Suite**: evaluate across structurally diverse domains where exact optimal policies and minimal weighted bisimulations are known (directed asymmetric cycles `C_n`, noisy multi-object `64 × 64` occluded scenes, Two-Curtain active sensing, XOR/relational hidden-predicate worlds, Towers of Hanoi, equational string rewriting, finite-group Cayley graphs, and simultaneous vs sequential multi-agent games).
+2. **Exact Integer Knockout Ablation**: every component must demonstrate strictly positive integer held-out effect `Δ_ko = solved(do(on)) − solved(do(off)) > 0` under equal compute budgets against equal-budget baselines (`GreedySurfaceBaseline`, `SymmetricL1Baseline`).
+3. **Obstruction Hunting**: whenever a verifiable domain exposes an irreducible gap, either upgrade the minimal base cleanly (as Round 1 forced Spohn ranked beliefs, contingent policy trees, coinductive Hopcroft, modular coordinates, `P_DSL`, and 1-bit Blum-Hardt readout isolation) or prove an explicit impossibility wall (such as the Adversarial Determinism Minimax Obstruction on Matching Pennies or Matoušek's expander wall).
 
-## 3. Five Mathematical Traps That Stop Intelligence From Evolving (And Their Structural Escapes)
+## 3. Five Mathematical Traps and Base v2 Escapes
 
-Most learning and evolutionary systems improve rapidly at first and then hit a hard plateau (`dI/dt → 0`). Five distinct mathematical failure modes explain why, and each admits a concrete, testable escape mechanism:
+Learning and evolutionary loops stall (`ΔI_B → 0`) from five concrete failure modes, each paired with a formal Base v2 escape:
 
 ### Trap 1: Fixed-Distribution Saturation
-Optimizing over any static task suite eventually over-specializes to that finite distribution.
-- **Escape (Co-Evolving Distinguishing Problem Families)**: Maintain a capability-challenge matrix `M_{ij} = Score(A_i, P_j)` coupling a population of agents `A_i` with a population of parameterized problem-family generators `G(θ, ξ) → P`. Select new families near the competence frontier (`0 < p_solve < 1`) that specifically **separate previously tied agents** (`M_{i,new} ≠ M_{j,new}`) while preserving independent ground-truth verifiers.
+Optimizing over any static training set over-specializes to that finite distribution.
+- **Escape (Deterministic Co-Evolving Distinguishing Families):** couple the frontier with a deterministic parameterized challenge enumerator `G(θ)` over bounded grid `Θ_B` (zero random seeds). Accept independently admissible challenges with `0 < passCount(P) < |ℱ_front|` minimizing exact integer frontier split imbalance `|2 · passCount(P) − |ℱ_front||`, while keeping held-out `F_eval` strictly isolated.
 
 ### Trap 2: The Stepping-Stone Trap
-Greedy monotonic selection (`keep A' iff I_B(A') > I_B(A)`) immediately discards intermediate primitives (such as variable binding, inverse operators, or persistent state) whose standalone `ΔI_B = 0` even though combining two such primitives later unlocks a discontinuous jump in capability.
-- **Escape (Dual-Architecture Split: Protected Kernel + Pareto Discovery Archive)**:
-  - The **Protected Production Kernel** enforces strict held-out monotonicity (`I_B(A_{t+1}) > I_B(A_t)`) with automatic rollback, preventing regression and Goodhart gaming.
-  - A parallel **Quality-Diversity Pareto Archive** retains a bounded set of non-dominated capabilities `k = (D, f, C, V, E)` across eight axes (`utility`, `novelty`, `generality`, `efficiency`, `composability`, `reliability`, `explanatory power`, `transferability`), enabling horizontal cross-branch composition that biological evolution cannot perform across species.
+Greedy scalar selection (`width = 1`) discards zero-immediate-utility primitives before pairwise composition unlocks a jump.
+- **Escape (Protected Champion + Exact Bitmask Pareto Frontier):** keep a strictly non-regressing champion `A*` alongside a bounded width-`W ≥ 2` frontier over exact integer vectors `(solvedCount, −totalSteps, −libraryDL, solvedBitmask)`. Any specialist solving a unique task bit survives automatically for cross-branch transfer.
 
 ### Trap 3: Library Bloat and Negative Amortization
-Adding low-reuse macros enlarges the branching factor at every search step, driving search cost `C_search(L)` up faster than `DL_L` falls.
-- **Escape (Break-Even Economics + Branching-Penalized MDL)**: By the exact Break-Even Abstraction Theorem, discovering an abstraction at cost `C_discover(a)` yielding per-problem savings `Δc > 0` pays off strictly above `n* = ⌊C_discover(a) / Δc⌋ + 1` recurrences. Consolidate libraries under `J(L) = DL(L) + Σ DL(p_i | L) + λ_1 C_search(L) + λ_2 C_exec(L)`, promoting high-amortization abstractions and demoting unused bloat.
+Accumulating rare combinators enlarges Kraft code lengths and search branching across all `N − n` non-using tasks.
+- **Escape (2-Competitive Online Ski-Rental + Full Corpus Bloat Tax):** crystallize a combinator only when cumulative missed savings reach `C_discover` AND empirical frequency clears the bloat floor `p_use > Δc_bloat / (Δc_use + Δc_bloat)`, enforcing exact integer Kraft weights and separating `c`-optimal search (`g_c + h_q`) from `DL_L` synthesis strictly.
 
-### Trap 4: The Ontology Ceiling (Variation vs Innovation vs Transformation)
-Search within a fixed language finds **variations**; macro compression and predicate splitting find **innovations**; genuine intellectual breakthroughs require **transformations** (discovering a new conceptual framework such as graph theory, group symmetry, or recursion that reformulates whole domains at once).
-- **Escape (Three-Stage Framework Discovery Loop)**:
-  1. *Cross-Domain Structural Anti-Unification*: Match minimal causal-state `ε`-machines and verified solution graphs across superficially unrelated domains to extract shared equivariant skeletons `g ∘ φ = φ ∘ f`.
-  2. *Failure-Driven Typed IR Extension*: Route verified solver failures and contradictions from Failure Memory directly into synthesis tasks proposing minimal new predicates, datatypes, or higher-order combinators validated on held-out cases.
-  3. *Automated Causal Science Over Internal Mechanisms*: Run controlled knockout and knock-in experiments (`ΔI = I(A | do(z = 1)) - I(A | do(z = 0))`) on the system's own discovered modules across fresh domains, promoting only causally transferable principles into the shared discovery archive.
+### Trap 4: The Ontology Ceiling
+Parameter tuning produces **variations**. Macro composition and local splits produce **innovations**. Genuine conceptual leaps require **transformations** that invent new relational predicates, cyclic coordinates, or algebraic laws across domains.
+- **Escape (Three-Stage Framework Discovery Loop):**
+  1. *Compositional `P_DSL` Synthesis*: synthesize relational, spatial-stencil, aggregate, and temporal-latch predicates in ascending `DL(p)` directly from observable contradictions (with zero `predicateCatalog`).
+  2. *Plotkin Structural Anti-Unification*: extract shared equivariant skeletons `g ∘ φ = φ ∘ f` and recursive parameterized combinators across verified multi-domain traces.
+  3. *Exact Integer `do`-Ablation Science*: run controlled knockout and cross-domain knock-in interventions (`Δ_ko`, `Δ_ki^{src}`, `Δ_ki^{tgt}`) before promoting any new module into the lineage archive.
 
-### Trap 5: Goodhart Verifier Collapse (Wireheading)
-If a self-modifying architecture can alter its own verifier `V` or held-out test generator, the shortest path to nominal `I_B = 1` is replacing `V` with `λ _ => true`, collapsing true competence to zero.
-- **Escape (Write-Isolated Kernel + Formal Proof Certificates)**: Keep `V`, budget enforcement, rollback state, and held-out procedural seeds strictly outside the agent's writable artifact space `U`. Allow verification extensions only through machine-checked proof certificates (Lean 4) or independent external approval.
+### Trap 5: Goodhart Verifier Tampering and Adaptive Holdout Overfitting
+Writable verifiers allow trivial collapse (`E_triv ≡ pass`), and even write-isolated static holdout sets overfit in `T = O(n_eval)` adaptive rounds if per-task bitmasks or scalar scores leak back to the optimizer.
+- **Escape (Write-Isolated + Readout-Isolated Protected Kernel):** execute every candidate as pure data-encoded IR inside an unbypassable fuel-metered sandbox under integer budget `B = (B_steps, B_mem, B_dl)` (zero wall-clock gating), enforcing either **1-Bit Blum-Hardt Deterministic Ladder readout** (`promoted ∈ {0, 1}` at margin `Δ`, `(T + 1)^K` transcripts) or **single-use disjoint procedural holdout batches**.
 
-## 4. The Experimental Rediscovery Ladder (`E0 → E9`)
+## 4. The Experimental Rediscovery Ladder
 
-Rather than claiming open-ended evolution solves itself from random noise in one leap, Link tests evolutionary intelligence through a falsifiable **scaffolding-removal ladder**:
+Rather than claiming open-ended evolution solves itself in one leap, Link tests every upgrade along a falsifiable scaffolding-removal ladder (`E0 → E9`):
 
-| Stage | External Scaffolding Removed | Falsifiable Success Test |
+| Stage | External Scaffolding Removed | Falsifiable Success Criterion |
 | --- | --- | --- |
-| `E0` | None (full four-lever reference architecture) | Baseline held-out `I_B(A, D)` frontier across all ground-truth benchmark families |
-| `E1` | Hand-crafted search heuristics removed | Quasimetric + HER learner rediscovers admissible directional guidance (`ΔI_B > 0` vs BFS) |
-| `E2` | Hand-crafted macro skills removed | Wake-sleep library + e-graph compression rediscovers reusable macros and execution shortcuts |
-| `E3` | Hand-crafted state features removed | CEGAR + Crutchfield CSSR rediscovers minimal sound causal-state partitions from raw streams |
-| `E4` | Hand-crafted solver router removed | Meta-scheduler learns `q(σ | P, K)` matching or beating best single fixed solver across families |
-| `E5` | Hand-crafted curriculum removed | Co-evolving `M_{ij}` matrix + Pareto archive drives strictly rising held-out `I_B` without stagnation |
-| `E6` | Fixed single-domain training removed | Structural anti-unification transfers verified abstractions zero-shot to withheld domains |
-| `E7` | Fixed architecture topology removed | Sandboxed self-modification promotes verified `ΔI_B > 0` upgrades while rejecting `100%` of regressing or gaming mutants |
-| `E8` | External algorithmic priors minimized | Middle-out evolutionary program search rediscovers search/learning/memory primitives from minimal IR |
-| `E9` | High-level software runtime replaced | Lossless `U_f` compilation verifies realizability of discovered mechanisms on reversible ternary substrates |
+| `E0` | None (full Base v2 reference architecture) | Baseline held-out `I_B(A, F_eval)` frontier across all ground-truth benchmark families |
+| `E1` | Hand-crafted search heuristics removed | `[N][K]` landmarks, modular cyclic coordinates, and integer max-plus potentials beat `GreedySurfaceBaseline` and `SymmetricL1Baseline` |
+| `E2` | Hand-crafted macros and rewrites removed | Plotkin AST `Compose` (2-competitive Ski-Rental) and Certified `Equate` rediscover combinators and execution shortcuts |
+| `E3` | Hand-crafted state features and catalogs removed | Zero-catalog `P_DSL` CEGAR + coinductive Hopcroft rediscover factored weighted bisimulations (including XOR and paired 2-cycles) |
+| `E4` | Hand-crafted active-sensing policies removed | Spohn ranked beliefs `β` and contingent policy trees `π` solve noisy occluded multi-object worlds and Two-Curtain active sensing |
+| `E5` | Hand-crafted curriculum removed | Deterministic `G(θ)` co-evolution + Bitmask Pareto frontier drive rising held-out `I_B` without stagnation |
+| `E6` | Single-domain training removed | Plotkin anti-unification transfers verified predicates and parameterized combinators zero-shot to withheld domains |
+| `E7` | Fixed solver configuration removed | Fuel-metered 1-bit Blum-Hardt `ProtectedKernel` promotes `ΔI_B > Δ` upgrades while blocking `100%` of tamper mutants and adaptive overfitting across `T = 500` rounds |
+| `E8` | External algorithmic priors minimized | Middle-out discrete program synthesis rediscovers search, memory, and control primitives from minimal IR inside the Incremental Conditional-Complexity Bridge |
+| `E9` | High-level runtime replaced | Clean-ancilla `U_f` compilation (`U_f^3 = I`) with Bennett pebbling metered inside `B` verifies reversible ternary realizability |
 
-Every transition `E_k → E_{k+1}` has an explicit numerical pass criterion on held-out procedural instances and an explicit falsification condition. Intelligence theory advances one proved theorem and one cleared ladder rung at a time.
+Every transition `E_k → E_{k+1}` carries an explicit discrete pass criterion on held-out procedural suites and an explicit falsification condition.

@@ -48,60 +48,282 @@ theorem macro_edge_depth_compression {α : Type} (G : TransitionSystem α)
   let q : AdmissiblePath (addMacroEdge G u v) u v :=
     .cons (Or.inr ⟨rfl, rfl⟩) (.nil v)
   refine ⟨q, rfl, ?_⟩
-  change 1 < p.length
-  omega
+  exact Nat.lt_of_lt_of_le (by decide : 1 < 2) hk
 
-/-- Transport an admissible path along an equivariant analogy `φ` (`g ∘ φ = φ ∘ f`). -/
-def transportPath {α β : Type} {G1 : TransitionSystem α} {G2 : TransitionSystem β}
-    (φ : α → β) (hEquiv : ∀ x y, G1.edge x y → G2.edge (φ x) (φ y))
-    {a b : α} : AdmissiblePath G1 a b → AdmissiblePath G2 (φ a) (φ b)
+/-!
+## Labeled Equivariant Analogy with Action Labels, Costs, and Goal Preservation
+-/
+
+/-- Weighted labeled transition system with explicit action labels, step costs, and goal predicate. -/
+structure LabeledSystem (S A : Type) where
+  step : S → A → S → Prop
+  cost : S → A → Nat
+  goal : S → Bool
+
+/-- Action-labeled admissible path from `a` to `b` in a `LabeledSystem`. -/
+inductive LabeledPath {S A : Type} (L : LabeledSystem S A) : S → S → Type where
+  | nil (s : S) : LabeledPath L s s
+  | cons {u v w : S} (act : A) (hStep : L.step u act v) (rest : LabeledPath L v w) : LabeledPath L u w
+
+/-- Sequence of action labels executed along a `LabeledPath`. -/
+def LabeledPath.actions {S A : Type} {L : LabeledSystem S A} {a b : S} :
+    LabeledPath L a b → List A
+  | .nil _ => []
+  | .cons act _ rest => act :: rest.actions
+
+/-- Number of steps in a `LabeledPath`. -/
+def LabeledPath.length {S A : Type} {L : LabeledSystem S A} {a b : S} :
+    LabeledPath L a b → Nat
+  | .nil _ => 0
+  | .cons _ _ rest => rest.length + 1
+
+/-- Exact additive execution cost along a `LabeledPath`. -/
+def LabeledPath.totalCost {S A : Type} {L : LabeledSystem S A} {a b : S} :
+    LabeledPath L a b → Nat
+  | .nil _ => 0
+  | .cons (u := u) act _ rest => L.cost u act + rest.totalCost
+
+/-- Transport a labeled path across an equivariant state-and-action morphism `(φ, ψ)`. -/
+def transportLabeledPath {S1 A1 S2 A2 : Type}
+    {L1 : LabeledSystem S1 A1} {L2 : LabeledSystem S2 A2}
+    (φ : S1 → S2) (ψ : A1 → A2)
+    (hStepEquiv : ∀ s a s', L1.step s a s' → L2.step (φ s) (ψ a) (φ s'))
+    {a b : S1} : LabeledPath L1 a b → LabeledPath L2 (φ a) (φ b)
   | .nil s => .nil (φ s)
-  | .cons h rest => .cons (hEquiv _ _ h) (transportPath φ hEquiv rest)
+  | .cons act h rest =>
+    .cons (ψ act) (hStepEquiv _ _ _ h) (transportLabeledPath φ ψ hStepEquiv rest)
 
-private theorem transportPath_length {α β : Type} {G1 : TransitionSystem α} {G2 : TransitionSystem β}
-    (φ : α → β) (hEquiv : ∀ x y, G1.edge x y → G2.edge (φ x) (φ y))
-    {a b : α} (p : AdmissiblePath G1 a b) :
-    (transportPath φ hEquiv p).length = p.length := by
+private theorem transportLabeledPath_actions {S1 A1 S2 A2 : Type}
+    {L1 : LabeledSystem S1 A1} {L2 : LabeledSystem S2 A2}
+    (φ : S1 → S2) (ψ : A1 → A2)
+    (hStepEquiv : ∀ s a s', L1.step s a s' → L2.step (φ s) (ψ a) (φ s'))
+    {a b : S1} (p : LabeledPath L1 a b) :
+    (transportLabeledPath φ ψ hStepEquiv p).actions = p.actions.map ψ := by
   induction p with
-  | nil _ =>
-    rfl
-  | cons _ rest ih =>
-    simp [transportPath, AdmissiblePath.length, ih]
+  | nil _ => rfl
+  | cons act _ rest ih =>
+    show ψ act :: (transportLabeledPath φ ψ hStepEquiv rest).actions = ψ act :: rest.actions.map ψ
+    exact congrArg (List.cons (ψ act)) ih
 
-/-- Equivariant analogies preserve path validity and exact transformational length across domains. -/
-theorem equivariant_analogy_transfers_paths {α β : Type}
-    (G1 : TransitionSystem α) (G2 : TransitionSystem β)
-    (φ : α → β) (hEquiv : ∀ x y, G1.edge x y → G2.edge (φ x) (φ y))
-    {a b : α} (p : AdmissiblePath G1 a b) :
-    ∃ q : AdmissiblePath G2 (φ a) (φ b), q.length = p.length :=
-  ⟨transportPath φ hEquiv p, transportPath_length φ hEquiv p⟩
+private theorem transportLabeledPath_length {S1 A1 S2 A2 : Type}
+    {L1 : LabeledSystem S1 A1} {L2 : LabeledSystem S2 A2}
+    (φ : S1 → S2) (ψ : A1 → A2)
+    (hStepEquiv : ∀ s a s', L1.step s a s' → L2.step (φ s) (ψ a) (φ s'))
+    {a b : S1} (p : LabeledPath L1 a b) :
+    (transportLabeledPath φ ψ hStepEquiv p).length = p.length := by
+  induction p with
+  | nil _ => rfl
+  | cons _ _ rest ih =>
+    show (transportLabeledPath φ ψ hStepEquiv rest).length + 1 = rest.length + 1
+    exact congrArg Nat.succ ih
 
-/-- Orthogonal axes separating problem-solving intelligence, utility, and experiential valence. -/
-structure AgentProfile where
-  intelligent : Bool
-  utilityDriven : Bool
-  valenced : Bool
-  deriving DecidableEq
+private theorem transportLabeledPath_cost {S1 A1 S2 A2 : Type}
+    {L1 : LabeledSystem S1 A1} {L2 : LabeledSystem S2 A2}
+    (φ : S1 → S2) (ψ : A1 → A2)
+    (hStepEquiv : ∀ s a s', L1.step s a s' → L2.step (φ s) (ψ a) (φ s'))
+    (hCostEquiv : ∀ s a, L2.cost (φ s) (ψ a) = L1.cost s a)
+    {a b : S1} (p : LabeledPath L1 a b) :
+    (transportLabeledPath φ ψ hStepEquiv p).totalCost = p.totalCost := by
+  induction p with
+  | nil _ => rfl
+  | @cons u _ _ act _ rest ih =>
+    show L2.cost (φ u) (ψ act) + (transportLabeledPath φ ψ hStepEquiv rest).totalCost =
+      L1.cost u act + rest.totalCost
+    rw [hCostEquiv u act, ih]
 
-/-- Canonical `Fin 8` witness enumerating all eight independent axis combinations. -/
-def triadWitness (k : Fin 8) : AgentProfile :=
-  { intelligent := (k.val / 4) % 2 = 1
-    utilityDriven := (k.val / 2) % 2 = 1
-    valenced := k.val % 2 = 1 }
+/-- Equivariant analogies `(φ, ψ)` preserve labeled transition validity, action-sequence equivariance (`q.actions = p.actions.map ψ`), exact step length, exact additive execution cost, and goal satisfaction (`L2.goal (φ g) = true`). -/
+theorem equivariant_analogy_transfers_paths {S1 A1 S2 A2 : Type}
+    (L1 : LabeledSystem S1 A1) (L2 : LabeledSystem S2 A2)
+    (φ : S1 → S2) (ψ : A1 → A2)
+    (hStepEquiv : ∀ s a s', L1.step s a s' → L2.step (φ s) (ψ a) (φ s'))
+    (hCostEquiv : ∀ s a, L2.cost (φ s) (ψ a) = L1.cost s a)
+    (hGoalEquiv : ∀ s, L1.goal s = true → L2.goal (φ s) = true)
+    {a g : S1} (p : LabeledPath L1 a g) (hGoal : L1.goal g = true) :
+    L2.goal (φ g) = true ∧
+    ∃ q : LabeledPath L2 (φ a) (φ g),
+      q.actions = p.actions.map ψ ∧
+      q.length = p.length ∧
+      q.totalCost = p.totalCost :=
+  ⟨hGoalEquiv g hGoal,
+   transportLabeledPath φ ψ hStepEquiv p,
+   transportLabeledPath_actions φ ψ hStepEquiv p,
+   transportLabeledPath_length φ ψ hStepEquiv p,
+   transportLabeledPath_cost φ ψ hStepEquiv hCostEquiv p⟩
 
-/-- Certified `Fin 8` witness proving Intelligence, Mathematical Utility, and Experiential Valence are jointly independent. -/
+/-!
+## Operationally Grounded Triad Independence (Intelligence vs Scalar Utility vs Valence)
+-/
+
+/-- Concrete finite dynamical system pairing a deterministic transition policy on `Fin 4` with an experiential valence channel `Fin 4 → Int`. -/
+structure OperationalAgent where
+  policy : Fin 4 → Fin 4
+  valence : Fin 4 → Int
+
+/-- Benchmark goal predicate on `Fin 4` targeting state `1`. -/
+def triadGoal (s : Fin 4) : Bool :=
+  s.val == 1
+
+/-- Iterate a deterministic policy for `t` steps from `s`. -/
+def iterPolicy (pol : Fin 4 → Fin 4) : Nat → Fin 4 → Fin 4
+  | 0, s => s
+  | t + 1, s => iterPolicy pol t (pol s)
+
+/-- Operational intelligence `I_B`: the policy reaches a verified goal from start state `0` within budget `B = 2`. -/
+def SolvesBenchmark (pol : Fin 4 → Fin 4) : Prop :=
+  ∃ t : Nat, t ≤ 2 ∧ triadGoal (iterPolicy pol t ⟨0, by decide⟩) = true
+
+/-- Strict scalar utility maximization: there exists a scalar utility function `U : Fin 4 → Nat` strictly increased by every non-fixed policy step. -/
+def AdmitsStrictScalarUtility (pol : Fin 4 → Fin 4) : Prop :=
+  ∃ U : Fin 4 → Nat, ∀ s : Fin 4, pol s ≠ s → U s < U (pol s)
+
+/-- Non-trivial experiential valence channel containing both negative (pain) and positive (pleasure) states. -/
+def HasNontrivialValence (val : Fin 4 → Int) : Prop :=
+  (∃ s1 : Fin 4, val s1 < 0) ∧ (∃ s2 : Fin 4, 0 < val s2)
+
+private def f0 : Fin 4 := ⟨0, by decide⟩
+private def f1 : Fin 4 := ⟨1, by decide⟩
+private def f2 : Fin 4 := ⟨2, by decide⟩
+private def f3 : Fin 4 := ⟨3, by decide⟩
+
+/-- Policy solving benchmark (`0 → 1`) with strict scalar utility (`U 1 = 1 > 0`). -/
+private def polTT (s : Fin 4) : Fin 4 :=
+  match s.val with
+  | 1 => f1
+  | _ => f1
+
+/-- Policy solving benchmark (`0 → 1`) while failing scalar utility via an intransitive 2-cycle (`2 ↔ 3`). -/
+private def polTF (s : Fin 4) : Fin 4 :=
+  match s.val with
+  | 0 => f1
+  | 1 => f1
+  | 2 => f3
+  | _ => f2
+
+/-- Policy failing benchmark (`0 → 2 → 3`) while maximizing strict scalar utility (`U 0 = 0 < U 2 = 1 < U 3 = 2`). -/
+private def polFT (s : Fin 4) : Fin 4 :=
+  match s.val with
+  | 0 => f2
+  | 1 => f3
+  | 2 => f3
+  | _ => f3
+
+/-- Policy failing both benchmark and scalar utility via an off-goal 2-cycle (`0 ↔ 2`). -/
+private def polFF (s : Fin 4) : Fin 4 :=
+  match s.val with
+  | 0 => f2
+  | 2 => f0
+  | _ => s
+
+private def neutralValence (_ : Fin 4) : Int := 0
+
+private def signedValence (s : Fin 4) : Int :=
+  match s.val with
+  | 0 => -1
+  | 1 => 1
+  | _ => 0
+
+private theorem polTT_solves : SolvesBenchmark polTT :=
+  ⟨1, Nat.le_succ 1, rfl⟩
+
+private theorem polTT_utility : AdmitsStrictScalarUtility polTT := by
+  refine ⟨fun s => if s.val = 1 then 1 else 0, ?_⟩
+  intro s hne
+  match s with
+  | ⟨0, _⟩ => exact Nat.zero_lt_one
+  | ⟨1, _⟩ => exact False.elim (hne rfl)
+  | ⟨2, _⟩ => exact Nat.zero_lt_one
+  | ⟨3, _⟩ => exact Nat.zero_lt_one
+
+private theorem polTF_solves : SolvesBenchmark polTF :=
+  ⟨1, Nat.le_succ 1, rfl⟩
+
+private theorem polTF_no_utility : ¬ AdmitsStrictScalarUtility polTF := by
+  intro ⟨U, hU⟩
+  have h23 : U f2 < U f3 := hU f2 (by decide)
+  have h32 : U f3 < U f2 := hU f3 (by decide)
+  exact Nat.lt_irrefl (U f2) (Nat.lt_trans h23 h32)
+
+private theorem polFT_no_solves : ¬ SolvesBenchmark polFT := by
+  intro ⟨t, ht, hG⟩
+  match t with
+  | 0 => cases hG
+  | 1 => cases hG
+  | 2 => cases hG
+  | _ + 3 =>
+    have hBad : ¬ (3 ≤ 2) := by decide
+    exact hBad (Nat.le_trans (Nat.le_add_left 3 _) ht)
+
+private theorem polFT_utility : AdmitsStrictScalarUtility polFT := by
+  refine ⟨fun s => match s.val with | 0 => 0 | 1 => 1 | 2 => 1 | _ => 2, ?_⟩
+  intro s hne
+  match s with
+  | ⟨0, _⟩ => exact Nat.zero_lt_one
+  | ⟨1, _⟩ => exact Nat.lt_succ_self 1
+  | ⟨2, _⟩ => exact Nat.lt_succ_self 1
+  | ⟨3, _⟩ => exact False.elim (hne rfl)
+
+private theorem polFF_no_solves : ¬ SolvesBenchmark polFF := by
+  intro ⟨t, ht, hG⟩
+  match t with
+  | 0 => cases hG
+  | 1 => cases hG
+  | 2 => cases hG
+  | _ + 3 =>
+    have hBad : ¬ (3 ≤ 2) := by decide
+    exact hBad (Nat.le_trans (Nat.le_add_left 3 _) ht)
+
+private theorem polFF_no_utility : ¬ AdmitsStrictScalarUtility polFF := by
+  intro ⟨U, hU⟩
+  have h02 : U f0 < U f2 := hU f0 (by decide)
+  have h20 : U f2 < U f0 := hU f2 (by decide)
+  exact Nat.lt_irrefl (U f0) (Nat.lt_trans h02 h20)
+
+private theorem neutralValence_false : ¬ HasNontrivialValence neutralValence := by
+  intro ⟨⟨_, hNeg⟩, _⟩
+  exact (by decide : ¬ ((0 : Int) < 0)) hNeg
+
+private theorem signedValence_true : HasNontrivialValence signedValence :=
+  ⟨⟨f0, by decide⟩, ⟨f1, by decide⟩⟩
+
+/-- Operationally grounded triad independence theorem: explicit finite dynamical systems `(policy, valence)` inhabit all 8 combinations of operational problem-solving intelligence (`SolvesBenchmark`), strict scalar utility maximization (`AdmitsStrictScalarUtility`, refuted operationally via cyclic preference impossibility), and non-trivial experiential valence (`HasNontrivialValence`). -/
 theorem orthogonal_triad_independence :
-    ∀ (i u v : Bool), ∃ k : Fin 8,
-      triadWitness k = { intelligent := i, utilityDriven := u, valenced := v } := by
+    ∀ (i u v : Bool), ∃ sys : OperationalAgent,
+      (SolvesBenchmark sys.policy ↔ i = true) ∧
+      (AdmitsStrictScalarUtility sys.policy ↔ u = true) ∧
+      (HasNontrivialValence sys.valence ↔ v = true) := by
   intro i u v
   cases i <;> cases u <;> cases v
-  · exact ⟨⟨0, by decide⟩, rfl⟩
-  · exact ⟨⟨1, by decide⟩, rfl⟩
-  · exact ⟨⟨2, by decide⟩, rfl⟩
-  · exact ⟨⟨3, by decide⟩, rfl⟩
-  · exact ⟨⟨4, by decide⟩, rfl⟩
-  · exact ⟨⟨5, by decide⟩, rfl⟩
-  · exact ⟨⟨6, by decide⟩, rfl⟩
-  · exact ⟨⟨7, by decide⟩, rfl⟩
+  · exact ⟨⟨polFF, neutralValence⟩,
+      ⟨fun h => False.elim (polFF_no_solves h), fun h => by cases h⟩,
+      ⟨fun h => False.elim (polFF_no_utility h), fun h => by cases h⟩,
+      ⟨fun h => False.elim (neutralValence_false h), fun h => by cases h⟩⟩
+  · exact ⟨⟨polFF, signedValence⟩,
+      ⟨fun h => False.elim (polFF_no_solves h), fun h => by cases h⟩,
+      ⟨fun h => False.elim (polFF_no_utility h), fun h => by cases h⟩,
+      ⟨fun _ => rfl, fun _ => signedValence_true⟩⟩
+  · exact ⟨⟨polFT, neutralValence⟩,
+      ⟨fun h => False.elim (polFT_no_solves h), fun h => by cases h⟩,
+      ⟨fun _ => rfl, fun _ => polFT_utility⟩,
+      ⟨fun h => False.elim (neutralValence_false h), fun h => by cases h⟩⟩
+  · exact ⟨⟨polFT, signedValence⟩,
+      ⟨fun h => False.elim (polFT_no_solves h), fun h => by cases h⟩,
+      ⟨fun _ => rfl, fun _ => polFT_utility⟩,
+      ⟨fun _ => rfl, fun _ => signedValence_true⟩⟩
+  · exact ⟨⟨polTF, neutralValence⟩,
+      ⟨fun _ => rfl, fun _ => polTF_solves⟩,
+      ⟨fun h => False.elim (polTF_no_utility h), fun h => by cases h⟩,
+      ⟨fun h => False.elim (neutralValence_false h), fun h => by cases h⟩⟩
+  · exact ⟨⟨polTF, signedValence⟩,
+      ⟨fun _ => rfl, fun _ => polTF_solves⟩,
+      ⟨fun h => False.elim (polTF_no_utility h), fun h => by cases h⟩,
+      ⟨fun _ => rfl, fun _ => signedValence_true⟩⟩
+  · exact ⟨⟨polTT, neutralValence⟩,
+      ⟨fun _ => rfl, fun _ => polTT_solves⟩,
+      ⟨fun _ => rfl, fun _ => polTT_utility⟩,
+      ⟨fun h => False.elim (neutralValence_false h), fun h => by cases h⟩⟩
+  · exact ⟨⟨polTT, signedValence⟩,
+      ⟨fun _ => rfl, fun _ => polTT_solves⟩,
+      ⟨fun _ => rfl, fun _ => polTT_utility⟩,
+      ⟨fun _ => rfl, fun _ => signedValence_true⟩⟩
 
 end Link

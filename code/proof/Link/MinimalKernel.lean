@@ -304,17 +304,8 @@ theorem morphism_equate_strict_execution_shortcut {S Path : Type}
 ## 5. Meta-Category Lawvere Self-Application
 -/
 
-/-- Minimum of two extended natural costs in `ℕ ∪ {∞}`. -/
-def Cost.min : Cost → Cost → Cost
-  | .finite a, .finite b => .finite (Nat.min a b)
-  | .finite a, .inf => .finite a
-  | .inf, .finite b => .finite b
-  | .inf, .inf => .inf
-
-private theorem mk_cost_le_refl (a : Cost) : Cost.le a a := by
-  cases a with
-  | finite n => exact Nat.le_refl n
-  | inf => trivial
+private theorem mk_cost_le_refl (a : Cost) : Cost.le a a :=
+  Cost.le_refl a
 
 private theorem mk_cost_le_trans {a b c : Cost}
     (hab : Cost.le a b) (hbc : Cost.le b c) : Cost.le a c := by

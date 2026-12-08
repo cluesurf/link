@@ -1,101 +1,100 @@
 # Building a Working General AI System From Link
 
-This blueprint maps the concrete engineering path from `@cluesurf/link`'s minimal discrete kernel to a practical, GPU-accelerated, continually evolving general AI system capable of real-world coding, formal mathematics, multimodal perception, tool use, and natural-language interaction.
+This blueprint maps the engineering path from `@cluesurf/link`'s strictly discrete **Base v2** ([00-minimal-kernel.md](math/00-minimal-kernel.md)) to a GPU-accelerated, continually evolving general AI system for coding, formal mathematics, noisy multimodal control, tool use, and grounded communication.
 
-## 1. Why Existing Paradigms Stall and How Link Differs
+## 1. Architectural Contrast With Existing Paradigms
 
-Modern LLMs excel at amortized statistical generalization across vast high-dimensional text and code spaces, yet suffer five structural bottlenecks: frozen post-training weights (no permanent online skill acquisition), symmetric token correlation instead of directed problem geometry `d*(s, G)`, no built-in independent verifier `V` or contradiction-driven refinement, repeated chain-of-thought re-derivation instead of macro/e-graph compression, and floating-point stochastic irreproducibility.
+Modern LLMs amortize statistical patterns across vast text and code corpora into frozen floating-point weights, yet suffer structural bottlenecks: static post-training weights with no permanent online skill acquisition, symmetric token correlation instead of directed problem geometry `d*(s, G)`, no native independent evidence boundary `(E, B)` or contradiction splitting, repeated chain-of-thought re-derivation instead of combinator and E-Graph compression, and floating-point non-determinism.
 
-Link keeps the minimal discrete, zero-PRNG architecture (`(S, Mor, c) + (V, B) + (q, L)` + two dual moves + self-application) and scales it to real-world `|S| = 2^{1,000,000}` domains through five concrete engineering layers.
+Link preserves Base v2's 100% discrete, zero-PRNG architecture (`((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`, `(E, B)`, `(q_G, T̂, L, Φ)`, two dual moves, two kernel control laws, and self-application) and scales it to `|S| = 2^{1,000,000}` factored domains across five concrete layers.
 
 ## 2. Five-Layer Working AI Architecture
 
 ```text
 +-------------------------------------------------------------------------+
 | LAYER 5: CONTINUOUS SANDBOXED EVOLUTION DAEMON (ProtectedKernel)        |
+|  - Pure data-encoded candidate IR + unbypassable integer fuel meter     |
 |  - Champion A* + Bitmask Pareto Stepping-Stone Frontier (width 8..64)   |
-|  - Fresh non-reused procedural eval batches (blocks holdout overfitting)|
-|  - Deterministic structural transfer + exact integer do-ablation audit  |
+|  - 1-Bit Blum-Hardt Deterministic Ladder OR single-use fresh holdouts   |
+|  - Deterministic G(theta) co-evolution + exact integer do-ablations     |
 +------------------------------------+------------------------------------+
                                      |
 +------------------------------------+------------------------------------+
-| LAYER 4: MULTIMODAL & LANGUAGE COMPILER (Parse / Render + Tiered V)     |
-|  - Bidirectional translator between text/code/vision/audio and Graphs   |
-|  - Tiered verification stack: V0 formal -> V1 sandbox -> V2 invariants  |
-|    -> V3 human preference (strictly tagged, never confused with V0)     |
-|  - Explicit ambiguity tracking: when min-rank belief |b| > 1, ask/probe |
+| LAYER 4: MULTIMODAL & LANGUAGE COMPILER (Parse/Render + Graded E)       |
+|  - Discrete Event / SparseGraph adapters for ASTs, text, vision, audio  |
+|  - Graded Evidence stack: V0 formal -> V1 sandbox -> V2 invariants      |
+|    -> V3 calibrated external preference (strictly isolated from V0)     |
+|  - Ranked-belief ambiguity detection: query when |B_0(beta)| > 1        |
 +------------------------------------+------------------------------------+
                                      |
 +------------------------------------+------------------------------------+
-| LAYER 3: DUAL-MOVE REASONING & ONLINE CONSOLIDATION (Rust Multi-Thread) |
-|  - Guided search (A* / Bidirectional / AND-OR + deterministic Levin)    |
-|  - Move 1 (Split/Merge): CEGAR splits on real compiler/test/sensor fail |
-|  - Move 2 (Compose/Equate): BigInt break-even macros + E-Graph rewrites |
+| LAYER 3: DUAL-MOVE REASONING & CONTROL LAWS (Rust Multi-Thread)         |
+|  - Law 1: Viability-Kernel Gate (Win(G_viable) in N_inf x_lex N_inf^m)  |
+|  - Law 2: Budget-Normalized Marginal Return + immediate k = 1 Split     |
+|  - Contingent policy tree search + phase-resumed Levin enumeration      |
+|  - Move 1: P_DSL Split + coinductive Hopcroft Merge preserving (G,dom,w)|
+|  - Move 2: Plotkin Compose (2-comp Ski-Rental) + Stratified Equate      |
 +------------------------------------+------------------------------------+
                                      |
 +------------------------------------+------------------------------------+
-| LAYER 2: GPU DISCRETE TROPICAL & ASSOCIATIVE ENGINE (Rust wgpu + WGSL)  |
-|  - Landmarked Tropical L_inf Yoneda GEMM (K = 64..1024 active anchors)  |
-|  - Lock-free atomicMin Bellman relaxation (> 5B edges/s on Apple/RTX)   |
-|  - Sparse bitmask + Legendre ternary VSA persistent associative memory  |
-|  - Zero floats, zero PRNGs, bit-exact CPU <-> GPU parity                |
+| LAYER 2: GPU DISCRETE TROPICAL & RANKED-BELIEF ENGINE (Rust wgpu/WGSL)  |
+|  - 2D-dispatched WGSL kernels respecting 65,535 workgroup limits        |
+|  - [N][K] node-major forward + reverse landmarks + modular cyclic coords|
+|  - Guarded Cost32 arithmetic ((N-1)*max_w < INF) + bit-exact CPU parity |
+|  - Sparse per-action CSR Spohn ranked-belief atomicMin relaxation       |
+|  - Arbitrary-width tiled u32 Bitmask Pareto frontier shader             |
 +------------------------------------+------------------------------------+
                                      |
 +------------------------------------+------------------------------------+
-| LAYER 1: FACTORIZED PRODUCT QUOTIENT & RANKED DISCRETE BELIEFS          |
-|  - SparseGraph<NodeId, SymbolId, SlotMask> (handles 10^230 real states) |
-|  - Product Quotient q = q_1 x q_2 x ... x q_m (sparse delta updates)    |
-|  - Ranked Tropical Beliefs beta : Z -> Nat U {inf} (Spohn ranking:      |
-|    beta = 0 exact match, beta = k means k mismatches; never collapses   |
-|    to empty set under noisy real-world pixels, audio, or sensors)       |
+| LAYER 1: FACTORIZED PRODUCT QUOTIENTS & SPOHN RANKED BELIEFS            |
+|  - SparseGraph<NodeId, SymbolId, SlotMask> (linear O(K * |Z_obj|))      |
+|  - Factored goal-indexed quotient q_G = (q_1, ..., q_m) over P_DSL      |
+|  - Spohn ranked beliefs beta : Z -> N U {inf} normalized by Cost.monus  |
 +-------------------------------------------------------------------------+
 ```
 
-## 3. Solving the Four Real-World Scaling Walls
+## 3. Closing the Five Real-World Scaling Walls
 
 ### Wall 1: Combinatorial State Explosion (`|S| = 2^{1,000,000}`)
-Flat tabular state tables fail immediately on codebases, video, or text.
-- **Solution (Factorized Product Quotient `q = q_1 × ... × q_m`)**: Decompose every state into a sparse graph of typed discrete slots (AST nodes, visual object slots, active memory registers). Each factor `q_j` maintains a compact discrete quotient (`64..4,096` classes) updated strictly on local deltas. A 64-factor product represents `> 10^{230}` configurations in kilobytes of flat `u32` GPU memory.
+Flat state tables blow up exponentially (`|Z_obj|^K`) on codebases, `64 × 64` multi-object scenes, or structured dialogue.
+- **Base v2 Solution**: represent states as sparse typed graphs partitioned by factored goal-indexed quotients `q_G = (q_1, ..., q_m)` synthesized over `P_DSL`. Each factor tracks compact discrete classes updated strictly on local deltas in `O(changed_factors)`.
 
-### Wall 2: Noisy Real-World Sensors Breaking Exact `Pow(S)`
-Under strict unweighted subset filtering (`b' = { T(s, a) | obs = o }`), a single corrupted pixel or audio spike collapses `b'` to the empty set `∅`.
-- **Solution (Discrete Tropical Ranked Beliefs `β: Z → ℕ ∪ {∞}`)**: Lift unweighted subsets `{0, 1}` to exact discrete mismatch counts (`0` = fully consistent, `k` = minimum `k` discrete observation/transition surprises, `∞` = structurally impossible). Belief propagation becomes exact min-plus relaxation (`β'(z') = min_z (β(z) + trans_surprise(z, a, z') + obs_surprise(z', o))`), using the **exact same lock-free `atomicMin` WGSL kernel** as Bellman shortest paths with zero floating-point probabilities and zero empty-set crashes.
+### Wall 2: Noisy Real-World Sensors and Active Sensing
+Unweighted `Pow(S)` collapses to `∅` on a single corrupted pixel, explodes to `S` on transition slips, and open-loop paths fail active sensing (`d* = ∞`).
+- **Base v2 Solution**: Spohn/Tropical cost-ranked beliefs `β ∈ [S, ℕ ∪ {∞}]` updated by sparse per-action CSR min-plus `atomicMin` relaxation + `Cost.monus` normalization, paired with **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` optimized over `r`-plausible minimax cost `c_r(π)`.
 
-### Wall 3: `O(|S|²)` Yoneda Channel Explosion
-Exact Yoneda universality uses `K = |S|` channels in the worst case, which cannot fit in memory at `|S| = 10^7`.
-- **Solution (Dynamic Landmark Tropical Anchors `K ≪ |S|`)**: Maintain `K = 64..1,024` landmark channels anchored at discovered bottlenecks, subgoals, and loop-closing hubs (`TropicalPotentials[K][N]`). Whenever search encounters a directed dead-end where `h_∞` under-estimates true cost sharply, insert that bottleneck as a new anchor channel (CEGAR-style tropical refinement) and re-relax in `< 1 ms` on GPU.
+### Wall 3: Flat Tropical `L_∞` Dimension and Memory Walls
+Full Yoneda tables (`K = N`) need `40 GB` at `N = 10^5`, and Theorem 1.3 proves any flat `L_∞` table on `C_n` requires `k · ⌊D⌋ ≥ n` (`k = n` for all `D < 2`), while expanders hit Matoušek's `Ω(n^{1/2})` wall.
+- **Base v2 Solution**: Structured Compositional Quasimetrics `Φ` combining `[N][K]` node-major forward + reverse landmarks (`K = 64..1,024`, contiguous cache lines), modular cyclic coordinates `(θ(y) − θ(x)) mod m` (compressing `C_n` to `k = 1` integer), and pure-integer `1`-Lipschitz tropical max-plus networks.
 
-### Wall 4: Real Problems Without a Binary Ground-Truth Oracle `V`
-Pure formal proof and unit-tested software have clean binary `V`, whereas open scientific exploration, design, and dialogue do not.
-- **Solution (Four-Tier Verification Stack `V_0` through `V_3`)**:
-  - `V_0` (Formal): Lean `4.35.0` kernel, typechecker, SMT solver, algebraic identity checker.
-  - `V_1` (Executable): Sandboxed program execution, build/test runner, physical/tool environment response.
-  - `V_2` (Structural Cross-Consistency): Conservation invariants, round-trip reversibility checks, adversarial counterexample hunting, independent multi-path agreement.
-  - `V_3` (External Preference): Human approval or domain rubrics, explicitly tagged with calibrated exact `trustRatio` and isolated from `V_0` mathematical truth so preference never overrides soundness.
+### Wall 4: Open-Ended Domains Without Binary Oracles
+Formal proofs and unit-tested software supply binary witnesses, whereas open scientific inquiry, design, and dialogue do not.
+- **Base v2 Solution**: Graded discrete evidence `E(β_0, π, G) → (falsified, residualCost, mdlBits)` realized across a four-tier verification stack:
+  - `V_0` (Formal): Lean `4.35.0`, typecheckers, SMT, exact algebraic proofs.
+  - `V_1` (Executable): fuel-metered sandboxes, compilers, property/unit test suites, tool feedback.
+  - `V_2` (Structural Cross-Consistency): conservation laws, Popperian falsification probes, held-out predictive `mdlBits`.
+  - `V_3` (External Preference): human rubrics strictly isolated from `V_0` truth and tracked via stake-weighted trust calibration.
 
-## 4. Practical Bootstrapping Path: Hybrid Bridge to Pure Native AI
+### Wall 5: Adaptive Holdout Overfitting Under Long-Horizon Evolution
+Reusing a static `F_eval` across adaptive proposals leaks bits even when candidates cannot write to `F_eval`.
+- **Base v2 Solution**: enforce pure data-encoded fuel-metered sandboxing plus either the **1-Bit Blum-Hardt Deterministic Ladder** (`(T + 1)^K` transcripts) or **single-use disjoint procedural holdout batches** `F_1, F_2, ...` paired with longitudinal non-regression suites.
 
-Rather than waiting years to rediscover English grammar from raw bytes before doing useful work, build in two clean phases:
+## 4. Pragmatic Two-Stage Bootstrap to Pure Native Discrete AI
 
-1. **Phase A (Hybrid Verified Bootstrap — Immediately Useful):**
-   Attach a lightweight external neural model strictly as an **untrusted candidate proposal and I/O translation adapter** at the outer rim (proposing candidate AST edits, candidate CEGAR predicates, or natural-language drafts). Every proposal enters the Rust + WebGPU discrete Link kernel as an untrusted morphism checked by `V_0`–`V_2`. Every verified solution is permanently compressed into `q` (quotient predicates), `L` (e-graph shortcuts & break-even macros), and Persistent Associative Memory with exact provenance. Over time, the native discrete kernel resolves an increasing fraction of problems directly in `< 1 ms` without calling the outer adapter (`E0 → E8` scaffolding removal).
-2. **Phase B (Native Discrete Multimodal Core):**
-   Once the GPU Product-Quotient + Ranked-Belief + Tropical `L_∞` + E-Graph library spans code, math, vision, audio, and symbolic language, the outer neural adapter is no longer required for core perception, reasoning, or synthesis.
+1. **Hybrid Verified Bootstrap**: attach an optional external neural translator strictly as an **untrusted proposal and I/O adapter** at the outer rim (suggesting candidate AST edits, `P_DSL` hypotheses, or natural-language renderings). Every candidate passes strictly through Link's `V_0`–`V_2` discrete boundary. Every verified solution consolidates permanently into inspectable `(q_G, T̂, L, Φ)` artifacts, progressively burning off reliance on the outer adapter along the `E0 → E8` ladder.
+2. **Native Discrete Base**: once GPU Product-Quotient, Spohn Ranked-Belief, Structured Quasimetric, and Certified E-Graph libraries span code, math, vision, audio, and relational pragmatics, the native discrete kernel resolves target families directly with zero neural inference dependency.
 
-## 5. Six-Stage Build Roadmap
+## 5. Build Milestones
 
-| Stage | Target System | Primary Hardware | Concrete Working Milestone |
-| --- | --- | --- | --- |
-| **1 (Complete)** | Formal core (`37` Lean `4.35.0` proofs), zero-PRNG TS + multi-threaded Rust engine (`141.75M` edges/s), 4 WGSL shaders, browser WebGPU sim | Laptop | Machine-checked base + bit-exact CPU/WGSL kernels |
-| **2 (Next)** | Native Rust `wgpu` crate (`code/gpu/`) running WGSL on Metal/Vulkan + Product Quotient `q_1 × ... × q_m` + Tropical Ranked Beliefs `β: Z → ℕ ∪ {∞}` + Dynamic Landmark `K` anchors | Apple M3 / Mac Studio | `10^6+`-state GPU discrete planner (`> 5B` edges/s, noise-tolerant, zero floats) |
-| **3 (First Real AI)** | **Link-Coder & Link-Prover**: plug real `V_0`/`V_1` oracles (`rustc`, `tsc`, `lake`, test runners) directly into AST E-Graph + CEGAR error splitting + persistent macro library | M3 + GPU | Working self-improving code and proof AI that permanently learns every repo's invariants with zero hallucinated APIs |
-| **4 (Multimodal)** | Discrete integer video/audio/UI `Event` streams wired into GPU Product Quotient + `CrossModalBinder` + Functional Emotion meta-controller | M3 / RTX GPU | Real-time occluded object tracking, causal UI/physics interaction, trap-avoidant planning |
-| **5 (Language AI)** | Bidirectional Language↔Graph compiler (`Parse/Render` + ranked belief ambiguity clarification) + hybrid untrusted proposal adapter gated `100%` by `V_0`–`V_2` | M3 / GPU server | Conversational + coding + research AI with persistent zero-forgetting memory, exact citations, and calibrated uncertainty |
-| **6 (Evolution Daemon)** | Always-on sandboxed `ProtectedKernel` running Bitmask Pareto Frontier (`W = 8..64`), co-evolving distinguishing challenges, fresh non-reused holdouts, and automated `do`-ablation audits | Dedicated GPU host | Auditable, strictly non-regressing continual capability growth across domains |
+| Milestone | Target System | Concrete Deliverable |
+| --- | --- | --- |
+| **Foundation** | Base v2 formal core | Constructive Lean `4.35.0` proofs (`0 Classical.choice`), pure-discrete TS base, multi-threaded Rust + validated 2D-dispatched WGSL kernels, and honest equal-budget benchmarks |
+| **Native GPU Engine** | Rust `wgpu` crate | Cross-platform Metal/Vulkan/DX12/WebGPU runtime executing `[N][K]` forward/reverse landmarks, sparse CSR Spohn ranked beliefs, and tiled Bitmask Pareto with bit-exact CPU parity at `N = 10^5..10^6` |
+| **Code and Proof AI** | `Link-Coder` and `Link-Prover` | Real `V_0`/`V_1` oracles (`lake`, `cargo`, `tsc`, test suites) wired into AST `P_DSL` CEGAR, bounded integer E-Graphs, and 2-competitive Ski-Rental combinators + content-addressed `.link` bundles |
+| **Multimodal Control** | `Link-Sense` | Discrete integer vision, audio, and UI `Event` streams wired into factored equivariant quotients, Spohn ranked beliefs, contingent active sensing, and the Two Kernel Control Laws |
+| **Grounded Language** | `Link-Omni` | Bidirectional relational language-to-graph compiler with discrete pragmatic signaling, ranked-belief clarification queries, and graded `V_0`–`V_3` provenance |
+| **Evolution Daemon** | Continuous `ProtectedKernel` | Always-on fresh-holdout Bitmask Pareto evolution with deterministic `G(θ)` co-evolution, exact integer `do`-ablation audits, and community `link merge` verification |
 
-## 6. Why Start With Stage 3 (Code + Formal Math) First
+## 6. Why Code and Formal Math Come First
 
-Code and formal mathematics are the ideal real-world proving ground for surpassing LLMs and JEPA because:
-1. Ground-truth `V_0` and `V_1` verifiers (`lake`, `cargo`, `tsc`, test suites) already exist at zero labeling cost.
-2. ASTs, type systems, and proof trees are natively discrete graphs with rich equational symmetries (`E-Graph`) and high macro reuse (`Compose`).
-3. Every verified capability discovered on software engineering and formal proof directly feeds back into improving Link's own Rust/WGSL/Lean implementation inside the write-isolated `ProtectedKernel`.
+Software engineering and formal proof are the strongest initial proving ground because `V_0` and `V_1` verifiers (`lake`, `cargo`, `tsc`, test runners) provide exact zero-cost ground truth, ASTs and proof terms are natively discrete graphs with rich equational symmetries, and every verified discovery improves Link's own implementation inside the isolated `ProtectedKernel`.

@@ -1,16 +1,54 @@
-//! Production WebGPU WGSL compute shaders for the discrete deterministic Link engine.
+//! Production WebGPU WGSL 1.0 compute shaders and static structural validator for `@cluesurf/link`.
 //!
-//! All four kernels operate exclusively over 32-bit integers (`u32`, `i32`, `atomic<u32>`)
-//! with `INF = 0xFFFFFFFFu`. Because `(u32, min, INF)`, `(u32, max, 0)`, and `(u32, |, 0)`
-//! are commutative, associative, idempotent semilattices, GPU execution is guaranteed to be
-//! bit-for-bit identical to the multi-threaded Rust CPU engine regardless of thread schedule.
+//! All five compute kernels operate exclusively over 32-bit integers (`u32`, `i32`, `atomic<u32>`)
+//! with `INF = 0xFFFFFFFFu`, zero floating-point types, and zero randomness. Every kernel uses
+//! 2D workgroup dispatch (`gid.y * params.grid_width + gid.x`) so dispatch dimensions remain
+//! strictly within WebGPU's `65,535` per-axis workgroup limit at `10^5` to `10^7` state scales.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Sentinel representing unreachable discrete cost `infinity` in `u32` GPU buffers.
 pub const WGSL_INF_LITERAL: &str = "0xFFFFFFFFu";
 
-/// Compute exact discrete tropical `L_inf` Yoneda distances:
-/// `d(x, y) = max_k (f_k(y) monus f_k(x))`
-/// handling `INF = 0xFFFFFFFFu` (`INF monus INF = 0`, `INF monus fin = INF`, `fin monus INF = 0`).
+/// Maximum WebGPU 1.0 workgroups per dispatch axis (`maxComputeWorkgroupsPerDimension`).
+pub const WEBGPU_MAX_WORKGROUPS_PER_DIM: u32 = 65_535;
+
+/// Standard compute workgroup width across all five kernels.
+pub const WEBGPU_WORKGROUP_SIZE_X: u32 = 64;
+
+/// Compute exact 2D WebGPU dispatch dimensions `(dispatch_x, dispatch_y, grid_width)`
+/// covering `total_invocations` threads without exceeding `65,535` workgroups on any axis.
+#[inline]
+pub const fn compute_dispatch_2d(total_invocations: u64) -> (u32, u32, u32) {
+    if total_invocations == 0 {
+        return (0, 0, 0);
+    }
+    let wg_size = WEBGPU_WORKGROUP_SIZE_X as u64;
+    let total_wgs = total_invocations.div_ceil(wg_size);
+    let max_dim = WEBGPU_MAX_WORKGROUPS_PER_DIM as u64;
+    if total_wgs <= max_dim {
+        let dx = total_wgs as u32;
+        (dx, 1, dx * WEBGPU_WORKGROUP_SIZE_X)
+    } else {
+        let dx = WEBGPU_MAX_WORKGROUPS_PER_DIM;
+        let dy = total_wgs.div_ceil(max_dim) as u32;
+        (dx, dy, dx * WEBGPU_WORKGROUP_SIZE_X)
+    }
+}
+
+/// 1. Exact discrete tropical `L_inf` ALT lower bound with `[N][K]` node-major forward and
+/// reverse potentials plus optional modular cyclic coordinate `(theta(dst) - theta(src)) mod m`:
+///
+/// ```text
+/// d_hat(src, dst) = max(
+///     max_k (fwd[dst * K + k] monus fwd[src * K + k]),
+///     max_k (rev[src * K + k] monus rev[dst * K + k]),
+///     cyclic_scale * ((theta(dst) - theta(src)) mod m)
+/// )
+/// ```
+///
+/// Storing `[N][K]` node-major places all `K = 16` potentials of a node inside one contiguous
+/// 64-byte cache line. When `K = N`, the forward table recovers the exact Yoneda isometry.
 pub const TROPICAL_LINF_MONUS_WGSL: &str = r#"
 const INF: u32 = 0xFFFFFFFFu;
 
@@ -18,13 +56,19 @@ struct TropicalParams {
     num_nodes: u32,
     num_anchors: u32,
     num_queries: u32,
+    grid_width: u32,
+    cyclic_modulus: u32,
+    cyclic_scale: u32,
+    use_reverse: u32,
     pad0: u32,
-};
+}
 
 @group(0) @binding(0) var<uniform> params: TropicalParams;
-@group(0) @binding(1) var<storage, read> potentials: array<u32>;
-@group(0) @binding(2) var<storage, read> queries: array<u32>;
-@group(0) @binding(3) var<storage, read_write> out_dist: array<u32>;
+@group(0) @binding(1) var<storage, read> fwd_potentials: array<u32>;
+@group(0) @binding(2) var<storage, read> rev_potentials: array<u32>;
+@group(0) @binding(3) var<storage, read> cyclic_coords: array<u32>;
+@group(0) @binding(4) var<storage, read> queries: array<u32>;
+@group(0) @binding(5) var<storage, read_write> out_dist: array<u32>;
 
 fn cost_monus_u32(a: u32, b: u32) -> u32 {
     if (b == INF) {
@@ -39,9 +83,31 @@ fn cost_monus_u32(a: u32, b: u32) -> u32 {
     return a - b;
 }
 
-@compute @workgroup_size(64)
+fn cyclic_dist_u32(src_coord: u32, dst_coord: u32, modulus: u32, scale: u32) -> u32 {
+    if (modulus == 0u || scale == 0u || src_coord == INF || dst_coord == INF) {
+        return 0u;
+    }
+    let ts = src_coord % modulus;
+    let td = dst_coord % modulus;
+    var delta: u32 = 0u;
+    if (td >= ts) {
+        delta = td - ts;
+    } else {
+        delta = (modulus - ts) + td;
+    }
+    if (scale == 1u) {
+        return delta;
+    }
+    let max_delta = (INF - 1u) / scale;
+    if (delta > max_delta) {
+        return INF - 1u;
+    }
+    return delta * scale;
+}
+
+@compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let q = gid.x;
+    let q = gid.y * params.grid_width + gid.x;
     if (q >= params.num_queries) {
         return;
     }
@@ -54,16 +120,39 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var acc: u32 = 0u;
-    for (var k: u32 = 0u; k < params.num_anchors; k = k + 1u) {
-        let row_base = k * params.num_nodes;
-        let fx = potentials[row_base + src];
-        let fy = potentials[row_base + dst];
-        let diff = cost_monus_u32(fy, fx);
-        if (diff > acc) {
-            acc = diff;
+    let k_count = params.num_anchors;
+    let src_base = src * k_count;
+    let dst_base = dst * k_count;
+
+    for (var k: u32 = 0u; k < k_count; k = k + 1u) {
+        let fx = fwd_potentials[src_base + k];
+        let fy = fwd_potentials[dst_base + k];
+        let fwd_diff = cost_monus_u32(fy, fx);
+        if (fwd_diff > acc) {
+            acc = fwd_diff;
+        }
+        if (params.use_reverse != 0u) {
+            let rx = rev_potentials[src_base + k];
+            let ry = rev_potentials[dst_base + k];
+            let rev_diff = cost_monus_u32(rx, ry);
+            if (rev_diff > acc) {
+                acc = rev_diff;
+            }
         }
         if (acc == INF) {
             break;
+        }
+    }
+
+    if (acc != INF && params.cyclic_modulus != 0u) {
+        let cyc = cyclic_dist_u32(
+            cyclic_coords[src],
+            cyclic_coords[dst],
+            params.cyclic_modulus,
+            params.cyclic_scale
+        );
+        if (cyc > acc) {
+            acc = cyc;
         }
     }
 
@@ -71,18 +160,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// Lock-free parallel integer Bellman edge relaxation over CSR edges:
-/// `atomicMin(&dist[k * num_nodes + v], sat_add(dist[k * num_nodes + u], w))`
-/// Sets `changed[0] = 1u` via `atomicOr` whenever any distance strictly decreases.
+/// 2. Lock-free parallel integer Bellman edge relaxation over CSR edges in `[N][K]` node-major
+/// layout with 2D dispatch, pre-atomic load filtering (`cand < atomicLoad`), and workgroup-shared
+/// `wg_changed` coalescing so `changed[0]` is written at most once per 64-thread workgroup.
 pub const BELLMAN_ATOMIC_MIN_WGSL: &str = r#"
 const INF: u32 = 0xFFFFFFFFu;
 
 struct BellmanParams {
     num_nodes: u32,
     num_anchors: u32,
-    num_edges: u32,
+    grid_width: u32,
     pad0: u32,
-};
+}
 
 @group(0) @binding(0) var<uniform> params: BellmanParams;
 @group(0) @binding(1) var<storage, read> row_offsets: array<u32>;
@@ -90,6 +179,8 @@ struct BellmanParams {
 @group(0) @binding(3) var<storage, read> weights: array<u32>;
 @group(0) @binding(4) var<storage, read_write> dist: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> changed: array<atomic<u32>>;
+
+var<workgroup> wg_changed: atomic<u32>;
 
 fn sat_add(a: u32, b: u32) -> u32 {
     if (a == INF || b == INF) {
@@ -101,191 +192,818 @@ fn sat_add(a: u32, b: u32) -> u32 {
     return a + b;
 }
 
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let total = params.num_anchors * params.num_nodes;
-    let idx = gid.x;
-    if (idx >= total) {
-        return;
+@compute @workgroup_size(64, 1, 1)
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32
+) {
+    if (lid == 0u) {
+        atomicStore(&wg_changed, 0u);
     }
+    workgroupBarrier();
 
-    let k = idx / params.num_nodes;
-    let u = idx % params.num_nodes;
-    let du = atomicLoad(&dist[idx]);
-    if (du == INF) {
-        return;
-    }
+    let total = params.num_nodes * params.num_anchors;
+    let idx = gid.y * params.grid_width + gid.x;
+    var local_changed: u32 = 0u;
 
-    let edge_start = row_offsets[u];
-    let edge_end = row_offsets[u + 1u];
-    let row_base = k * params.num_nodes;
-
-    for (var e: u32 = edge_start; e < edge_end; e = e + 1u) {
-        let v = col_indices[e];
-        let w = weights[e];
-        let cand = sat_add(du, w);
-        let prev = atomicMin(&dist[row_base + v], cand);
-        if (cand < prev) {
-            _ = atomicOr(&changed[0u], 1u);
+    if (idx < total) {
+        let u = idx / params.num_anchors;
+        let k = idx % params.num_anchors;
+        let du = atomicLoad(&dist[idx]);
+        if (du != INF) {
+            let edge_start = row_offsets[u];
+            let edge_end = row_offsets[u + 1u];
+            for (var e: u32 = edge_start; e < edge_end; e = e + 1u) {
+                let v = col_indices[e];
+                let w = weights[e];
+                let cand = sat_add(du, w);
+                let dst_idx = v * params.num_anchors + k;
+                if (cand < atomicLoad(&dist[dst_idx])) {
+                    let prev = atomicMin(&dist[dst_idx], cand);
+                    if (cand < prev) {
+                        local_changed = 1u;
+                    }
+                }
+            }
         }
+    }
+
+    if (local_changed != 0u) {
+        _ = atomicOr(&wg_changed, 1u);
+    }
+    workgroupBarrier();
+
+    if (lid == 0u && atomicLoad(&wg_changed) != 0u) {
+        _ = atomicOr(&changed[0u], 1u);
     }
 }
 "#;
 
-/// Parallel discrete powerset `Pow(S)` belief propagation:
-/// `atomicOr(&next_belief[word], mask)` masked by exact observation filter `obs_masks`.
-/// Supports batched beliefs `B`, state count `N`, and `W = ceil(N / 32)` words per belief.
-pub const BELIEF_BITSET_STEP_WGSL: &str = r#"
+/// 3. Sparse per-action CSR Spohn/Tropical ranked-belief propagation (`O(A * E)` memory)
+/// with 2D dispatch, strict `action < num_actions` bounds checking, min-plus Viterbi updates,
+/// and exact `cost_monus_u32` normalization (`normalize` entry point).
+///
+/// Recovers exact `Pow(S)` bitset belief filtering when transition and observation fault costs
+/// lie in `{0, INF}`, while surviving noisy 1-bit sensor flips without collapsing to empty set.
+pub const SPARSE_SPOHN_BELIEF_WGSL: &str = r#"
 const INF: u32 = 0xFFFFFFFFu;
 
-struct BeliefParams {
+struct SpohnBeliefParams {
     num_states: u32,
-    words_per_belief: u32,
+    num_actions: u32,
     num_beliefs: u32,
-    pad0: u32,
-};
+    grid_width: u32,
+}
 
-@group(0) @binding(0) var<uniform> params: BeliefParams;
-@group(0) @binding(1) var<storage, read> cur_beliefs: array<u32>;
-@group(0) @binding(2) var<storage, read> action_for_belief: array<u32>;
-@group(0) @binding(3) var<storage, read> adj_masks: array<u32>;
-@group(0) @binding(4) var<storage, read> obs_masks: array<u32>;
-@group(0) @binding(5) var<storage, read_write> next_belief: array<atomic<u32>>;
+struct SparseBeliefEdge {
+    target: u32,
+    fault_cost: u32,
+}
 
-@compute @workgroup_size(64)
+@group(0) @binding(0) var<uniform> params: SpohnBeliefParams;
+@group(0) @binding(1) var<storage, read> row_offsets: array<u32>;
+@group(0) @binding(2) var<storage, read> edges: array<SparseBeliefEdge>;
+@group(0) @binding(3) var<storage, read> cur_ranks: array<u32>;
+@group(0) @binding(4) var<storage, read> action_for_belief: array<u32>;
+@group(0) @binding(5) var<storage, read> obs_faults: array<u32>;
+@group(0) @binding(6) var<storage, read_write> next_ranks: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> min_rank_per_belief: array<atomic<u32>>;
+
+fn sat_add(a: u32, b: u32) -> u32 {
+    if (a == INF || b == INF) {
+        return INF;
+    }
+    if (b >= INF - a) {
+        return INF;
+    }
+    return a + b;
+}
+
+fn cost_monus_u32(a: u32, b: u32) -> u32 {
+    if (b == INF) {
+        return 0u;
+    }
+    if (a == INF) {
+        return INF;
+    }
+    if (a <= b) {
+        return 0u;
+    }
+    return a - b;
+}
+
+@compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let total = params.num_beliefs * params.num_states;
-    let idx = gid.x;
+    let idx = gid.y * params.grid_width + gid.x;
     if (idx >= total) {
         return;
     }
 
     let b = idx / params.num_states;
     let s = idx % params.num_states;
-    let w_stride = params.words_per_belief;
-    let belief_base = b * w_stride;
-
-    let src_word = cur_beliefs[belief_base + (s >> 5u)];
-    if (((src_word >> (s & 31u)) & 1u) == 0u) {
-        return;
-    }
-
     let action = action_for_belief[b];
-    if (action == INF) {
+    if (action >= params.num_actions) {
         return;
     }
 
-    let adj_base = (action * params.num_states + s) * w_stride;
-    for (var w: u32 = 0u; w < w_stride; w = w + 1u) {
-        let mask = adj_masks[adj_base + w] & obs_masks[belief_base + w];
-        if (mask != 0u) {
-            let word = belief_base + w;
-            _ = atomicOr(&next_belief[word], mask);
+    let cur_r = cur_ranks[idx];
+    if (cur_r == INF) {
+        return;
+    }
+
+    let row_key = action * params.num_states + s;
+    let edge_start = row_offsets[row_key];
+    let edge_end = row_offsets[row_key + 1u];
+    let belief_base = b * params.num_states;
+
+    for (var e: u32 = edge_start; e < edge_end; e = e + 1u) {
+        let edge = edges[e];
+        let v = edge.target;
+        if (v >= params.num_states) {
+            continue;
         }
+        let obs_f = obs_faults[belief_base + v];
+        let cand = sat_add(sat_add(cur_r, edge.fault_cost), obs_f);
+        if (cand != INF) {
+            let dst_idx = belief_base + v;
+            if (cand < atomicLoad(&next_ranks[dst_idx])) {
+                _ = atomicMin(&next_ranks[dst_idx], cand);
+            }
+            if (cand < atomicLoad(&min_rank_per_belief[b])) {
+                _ = atomicMin(&min_rank_per_belief[b], cand);
+            }
+        }
+    }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn normalize(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let total = params.num_beliefs * params.num_states;
+    let idx = gid.y * params.grid_width + gid.x;
+    if (idx >= total) {
+        return;
+    }
+
+    let b = idx / params.num_states;
+    let min_r = atomicLoad(&min_rank_per_belief[b]);
+    if (min_r == INF || min_r == 0u) {
+        return;
+    }
+    let cur_r = atomicLoad(&next_ranks[idx]);
+    if (cur_r != INF) {
+        atomicStore(&next_ranks[idx], cost_monus_u32(cur_r, min_r));
     }
 }
 "#;
 
-/// Parallel non-dominated Pareto dominance check across the exact integer vector:
-/// `(solved_count, neg_steps, neg_dl, solved_bitmask_lo, solved_bitmask_hi)`.
-/// Preserves every specialist whose solved bitmask contains a task unsolved by rival `j`.
-/// Inactive slots carry `solved_count == 0xFFFFFFFFu`.
+/// 4. Arbitrary-width tiled integer Bitmask Pareto frontier dominance filter with 2D dispatch,
+/// unsigned `u32` `total_steps` and `library_dl` objectives (eliminating `i32` negation wrap),
+/// 16-byte `AgentProfileGpu` header matching Rust `#[repr(C)]` byte-for-byte, and workgroup
+/// shared-memory tiling over rival blocks.
 pub const PARETO_BITMASK_FRONTIER_WGSL: &str = r#"
 const INF: u32 = 0xFFFFFFFFu;
+const TILE_SIZE: u32 = 64u;
 
 struct ParetoParams {
     num_candidates: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
-};
+    words_per_mask: u32,
+    grid_width: u32,
+    last_word_mask: u32,
+}
 
-struct AgentProfile {
+struct AgentProfileGpu {
     solved_count: u32,
-    neg_steps: i32,
-    neg_dl: i32,
-    solved_bitmask_lo: u32,
-    solved_bitmask_hi: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
-};
+    total_steps: u32,
+    library_dl: u32,
+    flags: u32,
+}
 
 @group(0) @binding(0) var<uniform> params: ParetoParams;
-@group(0) @binding(1) var<storage, read> profiles: array<AgentProfile>;
-@group(0) @binding(2) var<storage, read_write> non_dominated: array<u32>;
+@group(0) @binding(1) var<storage, read> profiles: array<AgentProfileGpu>;
+@group(0) @binding(2) var<storage, read> bitmasks: array<u32>;
+@group(0) @binding(3) var<storage, read_write> non_dominated: array<u32>;
 
-fn dominates(rival: AgentProfile, cand: AgentProfile, rival_idx: u32, cand_idx: u32) -> bool {
-    if (rival.solved_count == INF) {
+var<workgroup> tile_profiles: array<AgentProfileGpu, 64>;
+
+fn active_word_mask(w: u32) -> u32 {
+    if (w + 1u == params.words_per_mask) {
+        return params.last_word_mask;
+    }
+    return 0xFFFFFFFFu;
+}
+
+fn dominates_tiled(
+    rival: AgentProfileGpu,
+    cand: AgentProfileGpu,
+    rival_idx: u32,
+    cand_idx: u32
+) -> bool {
+    if (rival.solved_count == INF || (rival.flags & 1u) != 0u) {
         return false;
     }
 
-    // Specialist bitmask protection: rival must solve every task that candidate solves.
-    if ((cand.solved_bitmask_lo & (~rival.solved_bitmask_lo)) != 0u) {
-        return false;
-    }
-    if ((cand.solved_bitmask_hi & (~rival.solved_bitmask_hi)) != 0u) {
-        return false;
-    }
-
-    // Scalar objectives must be at least as strong.
+    // Fast scalar rejection using shared-memory rival header before global bitmask reads.
     if (rival.solved_count < cand.solved_count) {
         return false;
     }
-    if (rival.neg_steps < cand.neg_steps) {
+    if (rival.total_steps > cand.total_steps) {
         return false;
     }
-    if (rival.neg_dl < cand.neg_dl) {
+    if (rival.library_dl > cand.library_dl) {
         return false;
+    }
+
+    // Arbitrary-width specialist protection across all bitmask words.
+    let w_count = params.words_per_mask;
+    let cand_base = cand_idx * w_count;
+    let rival_base = rival_idx * w_count;
+    var mask_diff: bool = false;
+    for (var w: u32 = 0u; w < w_count; w = w + 1u) {
+        let wm = active_word_mask(w);
+        let cw = bitmasks[cand_base + w] & wm;
+        let rw = bitmasks[rival_base + w] & wm;
+        if ((cw & (~rw)) != 0u) {
+            return false;
+        }
+        if (cw != rw) {
+            mask_diff = true;
+        }
     }
 
     let strictly_better =
         (rival.solved_count > cand.solved_count) ||
-        (rival.neg_steps > cand.neg_steps) ||
-        (rival.neg_dl > cand.neg_dl) ||
-        (rival.solved_bitmask_lo != cand.solved_bitmask_lo) ||
-        (rival.solved_bitmask_hi != cand.solved_bitmask_hi);
+        (rival.total_steps < cand.total_steps) ||
+        (rival.library_dl < cand.library_dl) ||
+        mask_diff;
 
     if (strictly_better) {
         return true;
     }
 
-    // Exact duplicate profile tie-break: retain the lowest canonical index.
+    // Canonical deterministic tie-break on exact duplicate profiles: retain lowest index.
     return rival_idx < cand_idx;
 }
 
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= params.num_candidates) {
-        return;
-    }
-
-    let cand = profiles[i];
-    if (cand.solved_count == INF) {
-        non_dominated[i] = 0u;
-        return;
-    }
-
-    var keep: u32 = 1u;
-    for (var j: u32 = 0u; j < params.num_candidates; j = j + 1u) {
-        if (j == i) {
-            continue;
-        }
-        if (dominates(profiles[j], cand, j, i)) {
-            keep = 0u;
-            break;
+@compute @workgroup_size(64, 1, 1)
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32
+) {
+    let i = gid.y * params.grid_width + gid.x;
+    let in_bounds = i < params.num_candidates;
+    var cand: AgentProfileGpu = AgentProfileGpu(INF, 0u, 0u, 1u);
+    var keep: u32 = 0u;
+    if (in_bounds) {
+        cand = profiles[i];
+        if (cand.solved_count != INF && (cand.flags & 1u) == 0u) {
+            keep = 1u;
         }
     }
 
-    non_dominated[i] = keep;
+    let num_tiles = (params.num_candidates + TILE_SIZE - 1u) / TILE_SIZE;
+    for (var tile: u32 = 0u; tile < num_tiles; tile = tile + 1u) {
+        let load_idx = tile * TILE_SIZE + lid;
+        if (load_idx < params.num_candidates) {
+            tile_profiles[lid] = profiles[load_idx];
+        } else {
+            tile_profiles[lid] = AgentProfileGpu(INF, 0u, 0u, 1u);
+        }
+        workgroupBarrier();
+
+        if (keep == 1u) {
+            let tile_base = tile * TILE_SIZE;
+            let tile_end = min(TILE_SIZE, params.num_candidates - tile_base);
+            for (var t: u32 = 0u; t < tile_end; t = t + 1u) {
+                let j = tile_base + t;
+                if (j == i) {
+                    continue;
+                }
+                if (dominates_tiled(tile_profiles[t], cand, j, i)) {
+                    keep = 0u;
+                    break;
+                }
+            }
+        }
+        workgroupBarrier();
+    }
+
+    if (in_bounds) {
+        non_dominated[i] = keep;
+    }
 }
 "#;
 
-/// Canonical list of all four WGSL compute shaders paired with their names.
-pub const ALL_WGSL_SHADERS: [(&str, &str); 4] = [
+/// 5. Parallel iterative CEGAR quotient decision tree evaluation over packed 16-byte
+/// `QuotientNode` records with 2D dispatch.
+///
+/// Packing format of `QuotientNode` (16 bytes, matching Rust `#[repr(C)]`):
+/// - `feature_idx`: integer feature channel index in `[0, feature_dim)`
+/// - `op_and_thresh`: bits `31..30` select operator (`0 = Eq`, `1 = Ge`, `2 = Lt`, `3 = BitTest`),
+///   bits `29..0` store threshold biased by `536870912` (`1 << 29`) for `Eq/Ge/Lt` or raw bitmask for `BitTest`
+/// - `left_or_class`: output class id when leaf, else false-branch child node index
+/// - `right_or_flag`: bit `31` = `1` for leaf (`0` for branch), bits `30..0` = true-branch child index
+pub const QUOTIENT_TREE_EVAL_WGSL: &str = r#"
+const INF: u32 = 0xFFFFFFFFu;
+const LEAF_FLAG: u32 = 0x80000000u;
+const THRESH_MASK: u32 = 0x3FFFFFFFu;
+const THRESH_BIAS: i32 = 536870912;
+
+struct QuotientParams {
+    num_samples: u32,
+    feature_dim: u32,
+    num_nodes: u32,
+    grid_width: u32,
+}
+
+struct QuotientNode {
+    feature_idx: u32,
+    op_and_thresh: u32,
+    left_or_class: u32,
+    right_or_flag: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: QuotientParams;
+@group(0) @binding(1) var<storage, read> nodes: array<QuotientNode>;
+@group(0) @binding(2) var<storage, read> features: array<i32>;
+@group(0) @binding(3) var<storage, read_write> out_classes: array<u32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let s = gid.y * params.grid_width + gid.x;
+    if (s >= params.num_samples) {
+        return;
+    }
+    if (params.num_nodes == 0u) {
+        out_classes[s] = INF;
+        return;
+    }
+
+    let feat_base = s * params.feature_dim;
+    var node_idx: u32 = 0u;
+    var result: u32 = INF;
+    let max_steps = min(params.num_nodes, 64u);
+
+    for (var step: u32 = 0u; step < max_steps; step = step + 1u) {
+        if (node_idx >= params.num_nodes) {
+            result = INF;
+            break;
+        }
+        let node = nodes[node_idx];
+        if ((node.right_or_flag & LEAF_FLAG) != 0u) {
+            result = node.left_or_class;
+            break;
+        }
+        if (node.feature_idx >= params.feature_dim) {
+            result = INF;
+            break;
+        }
+        let val = features[feat_base + node.feature_idx];
+        let op = (node.op_and_thresh >> 30u) & 3u;
+        let payload = node.op_and_thresh & THRESH_MASK;
+        var take_right: bool = false;
+        if (op == 0u) {
+            let thresh = i32(payload) - THRESH_BIAS;
+            take_right = val == thresh;
+        } else if (op == 1u) {
+            let thresh = i32(payload) - THRESH_BIAS;
+            take_right = val >= thresh;
+        } else if (op == 2u) {
+            let thresh = i32(payload) - THRESH_BIAS;
+            take_right = val < thresh;
+        } else {
+            take_right = (u32(val) & payload) != 0u;
+        }
+        if (take_right) {
+            node_idx = node.right_or_flag & 0x7FFFFFFFu;
+        } else {
+            node_idx = node.left_or_class;
+        }
+    }
+
+    out_classes[s] = result;
+}
+"#;
+
+/// Canonical list of all five WGSL 1.0 compute shaders paired with their names.
+pub const ALL_WGSL_SHADERS: [(&str, &str); 5] = [
     ("TROPICAL_LINF_MONUS_WGSL", TROPICAL_LINF_MONUS_WGSL),
     ("BELLMAN_ATOMIC_MIN_WGSL", BELLMAN_ATOMIC_MIN_WGSL),
-    ("BELIEF_BITSET_STEP_WGSL", BELIEF_BITSET_STEP_WGSL),
+    ("SPARSE_SPOHN_BELIEF_WGSL", SPARSE_SPOHN_BELIEF_WGSL),
     ("PARETO_BITMASK_FRONTIER_WGSL", PARETO_BITMASK_FRONTIER_WGSL),
+    ("QUOTIENT_TREE_EVAL_WGSL", QUOTIENT_TREE_EVAL_WGSL),
 ];
+
+/// Result of statically auditing a WGSL 1.0 compute shader module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WgslAuditReport {
+    pub name: String,
+    pub entry_points: Vec<String>,
+    pub uniform_struct_bytes: BTreeMap<String, usize>,
+    pub binding_count: usize,
+    pub uses_workgroup_barrier: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tok {
+    Ident(String),
+    Number(String),
+    Punct(char),
+}
+
+fn strip_wgsl_comments(src: &str) -> Result<String, String> {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated block comment".to_string());
+            }
+            out.push(' ');
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn lex_wgsl(clean: &str) -> Result<Vec<Tok>, String> {
+    let chars: Vec<char> = clean.chars().collect();
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let s: String = chars[start..i].iter().collect();
+            toks.push(Tok::Ident(s));
+        } else if c.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.')
+            {
+                i += 1;
+            }
+            let s: String = chars[start..i].iter().collect();
+            if s.contains('.') {
+                return Err(format!("floating-point literal `{s}` is forbidden"));
+            }
+            toks.push(Tok::Number(s));
+        } else {
+            toks.push(Tok::Punct(c));
+            i += 1;
+        }
+    }
+    Ok(toks)
+}
+
+fn wgsl_scalar_type_size(ty: &str) -> Option<usize> {
+    match ty {
+        "u32" | "i32" => Some(4),
+        "vec2" => Some(8),
+        "vec3" => Some(12),
+        "vec4" => Some(16),
+        _ => None,
+    }
+}
+
+/// Perform full lexical and structural WGSL 1.0 validation:
+/// - balanced delimiters (`{ }`, `( )`, `[ ]`)
+/// - zero floats (`f32`, `f16`, `f64`, float literals) and zero randomness tokens
+/// - zero negated `i32` cost fields (`neg_steps`, `neg_dl`)
+/// - strict 16-byte uniform struct alignment and zero unused non-pad uniform fields
+/// - unique `@group(g) @binding(b)` declarations with <= 8 storage buffers per stage
+/// - 2D workgroup dispatch (`gid.y` + `grid_width`) and `@workgroup_size(64, 1, 1)`
+/// - uniform `workgroupBarrier()` safety (no `return` before a barrier inside any function)
+pub fn validate_wgsl_module(name: &str, src: &str) -> Result<WgslAuditReport, String> {
+    let clean = strip_wgsl_comments(src).map_err(|e| format!("{name}: {e}"))?;
+    let toks = lex_wgsl(&clean).map_err(|e| format!("{name}: {e}"))?;
+
+    // 1. Check balanced braces, parens, brackets, and forbidden identifiers
+    let mut stack: Vec<char> = Vec::new();
+    for tok in &toks {
+        match tok {
+            Tok::Ident(id) => {
+                let low = id.to_ascii_lowercase();
+                for bad in [
+                    "f32",
+                    "f16",
+                    "f64",
+                    "random",
+                    "prng",
+                    "rand",
+                    "neg_steps",
+                    "neg_dl",
+                ] {
+                    if low == bad {
+                        return Err(format!("{name}: forbidden identifier `{id}`"));
+                    }
+                }
+            }
+            Tok::Punct(p) => match *p {
+                '{' | '(' | '[' => stack.push(*p),
+                '}' => {
+                    if stack.pop() != Some('{') {
+                        return Err(format!("{name}: unmatched `}}`"));
+                    }
+                }
+                ')' => {
+                    if stack.pop() != Some('(') {
+                        return Err(format!("{name}: unmatched `)`"));
+                    }
+                }
+                ']' => {
+                    if stack.pop() != Some('[') {
+                        return Err(format!("{name}: unmatched `]`"));
+                    }
+                }
+                _ => {}
+            },
+            Tok::Number(_) => {}
+        }
+    }
+    if !stack.is_empty() {
+        return Err(format!("{name}: unclosed delimiter `{:?}`", stack));
+    }
+
+    if !clean.contains(WGSL_INF_LITERAL) {
+        return Err(format!("{name}: missing `INF = {WGSL_INF_LITERAL}`"));
+    }
+
+    // 2. Parse struct declarations and compute exact byte sizes and field names
+    let mut structs: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        if let Tok::Ident(ref kw) = toks[i] {
+            if kw == "struct" {
+                let s_name = match toks.get(i + 1) {
+                    Some(Tok::Ident(n)) => n.clone(),
+                    _ => return Err(format!("{name}: expected struct name")),
+                };
+                if toks.get(i + 2) != Some(&Tok::Punct('{')) {
+                    return Err(format!("{name}: expected `{{` after struct `{s_name}`"));
+                }
+                let mut j = i + 3;
+                let mut size = 0usize;
+                let mut fields = Vec::new();
+                while j < toks.len() && toks[j] != Tok::Punct('}') {
+                    let fname = match &toks[j] {
+                        Tok::Ident(f) => f.clone(),
+                        _ => return Err(format!("{name}: expected field name in `{s_name}`")),
+                    };
+                    if toks.get(j + 1) != Some(&Tok::Punct(':')) {
+                        return Err(format!("{name}: expected `:` after `{s_name}.{fname}`"));
+                    }
+                    let ftype = match toks.get(j + 2) {
+                        Some(Tok::Ident(t)) => t.clone(),
+                        _ => return Err(format!("{name}: expected type for `{s_name}.{fname}`")),
+                    };
+                    let fsz = wgsl_scalar_type_size(&ftype)
+                        .ok_or_else(|| format!("{name}: unsupported field type `{ftype}`"))?;
+                    size += fsz;
+                    fields.push(fname);
+                    j += 3;
+                    if toks.get(j) == Some(&Tok::Punct('<')) {
+                        while j < toks.len() && toks[j] != Tok::Punct('>') {
+                            j += 1;
+                        }
+                        j += 1;
+                    }
+                    if toks.get(j) == Some(&Tok::Punct(',')) {
+                        j += 1;
+                    }
+                }
+                // Official WGSL 1.0 forbids trailing semicolon after struct body
+                if toks.get(j + 1) == Some(&Tok::Punct(';')) {
+                    return Err(format!(
+                        "{name}: WGSL 1.0 forbids trailing `;` after struct `{s_name}`"
+                    ));
+                }
+                structs.insert(s_name, (size, fields));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // 3. Parse @group(g) @binding(b) var<...> declarations
+    let mut bindings: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut storage_bindings = 0usize;
+    let mut uniform_struct_bytes = BTreeMap::new();
+    let mut uniform_var_fields: Vec<(String, String, Vec<String>)> = Vec::new();
+
+    i = 0;
+    while i < toks.len() {
+        if toks[i] == Tok::Punct('@') && matches!(toks.get(i + 1), Some(Tok::Ident(s)) if s == "group") {
+            let g = match toks.get(i + 3) {
+                Some(Tok::Number(n)) => n.parse::<u32>().map_err(|_| format!("{name}: bad group"))?,
+                _ => return Err(format!("{name}: malformed @group")),
+            };
+            // Expect @binding(b)
+            let b = match (toks.get(i + 5), toks.get(i + 6), toks.get(i + 8)) {
+                (Some(Tok::Punct('@')), Some(Tok::Ident(s)), Some(Tok::Number(n)))
+                    if s == "binding" =>
+                {
+                    n.parse::<u32>().map_err(|_| format!("{name}: bad binding"))?
+                }
+                _ => return Err(format!("{name}: expected @binding after @group")),
+            };
+            if !bindings.insert((g, b)) {
+                return Err(format!("{name}: duplicate binding @group({g}) @binding({b})"));
+            }
+            // Scan forward to `var<space...> name: Type;`
+            let mut k = i + 10;
+            let mut space = String::new();
+            while k < toks.len() && toks[k] != Tok::Punct(';') {
+                if matches!(&toks[k], Tok::Ident(w) if w == "var") && toks.get(k + 1) == Some(&Tok::Punct('<')) {
+                    if let Some(Tok::Ident(sp)) = toks.get(k + 2) {
+                        space = sp.clone();
+                    }
+                    while k < toks.len() && toks[k] != Tok::Punct('>') {
+                        k += 1;
+                    }
+                    let var_name = match toks.get(k + 1) {
+                        Some(Tok::Ident(vn)) => vn.clone(),
+                        _ => return Err(format!("{name}: expected var name at binding ({g},{b})")),
+                    };
+                    let ty_name = match toks.get(k + 3) {
+                        Some(Tok::Ident(tn)) => tn.clone(),
+                        _ => return Err(format!("{name}: expected type for var `{var_name}`")),
+                    };
+                    if space == "storage" {
+                        storage_bindings += 1;
+                    } else if space == "uniform" {
+                        let (sz, fields) = structs
+                            .get(&ty_name)
+                            .ok_or_else(|| format!("{name}: unknown uniform struct `{ty_name}`"))?;
+                        if sz % 16 != 0 {
+                            return Err(format!(
+                                "{name}: uniform struct `{ty_name}` size {sz} is not a multiple of 16 bytes"
+                            ));
+                        }
+                        uniform_struct_bytes.insert(ty_name.clone(), *sz);
+                        uniform_var_fields.push((var_name, ty_name, fields.clone()));
+                    }
+                    break;
+                }
+                k += 1;
+            }
+            i = k;
+        }
+        i += 1;
+    }
+
+    if storage_bindings > 8 {
+        return Err(format!(
+            "{name}: uses {storage_bindings} storage buffers (exceeds WebGPU 1.0 default limit of 8)"
+        ));
+    }
+
+    // 4. Verify every non-padding uniform field is actually referenced in shader code
+    for (var_name, ty_name, fields) in &uniform_var_fields {
+        for field in fields {
+            if field.starts_with("pad") {
+                continue;
+            }
+            let needle = format!("{var_name}.{field}");
+            if !clean.contains(&needle) {
+                return Err(format!(
+                    "{name}: unused uniform field `{ty_name}.{field}` (`{needle}` never read)"
+                ));
+            }
+        }
+    }
+
+    // 5. Inspect every @compute entry point: workgroup_size, 2D dispatch, barrier uniformity
+    let mut entry_points = Vec::new();
+    let mut uses_workgroup_barrier = false;
+    i = 0;
+    while i < toks.len() {
+        if toks[i] == Tok::Punct('@') && matches!(toks.get(i + 1), Some(Tok::Ident(s)) if s == "compute") {
+            let mut k = i + 2;
+            let mut saw_wg_size = false;
+            while k < toks.len() {
+                if toks[k] == Tok::Punct('@')
+                    && matches!(toks.get(k + 1), Some(Tok::Ident(s)) if s == "workgroup_size")
+                {
+                    saw_wg_size = true;
+                }
+                if matches!(&toks[k], Tok::Ident(s) if s == "fn") {
+                    break;
+                }
+                k += 1;
+            }
+            if !saw_wg_size {
+                return Err(format!("{name}: @compute entry point missing @workgroup_size"));
+            }
+            let fn_name = match toks.get(k + 1) {
+                Some(Tok::Ident(n)) => n.clone(),
+                _ => return Err(format!("{name}: missing entry point function name")),
+            };
+            entry_points.push(fn_name.clone());
+
+            // Find function body `{ ... }`
+            let mut b = k + 2;
+            while b < toks.len() && toks[b] != Tok::Punct('{') {
+                b += 1;
+            }
+            if b >= toks.len() {
+                return Err(format!("{name}: missing body for `{fn_name}`"));
+            }
+            let body_start = b;
+            let mut depth = 0usize;
+            while b < toks.len() {
+                if toks[b] == Tok::Punct('{') {
+                    depth += 1;
+                } else if toks[b] == Tok::Punct('}') {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                b += 1;
+            }
+            let body = &toks[body_start..=b];
+
+            // Verify 2D dispatch (`gid.y` and `grid_width`)
+            let mut saw_gid_y = false;
+            let mut saw_grid_width = false;
+            let mut first_return_pos: Option<usize> = None;
+            let mut last_barrier_pos: Option<usize> = None;
+
+            for pos in 0..body.len() {
+                if matches!(&body[pos], Tok::Ident(s) if s == "gid")
+                    && body.get(pos + 1) == Some(&Tok::Punct('.'))
+                    && matches!(body.get(pos + 2), Some(Tok::Ident(s)) if s == "y")
+                {
+                    saw_gid_y = true;
+                }
+                if matches!(&body[pos], Tok::Ident(s) if s == "grid_width") {
+                    saw_grid_width = true;
+                }
+                if matches!(&body[pos], Tok::Ident(s) if s == "return") && first_return_pos.is_none() {
+                    first_return_pos = Some(pos);
+                }
+                if matches!(&body[pos], Tok::Ident(s) if s == "workgroupBarrier") {
+                    uses_workgroup_barrier = true;
+                    last_barrier_pos = Some(pos);
+                }
+            }
+
+            if !saw_gid_y || !saw_grid_width {
+                return Err(format!(
+                    "{name}::{fn_name}: must use 2D dispatch (`gid.y * params.grid_width + gid.x`)"
+                ));
+            }
+            if let (Some(ret_p), Some(bar_p)) = (first_return_pos, last_barrier_pos) {
+                if ret_p < bar_p {
+                    return Err(format!(
+                        "{name}::{fn_name}: early `return` before `workgroupBarrier()` violates WGSL 1.0 uniformity"
+                    ));
+                }
+            }
+            i = b + 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    if entry_points.is_empty() {
+        return Err(format!("{name}: no @compute entry point found"));
+    }
+
+    Ok(WgslAuditReport {
+        name: name.to_string(),
+        entry_points,
+        uniform_struct_bytes,
+        binding_count: bindings.len(),
+        uses_workgroup_barrier,
+    })
+}

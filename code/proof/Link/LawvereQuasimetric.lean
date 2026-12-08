@@ -2,7 +2,7 @@ set_option autoImplicit false
 
 namespace Link
 
-/-- Extended natural cost `ℕ ∪ {∞}` forming the Lawvere quantale `([0, ∞], ≥, +, 0)`. -/
+/-- Extended natural cost `ℕ ∪ {∞}` forming the discrete Lawvere quantale `(ℕ ∪ {∞}, ≥, +, 0)`. -/
 inductive Cost where
   | finite (n : Nat) : Cost
   | inf : Cost
@@ -27,12 +27,27 @@ def Cost.monus : Cost → Cost → Cost
   | .finite _, .inf => .finite 0
   | .finite a, .finite b => .finite (a - b)
 
-private theorem cost_le_refl (a : Cost) : Cost.le a a := by
+/-- Minimum of two extended natural costs in `ℕ ∪ {∞}`. -/
+def Cost.min : Cost → Cost → Cost
+  | .finite a, .finite b => .finite (Nat.min a b)
+  | .finite a, .inf => .finite a
+  | .inf, .finite b => .finite b
+  | .inf, .inf => .inf
+
+/-- Maximum of two extended natural costs in `ℕ ∪ {∞}`. -/
+def Cost.max : Cost → Cost → Cost
+  | .finite a, .finite b => .finite (Nat.max a b)
+  | .finite _, .inf => .inf
+  | .inf, _ => .inf
+
+/-- Reflexivity of `Cost.le`. -/
+theorem Cost.le_refl (a : Cost) : Cost.le a a := by
   cases a with
   | finite n => exact Nat.le_refl n
   | inf => trivial
 
-private theorem cost_le_trans {a b c : Cost}
+/-- Transitivity of `Cost.le`. -/
+theorem Cost.le_trans {a b c : Cost}
     (hab : Cost.le a b) (hbc : Cost.le b c) : Cost.le a c := by
   cases a with
   | finite m =>
@@ -50,20 +65,175 @@ private theorem cost_le_trans {a b c : Cost}
     | finite _ => exact False.elim hab
     | inf => exact hbc
 
-private theorem cost_add_le_add {a1 a2 b1 b2 : Cost}
+/-- Antisymmetry of `Cost.le`. -/
+theorem Cost.le_antisymm {a b : Cost}
+    (hab : Cost.le a b) (hba : Cost.le b a) : a = b := by
+  cases a with
+  | finite m =>
+    cases b with
+    | finite n => exact congrArg Cost.finite (Nat.le_antisymm hab hba)
+    | inf => exact False.elim hba
+  | inf =>
+    cases b with
+    | finite _ => exact False.elim hab
+    | inf => rfl
+
+/-- Zero is the least element of `Cost`. -/
+theorem Cost.zero_le (a : Cost) : Cost.le (.finite 0) a := by
+  cases a with
+  | finite n => exact Nat.zero_le n
+  | inf => trivial
+
+/-- Infinity is the top element of `Cost`. -/
+theorem Cost.le_inf (a : Cost) : Cost.le a .inf := by
+  cases a with
+  | finite _ => trivial
+  | inf => trivial
+
+/-- Any cost `≤ 0` equals `0`. -/
+theorem Cost.le_zero_eq {a : Cost} (h : Cost.le a (.finite 0)) : a = .finite 0 := by
+  cases a with
+  | finite n => exact congrArg Cost.finite (Nat.eq_zero_of_le_zero h)
+  | inf => exact False.elim h
+
+/-- Commutativity of `Cost.add`. -/
+theorem Cost.add_comm (a b : Cost) : Cost.add a b = Cost.add b a := by
+  cases a with
+  | finite m =>
+    cases b with
+    | finite n => exact congrArg Cost.finite (Nat.add_comm m n)
+    | inf => rfl
+  | inf =>
+    cases b with
+    | finite _ => rfl
+    | inf => rfl
+
+/-- Associativity of `Cost.add`. -/
+theorem Cost.add_assoc (a b c : Cost) :
+    Cost.add (Cost.add a b) c = Cost.add a (Cost.add b c) := by
+  cases a <;> cases b <;> cases c <;> simp [Cost.add, Nat.add_assoc]
+
+/-- Left identity `0 + a = a`. -/
+theorem Cost.add_zero_left (a : Cost) : Cost.add (.finite 0) a = a := by
+  cases a with
+  | finite n => exact congrArg Cost.finite (Nat.zero_add n)
+  | inf => rfl
+
+/-- Right identity `a + 0 = a`. -/
+theorem Cost.add_zero_right (a : Cost) : Cost.add a (.finite 0) = a := by
+  cases a with
+  | finite n => exact congrArg Cost.finite (Nat.add_zero n)
+  | inf => rfl
+
+/-- Monotonicity of `Cost.add`. -/
+theorem Cost.add_le_add {a1 a2 b1 b2 : Cost}
     (ha : Cost.le a1 a2) (hb : Cost.le b1 b2) :
     Cost.le (Cost.add a1 b1) (Cost.add a2 b2) := by
   cases a1 <;> cases a2 <;> cases b1 <;> cases b2 <;>
     simp only [Cost.add, Cost.le] at ha hb ⊢
-  all_goals first | trivial | exact False.elim ha | exact False.elim hb | omega
+  all_goals first | trivial | exact False.elim ha | exact False.elim hb | exact Nat.add_le_add ha hb
 
-private theorem cost_monus_zero (a : Cost) :
-    Cost.monus a (.finite 0) = a := by
+/-- `a ≤ a + b`. -/
+theorem Cost.le_add_right (a b : Cost) : Cost.le a (Cost.add a b) := by
   cases a with
-  | finite n =>
-    simp [Cost.monus]
+  | finite m =>
+    cases b with
+    | finite n => exact Nat.le_add_right m n
+    | inf => trivial
   | inf =>
-    rfl
+    cases b <;> trivial
+
+/-- `b ≤ a + b`. -/
+theorem Cost.le_add_left (a b : Cost) : Cost.le b (Cost.add a b) := by
+  rw [Cost.add_comm]
+  exact Cost.le_add_right b a
+
+/-- `a ∸ 0 = a`. -/
+theorem Cost.monus_zero (a : Cost) : Cost.monus a (.finite 0) = a := by
+  cases a with
+  | finite n => exact congrArg Cost.finite (Nat.sub_zero n)
+  | inf => rfl
+
+/-- `a ∸ a = 0`. -/
+theorem Cost.monus_self (a : Cost) : Cost.monus a a = .finite 0 := by
+  cases a with
+  | finite n => exact congrArg Cost.finite (Nat.sub_self n)
+  | inf => rfl
+
+/-- `a ∸ b ≤ a`. -/
+theorem Cost.monus_le_self (a b : Cost) : Cost.le (Cost.monus a b) a := by
+  cases a with
+  | finite m =>
+    cases b with
+    | finite n => exact Nat.sub_le m n
+    | inf => exact Nat.zero_le m
+  | inf =>
+    cases b <;> trivial
+
+/-- Left monotonicity of `Cost.monus`. -/
+theorem Cost.monus_le_monus_left {a1 a2 : Cost} (b : Cost)
+    (h : Cost.le a1 a2) : Cost.le (Cost.monus a1 b) (Cost.monus a2 b) := by
+  cases a1 <;> cases a2 <;> cases b <;> simp only [Cost.monus, Cost.le] at h ⊢
+  all_goals first | trivial | exact False.elim h | exact Nat.sub_le_sub_right h _ | exact Nat.zero_le _
+
+/-- `min a b ≤ a`. -/
+theorem Cost.min_le_left (a b : Cost) : Cost.le (Cost.min a b) a := by
+  cases a <;> cases b <;> simp only [Cost.min, Cost.le]
+  all_goals first | trivial | exact Nat.min_le_left _ _ | exact Nat.le_refl _
+
+/-- `min a b ≤ b`. -/
+theorem Cost.min_le_right (a b : Cost) : Cost.le (Cost.min a b) b := by
+  cases a <;> cases b <;> simp only [Cost.min, Cost.le]
+  all_goals first | trivial | exact Nat.min_le_right _ _ | exact Nat.le_refl _
+
+/-- Greatest lower bound property of `Cost.min`. -/
+theorem Cost.le_min {x a b : Cost} (ha : Cost.le x a) (hb : Cost.le x b) :
+    Cost.le x (Cost.min a b) := by
+  cases x <;> cases a <;> cases b <;> simp only [Cost.min, Cost.le] at ha hb ⊢
+  all_goals first | trivial | exact False.elim ha | exact False.elim hb | exact Nat.le_min.mpr ⟨ha, hb⟩
+
+/-- Every `Cost.min a b` equals either `a` or `b`. -/
+theorem Cost.min_cases (a b : Cost) : Cost.min a b = a ∨ Cost.min a b = b := by
+  cases a with
+  | inf =>
+    cases b with
+    | inf => exact Or.inl rfl
+    | finite _ => exact Or.inr rfl
+  | finite m =>
+    cases b with
+    | inf => exact Or.inl rfl
+    | finite n =>
+      cases Nat.le_total m n with
+      | inl h => exact Or.inl (congrArg Cost.finite (Nat.min_eq_left h))
+      | inr h => exact Or.inr (congrArg Cost.finite (Nat.min_eq_right h))
+
+/-- `a ≤ max a b`. -/
+theorem Cost.le_max_left (a b : Cost) : Cost.le a (Cost.max a b) := by
+  cases a <;> cases b <;> simp only [Cost.max, Cost.le]
+  all_goals first | trivial | exact Nat.le_max_left _ _
+
+/-- `b ≤ max a b`. -/
+theorem Cost.le_max_right (a b : Cost) : Cost.le b (Cost.max a b) := by
+  cases a <;> cases b <;> simp only [Cost.max, Cost.le]
+  all_goals first | trivial | exact Nat.le_max_right _ _
+
+/-- Least upper bound property of `Cost.max`. -/
+theorem Cost.max_le {a b x : Cost} (ha : Cost.le a x) (hb : Cost.le b x) :
+    Cost.le (Cost.max a b) x := by
+  cases a <;> cases b <;> cases x <;> simp only [Cost.max, Cost.le] at ha hb ⊢
+  all_goals first | trivial | exact False.elim ha | exact False.elim hb | exact Nat.max_le.mpr ⟨ha, hb⟩
+
+/-- Every `Cost.max a b` equals either `a` or `b`. -/
+theorem Cost.max_cases (a b : Cost) : Cost.max a b = a ∨ Cost.max a b = b := by
+  cases a with
+  | inf => exact Or.inl rfl
+  | finite m =>
+    cases b with
+    | inf => exact Or.inr rfl
+    | finite n =>
+      cases Nat.le_total m n with
+      | inl h => exact Or.inr (congrArg Cost.finite (Nat.max_eq_right h))
+      | inr h => exact Or.inl (congrArg Cost.finite (Nat.max_eq_left h))
 
 /-- Exact Lawvere internal Hom adjunction: `(a ∸ b) ≤ c ↔ a ≤ b + c` across `ℕ ∪ {∞}`. -/
 theorem lawvere_monus_adjunction (a b c : Cost) :
@@ -105,7 +275,7 @@ theorem lawvere_yoneda_lower_bound {S : Type} (M : LawvereSpace S) (x y z : S) :
 theorem lawvere_yoneda_exact_attainment {S : Type} (M : LawvereSpace S) (x y : S) :
     Cost.monus (M.dist x y) (M.dist x x) = M.dist x y := by
   rw [M.zero_self x]
-  exact cost_monus_zero (M.dist x y)
+  exact Cost.monus_zero (M.dist x y)
 
 /-- Additive potential quasimetric induced by a finite list of monotone state potentials. -/
 def potDist {S : Type} (fs : List (S → Nat)) (x y : S) : Nat :=
@@ -122,13 +292,16 @@ theorem additive_potential_quasimetric {S : Type} (fs : List (S → Nat)) :
       rfl
     | cons f rest ih =>
       simp only [potDist, List.map_cons, List.sum_cons] at ih ⊢
-      omega
+      rw [Nat.sub_self, Nat.zero_add]
+      exact ih
   · intro x y z
     induction fs with
     | nil =>
       exact Nat.le_refl 0
     | cons f rest ih =>
       simp only [potDist, List.map_cons, List.sum_cons] at ih ⊢
+      have hSub : f z - f x ≤ (f y - f x) + (f z - f y) := by omega
+      have hSum := Nat.add_le_add hSub ih
       omega
 
 /-- Concrete potential witness on `Bool` for strict directional asymmetry. -/
@@ -165,13 +338,13 @@ private theorem chain_dist_le_chainCost {S : Type} (M : LawvereSpace S)
   | nil =>
     simp only [chainEnd, chainCost]
     rw [M.zero_self s]
-    exact cost_le_refl _
+    exact Cost.le_refl _
   | cons t rest ih =>
     simp only [chainEnd, chainCost]
     have hRest := ih t
     have hTri := M.triangle s t (chainEnd t rest)
-    have hLift := cost_add_le_add (cost_le_refl (M.dist s t)) hRest
-    exact cost_le_trans hTri hLift
+    have hLift := Cost.add_le_add (Cost.le_refl (M.dist s t)) hRest
+    exact Cost.le_trans hTri hLift
 
 /-- Any `1`-Lipschitz abstraction functor yields a consistent admissible lower-bound heuristic and certifies concrete unreachability whenever the abstract distance is `∞`. -/
 theorem lipschitz_functor_admissible_and_unreachability {S Z : Type}
@@ -189,11 +362,11 @@ theorem lipschitz_functor_admissible_and_unreachability {S Z : Type}
     exact MZ.zero_self (E g)
   · intro g u v
     have hTri := MZ.triangle (E u) (E v) (E g)
-    have hStep := cost_add_le_add (hLip u v) (cost_le_refl (MZ.dist (E v) (E g)))
-    exact cost_le_trans hTri hStep
+    have hStep := Cost.add_le_add (hLip u v) (Cost.le_refl (MZ.dist (E v) (E g)))
+    exact Cost.le_trans hTri hStep
   · intro s g steps hEnd
     rw [← hEnd]
-    exact cost_le_trans (hLip s (chainEnd s steps)) (chain_dist_le_chainCost MS s steps)
+    exact Cost.le_trans (hLip s (chainEnd s steps)) (chain_dist_le_chainCost MS s steps)
   · intro x y hInf
     have hBound := hLip x y
     rw [hInf] at hBound

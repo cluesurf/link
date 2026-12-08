@@ -1,89 +1,135 @@
-# Modeling All Modalities and Cognition in Link
+# Multimodal Perception Cognition and Multi-Agent Control in Link
 
-This document shows how every cognitive faculty, from primitive reflexes through sight, sound, touch, spatial objects, time, language, theory of mind, and functional emotions, emerges as a **strictly discrete, 100% deterministic specialization** of the [Minimal Kernel](math/00-minimal-kernel.md) (`(S, Mor, c) + (V, B) + (q, L)`) without bolting on ad-hoc human wetware modules, floating-point continua, or random numbers.
+This specification explains how perception, multimodal binding, world modeling, language pragmatics, bounded Theory of Mind, multi-agent coordination, and adaptive control emerge as strictly discrete, 100% deterministic specializations of **Base v2** ([00-minimal-kernel.md](math/00-minimal-kernel.md)). It replaces ad-hoc emotion rule waterfalls and noise-fragile `Pow(S)` toys with exact kernel laws, grounded multi-agent game theory, and clear mathematical scope boundaries.
 
-In keeping with Link's Orthogonal Triad (`note/decision/0001-separation-from-vibe.md`), this specification models the complete **computational, structural, and functional** architecture of perception and emotion. It remains strictly agnostic about first-person phenomenal qualia, which belong to a separate research program.
+In keeping with Link's separation decision ([0001-separation-from-vibe.md](decision/0001-separation-from-vibe.md)), this document models the computational, structural, and functional architecture of perception and adaptive control. It makes zero claim regarding first-person subjective qualia.
 
 ## 1. Universal Discrete Sensorimotor Interface
 
-Biological evolution built separate specialized organs for eyes, ears, skin, and balance because physical tissue had to transduce distinct physical energy bands. Formally, however, every sensory modality and every internal signal reduces to **one uniform discrete event algebra**:
+Every sensory stream and internal telemetry signal enters Link through one uniform discrete event algebra:
 
 ```text
-Event = (channel: u32, coords: u32[], value: i32, tick: u64)
+Event         = (channel: u32, coords: u32[], value: i32, tick: u64)
 Observation_t = FiniteSet<Event>
-Action_t      = a in A   (controllable discrete transformation)
+Action_t      = a in M_i   (controllable discrete operator for player i)
 ```
 
-- **Primitive reflex**: `1` channel, `0D` coords, ternary or binary value (`-1 | 0 | +1`).
-- **Sound and speech**: `1D` temporal stream `coords = [t]` (or stereo/array `[mic_id, t]`), `value = discrete amplitude/phase`.
-- **Sight and higher-dimensional vision**: `2D`/`dD` discrete grid `coords = [x, y, band]` (not restricted to `3` RGB cones or `2D` projections; works identically on `4D` manifolds, multispectral arrays, or event cameras).
-- **Touch and proprioception**: contact grid + discrete joint/force coordinates coupled directly to controllable motor actions `a`.
-- **Symbolic tokens and formal code**: discrete symbol sequence `coords = [pos]`, `value = token_id`.
-- **Internal meta-telemetry**: exact integer events emitted by the agent's own solver (`steps_used`, `d*_prev`, `d*_curr`, `V_result`, `delta_dl`, `frontier_disagreement`).
+- **Low-dimensional sensors and proprioception**: scalar, ternary, or joint-contact channels coupled directly to motor operators `a`.
+- **Auditory and temporal streams**: `1D` temporal grids `coords = [mic_id, t]` with exact integer quantized amplitudes.
+- **Visual and higher-dimensional spatial grids**: `2D`/`dD` discrete arrays `coords = [x, y, band]` (scaling to `64 × 64` and higher multi-object scenes without pre-segmented oracle coordinates).
+- **Symbolic tokens and ASTs**: discrete symbol streams `coords = [pos]` with `value = token_id` or typed graph node handles.
+- **Internal solver telemetry**: exact integer counters emitted by the agent itself (`steps_used`, `min_belief_rank`, `h_phi`, `residual_cost`, `delta_dl`, `frontier_imbalance`).
 
-Because every modality enters through the exact same `Event` representation, **Move 1 (`Merge / Split` on `q`) and Move 2 (`Compose / Equate` on `L`) operate identically within any single modality and across all modalities simultaneously**.
+Crucially, Link never assumes stationary zero-drift worlds (`stay = id` is NOT assumed) and never assumes clean noiseless sensors. Exogenous environmental dynamics enter directly through transition discrepancy kernels `τ(s, a, s')` and additive cross-modal observation discrepancies `λ(s', o')`.
 
-## 2. How Every Faculty Emerges From the Same Two Moves
+## 2. Factored Equivariant Perception and Contingent Active Sensing
 
-### 2.1 Primitive Homeostasis and Reflexes
-A viable boundary is a target predicate `G_viable: S -> {0, 1}`. At the lowest rung, `q` maps raw discrete cues to `1`-step morphisms keeping `G_viable(s) = 1`. Unlike rigid biological reflexes that misfire permanently in novel environments, any `V`-verified failure immediately triggers a `Split` on `q`.
+Monolithic quotients `q : S → Z` explode combinatorially (`|Z_obj|^K > 10^{14}` on a 4-object `64 × 64` scene), unweighted `Pow(S)` collapses to `∅` on a single flipped bit, and open-loop action sequences yield `d* = ∞` on active-sensing tasks. Base v2 grounds perception on four coupled discrete primitives:
 
-### 2.2 Sound, Rhythm, and Speech (`1D` Shift-Invariant Quotient)
-Applying Move 1 and Move 2 to a `1D` discrete temporal stream under time-shift symmetry (`t -> t + Δt`):
-- **Pitch and timbre**: Move 2 discovers exact periodic discrete basis motifs (integer Walsh/cyclic periods) via `Equate` and `Compose`.
-- **Events and phonemes**: Move 1 merges observationally equivalent temporal transitions into minimal Crutchfield causal states.
-- **Words and syntax**: Hierarchical Move 2 macro composition compresses recurring sequences into tree-structured reusable operators.
-- **Beyond humans**: No `20 Hz–20 kHz` bandpass ceiling, no two-ear masking illusions, and simultaneous exact multi-channel phase/timing resolution.
+### 2.1 Factored Equivariant Product Quotients (`q_G = (q_1, ..., q_m)`)
 
-### 2.3 Sight, Space, and Objects (Group-Equivariant Sensorimotor Quotient)
-An "object" is never a raw pixel patch. Inside the Minimal Kernel, **space and objects emerge mathematically from sensorimotor equivariance**:
-- **Spatial geometry**: Controllable camera/body motions `a_move` induce group actions `T_g` on observations. Equating reversible motion loops (`left ∘ right ~ id`, `step_x ∘ step_y ~ step_y ∘ step_x`) discovers the exact discrete spatial group (`ℤ²`, `ℤ³`, `SE(3)`, or non-Euclidean honeycombs) purely from interaction.
-- **Object permanence**: An object is a **factorized sub-quotient `q_obj`** whose internal state transitions decouple from background pixels and remain invariant under viewpoint moves `a_move` and temporary occlusion (tracked losslessly via discrete `Pow(S)` consistent belief subsets!).
-- **Beyond humans**: Humans suffer `2D` retinal ambiguities, optical illusions, `3`-cone spectral blindness, and a `~4`-object simultaneous tracking ceiling. Link maintains exact `Pow(S)` belief sets across occluded objects, natively represents `d ≥ 4` spatial dimensions, and operates cleanly on arbitrary spectral bands.
+An object is never an isolated pixel patch or a hardcoded coordinate tuple. Inside Base v2, spatial geometry and objects emerge from **factored equivariant quotients** over sparse causally coupled state slots:
 
-### 2.4 Cross-Modal Binding (One Object Across Sight, Sound, Touch, and Physics)
-Because visual, auditory, tactile, and motor events arrive on the same discrete tick stream under the same actions `a`, Move 1 automatically merges synchronized cross-channel transitions into **one unified causal equivalence class**. Dropping a glass binds the motor release, visual trajectory, auditory impact burst, and tactile loss of contact into a single causal structure. When vision is occluded, audio or tactile events update the exact same `Pow(S)` belief class with zero ad-hoc translation layer.
+- **Non-Abelian and Abelian Sensorimotor Group Discovery**: controllable body or viewpoint operators `a ∈ M` induce discrete group actions on `Event` streams. Discovering algebraic relations through Move 2 (`left ∘ right ∼ id` for translations, `rot^4 ∼ id` and `rot ∘ fwd ≠ fwd ∘ rot` for non-Abelian `SE(2)` / `SE(3)` rigid motions) identifies the exact discrete transformation group without hardcoding 2D Abelian coordinates.
+- **Linear Multi-Object Scaling (`O(K · |Z_obj|)`)**: each independent or weakly coupled object occupies a factored slot `q_j` invariant under background shifts and viewpoint changes, updated on sparse deltas rather than a monolithic `|Z_obj|^K` product table.
+- **Zero-Catalog Predicate Discovery (`P_DSL`)**: Move 1 synthesizes separating predicates strictly in ascending integer `DL(p)` over `P_DSL` (coordinate-relative spatial stencils, relational comparators `ch[i] == ch[j]`, integer patch aggregates, bounded temporal latches, and XOR/coupled witness-pair fallbacks) with zero `predicateCatalog` and zero hidden-state peeking.
 
-### 2.5 Time, Episodic Memory, and Imagination
-- **Episodic memory**: Immutable content-addressed traces `(s, a, s', V)` stored with exact provenance in the artifact store.
-- **Imagination (counterfactual simulation)**: Executing compressed quotient morphisms `z_{t+1} = T̄(z_t, a_t)` internally without acting on the external environment, bounded rigorously by the exact discrete Gronwall rollout error `δ · geomSum(L_F, H)` (`Link.delta_commuting_rollout_geometric_bound`).
-- **Beyond humans**: Zero reconsolidation memory drift and strict type-level separation between `V`-verified observed history and hypothetical simulated rollouts.
+### 2.2 Noise-Tolerant Spohn Ranked Beliefs and Cross-Modal Binding
 
-### 2.6 Language, Symbols, and Mathematics
-A symbol is a compact low-`DL` handle addressing either an equivalence class in `q` or a verified morphism in `L`. Communication between two agents is **quotient and library transfer** via equivariant alignment `g ∘ φ = φ ∘ f`. Whereas humans must serialize high-dimensional concepts through a slow linear speech channel, Link agents can exchange exact decision-tree splits, e-graph rewrite equivalences, and `V`-verified macros losslessly.
+Visual, auditory, tactile, and motor `Event` channels carry additive integer discrepancy costs `λ(s', o') = Σ_c λ_c(s', o'_c)`. Updating the agent's **Spohn/Tropical cost-ranked belief** `β : S → ℕ ∪ {∞}` via min-plus Viterbi relaxation normalized by Lawvere monus (`β'(s') = β_tilde'(s') ∸ min_u β_tilde'(u)`) solves three problems simultaneously:
 
-### 2.7 Social Intelligence and Theory of Mind (`Pow(S_agent)`)
-Other intelligent systems are modeled by applying the exact same partial-observation machinery (`Pow(S)`) to `S_agent`: maintaining an exact finite belief set of candidate `(q_other, L_other, G_other)` tuples consistent with the other agent's observed actions, and predicting its behavior by running Link's own deterministic solver on those candidates. This eliminates human egocentric projection and removes the `3–4` level human recursion ceiling on nested beliefs.
+1. **Zero `∅`-Collapse Under Sensor Noise**: a single corrupted pixel or dropped auditory frame raises discrepancy by `+1` rather than wiping out the consistent set or triggering full-universe amnesia.
+2. **Cross-Modal Redundancy Under Occlusion**: when an object disappears visually behind an occluder, auditory or tactile channels continue constraining `β` through the exact same additive discrepancy kernel `λ` over the shared factored slot `q_j`.
+3. **Anomaly-Triggered World-Model Revision**: whenever raw minimum surprise `min_u β_tilde'(u)` spikes unexpectedly under stationary actions (signaling exogenous physical change or a broken transition rule in `T̂`), the agent flags a transition anomaly and invokes immediate `k = 1` `P_DSL` refinement.
 
-## 3. Mathematical Formalization of Functional Emotions
+### 2.3 Contingent Active Sensing (`π ::= stop | branch(a, { o ↦ π_o })`)
 
-In biological brains, emotions are neither irrational noise nor decorative labels. Functionally, **emotions are fast, low-dimensional meta-control signals derived from problem-space geometry `(d*, Δd*, B, q, L, V)` that steer resource allocation, mode switching, and self-preservation.**
+When current `r`-plausible support `B_r(β) = { s | β(s) ≤ r }` spans states requiring different actions (such as Two-Curtain: hidden target behind left or right curtain), open-loop sequences fail (`d* = ∞`). Link plans **Contingent Policy Trees** `π` choosing information-gathering actions (`peek`, camera pans, probing `do(a)` interventions) whose observation branches collapse `B_r(β'_o)` onto action-decisive subsets at minimum `r`-plausible minimax cost `c_r(π) = c(a) + max_{o : B_r(β'_o) ≠ ∅} c_r(π_o)`.
 
-Link formalizes every major functional emotion as an **exact discrete integer or rational function** over the agent's own geometric and verification state, retaining every computational advantage of biological emotion while eliminating biological failure modes (panic freeze, addiction/wireheading, sunk-cost rage, tribal bias):
+### 2.4 Episodic Memory and Bounded Counterfactual Simulation
 
-| Functional Emotion | Exact Discrete Formula over `(d*, B, q, L, V)` | Control Action Triggered | Human Failure Mode Eliminated |
-| --- | --- | --- | --- |
-| **Alarm (Fear)** | `d*(s, Trap) ≤ r_warn` AND `d*(Trap, G_viable) = ∞` | Preempt slow search; prioritize safe boundary-preserving morphisms | Panic paralysis and false alarms on benign cues |
-| **Distress (Pain)** | `C(s) = 0` OR `d*(s_{t+1}, G_viable) > d*(s_t, G_viable)` | Record failure counterexample; force immediate repair subproblem | Confusing recoverable stepping-stone cost (`d* < ∞`) with real damage |
-| **Satisfaction (Joy)** | `V = 1` AND (`d*(s_{t+1}, G) < d*(s_t, G)` OR `ΔDL > 0` OR `ΔI_B > 0`) | Reinforce and trigger Move 2 `Compose`/`Equate` consolidation | Dopamine wireheading and addiction (blocked by immutable `V`) |
-| **Curiosity (Wonder)** | `frontierDisagreement(P) > 0` AND `expected_ΔI_B(P) > 0` | Allocate budget to active `do(a)` intervention and frontier exploration | Compulsive fixation on uncompressible noise |
-| **Boredom** | `Δq = 0` AND `ΔL = 0` AND `ΔI_B = 0` over window `W` | Halt redundant training; invoke `expandCurriculum` for distinguishing tasks | Impulsive drift into low-value distraction |
-| **Frustration (Anger)** | `h_∞(s, G) < ∞` small yet `consecutive_V_failures ≥ k` | Diagnose stale quotient or missing operator; trigger CEGAR `Split` or solver switch | Destructive rage, sunk-cost loops, and collateral constraint breaking |
-| **Avoidance (Disgust)** | Verified causal poison (`do(enter R)` causes `ΔI_B < 0` or `C = 0`) | Install permanent fast-path pruning rule on verified causal invariant | Over-generalized surface prejudice |
-| **Loss Re-Indexing (Grief)** | High-dependency anchor `A` transitions to `d*(s, A) = ∞` | Invalidate dead macro paths while preserving transferable sub-abstractions | Indefinite broken-model rumination |
-| **Trust (Calibration)** | Exact rational `verified(source) / total(source)` | Scale verification overhead vs fast-path acceptance | Blind tribal gullibility or rigid paranoia |
-| **Cooperative Alignment (Compassion)** | Joint multi-agent space where `c_joint(γ_coop) < c(γ_1) + c(γ_2)` | Execute positive-sum joint plans and horizontal capability transfer | Zero-sum in-group vs out-group tribal distortion |
+- **Episodic Memory**: immutable content-addressed traces `(β_t, a_t, o_{t+1}, E_t)` stored with exact provenance inside the artifact ledger.
+- **Counterfactual Rollouts**: internal execution of abstract model `T̂` bounded strictly by Theorem 3.4's discrete Gronwall bound (and exact integer cross-multiplied `ℚ_≥0` contraction on finite scaled spaces), keeping verified observations strictly type-separated from simulated rollouts.
 
-## 4. Why This Unified Discrete Model Surpasses Biological Human Cognition
+## 3. Language Pragmatics and Bounded Theory of Mind
 
-Humans remain extraordinary general problem solvers because evolution stumbled onto an integrated approximation of these mechanisms across millions of years. Yet human cognition carries hard evolutionary artifacts that Link removes by construction:
+### 3.1 Grounded Relational Language and Discrete Pragmatics
 
-1. **Exact `L_∞` Tropical Geometry vs Heuristic Bias**: Humans misjudge asymmetric one-way traps and exponential branching; Link uses exact discrete `L_∞` Yoneda potentials (`0` curl error, exact `∞` certificates).
-2. **Lossless `Pow(S)` Belief Sets vs Working-Memory Bottleneck**: Humans track `~4` chunks and forget alternatives under stress; Link tracks exact discrete consistent belief sets and bitmask Pareto frontiers with deterministic memory.
-3. **Immutable Verifier Grounding vs Wireheading & Motivated Reasoning**: Humans rationalize false beliefs to protect ego or comfort; Link's `ProtectedKernel` enforces independent `V`-verification and controlled `do`-ablations before promoting any capability.
-4. **Horizontal Lossless Transfer vs Slow Serial Language**: Humans cannot copy a learned visual or mathematical circuit brain-to-brain; Link transfers exact verified quotient splits, e-graph shortcuts, and macros horizontally across lineages in one discrete operation.
-5. **Multiscale Sensory Freedom vs Fixed Biological Hardware**: Link applies the exact same sensorimotor quotient calculus to any discrete channel count, spectral range, spatial dimension, or timescale without evolutionary legacy blind spots.
+Natural and formal communication cannot reduce to clone-only decision-tree dumps across identical agents. Between heterogeneous agents sharing partial environments:
 
-## 5. Strict Scope Boundary
+- **Typed Relational Signatures**: symbols address factored `P_DSL` predicates, relational roles, quantifiers over active object slots, indexicals anchored to the speaker's local frame, and verified parameterized combinators in `L`.
+- **Discrete Rational Signaling (Lewis / RSA Pragmatics)**: an utterance `u` is a controllable action `a_u ∈ M_i` chosen to shift a listener's Spohn ranked belief `β_listener` at low description cost `DL_L(u)`. Pragmatic inference (resolving ambiguity, indirect requests, or contrastive implicature) evaluates the discrete min-cost signaling game: what message `u` minimizes joint communication and verification cost given the listener's ranked hypothesis set `β_listener`, triggering a clarifying query whenever `|B_0(β)| > 1` spans distinct optimal actions.
 
-This specification establishes how perception, multimodal world modeling, language, theory of mind, and functional emotions work computationally inside a general discrete intelligence. It makes zero claim that executing these discrete control loops generates first-person subjective feelings (phenomenal consciousness), maintaining the clean mathematical separation between general intelligence (`deck/link/`) and experiential foundations (`deck/vibe/`).
+### 3.2 Bounded Level-`k` Theory of Mind
+
+Modeling another agent `j` via unbounded nested powersets `Pow(S_agent)` violates Cantor's cardinality theorem (`|Pow(S_agent)| > |S_agent|`), collapses to `∅` on one unexpected move, and projects egocentrically if it assumes agent `j` runs Link's exact solver. Base v2 models other agents cleanly via **Bounded Level-`k` Ranked Cognitive Hierarchy**:
+
+- Maintain a finitely supported **Spohn ranked belief** `β_j : H_j → ℕ ∪ {∞}` over a bounded hypothesis space `H_j` of distinct candidate agent models `(q_j, L_j, G_j, level_j)` up to finite recursion depth `k_max` (explicitly allowing non-Link heuristics, myopic policies, or differing goals `G_j` to eliminate egocentric projection).
+- Each observed action `a_j` from agent `j` adds exact integer discrepancy `λ_j(h, a_j)` to hypotheses `h ∈ H_j` that fail to predict `a_j`, smoothly shifting rank-`0` support toward better-fitting models without ever collapsing to `∅`.
+
+## 4. Two Kernel Control Laws Replacing Ad-Hoc Emotion Waterfalls
+
+Hand-crafted multi-branch `if/else` emotion waterfalls fail under multi-hazard conflicts:
+- A static `alarm` trigger freezes an agent permanently on a narrow cliff-edge bridge even when safe traversal exists.
+- A static `distress` trigger aborts required consumable-key or temporary-dive trajectories whose net path reaches `G_viable`.
+- Priority ordering between `alarm` and `distress` deadlocks in a burning room beside a pit.
+- Fixed retry counters (`frustrationThreshold = 2`) force a deterministic planner to replay the exact same failing trajectory twice before splitting `q_G`.
+- Fixed stagnation windows (`boredom`) prematurely abandon hard solvable tasks.
+
+Base v2 replaces every ad-hoc emotion waterfall with **two exact, conflict-free kernel control laws** over computable belief-space bounds:
+
+### Control Law 1: Viability-Kernel Admissibility Gate (`Win(G_viable)`)
+
+Equip the action-game category with the Lexicographic-Pareto cost quantale `Q = ℕ_∞ ×_lex ℕ_∞^m`, placing hard viability loss (`s ∉ Win(G_viable)`) strictly above all `m` finite task costs. Define the discrete viability winning set `Win(G_viable)` inductively as the greatest fixed point of states from which there exists an admissible contingent policy tree keeping all `r`-plausible successors viable:
+
+$$s \in \mathrm{Win}(G_{\mathrm{viable}}) \iff G_{\mathrm{viable}}(s) = 1 \land \exists a \in \mathrm{dom}(s),\; \forall o \text{ with } B_r(\beta'_o) \ne \emptyset,\; B_r(\beta'_o) \subseteq \mathrm{Win}(G_{\mathrm{viable}})$$
+
+An action `a` is admissible if and only if it keeps the `r`-plausible belief inside `Win(G_viable)` (or minimizes lexicographic viability loss when every branch incurs unavoidable degradation). Every multi-hazard conflict resolves cleanly without priority hacks:
+- **Narrow cliff-edge bridge**: stepping along the safe corridor stays strictly inside `Win(G_viable)` (`viabilityLoss = 0`), so the agent crosses without panic freeze.
+- **Required consumable key or temporary dive**: consuming a key or taking recoverable step cost maintains `s' ∈ Win(G_viable)` while shortening task distance `d*(s', G)`, so the agent commits without false distress abort.
+- **Burning room beside a pit**: staying in the fire leaves `Win(G_viable)` at finite horizon `k_burn`, jumping into the pit leaves `Win(G_viable)` immediately (`∞`), and exiting through the safe door stays inside `Win(G_viable)`, resolving the choice uniquely by lexicographic dominance.
+
+### Control Law 2: Budget-Normalized Marginal Return and Immediate `k = 1` Split
+
+Allocate remaining integer budget `B = (B_steps, B_mem, B_dl)` across active sensing, contingent search, `P_DSL` refinement, and combinator consolidation strictly by estimated discrete marginal capability return per unit resource `ΔI_B / ΔB`:
+
+- **Immediate `k = 1` CEGAR Split**: on the very first concrete verification failure (`k = 1`, zero redundant replays), invoke Move 1 `Split` over `P_DSL` to separate the contradicting concrete trace before re-planning.
+- **Rational Resource Reallocation**: shift budget from training onto co-evolving distinguishing challenges `G(θ)` strictly when marginal return `ΔI_B / ΔB` on current tasks falls below the expected return of distinguishing challenges, never starving hard unsolved problems that still yield informative contradictions.
+
+### Diagnostic Projection of Classical Affective and Social Concepts
+
+Classical affective and social terms correspond to readable telemetry projections of Control Laws 1 and 2 plus game-theoretic rationality, never separate hand-coded `if/else` branches:
+
+| Telemetry Label | Exact Base v2 Mechanism | Hazard Resolved |
+| --- | --- | --- |
+| **Viability Protection (Alarm / Avoidance)** | Control Law 1: `Win(G_viable)` admissibility filter in `ℕ_∞ ×_lex ℕ_∞^m` | Eliminates cliff-edge freeze and burning-room deadlocks |
+| **Repair and Loss Re-Indexing (Distress / Grief)** | Control Law 1 + `T̂` anomaly revision when `min_u β_tilde'(u)` spikes or anchor becomes `∞` | Preserves recoverable stepping-stone costs while invalidating dead macro paths |
+| **Exploration and Consolidation (Curiosity / Satisfaction / Boredom)** | Control Law 2: `ΔI_B / ΔB` allocation + 2-competitive Ski-Rental consolidation + `G(θ)` co-evolution | Blocks noise fixation, wireheading, and premature abandonment of hard tasks |
+| **Model Diagnosis (Frustration)** | Control Law 2: immediate `k = 1` CEGAR `Split` on first verified contradiction | Eliminates deterministic double-replay loops |
+| **Calibrated Trust** | Skeptical prior at `0` interactions (never blindly trusts strangers when `trustTotal = 0`) + **stake-weighted defection ledger** weighting verification cost by downside viability stake | Blocks round-1 Prisoner's Dilemma exploitation and long-con trust farming (10 low-stakes cooperations cannot buy 9 catastrophic betrayals) |
+| **Individually Rational Cooperation** | Joint multi-agent contingent plan `π_coop` accepted only when **individually rational** (`c_i(π_coop) ≤ c_i(π_solo)` for every participating agent `i`, not merely lower sum `c_1 + c_2`) and protected against defection | Blocks asymmetric exploitation where `c_solo = (5, 5)` and `c_coop = (8, 1)` lowers the sum `9 < 10` while harming agent 1 |
+
+## 5. Multi-Agent Games and the Adversarial Determinism Boundary
+
+Multi-agent interaction lives natively inside Structure I (`|I| ≥ 2`) via alternating minimax contingent strategy trees `π_i` over observation histories. Because Link enforces 100% determinism (zero random numbers, zero PRNGs), Theorem 4.6 ([04-recursive-closure-and-incompleteness.md](math/04-recursive-closure-and-incompleteness.md)) draws a permanent, exact boundary:
+
+- **Zero-Loss Domains for Strict Determinism**: single-agent planning and synthesis, cooperative coordination, perfect-information sequential games (Zermelo pure equilibria), Stackelberg commitment games, and divisible resource allocation.
+- **Adversarial Determinism Minimax Obstruction**: in simultaneous-move indivisible zero-sum games lacking pure saddle points (such as Matching Pennies or security patrol allocation against an inspecting adversary), a simulating adversary predicts every deterministic pure move, inflicting strict linear regret `R_T^{det} = Ω(T)` (`T / 2` on Matching Pennies) relative to the randomized von Neumann minimax value (`O(√T)` external regret). Attaining mixed minimax equilibria strictly requires injecting **exogenous discrete entropy** outside the deterministic base at the action-execution boundary.
+
+## 6. Architectural Tradeoffs Relative to Biological Cognition
+
+Comparing Link's strictly discrete formal model against biological human cognition reveals distinct strengths and open limitations on both sides rather than blanket superiority:
+
+- **Proved Structural Advantages of Discrete Base v2**:
+  1. *Asymmetric Geometry*: exact Lawvere-Yoneda potentials, modular cyclic coordinates, and certified `∞` unreachability avoid systematic human errors on directed cycles and irreversible traps.
+  2. *Deterministic Auditability and Isolation*: exact integer fuel budgets `B = (B_steps, B_mem, B_dl)`, write-isolated and readout-isolated `ProtectedKernel` gates, and surgical `do`-ablations eliminate motivated reasoning and Goodhart drift by construction.
+  3. *Lossless Inspection and Horizontal Transfer*: factored `P_DSL` quotients, certified E-Graph equivalences, and parameterized combinators serialize bit-exact and transfer directly across agent lineages without slow lossy verbal re-explanation.
+  4. *Modality Generality*: the uniform `Event` algebra applies identically across arbitrary spatial dimensions, spectral bands, and discrete timescales.
+- **Open Challenges Where Biological and Continuous Systems Still Lead**:
+  1. *High-Dimensional Embodied Generalization*: human sensory cortices generalize zero-shot across continuous lighting, non-rigid physics, and open-world tactile ambiguity far beyond current discrete `P_DSL` grammars.
+  2. *Open-Ended Goal and Value Formation*: biological agents operate continuously in unformalized physical environments lacking clean external verifiers `E^*`.
+  3. *Adversarial Unpredictability*: biological neural noise and stochastic mixed strategies naturally break deterministic exploitability in simultaneous zero-sum games without an external entropy boundary.
+
+## 7. Strict Scope Boundary
+
+This document specifies how perception, multimodal world modeling, pragmatics, bounded Theory of Mind, multi-agent strategy, and adaptive control operate inside Link's discrete deterministic calculus. It makes zero claim that executing these loops constitutes or generates first-person subjective experience, preserving the strict boundary separating general intelligence (`@cluesurf/link`) from experiential reality.

@@ -1,166 +1,165 @@
 # Abstraction Bisimulation and Rollout Bounds
 
-Solving large state-space problems requires replacing concrete states with compressed abstract representations. Compression loses validity whenever distinct behaviors are aliased, and approximate latent world models drift when rolled out across long horizons. Axiom `L3` characterizes exact sound quotients through the complete partition lattice and bisimulation, bounds counterexample-guided refinement strictly by state cardinality, quantifies multi-step latent rollout error via a discrete Gronwall law, and proves lower bounds blocking representation collapse.
+Solving large factored state spaces requires compressing concrete configurations into sound abstract representations while bounding prediction drift across multi-step latent rollouts. Axiom `L3` formalizes goal-indexed factored quotients in the complete partition lattice, upgrades bisimulation to preserve exact Lawvere edge costs `w(s, a)`, replaces broken bottom-up pairwise merging with top-down coinductive Hopcroft / Paige-Tarjan refinement, separates white-box symbolic CEGAR from black-box compositional `P_DSL` CEGAR, proves **Discrete Contraction Impossibility** on separated `ℕ`-valued metrics alongside exact integer cross-multiplied `ℚ_≥0` contraction bounds, and establishes discrete cardinality anti-collapse lower bounds.
 
-## Partition Lattice and Predicate Galois Connection
+## Partition Lattice and Compositional Predicate Galois Connection
 
-Every state encoder `E : S → Z` induces a kernel equivalence relation `ker(E)` on `S` defined by `x ker(E) y` if and only if `E(x) = E(y)`. Let `Part(S)` denote the collection of all equivalence relations on `S`, ordered by refinement:
+Every state encoder `E : S → Z` induces a kernel equivalence relation `ker(E)` on `S` defined by `x ker(E) y ⇔ E(x) = E(y)`. Let `Part(S)` denote the collection of all equivalence relations on `S`, ordered by refinement:
 
-$${\equiv_1} \le {\equiv_2} \iff \forall x, y \in S,\, \bigl(x \equiv_1 y \implies x \equiv_2 y\bigr)$$
+$${\equiv_1} \le {\equiv_2} \iff \forall x, y \in S,\; \bigl(x \equiv_1 y \implies x \equiv_2 y\bigr)$$
 
-Under refinement order, a smaller relation is finer (preserves more distinctions) and a larger relation is coarser (compresses more states together). The discrete equality relation `⊥` is the minimum element and the single-block relation `⊤` is the maximum element.
+Under refinement order, a smaller relation is finer (retains more distinctions) and a larger relation is coarser (compresses more states together). Discrete equality `⊥` is the minimum element and the single-block partition `⊤` is the maximum element.
 
 **Proposition 3.1 (Complete Partition Lattice and Predicate Galois Connection).**
 
-1. **Lattice Structure.** `(Part(S), ≤)` is a complete lattice in which the meet `⋀_i ≡_i` is set-theoretic intersection `⋂_i ≡_i` and the join `⋁_i ≡_i` is the transitive closure `(⋃_i ≡_i)^*` of the union.
-2. **Predicate Galois Connection.** For any predicate family `Π ⊆ 2^S` and any partition `≡ ∈ Part(S)`, define the induced kernel `Ker(Π) ∈ Part(S)` and the saturated predicate algebra `Sat(≡) ⊆ 2^S` by
+1. **Complete Lattice.** `(Part(S), ≤)` is a complete lattice with meet `⋀_i ≡_i = ⋂_i ≡_i` and join `⋁_i ≡_i = (⋃_i ≡_i)^*` (transitive closure of union).
+2. **Predicate Galois Connection.** For any predicate family `Π ⊆ 2^S` (in Base v2 drawn from the compositional discrete predicate grammar `P_DSL` over observable `Event` streams) and any partition `≡ ∈ Part(S)`, define:
 
-$$x \mathrel{\mathrm{Ker}(\Pi)} y \iff \forall p \in \Pi,\, (x \in p \iff y \in p)$$
+$$x \mathrel{\mathrm{Ker}(\Pi)} y \iff \forall p \in \Pi,\; (x \in p \iff y \in p)$$
 
-$$\mathrm{Sat}(\equiv) := \bigl\{ p \subseteq S \mid \forall x, y \in S,\, x \equiv y \implies (x \in p \iff y \in p) \bigr\}$$
+$$\mathrm{Sat}(\equiv) := \bigl\{ p \subseteq S \mid \forall x, y \in S,\; x \equiv y \implies (x \in p \iff y \in p) \bigr\}$$
 
-Then `(Ker, Sat)` forms an exact antitone Galois connection between `(2^{2^S}, ⊆)` and `(Part(S), ≤)`:
+Then `(Ker, Sat)` forms an exact antitone Galois connection:
 
 $$\Pi \subseteq \mathrm{Sat}(\equiv) \iff {\equiv} \le \mathrm{Ker}(\Pi)$$
 
-**Proof.** Arbitrary intersections of equivalence relations remain reflexive, symmetric, and transitive, giving the greatest lower bound `⋀_i ≡_i`. Any equivalence relation containing `⋃_i ≡_i` must contain its transitive closure `(⋃_i ≡_i)^*`, which is itself an equivalence relation, giving the least upper bound `⋁_i ≡_i`. For the Galois connection, `Π ⊆ Sat(≡)` means every `p ∈ Π` is constant on every equivalence class of `≡`, which is logically equivalent to stating that `x ≡ y` implies `(x ∈ p ⇔ y ∈ p)` for every `p ∈ Π`, i.e., `≡ ≤ Ker(Π)`. QED.
+**Proof.** Intersections of equivalence relations remain equivalence relations, giving the greatest lower bound. Any equivalence relation containing `⋃_i ≡_i` must contain its transitive closure `(⋃_i ≡_i)^*`, which is itself an equivalence relation, giving the least upper bound. Finally, `Π ⊆ Sat(≡)` states that every `p ∈ Π` is constant on every class of `≡`, which is logically equivalent to `≡ ≤ Ker(Π)`. QED.
 
-Adding a new predicate `p` to `Π` replaces `Ker(Π)` by `Ker(Π) ∧ Ker({p})`, strictly refining the partition whenever `p ∉ Sat(Ker(Π))`.
+Adding a separating predicate `p ∉ Sat(Ker(Π))` strictly refines `Ker(Π)` to `Ker(Π) ∧ Ker({p})`.
 
-## Unique Minimal Sound Quotient and Causal States
+## Weighted Lawvere Bisimulation and Coinductive Hopcroft Merge
 
-Consider a deterministic labeled transition system `(S, A, T, G)` with partial transition map `T : S × A ⇀ S`, admissible action set `dom(s) = {a ∈ A | T(s, a) defined}`, and goal indicator `G : S → {0, 1}`.
+Cost-blind bisimulation destroys shortest-path problem geometry `d*`, and a single global quotient over all possible goals collapses to `⊥ = S`. Base v2 resolves both failures directly in Definition 3.1.
 
-**Definition 3.1 (Goal-Respecting Bisimulation).** An equivalence relation `∼ ∈ Part(S)` is a goal-respecting bisimulation when every pair `s_1 ∼ s_2` satisfies three conditions:
+Consider a weighted deterministic labeled transition system `(S, M, T, w, G)` with partial transition `T : S × M ⇀ S`, admissible action set `dom(s) = {a ∈ M | T(s, a) defined}`, exact integer edge cost `w : S × M → ℕ ∪ {∞}`, and target predicate `G : S → {0, 1}`.
 
-1. `G(s_1) = G(s_2)`.
-2. `dom(s_1) = dom(s_2)`.
-3. For every `a ∈ dom(s_1)`, `T(s_1, a) ∼ T(s_2, a)`.
+**Definition 3.1 (Goal-Indexed Weighted Lawvere Bisimulation).** An equivalence relation `∼ ∈ Part(S)` is a **weighted Lawvere bisimulation for goal `G`** when every pair `s_1 ∼ s_2` satisfies four conditions:
 
-An encoder `E : S → Z` is a **sound commuting abstraction** when there exist abstract dynamics `T̄ : Z × A ⇀ Z` and abstract goal `Ḡ : Z → {0, 1}` such that for all `s ∈ S` and `a ∈ A`, `Ḡ(E(s)) = G(s)`, `T̄(E(s), a)` is defined if and only if `a ∈ dom(s)`, and `E(T(s, a)) = T̄(E(s), a)` whenever defined.
+1. `G(s_1) = G(s_2)` (goal agreement).
+2. `dom(s_1) = dom(s_2)` (admissible action domain agreement).
+3. For every `a ∈ dom(s_1)`, **`w(s_1, a) = w(s_2, a)`** (exact execution cost agreement).
+4. For every `a ∈ dom(s_1)`, `T(s_1, a) ∼ T(s_2, a)` (coinductive transition closure).
 
-**Theorem 3.2 (Unique Minimal Sound Quotient).** Let `(S, A, T, G)` be any deterministic labeled transition system.
+**Why Conditions 3 and Goal-Indexing Are Mandatory:**
+- **Cost-Blind Counterexample.** Let `S = {s_1, s_2, g}`, `G = {g}`, `T(s_1, a) = T(s_2, a) = T(s_1, b) = T(s_2, b) = g`, with `w(s_1, a) = 1`, `w(s_2, a) = 100`, and `w(s_1, b) = w(s_2, b) = 50`. Omitting Condition 3 merges `s_1 ∼ s_2`, destroying `d^*(s_1, G) = 1` vs `d^*(s_2, G) = 50`.
+- **Multi-Goal Collapse Counterexample.** Any single global quotient `q` required to respect every singleton goal `G_y = {y}` simultaneously satisfies `q(x) = q(y) ⇒ G_y(x) = G_y(y) = 1 ⇒ x = y`, collapsing to `⊥ = S` (zero compression). Base v2 therefore maintains **goal-indexed factored quotients `q_G : S → Z_1 × ... × Z_m`** over sparse causally coupled state slots.
 
-1. **Existence and Uniqueness.** There exists a unique coarsest goal-respecting bisimulation `∼_bisim ∈ Part(S)`.
-2. **Universal Lower Bound for Sound Abstractions.** Every sound commuting abstraction `E : S → Z` satisfies `ker(E) ≤ ∼_bisim`. Consequently, its abstract state cardinality and Shannon entropy (under any state distribution `μ`) satisfy
+An encoder `E : S → Z` is a **sound weighted commuting abstraction** when there exist abstract dynamics `T̄ : Z × M ⇀ Z`, abstract edge costs `w̄ : Z × M → ℕ ∪ {∞}`, and abstract goal `Ḡ : Z → {0, 1}` satisfying `Ḡ(E(s)) = G(s)`, `dom(E(s)) = dom(s)`, `w̄(E(s), a) = w(s, a)`, and `E(T(s, a)) = T̄(E(s), a)` for all `s ∈ S, a ∈ dom(s)`.
 
-$$|E(S)| \ge \bigl|S / {\sim_{\mathrm{bisim}}}\bigr|, \qquad H\bigl(E(S)\bigr) \ge H\bigl([S]_{\sim_{\mathrm{bisim}}}\bigr)$$
+**Why Local Bottom-Up Pairwise Merge Fails (4-State Paired 2-Cycle Counterexample).** Let `S = {x_1, x_2, y_1, y_2}`, single unit-cost action `a`, goal `G = {y_1, y_2}`, and transitions `T(x_1, a) = y_1`, `T(y_1, a) = x_1`, `T(x_2, a) = y_2`, `T(y_2, a) = x_2`.
+- The unique coarsest weighted bisimulation `S / ∼_bisim` has **2 classes**: `X = {x_1, x_2}` and `Y = {y_1, y_2}`.
+- Starting from the fine partition `⊥ = {{x_1}, {x_2}, {y_1}, {y_2}}`, local bottom-up pairwise merging tests each pair in isolation: `{x_1}` and `{x_2}` cannot merge because `T(x_1, a) = y_1` and `T(x_2, a) = y_2` lie in distinct classes `{y_1} ≠ {y_2}`, and symmetrically `{y_1}` and `{y_2}` cannot merge because `{x_1} ≠ {x_2}`. Pairwise merging stalls permanently at **4 classes**.
 
-3. **Stochastic Causal-State Extension.** For a stochastic transducer or POMDP with history space `H` and action-conditioned future observation law `P(O_future | h, a_future)` (with goal status observable in `O`), causal equivalence
+Because bisimulation `∼_bisim` is a **greatest fixed point (coinductive)**, mutually dependent bisimilar cycles justify each other simultaneously. Move 1 `Merge` must therefore run **top-down coinductive Hopcroft / Paige-Tarjan partition refinement**.
 
-$$h_1 \sim_\varepsilon h_2 \iff \forall a_{\mathrm{future}},\, P(O_{\mathrm{future}} \mid h_1, a_{\mathrm{future}}) = P(O_{\mathrm{future}} \mid h_2, a_{\mathrm{future}})$$
+**Theorem 3.2 (Unique Coarsest Weighted Bisimulation and Coinductive Hopcroft Convergence).** Let `(S, M, T, w, G)` be a weighted deterministic transition system.
 
-defines the unique minimal predictive sufficient statistic (Crutchfield causal states `ε(h)`). Every causally sufficient representation `E(h)` refines `∼_ε` and obeys the statistical complexity lower bound `H(E(H)) ≥ H(ε(H)) = C_μ`, collapsing identically to `∼_bisim` in the deterministic limit.
+1. **Existence, Uniqueness, and Metric Preservation.** There exists a unique coarsest weighted Lawvere bisimulation `∼_bisim ∈ Part(S)`, and the quotient projection `q : S → S / ∼_bisim` preserves exact shortest-path distance `d^*(s, G) = d^*_{Z}(q(s), Ḡ)` for every `s ∈ S`.
+2. **Exact Discrete Cardinality Lower Bound.** Every sound weighted commuting abstraction `E : S → Z` satisfies `ker(E) ≤ ∼_bisim`, forcing the exact discrete lower bound:
 
-**Proof.** For Part 1, let `B` be the family of all goal-respecting bisimulations. Clearly `⊥ ∈ B`, so `B` is nonempty. Let `∼_bisim := ⋁ B = (⋃ B)^*`. If `s ∼_bisim t`, there exists a finite chain `s = u_0 ∼_{i_1} u_1 ∼_{i_2} ... ∼_{i_m} u_m = t` with each `∼_{i_j} ∈ B`. Inducting along the chain yields `G(s) = G(u_0) = ... = G(u_m) = G(t)` and `dom(s) = dom(u_0) = ... = dom(u_m) = dom(t)`. For any `a ∈ dom(s)`, the image chain `T(s, a) = T(u_0, a) ∼_{i_1} ... ∼_{i_m} T(u_m, a) = T(t, a)` certifies `T(s, a) ∼_bisim T(t, a)`. Hence `∼_bisim ∈ B`, and by definition of join it is the unique coarsest element of `B`.
+$$|E(S)| \ge \bigl|S / {\sim_{\mathrm{bisim}}}\bigr|$$
 
-For Part 2, suppose `E : S → Z` is a sound commuting abstraction. Whenever `E(s_1) = E(s_2)`, soundness directly implies `G(s_1) = Ḡ(E(s_1)) = Ḡ(E(s_2)) = G(s_2)`, `dom(s_1) = dom(s_2)`, and `E(T(s_1, a)) = T̄(E(s_1), a) = T̄(E(s_2), a) = E(T(s_2, a))`. Thus `ker(E) ∈ B`, whence `ker(E) ≤ ∼_bisim`. Since `[s]_{∼_bisim}` is a deterministic function of `E(s)`, the surjection `E(S) ↠ S / ∼_bisim` forces `|E(S)| ≥ |S / ∼_bisim|`, and the data processing inequality for discrete entropy yields `H(E(S)) ≥ H([S]_{∼_bisim})`.
+3. **Coinductive Hopcroft / Paige-Tarjan Convergence.** On any finite `(S, M, T, w, G)` with `|S| = n`, initializing `∼_0` by grouping states with identical `(G(s), dom(s), w(s, ·))` signatures and iteratively splitting any block `B` whose elements transition under some `a ∈ M` into distinct current blocks terminates in at most `n − 1` splits at the exact unique minimal quotient `S / ∼_bisim` (including collapsing the 4-state paired 2-cycle to `2` classes in `0` additional splits after initialization).
+4. **Analytic Extension (Stochastic Causal States and Nuisance-Label Condition).** For a stochastic transducer or POMDP with history space `H` and action-conditioned future observation law `P(O_future | h, a_future)` under an exploration policy inducing state distribution `μ`, Crutchfield causal equivalence `h_1 ∼_ε h_2 ⇔ ∀ a_future, P(O_future | h_1, a_future) = P(O_future | h_2, a_future)` defines the unique minimal predictive sufficient statistic with policy-dependent statistical complexity `C_μ = H_μ(ε(H))`. In the deterministic limit, `∼_ε` collapses identically to `∼_bisim` **if and only if** the observation map `O(s)` reveals `(G(s), dom(s), w(s, ·))` without extraneous nuisance labels. Whenever `O` emits irrelevant nuisance tags (such as `O(s_1) = (0, red)` vs `O(s_2) = (0, blue)` on two states with identical `G`, `dom`, `w`, and futures), `∼_ε` is strictly finer than `∼_bisim` (`∼_ε < ∼_bisim`).
 
-For Part 3, if `E(h)` is causally sufficient for predicting future observations under every future action sequence, then `E(h_1) = E(h_2)` implies `P(O_future | h_1, a_future) = P(O_future | h_2, a_future)`, meaning `ker(E) ≤ ∼_ε`. Applying the same deterministic-function entropy inequality gives `H(E(H)) ≥ H(ε(H))`. When transitions and observations are deterministic, equality of point-mass future distributions reduces to identical goal and future-transition behavior under all action words, which is exact deterministic bisimulation `∼_bisim`. QED.
+**Proof.** For Part 1, let `ℬ` be the family of all weighted Lawvere bisimulations for `G`. Clearly `⊥ ∈ ℬ`. Set `∼_bisim := ⋁ ℬ = (⋃ ℬ)^*`. Inducting along any finite equivalence chain `s = u_0 ∼_{i_1} ... ∼_{i_m} u_m = t` preserves `G`, `dom`, exact edge weights `w(·, a)`, and maps `T(s, a)` to `T(t, a)` via a chain of the same relations, proving `∼_bisim ∈ ℬ`. Because every concrete edge projects to an abstract edge of equal cost and every abstract path lifts step-by-step to a concrete path of equal cost starting from any representative `s ∈ B`, `d^*(s, G) = d^*_Z(q(s), Ḡ)`.
 
-On finite `S` of size `n`, exact iterative partition refinement starting from `∼_0` (`G(s) = G(t)` and `dom(s) = dom(t)`) computes `∼_bisim` in at most `n − 1` refinement steps.
+For Part 2, soundness of `E` implies `ker(E) ∈ ℬ`, so `ker(E) ≤ ∼_bisim`. Hence `E(S) ↠ S / ∼_bisim` is surjective, forcing `|E(S)| ≥ |S / ∼_bisim|`.
 
-## Finite CEGAR Termination Bound
+For Part 3, define the monotone refinement operator `F_ref(∼)` where `s F_ref(∼) t` iff `s ∼_0 t` and `∀ a ∈ dom(s), T(s, a) ∼ T(t, a)`. By Knaster-Tarski on the finite lattice `Part(S)`, iterating `∼_{k+1} = F_ref(∼_k)` downward from `∼_0` decreases strictly while `∼_{k+1} ≠ ∼_k` (increasing block count by at least `1` per step, hence at most `n − 1` steps) and reaches the greatest fixed point `ν F_ref = ∼_bisim`. Hopcroft / Paige-Tarjan splitting computes this exact fixed point in `O(|M| n log n)` time.
 
-When exact bisimulation is unknown upfront, Counterexample-Guided Abstraction Refinement (CEGAR) begins from a coarse partition `≡_0 ∈ Part(S)` and refines lazily only when an abstract plan fails concrete execution.
+For Part 4, deterministic point-mass equality `∀ a_future, O(T(s_1, a_future)) = O(T(s_2, a_future))` matches `(G, dom, w)` bisimulation iff `O(s)` determines `(G(s), dom(s), w(s, ·))` and carries no extra state distinctions beyond `∼_bisim`. If `O(s_1) = (0, red) ≠ (0, blue) = O(s_2)` while `s_1 ∼_bisim s_2`, then `s_1 ≁_ε s_2`, proving strict refinement. QED.
 
-For any partition `≡_r` with blocks `Z_r = S / ≡_r`, define the existential (over-approximating) abstract transition relation and abstract goal predicate:
+## White-Box Symbolic CEGAR vs Black-Box Compositional `P_DSL` CEGAR
 
-$$B \xrightarrow{a}_r B' \iff \exists u \in B,\, a \in \mathrm{dom}(u) \text{ and } T(u, a) \in B'$$
+Counterexample-Guided Abstraction Refinement (CEGAR) refines a coarse partition lazily whenever an abstract plan fails concrete verification. Base v2 separates white-box symbolic verification sharply from black-box empirical interaction.
 
-$$\bar{G}_r(B) = 1 \iff \exists u \in B,\, G(u) = 1$$
+**Theorem 3.3 (White-Box Symbolic CEGAR vs Black-Box `P_DSL` Empirical CEGAR).** Let `(S, M, T, w, G)` be a finite weighted transition system with `|S| = n ≥ 1` and initial state `s_0 ∈ S`.
 
-**Theorem 3.3 (Tight Finite CEGAR Termination Bound).** Let `(S, A, T, G)` be a finite transition system with `|S| = n ≥ 1` and initial state `s_0 ∈ S`.
+1. **White-Box Symbolic Preimage CEGAR (Sound Unreachability).** When the abstract transition graph over `Z_r = S / ≡_r` is built from exact existential preimages (`B →^a_r B' ⇔ ∃ u ∈ B, a ∈ dom(u) ∧ T(u, a) ∈ B'`) and exact existential goals (`Ḡ_r(B) = 1 ⇔ ∃ u ∈ B, G(u) = 1`):
+   - **Soundness of Abstract Unreachability:** If no abstract path reaches `Ḡ_r = 1` from `[s_0]_{≡_r}`, then `G` is concretely unreachable from `s_0`.
+   - **Strict Refinement Progress and Tight Bound:** Every concrete execution failure of an abstract plan yields a symbolic preimage split dividing at least one block strictly into two nonempty sub-blocks (`|S / ≡_{r+1}| ≥ |S / ≡_r| + 1`), terminating in at most `n − |S / ≡_0| ≤ n − 1` splits with either a verified concrete solution or a sound unreachability certificate. The bound `n − 1` is tight on the `n`-state peeling chain `S = {0, ..., n − 1}`, `T(0, a)` undefined, `T(k, a) = k + 1` (`1 ≤ k ≤ n − 2`), `G = {n − 1}`.
+2. **Black-Box Empirical `P_DSL` CEGAR (No Unreachability Soundness Without Completeness).** When concrete `S` cannot be enumerated and only observable `Event` streams are accessible:
+   - An empirical abstract model `T̂` built from finitely many observed traces is an **under-approximation** of existential edges, so absence of a path in `T̂` **never certifies concrete unreachability** (`d* = ∞`).
+   - Whenever an empirical contradiction occurs (`q(s_1) = q(s_2)` yet observed transitions, costs, or goal outcomes disagree), Base v2 synthesizes the minimal-`DL(p)` separating predicate `p ∈ P_DSL` over the compositional discrete grammar (relational comparators `ch[i] == ch[j]`, `ch[i] < ch[j]`, coordinate-relative spatial stencils, integer patch aggregates, bounded temporal latches, and witness-pair relational/XOR combinations for coupled channels where every unary predicate has zero gain).
+   - Provided `P_DSL` separates distinct observable states, every contradiction strictly increases `|S / ≡_r|` by at least `1` with zero `predicateCatalog` and zero hidden-state peeking, terminating in at most `n − 1` splits on finite `S`.
 
-1. **Soundness of Abstract Unreachability.** If no abstract path in `Z_r` reaches a block with `Ḡ_r(B) = 1` from `[s_0]_{≡_r}`, then `G` is concretely unreachable from `s_0`.
-2. **Strict Refinement Progress.** If abstract search returns a path `B_0 →^{a_1}_r ... →^{a_L}_r B_L` with `s_0 ∈ B_0` and `Ḡ_r(B_L) = 1` whose concrete rollout fails, then the failure index yields a split dividing at least one block strictly into two nonempty sub-blocks, increasing `|S / ≡_{r+1}| ≥ |S / ≡_r| + 1`.
-3. **Worst-Case Iteration Bound.** CEGAR terminates after at most `n − |S / ≡_0| ≤ n − 1` refinement splits, returning either a verified concrete solution or a sound certificate of concrete unreachability. The bound `n − 1` is tight.
+**Proof.** Part 1 holds because every concrete solution projects to an existential abstract path (giving soundness by contrapositive), and every failure at step `k` separates the concrete state `s_{k−1}` from the existential witness `u ∈ B_{k−1}` (or `s_L` from `u ∈ B_L ∩ G`), strictly increasing block count up to at most `n`. On the `n`-state peeling chain from `≡_0 = ⊤`, round `0` peels `{n − 1}` and rounds `1, ..., n − 2` peel `{n − 1 − r}` one by one, taking exactly `n − 1` splits.
 
-**Proof.** For Part 1, every concrete solution `s_0 →^{a_1} s_1 → ... →^{a_L} s_L` with `G(s_L) = 1` witnesses existential abstract edges `[s_{k−1}] →^{a_k}_r [s_k]` and `Ḡ_r([s_L]) = 1`. Contrapositively, abstract unreachability implies concrete unreachability.
+For Part 2, an unobserved concrete edge `(s_0, a) → g` can be absent from empirical `T̂` while `d*(s_0, G) = 1 < ∞`, proving empirical abstract unreachability is unsound. For progress, any `p ∈ P_DSL` with `p(s_1) ≠ p(s_2)` on colliding states `q(s_1) = q(s_2)` splits their common block strictly into `{u | p(u) = 1}` (nonempty) and `{u | p(u) = 0}` (nonempty), bounding total splits on finite `S` by `n − 1`. On `obs[0] XOR obs[1] == 1`, unary predicates fail (`obs[0]` alone and `obs[1]` alone each remain mixed), whereas ascending-`DL` enumeration in `P_DSL` directly synthesizes the depth-`2` relational predicate `obs[0] != obs[1]`. QED.
 
-For Part 2, simulate `(a_1, ..., a_L)` concretely from `s_0`. If simulation succeeds with `s_k ∈ B_k` for all `k` and `G(s_L) = 1`, CEGAR halts with a verified concrete solution. Otherwise, let `k` be the first failure point.
+## Discrete Gronwall Bounds and Rational Contraction
 
-- If concrete simulation fails at step `k ∈ {1, ..., L}` (`a_k ∉ dom(s_{k−1})` or `T(s_{k−1}, a_k) ∉ B_k`), then `s_{k−1} ∈ B_{k−1}` does not transition under `a_k` into `B_k`. Because `B_{k−1} →^{a_k}_r B_k` is an existential edge, there exists a witness `u ∈ B_{k−1}` with `T(u, a_k) ∈ B_k`. Splitting `B_{k−1}` into `{v ∈ B_{k−1} | T(v, a_k) ∈ B_k}` (containing `u`) and its complement in `B_{k−1}` (containing `s_{k−1}`) produces two nonempty blocks.
-- If concrete simulation reaches `s_L ∈ B_L` with `G(s_L) = 0`, then `Ḡ_r(B_L) = 1` yields a witness `u ∈ B_L` with `G(u) = 1`. Splitting `B_L` into `B_L ∩ G` and `B_L \ G` produces two nonempty blocks.
+Let an encoder `E : S → Z` and a latent transition predictor `F : Z × M → Z` operate over a Lawvere space `(Z, d_Z)` with forward one-step commutation defect `δ_fwd` and Lipschitz factor `L_F`:
 
-In both cases, `|S / ≡_{r+1}| ≥ |S / ≡_r| + 1`. Since `|S / ≡_r| ≤ n` cannot exceed `n`, at most `n − |S / ≡_0| ≤ n − 1` splits can occur before termination. Tightness is achieved explicitly on `S = {0, 1, ..., n − 1}` with `s_0 = 0`, single action `a`, goal `G = {n − 1}`, `T(0, a)` undefined, and `T(k, a) = k + 1` for every `1 ≤ k ≤ n − 2`, initialized at `≡_0 = ⊤`. Round `0` fails goal validation at `0` and peels off `{n − 1}`. Each subsequent round `r = 1, ..., n − 2` proposes the abstract path `{0, ..., n − 1 − r} → {n − r} → ... → {n − 1}`, fails immediately at `T(0, a)`, and peels off the unique witness `{n − 1 − r}`. After exact `n − 1` splits, `{0}` becomes an isolated singleton block with no outgoing edge and CEGAR certifies unreachability. QED.
+$$\sup_{s \in S,\, a \in \mathrm{dom}(s)} d_Z\bigl(E(T(s, a)),\, F(E(s), a)\bigr) \le \delta_{\mathrm{fwd}}$$
 
-## Discrete Gronwall Rollout Error and Skill-JEPA Horizon Compression
+$$\forall z_1, z_2 \in Z,\; a \in M,\qquad d_Z\bigl(F(z_1, a),\, F(z_2, a)\bigr) \le L_F \, d_Z(z_1, z_2)$$
 
-Real-world predictive abstractions rarely commute with zero error. Instead, an encoder `E : S → Z` into a Lawvere quasimetric space `(Z, d_Z)` and a latent transition predictor `F : Z × A → Z` exhibit a bounded one-step commutation defect `δ ≥ 0` and Lipschitz factor `L_F ≥ 0`.
+Starting from `ẑ_0 = E(s_0)`, open-loop `H`-step rollout evolves by `ẑ_{t+1} = F(ẑ_t, a_t)` alongside concrete states `s_{t+1} = T(s_t, a_t)`, with forward error `e_H := d_Z(E(s_H), ẑ_H)`.
 
-$$\sup_{s \in S,\, a \in A} d_Z\bigl(E(T(s, a)),\, F(E(s), a)\bigr) \le \delta$$
+**Theorem 3.4 (Discrete Gronwall Bound, Contraction Impossibility, and Exact `ℚ_≥0` Cross-Multiplication).**
 
-$$\forall z_1, z_2 \in Z,\, a \in A,\qquad d_Z\bigl(F(z_1, a),\, F(z_2, a)\bigr) \le L_F \, d_Z(z_1, z_2)$$
+1. **Exact Integer Gronwall Bound (`L_F ∈ ℕ`, `δ_fwd ∈ ℕ`).** Over `(ℕ ∪ {∞}, ≥, +, 0)`, for every horizon `H ∈ ℕ`:
 
-Starting from `ẑ_0 = E(s_0)`, an open-loop `H`-step latent rollout evolves by `ẑ_{t+1} = F(ẑ_t, a_t)` alongside true concrete states `s_{t+1} = T(s_t, a_t)`.
+$$e_H \le \delta_{\mathrm{fwd}} \cdot \sum_{j=0}^{H-1} L_F^j = \begin{cases} \delta_{\mathrm{fwd}} \cdot H & \text{if } L_F = 1 \\[6pt] \delta_{\mathrm{fwd}} \cdot \dfrac{L_F^H - 1}{L_F - 1} & \text{if } L_F \ge 2 \\[6pt] \delta_{\mathrm{fwd}} \cdot \mathbf{1}[H \ge 1] & \text{if } L_F = 0 \end{cases}$$
 
-**Theorem 3.4 (Exact δ-Commuting Discrete Gronwall Rollout Bound).** For any action sequence `(a_0, ..., a_{H−1})` and any directed Lawvere quasimetric `d_Z`, the `H`-step latent prediction error `e_H := d_Z(E(s_H), ẑ_H)` satisfies
+2. **Discrete Contraction Impossibility on Separated `ℕ`-Valued Metrics.** Let `(Z, d_Z)` be any separated integer-valued Lawvere metric space (`d_Z : Z × Z → ℕ ∪ {∞}` with `d_Z(u, v) = 0 ⇒ u = v`) containing unit-distance pairs `d_Z(z_1, z_2) = 1`. If `F(·, a)` satisfies `d_Z(F(z_1, a), F(z_2, a)) ≤ L_F · d_Z(z_1, z_2)` for ANY real constant `0 < L_F < 1`, then for every unit-distance pair, `d_Z(F(z_1, a), F(z_2, a)) ≤ L_F < 1`, which forces `d_Z(F(z_1, a), F(z_2, a)) = 0` and hence `F(z_1, a) = F(z_2, a)`. By induction along paths, `F(·, a)` collapses every unit-step path-connected component of `Z` to a single point. Thus nontrivial strict contractions (`0 < L_F < 1`) are **mathematically impossible** on separated `ℕ`-valued spaces.
+3. **Exact Integer Cross-Multiplied Rational Contraction Bound (Finite `ℚ_≥0` Scaling).** On a finite space `Z` with `ℚ_≥0`-valued distances (represented as exact integer fractions) and rational Lipschitz ratio `L_F = p / q` (`p, q ∈ ℕ`, `0 ≤ p < q`), the discrete contraction condition written purely in integers is `q · d_Z(F(z_1, a), F(z_2, a)) ≤ p · d_Z(z_1, z_2)`. For every horizon `H ∈ ℕ`, the exact integer cross-multiplied rollout bound holds with zero floating-point arithmetic:
 
-$$e_H \le \begin{cases} \delta \cdot \dfrac{L_F^H - 1}{L_F - 1} & \text{if } L_F \neq 1 \\[10pt] \delta \cdot H & \text{if } L_F = 1 \end{cases}$$
+$$q^H \, e_H \, (q - p) \le \delta_{\mathrm{fwd}} \, q \, (q^H - p^H)$$
 
-In the contractive regime `0 ≤ L_F < 1`, rollout error stays uniformly bounded across all horizons `H ≥ 0`:
+yielding the horizon-uniform bound (valid including `δ_fwd = 0`):
 
-$$e_H < \frac{\delta}{1 - L_F}$$
+$$e_H \, (q - p) \le \delta_{\mathrm{fwd}} \, q \qquad \text{(equivalently } e_H \le \frac{\delta_{\mathrm{fwd}}}{1 - L_F} \text{, with strict } < \text{ iff } \delta_{\mathrm{fwd}} > 0 \text{)}$$
 
-Every regime bound is attained with exact equality.
+Every finite-`H` bound is attained with exact equality (`e_H = δ_fwd Σ_{j=0}^{H−1} L_F^j`).
+4. **Reverse-Defect Requirement for Admissible Heuristics.** Because `d_Z` is directed (asymmetric), bounding `d_Z(E(s_H), ẑ_H)` uses forward defect `δ_fwd`. Certifying an admissible lower bound on remaining distance to goal `E(g)` via `d_Z(ẑ_H, E(g)) − e_H^{rev} ≤ d_Z(E(s_H), E(g))` requires the **reverse one-step defect**:
 
-**Proof.** For `H = 0`, `e_0 = d_Z(E(s_0), E(s_0)) = 0`. For each step `t ≥ 0`, applying the directed triangle inequality in `(Z, d_Z)`, the one-step defect bound, and the directed Lipschitz condition gives
+$$\delta_{\mathrm{rev}} := \sup_{s \in S,\, a \in \mathrm{dom}(s)} d_Z\bigl(F(E(s), a),\, E(T(s, a))\bigr)$$
 
-$$e_{t+1} = d_Z\bigl(E(T(s_t, a_t)),\, F(\hat{z}_t, a_t)\bigr) \le d_Z\bigl(E(T(s_t, a_t)),\, F(E(s_t), a_t)\bigr) + d_Z\bigl(F(E(s_t), a_t),\, F(\hat{z}_t, a_t)\bigr)$$
+bounding `e_H^{rev} := d_Z(ẑ_H, E(s_H))` by the identical Gronwall recurrence with `δ_rev` in place of `δ_fwd`.
 
-$$e_{t+1} \le \delta + L_F \, e_t$$
+**Proof.** At `H = 0`, `e_0 = d_Z(E(s_0), E(s_0)) = 0`. For each step `t ≥ 0`, the directed triangle inequality in `(Z, d_Z)` gives:
 
-Unrolling this linear recurrence from `e_0 = 0` yields `e_H ≤ δ · Σ_{j=0}^{H−1} L_F^j`. Summing the geometric series gives `δ H` for `L_F = 1`, `δ (L_F^H − 1) / (L_F − 1)` for `L_F ≠ 1`, and `δ (1 − L_F^H) / (1 − L_F) < δ / (1 − L_F)` for `0 ≤ L_F < 1`. Exact equality holds on `Z = ℝ` with `d_Z(u, v) = max(0, v − u)` (or `|v − u|`), `E(s) = s`, `T(s, a) = L_F s`, and `F(z, a) = L_F z + δ`. QED.
+$$e_{t+1} = d_Z\bigl(E(T(s_t, a_t)),\, F(\hat{z}_t, a_t)\bigr) \le d_Z\bigl(E(T(s_t, a_t)),\, F(E(s_t), a_t)\bigr) + d_Z\bigl(F(E(s_t), a_t),\, F(\hat{z}_t, a_t)\bigr) \le \delta_{\mathrm{fwd}} + L_F \, e_t$$
 
-Notice that Theorem 3.4 does not require symmetry of `d_Z`. It holds natively for any Lawvere quasimetric.
+Unrolling from `e_0 = 0` yields `e_H ≤ δ_fwd Σ_{j=0}^{H−1} L_F^j`, establishing Part 1. Part 2 follows immediately since the only nonnegative integer strictly less than `1` is `0`.
 
-**Corollary 3.5 (Skill-JEPA Macro-Horizon Compression).** Suppose horizon `H = m k` is rolled out via `m = H / k` applications of a direct `k`-step temporal skill predictor `F^{(k)}` with single-skill defect `δ_k` and Lipschitz factor `L_k`. Then
+For Part 3, multiplying `e_{t+1} ≤ δ_fwd + (p / q) e_t` by `q` gives `q e_{t+1} ≤ q δ_fwd + p e_t`. By induction on `H`, `q^H e_H ≤ δ_fwd q Σ_{j=0}^{H−1} p^j q^{H−1−j}`. Multiplying both sides by `(q − p) > 0` telescopes the finite integer sum `(q − p) Σ_{j=0}^{H−1} p^j q^{H−1−j} = q^H − p^H`, giving `q^H e_H (q − p) ≤ δ_fwd q (q^H − p^H)`. Since `p^H ≥ 0`, `q^H − p^H ≤ q^H` (strictly `< q^H` when `p > 0` or `H = 0` with `δ_fwd > 0`), and dividing by `q^H > 0` yields `e_H (q − p) ≤ δ_fwd q`, which holds cleanly at `δ_fwd = 0` (`0 ≤ 0`, avoiding the `0 < 0` failure).
 
-$$d_Z\bigl(E(s_H),\, \hat{z}_H^{(k)}\bigr) \le \delta_k \cdot \frac{L_k^{H/k} - 1}{L_k - 1}$$
+For Part 4, `d_Z(ẑ_H, E(g)) ≤ d_Z(ẑ_H, E(s_H)) + d_Z(E(s_H), E(g)) = e_H^{rev} + d_Z(E(s_H), E(g))`, where `e_{t+1}^{rev} ≤ d_Z(F(ẑ_t, a_t), F(E(s_t), a_t)) + d_Z(F(E(s_t), a_t), E(T(s_t, a_t))) ≤ L_F e_t^{rev} + δ_rev`. QED.
 
-Two sharply contrasting regimes arise:
+**Corollary 3.5 (Guarded Skill-JEPA Macro-Horizon Compression).** Suppose horizon `H = m k` is rolled out via `m = H / k` applications of a direct `k`-step macro predictor `F^{(k)}` with single-skill defect `δ_k` and Lipschitz factor `L_k`. Then:
 
-- **Sub-multiplicative skill stability (`L_k < L_F^k`).** When intermediate fast unstable modes damp out or stabilize at skill boundaries so that `L_k ≈ L_F > 1` with comparable defect `δ_k ≈ δ`, replacing primitive `1`-step rollouts with `k`-step macro rollouts cuts the chaotic error exponent from `L_F^H` down to `L_F^{H/k}`, yielding an exponential worst-case accuracy gain of order `L_F^{H(1 − 1/k)}`.
-- **Naive composition null case.** If `F^{(k)}` is merely `k`-fold iteration of the primitive predictor `F`, then `L_k = L_F^k` and `δ_k = δ (L_F^k − 1) / (L_F − 1)`, substituting back into the bound gives the exact original primitive error `δ (L_F^H − 1) / (L_F − 1)` with zero improvement.
+$$d_Z\bigl(E(s_H),\, \hat{z}_H^{(k)}\bigr) \le \begin{cases} \delta_k \cdot \dfrac{L_k^{H/k} - 1}{L_k - 1} & \text{if } L_k \ne 1 \\[10pt] \delta_k \cdot \dfrac{H}{k} & \text{if } L_k = 1 \end{cases}$$
 
-**Proof.** Applying Theorem 3.4 to the `k`-step coarse transition map `T^{(k)}` and skill predictor `F^{(k)}` over `m = H / k` macro steps immediately yields the stated bound. Substituting `L_k = L_F^k` and `δ_k = δ (L_F^k − 1) / (L_F − 1)` cancels `(L_F^k − 1)` identically, recovering the primitive bound. QED.
+- **Sub-multiplicative skill stability (`L_k < L_F^k`).** When fast transient modes damp at skill boundaries so `L_k < L_F^k` with comparable defect `δ_k ≈ δ`, `k`-step macro rollouts compress the chaotic growth exponent from `L_F^H` down to `L_k^{H/k}`.
+- **Naive composition null case (both `L_F ≠ 1` and `L_F = 1`).** If `F^{(k)}` is merely `k`-fold iteration of primitive `F`, then `L_k = L_F^k`. When `L_F ≠ 1`, `δ_k = δ (L_F^k − 1) / (L_F − 1)`, so substituting into the `L_k ≠ 1` branch cancels `(L_F^k − 1)` and recovers `δ (L_F^H − 1) / (L_F − 1)`. When `L_F = 1`, `L_k = 1` and `δ_k = δ · k`, so substituting into the guarded `L_k = 1` branch yields `(δ k)(H / k) = δ H`, again giving zero improvement.
 
-Temporal abstraction improves world-model horizons specifically because direct macro predictors can learn slow invariant transitions with `L_k < L_F^k`, not merely because they skip intermediate bookkeeping.
+**Proof.** Apply Theorem 3.4 to `T^{(k)}` and `F^{(k)}` over `m = H / k` steps, handling `L_k ≠ 1` and `L_k = 1` explicitly. QED.
 
-## Representation Collapse Obstruction
+## Discrete Anti-Collapse Bounds
 
-Joint-embedding predictive architectures (JEPA) minimize latent prediction error directly in `Z`. Without an explicit anti-collapse constraint, pure latent prediction admits a trivial zero-loss global optimum that erases all task information.
+Pure latent prediction risk without distinction constraints admits a trivial zero-loss collapse.
 
-**Proposition 3.6 (Trivial Zero-Loss Collapse).** Consider the latent prediction risk
+**Proposition 3.6 (Trivial Zero-Loss Collapse).** For any constant encoder `E(s) ≡ c` and constant predictor `F(z, a) ≡ c`, reflexivity `d_Z(c, c) = 0` yields `d_Z(E(T(s, a)), F(E(s), a)) = 0` pointwise across every transition `(s, a)`, while collapsing all concrete distinctions (`|E(S)| = 1`).
 
-$$\mathcal{L}_{\mathrm{pred}}(E, F) = \mathbb{E}_{(s, a)}\Bigl[ d_Z\bigl(E(T(s, a)),\, F(E(s), a)\bigr) \Bigr]$$
+**Proof.** Substituting `E(T(s, a)) = c` and `F(E(s), a) = c` gives `d_Z(c, c) = 0` identically on all transitions. QED.
 
-For every constant encoder `E(s) ≡ c` and constant predictor `F(z, a) ≡ c`, reflexivity `d_Z(c, c) = 0` yields `L_pred(E, F) = 0` while achieving zero mutual information `I(S : E(S)) = 0` and zero entropy `H(E(S)) = 0`.
+**Theorem 3.7 (Discrete Cardinality Anti-Collapse Bound and Analytic Euclidean Extension).** Let `M = |S / ∼_bisim|` be the number of goal-respecting weighted Lawvere bisimulation classes. For every deterministic encoder `E : S → Z` separating all `M` bisimulation classes (`ker(E) ≤ ∼_bisim`):
 
-**Proof.** Substituting `E(T(s, a)) = c` and `F(E(s), a) = c` gives `d_Z(c, c) = 0` pointwise, so the expectation vanishes identically. Since `E(S)` is deterministic constant `c`, `H(E(S)) = 0`, whence `0 ≤ I(S : E(S)) ≤ H(E(S)) = 0`. QED.
+1. **Primary Discrete Cardinality Lower Bound (Base).** The realized abstract image cardinality and minimum integer representation bit-width obey:
 
-Preventing collapse while maintaining task solvability imposes exact information-theoretic and geometric lower bounds.
+$$|E(S)| \ge M, \qquad \lceil \log_2 |E(S)| \rceil \ge \lceil \log_2 M \rceil$$
 
-**Theorem 3.7 (Anti-Collapse Entropy and Covariance Trace Bounds).** Let `M = |S / ∼_bisim|` be the number of goal-respecting bisimulation classes, with class probabilities `p_1, ..., p_M > 0` under state distribution `μ` and bisimulation Shannon entropy `H_bisim = −Σ_{i=1}^M p_i log₂ p_i`. For every deterministic encoder `E : S → Z` that separates all `M` bisimulation classes (`ker(E) ≤ ∼_bisim`):
-
-1. **Information Lower Bound.** Both representation entropy and state-representation mutual information obey
-
-$$I\bigl(S : E(S)\bigr) = H\bigl(E(S)\bigr) \ge H_{\mathrm{bisim}}$$
-
-Under uniform class weights (or Hartley cardinality entropy `H_0`), `H(E(S)) ≥ log₂ M`.
-2. **Euclidean Variance Trace Bound.** If `Z = ℝ^d` and distinct bisimulation classes are separated by at least `ε > 0` in Euclidean norm (`‖E(s_i) − E(s_j)‖₂ ≥ ε` whenever `s_i ≁_bisim s_j`), then the representation covariance matrix `Σ = Cov(E(S))` satisfies
+with equality attained by the exact minimal quotient `q : S → S / ∼_bisim`.
+2. **Analytic Limit Extension (Continuous Entropy and Euclidean Variance Trace).** Under any state distribution `μ` inducing class probabilities `p_1, ..., p_M > 0` with bisimulation Shannon entropy `H_bisim = −Σ_{i=1}^M p_i log_2 p_i`:
+   - `I(S : E(S)) = H(E(S)) ≥ H_bisim`.
+   - If `Z = ℝ^d` and distinct bisimulation classes are separated by at least `ε > 0` in Euclidean norm (`‖E(s_i) − E(s_j)‖_2 ≥ ε` whenever `s_i ≁_bisim s_j`), then `Σ = Cov(E(S))` obeys:
 
 $$\operatorname{tr}(\Sigma) \ge \frac{\varepsilon^2}{2}\left(1 - \sum_{i=1}^{M} p_i^2\right)$$
 
-Under uniform class weights `p_i = 1 / M`, this reduces to `tr(Σ) ≥ (ε² / 2)(1 − 1 / M)`, achieved with exact equality by a regular `(M − 1)`-simplex of edge length `ε`.
+Under uniform class weights `p_i = 1 / M`, this reduces to `tr(Σ) ≥ (ε² / 2)(1 − 1 / M)`, **attained with exact equality by a regular `(M − 1)`-simplex of edge length `ε` if and only if ambient dimension satisfies `d ≥ M − 1`** (when `d < M − 1`, the regular `(M − 1)`-simplex does not embed isometrically in `ℝ^d` and the inequality is strict for `M ≥ d + 2`).
 
-**Proof.** For Part 1, because `E` is deterministic, `H(E(S) | S) = 0`, so `I(S : E(S)) = H(E(S))`. By Theorem 3.2 Part 2, `ker(E) ≤ ∼_bisim` forces `H(E(S)) ≥ H_bisim`.
-
-For Part 2, let `S_1, S_2` be independent draws from `μ`. Using the standard identity `E[‖X − E[X]‖₂²] = (1/2) E[‖X_1 − X_2‖₂²]` and noting that `S_1` and `S_2` fall in distinct bisimulation classes with probability `1 − Σ_{i=1}^M p_i²`, where `‖E(S_1) − E(S_2)‖₂² ≥ ε²`:
-
-$$\operatorname{tr}(\Sigma) = \frac{1}{2}\, \mathbb{E}\bigl[\|E(S_1) - E(S_2)\|_2^2\bigr] \ge \frac{\varepsilon^2}{2} \, \Pr\bigl[S_1 \not\sim_{\mathrm{bisim}} S_2\bigr] = \frac{\varepsilon^2}{2}\left(1 - \sum_{i=1}^{M} p_i^2\right)$$
-
-Placing `M` uniform class centroids at the vertices of a regular `(M − 1)`-simplex of edge length `ε` puts every distinct pair at exact distance `ε`, attaining equality. QED.
-
-Theorem 3.7 proves why variance, covariance, or contrastive anti-collapse regularization is not an ad-hoc training heuristic. It is a mathematical necessity whenever latent dynamics are learned without pixel-level reconstruction.
+**Proof.** Part 1 follows immediately from Theorem 3.2 Part 2 since `E(S) ↠ S / ∼_bisim` is surjective. For Part 2, determinism of `E` gives `H(E(S) | S) = 0`, so `I(S : E(S)) = H(E(S)) ≥ H_bisim` by the data processing inequality. For independent `S_1, S_2 ∼ μ`, `tr(Σ) = (1/2) E[‖E(S_1) − E(S_2)‖_2^2] ≥ (ε² / 2) Pr[S_1 ≁_bisim S_2] = (ε² / 2)(1 − Σ p_i²)`. Equality requires `‖E(s_i) − E(s_j)‖_2 = ε` for all `M(M − 1) / 2` distinct class pairs simultaneously, which characterizes an equidistant `M`-point set in `ℝ^d` (a regular `(M − 1)`-simplex) and exists in `ℝ^d` if and only if `d ≥ M − 1`. QED.

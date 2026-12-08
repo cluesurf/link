@@ -1,128 +1,125 @@
 # Bi-Cost Path Compression and Shortcuts
 
-Naming a recurring sequence of primitive operations as a single macro shortens how a plan is written and searched, yet it does not change how many primitive operations the physical or formal system must execute. Confusing representational brevity with primitive execution savings breaks cost accounting. Axiom `L2` enforces a strict separation between primitive execution cost, library-relative description length, and semantic path equivalence, yielding exact laws for macro compression, library bloat, universal search amplification, and No-Free-Lunch conservation.
+Naming a recurring sequence of primitive operations as a single macro shortens how a plan is written and searched, yet it never reduces how many primitive operations the physical or formal system must execute. Confusing representational brevity with primitive execution savings breaks cost accounting. Axiom `L2` enforces strict separation among primitive execution cost, library-relative description length, and semantic path congruence, establishes exact integer prefix-free Kraft bloat accounting, stratifies certified from refutable equational rewrites, delineates the Levin tractability regime, and proves finite adaptive No-Free-Lunch conservation.
 
-## Bi-Cost Path Category
+## Bi-Cost Path Category and Action Monoid
 
-Let `G = (S, A, src, dst, w)` be a weighted directed multigraph whose primitive edges `a ∈ A` carry nonnegative execution costs `w(a) ≥ 0`. The free category `Path(G)` has objects `S` and morphisms consisting of composable finite edge sequences `γ = a_k ∘ ... ∘ a_1` (with empty identity `id_s` at each state `s`).
+Let `G = (S, A, src, dst, w)` be a weighted directed multigraph whose primitive edges `a ∈ A` carry exact integer execution costs `w(a) ∈ ℕ`. The free path category `Path(G)` has objects `S` and morphisms consisting of composable finite edge sequences `γ = a_k ∘ ... ∘ a_1` with identity `id_s` at each state `s`. Under the Grothendieck action category `S ⋊ M` induced by a presented operator monoid `(M, ∘, ε)` acting partially on `S`, primitive words lift to globally reusable operators `w ∈ M` with state-indexed instances `(s, w) : s → w · s`.
 
-**Definition 2.1 (Bi-Cost Path Category).** A bi-cost path category `(Path(G), C_exec, ∼, L, DL_L)` equips `Path(G)` with three structures.
+Cost additivity separates sharply across the free and quotient layers:
 
-1. **Primitive Execution Cost.** The unique additive functor `C_exec : Path(G) → ([0, ∞), +, 0)` extending edge weights `w`, satisfying
+- On the **free path category `Path(G)`**, primitive execution cost `C_exec : Path(G) → ℕ ∪ {∞}` is **strictly additive**: `C_exec(id_s) = 0` and `C_exec(g ∘ f) = C_exec(f) + C_exec(g)`.
+- On the **behavioral quotient `Path(G) / ∼`** and induced shortest-path Lawvere distances `d*` on `S ⋊ M`, cost is **sub-additive**: `c([g ∘ f]_∼) ≤ c([f]_∼) + c([g]_∼)`, because equivalent trajectories can strictly shorten primitive execution cost.
+
+**Definition 2.1 (Discrete Bi-Cost Path Category).** A discrete bi-cost path category `(Path(G), C_exec, ∼, L, DL_L)` equips `Path(G)` with three exact structures:
+
+1. **Primitive Execution Cost.** The strictly additive functor `C_exec : Path(G) → (ℕ ∪ {∞}, +, 0)` extending edge weights `w`:
 
 $$C_{\mathrm{exec}}(a_k \circ \dots \circ a_1) = \sum_{j=1}^{k} w(a_j), \qquad C_{\mathrm{exec}}(\mathrm{id}_s) = 0$$
 
-2. **Semantic Congruence.** An equivalence relation `∼` on parallel morphisms (`γ_1 ∼ γ_2` implies matching source and target states) closed under composition (`γ_1 ∼ γ_2` implies `α ∘ γ_1 ∘ β ∼ α ∘ γ_2 ∘ β`). In algebraic rewriting and e-graphs, `∼` equates paths having identical observable effect.
-3. **Prefix-Free Macro Library.** A finite or countable operator alphabet `L = A ∪ M` extending primitive edges `A` with named macros `m ∈ M`, together with a functorial expansion homomorphism `exp : Path(L) → Path(G)` fixing `A` pointwise and mapping each macro `m` to a nonempty primitive sequence `γ_m = exp(m) ∈ Path(G)`. Each symbol `e ∈ L` and a distinguished stop token `⊥` carry positive code lengths `ℓ_L : L ∪ {⊥} → (0, ∞)` obeying Kraft's inequality.
+2. **Global Behavioral Congruence.** An equivalence relation `∼` on global operators in `M` (and parallel morphisms in `Path(G)`) closed under composition: `w_1 ∼ w_2` means `dom(w_1) = dom(w_2)` and `∀ s ∈ dom(w_1), w_1 · s = w_2 · s`, implying `α ∘ w_1 ∘ β ∼ α ∘ w_2 ∘ β` for all contexts `α, β`.
+3. **Exact Integer Prefix-Free Combinator Library.** A finite operator alphabet `L = A ∪ M_lib ⊆ M` extending primitives `A` with parameterized or recursive combinators `m ∈ M_lib`, together with an expansion homomorphism `exp : Path(L) → Path(G)` fixing `A` pointwise. At integer bit precision `W_bits ∈ ℕ`, each symbol `e ∈ L` and a distinguished stop token `⊥` carry positive integer code lengths `ℓ_L : L ∪ {⊥} → {1, ..., W_bits}` with exact dyadic integer Kraft weights `w_e := 2^{W_bits − ℓ_L(e)} ∈ ℕ` satisfying the exact integer Kraft inequality:
 
-$$\sum_{e \in L} 2^{-\ell_L(e)} + 2^{-\ell_L(\perp)} \le 1$$
+$$\sum_{e \in L} 2^{W_{\mathrm{bits}} - \ell_L(e)} + 2^{W_{\mathrm{bits}} - \ell_L(\perp)} \le 2^{W_{\mathrm{bits}}}$$
 
-The description length of a macro program `p = e_r ∘ ... ∘ e_1 ∈ Path(L)` is
+Equivalently, `Σ_{e ∈ L} 2^{-ℓ_L(e)} + 2^{-ℓ_L(⊥)} ≤ 1` checked purely in `BigInt` integer arithmetic with zero floating-point drift. The integer description length of a macro program `p = e_r ∘ ... ∘ e_1 ∈ Path(L)` is:
 
-$$DL_L(p) := \ell_L(\perp) + \sum_{j=1}^{r} \ell_L(e_j)$$
+$$DL_L(p) := \ell_L(\perp) + \sum_{j=1}^{r} \ell_L(e_j) \in \mathbb{N}$$
 
-**Lemma 2.1 (Global Prefix-Free Kraft Bound).** Over all finite programs `p ∈ L^*`, the induced code lengths satisfy
+**Lemma 2.1 (Global Prefix-Free Kraft Bound).** Over all finite programs `p ∈ L^*`, the induced integer code lengths satisfy:
 
 $$\sum_{p \in L^*} 2^{-DL_L(p)} \le 1$$
 
-**Proof.** Let `q = 2^{-ℓ_L(⊥)} ∈ (0, 1)` and `P = Σ_{e ∈ L} 2^{-ℓ_L(e)}`. By hypothesis `P ≤ 1 − q`. Expanding by program length `r ≥ 0` yields
+**Proof.** Let `q = 2^{-ℓ_L(⊥)} ∈ (0, 1)` and `P = Σ_{e ∈ L} 2^{-ℓ_L(e)}`. By the integer Kraft bound, `P ≤ 1 − q`. Expanding by program length `r ≥ 0` yields:
 
-$$\sum_{p \in L^*} 2^{-DL_L(p)} = \sum_{r=0}^{\infty} q \cdot P^r \le \sum_{r=0}^{\infty} q (1 - q)^r = \frac{q}{1 - (1 - q)} = 1$$
+$$\sum_{p \in L^*} 2^{-DL_L(p)} = \sum_{r=0}^{\infty} q \cdot P^r \le \sum_{r=0}^{\infty} q (1 - q)^r = 1$$
 
-which proves that `DL_L` defines a valid prefix-free code over the entire space of finite operator sequences. QED.
+certifying that `DL_L` defines a valid prefix-free code across all finite operator programs. QED.
 
-The library-relative description length of a primitive path `γ ∈ Path(G)` is defined by minimizing over all valid macro factorizations:
+The library-relative description length of a primitive path `γ ∈ Path(G)` minimizes over all valid macro factorizations:
 
-$$DL_L(\gamma) := \min \bigl\{ DL_L(p) \mid p \in \mathrm{Path}(L),\, \mathrm{exp}(p) = \gamma \bigr\}$$
+$$DL_L(\gamma) := \min \bigl\{ DL_L(p) \mid p \in \mathrm{Path}(L),\; \mathrm{exp}(p) = \gamma \bigr\} \in \mathbb{N}$$
 
-## Three-Way Shortcut Separation Theorem
+## Three-Way Shortcut Separation and Stratified Equate
 
-Extending `L` to `L' = L ∪ {m}` introduces three distinct effects that must be tracked separately.
+Extending `L` to `L' = L ∪ {m}` or installing an equational rewrite induces three distinct operational effects that must never be conflated.
 
-**Theorem 2.1 (Three-Way Shortcut Separation).** Let `L' = L ∪ {m}` be a pure macro extension with `exp(m) = γ_m ∈ Path(G)` of primitive length `k = |γ_m| ≥ 2`.
+**Theorem 2.1 (Three-Way Shortcut Separation and Stratified Equate).** Let `L' = L ∪ {m}` be a pure combinator extension with `exp(m) = γ_m ∈ Path(G)` of primitive length `k = |γ_m| ≥ 2`.
 
-1. **Execution Cost Invariance.** Every macro program `p ∈ Path(L')` has true primitive execution cost `C_exec(exp(p))`. Consequently, the shortest primitive path distance `d^*(s, G)` between any state `s` and goal set `G` is strictly invariant under pure macro extension.
-2. **Representational and Search Compression.** If a primitive path `γ` factors into `r ≥ 1` disjoint occurrences of `γ_m` plus `u` remaining symbols from `L`, then the macro plan length drops strictly from `u + r k` to `u + r`, reducing search depth by `r(k − 1)` steps. Whenever `DL_{L'}(γ) < DL_L(γ)`, universal search work drops by the exponential factor `2^{DL_L(γ) − DL_{L'}(γ)}`.
-3. **Necessity of Quotient Equivalence for Execution Shortcuts.** A strict reduction in primitive execution cost `C_exec(γ') < C_exec(γ)` for the same end-to-end semantics requires replacing `γ` by a distinct concrete path `γ' ≠ γ` in the equivalence class `[γ]_∼` (an e-graph rewrite or shorter primitive trajectory), never merely adding a macro symbol to `L`.
+1. **Execution Cost Invariance.** Every macro program `p ∈ Path(L')` has true primitive execution cost `C_exec(exp(p))`. Consequently, the shortest primitive path distance `d^*(s, G)` between any state `s` and goal set `G` is strictly invariant under pure macro composition.
+2. **Representational and Search Compression.** If a primitive path `γ` factors into `r ≥ 1` disjoint occurrences of `γ_m` plus `u` remaining symbols from `L`, plan length drops strictly from `u + r k` to `u + r`, reducing search depth by `r(k − 1)` steps. Whenever `DL_{L'}(γ) < DL_L(γ)`, universal Levin search work drops by the exponential factor `2^{DL_L(γ) − DL_{L'}(γ)}`.
+3. **Stratified Equate Soundness.** A strict reduction in primitive execution cost `C_exec(γ') < C_exec(γ)` for identical end-to-end semantics strictly requires replacing `γ` by a distinct concrete path `γ' ≠ γ` in the global congruence class `[γ]_∼`. Soundness splits Move 2b into two non-interchangeable tiers:
+   - **Certified `Equate`**: backed by an exact global proof (`∀ s ∈ dom(w_1), w_1 · s = w_2 · s ∧ C_exec(w_2) < C_exec(w_1)`) via exact integer E-Graph congruence closure or formal verification. Safe to permanently replace `w_1` by `w_2` in `L`.
+   - **Refutable / Hypothesized `Equate`**: inferred empirically from finite probes (`w_1 · s = w_2 · s` on sampled states). Used strictly as a search priority hint, **never deletes primitive operators from `L`**, and is invalidated immediately upon its first diverging counterexample state.
 
-**Proof.** Part 1 follows directly from functoriality of `exp : Path(L') → Path(G)` and the definition of primitive execution cost `C_exec(p) := C_exec(exp(p))`. Since `exp(Path(L')) = Path(G)` contains the exact same set of primitive trajectories as `Path(G)`, taking the infimum of `C_exec` over paths from `s` to `G` yields the identical value `d^*(s, G)`.
+**Proof.** Part 1 follows from functoriality of `exp : Path(L') → Path(G)` and `exp(Path(L')) = Path(G)`, leaving the minimum of `C_exec` over `s → G` paths unchanged. Part 2 follows by replacing `r` disjoint `k`-edge segments with `r` single symbols, reducing length by `r(k − 1)` and scaling Levin search by Theorem 2.3. For Part 3, any pure macro refactoring `p` satisfies `exp(p) = γ` and hence `C_exec(exp(p)) = C_exec(γ)`. Thus `C_exec(γ') < C_exec(γ)` requires `γ' ≠ γ`. If two global operators `w_1, w_2 ∈ M` agree on `k` sampled states yet diverge on an unseen state `s_{k+1}` (`w_1 · s_{k+1} ≠ w_2 · s_{k+1}`), deleting `w_1` from `L` destroys completeness on problems requiring `w_1 · s_{k+1}`, proving that only globally certified congruence justifies operator deletion. QED.
 
-For Part 2, substituting each of the `r` disjoint segments `γ_m` of length `k` by the single symbol `m` removes `k − 1` edges per occurrence, reducing plan length from `u + r k` to `u + r`. The search-work factor follows immediately from Theorem 2.3 below.
+**Strict Search-Unit Separation Rule.** Description length `DL_L` (measured in prefix-free bits) and execution cost `C_exec` / admissible heuristic `h_q` (measured in domain cost units) are dimensionally incompatible. Search implementations must never add `DL_L` bits directly to `g_exec + h_q` or prune lower-`C_exec` paths by `DL_L`:
 
-For Part 3, if an agent only rewrites `γ` into a macro factorization `p` with `exp(p) = γ`, Part 1 forces `C_exec(exp(p)) = C_exec(γ)`. Thus `C_exec(γ') < C_exec(γ)` implies `γ' ≠ γ`, while preserving end-to-end task validity requires `γ' ∼ γ`. QED.
+- **`c`-Optimal Graph Search** orders states by exact execution priority `(g_exec + h_q)` (using `DL_L` at most as a lexicographic tie-breaker on equal `g_exec + h_q`).
+- **`DL_L`-Guided Program Synthesis** orders candidate programs strictly by integer `(DL_L(p), steps)` inside phase-resumed Levin enumeration.
 
-Adding a macro is not free in prefix-free coding. Every bit of probability mass assigned to `m` must be reallocated from existing symbols, creating an exact bloat tax.
+## Exact Integer Kraft Library Bloat Tax
 
-**Proposition 2.2 (Exact Kraft Library Bloat Criterion).** Suppose `L` has a tight Kraft code (`Σ_{e ∈ L ∪ {⊥}} 2^{-ℓ_L(e)} = 1`) and `L' = L ∪ {m}` allocates probability mass `p_m = 2^{-ℓ_{L'}(m)} ∈ (0, 1)` to `m` while scaling every existing symbol's probability by `1 − p_m`, giving `ℓ_{L'}(e) = ℓ_L(e) + τ` with bloat tax
+Every bit of Kraft budget assigned to a new combinator `m` must be reallocated from existing symbols, imposing both a per-path tax on untouched symbols and a **full corpus non-use bloat tax** across every task where `m` does not appear.
 
-$$\tau = \log_2\!\left(\frac{1}{1 - p_m}\right) > 0$$
+**Proposition 2.2 (Exact Kraft Bloat and Corpus Non-Use Tax).** Suppose a tight prefix-free library `L` adds a new combinator `m` allocating Kraft weight `p_m = 2^{-ℓ_{L'}(m)} ∈ (0, 1)` (maintained in integer arithmetic via `W_bits`) so that untouched symbols incur code-length increase `Δℓ_bloat ≥ log_2(1 / (1 − p_m)) > 0` (and search-branching dispatch cost `Δc_bloat > 0` per non-using task).
 
-Then for a path `γ` containing `r` disjoint occurrences of `γ_m` and `u` untouched symbols from `L` (plus stop token `⊥`), `DL_{L'}(γ) < DL_L(γ)` holds if and only if
+1. **Per-Path Criterion.** On a single path `γ` containing `r` disjoint occurrences of `γ_m` and `u` untouched symbols (plus stop token `⊥`), `DL_{L'}(γ) < DL_L(γ)` holds if and only if:
 
-$$r \cdot \bigl( \Sigma_L(\gamma_m) - \ell_{L'}(m) \bigr) > (u + 1) \cdot \log_2\!\left(\frac{1}{1 - 2^{-\ell_{L'}(m)}}\right)$$
+$$r \cdot \bigl( \Sigma_L(\gamma_m) - \ell_{L'}(m) \bigr) > (u + 1) \cdot \Delta\ell_{\mathrm{bloat}}$$
 
-where `Σ_L(γ_m)` is the symbol-length sum of `γ_m` under `ℓ_L`. In particular, adding an unused macro (`r = 0`) strictly increases description length by `(u + 1) τ > 0` on every path.
+2. **Full Corpus Amortization With Non-Use Bloat Tax.** Across a corpus of `N` problems in which `m` is used on `n ≤ N` problems (yielding per-use savings `Δc_use > 0` after discovery cost `C_discover(m)`) and unused on the remaining `N − n` problems (each paying search/Kraft bloat tax `Δc_bloat > 0`), net corpus return is strictly positive if and only if:
 
-**Proof.** Before adding `m`, `DL_L(γ) = ℓ_L(⊥) + Σ_{u} ℓ_L(e_j) + r · Σ_L(γ_m)`. After adding `m` and rescaling untouched probabilities by `1 − p_m`, each of the `u` untouched symbols and the stop token `⊥` pays tax `τ`, giving
+$$n \cdot \Delta c_{\mathrm{use}} > C_{\mathrm{discover}}(m) + (N - n) \cdot \Delta c_{\mathrm{bloat}}$$
 
-$$DL_{L'}(\gamma) - DL_L(\gamma) = (u + 1)\,\tau - r \cdot \bigl(\Sigma_L(\gamma_m) - \ell_{L'}(m)\bigr)$$
+Equivalently, the empirical reuse frequency `p_use = n / N` must exceed the exact bloat floor `Δc_bloat / (Δc_use + Δc_bloat)` even as `N → ∞`.
 
-Rearranging `DL_{L'}(γ) − DL_L(γ) < 0` yields the stated inequality. Setting `r = 0` gives `(u + 1) τ > 0`. QED.
+**Proof.** On a single path, each untouched symbol and `⊥` adds `Δℓ_bloat`, while each occurrence of `m` saves `Σ_L(γ_m) − ℓ_{L'}(m)`, giving `DL_{L'}(γ) − DL_L(γ) = (u + 1) Δℓ_bloat − r (Σ_L(γ_m) − ℓ_{L'}(m))`. Summing over `n` using problems and `N − n` non-using problems across the corpus yields net savings `n Δc_use − C_discover(m) − (N − n) Δc_bloat`, which is strictly positive if and only if the stated inequality holds. Dividing by `N` and letting `N → ∞` gives `p_use > Δc_bloat / (Δc_use + Δc_bloat)`. QED.
 
-Proposition 2.2 establishes mathematically why indiscriminate memoization degrades search performance and why macro promotion requires an explicit MDL gain threshold across a problem corpus.
+In online streams where the future horizon `N` and reuse count `n` are unknown, Base v2 pairs Proposition 2.2 with **2-Competitive Deterministic Online Ski-Rental** (formalized in [06-computational-ecology-and-evolution.md](06-computational-ecology-and-evolution.md)), eliminating clairvoyant `n*` thresholds.
 
-## Levin Compression Amplification
+## Levin Universal Search and the Tractability Regime
 
-Prefix-free description length links compression directly to universal search speed.
+Prefix-free integer description length connects library compression directly to universal deterministic search speed, while exposing an exact exponential tractability boundary.
 
-**Theorem 2.3 (Levin Universal Search and Compression Amplification).** Let `Π` be a countable program space with prefix-free code lengths `DL_L : Π → (0, ∞)` obeying `Σ_{p ∈ Π} 2^{-DL_L(p)} ≤ 1`. Suppose a deterministic verifier checks any candidate `p ∈ Π` in integer time `t(p) ≥ 1`.
+**Theorem 2.3 (Levin Universal Search, Tractability Wall, and Incremental Bridge).** Let `Π` be a countable program space with prefix-free integer code lengths `DL_L : Π → ℕ_{≥ 1}` obeying `Σ_{p ∈ Π} 2^{-DL_L(p)} ≤ 1`, and let a deterministic verifier check any candidate `p ∈ Π` in integer time `t(p) ≥ 1`.
 
-1. **Stateful Resumption Bound.** Running Levin phase search in rounds `k = 1, 2, ...` where each program `p` with `DL_L(p) ≤ k` is resumed until its cumulative runtime reaches `⌊2^{k − DL_L(p)}⌋` finds any verified solution `p^*` within total cumulative work
+1. **Stateful Phase-Resumed Bound.** Running phase-resumed Levin search in rounds `k = 1, 2, ...` where every program `p` with `DL_L(p) ≤ k` resumes up to cumulative step limit `⌊2^{k − DL_L(p)}⌋` certifies any valid solution `p^*` within total work:
 
 $$W_{\mathrm{res}} < 2^{DL_L(p^*) + 1} \cdot t(p^*)$$
 
-2. **Stateless Restart Bound.** Running each phase from scratch without checkpointing increases total cumulative work by at most one factor of `2`:
+(Stateless restarts multiply the bound by at most `2`: `W_stateless < 2^{DL_L(p^*) + 2} · t(p^*)`.)
+2. **Compression Amplification.** Updating `L` to `L'` with `ΔDL = DL_L(p^*) − DL_{L'}(p^*) > 0` reduces the guaranteed Levin budget by `2^{-ΔDL}`.
+3. **Explicit Exponential Tractability Regime.** Under a hard step budget `B ∈ ℕ`, Levin enumeration is guaranteed to discover `p^*` only within the logarithmic description-length band:
 
-$$W_{\mathrm{stateless}} < 2^{DL_L(p^*) + 2} \cdot t(p^*)$$
+$$DL_L(p^*) \le \log_2\!\left(\frac{B}{t(p^*)}\right) - 1$$
 
-3. **Compression-Intelligence Amplification.** If updating library `L` to `L'` reduces the description length of a solution `p^*` by `ΔDL = DL_L(p^*) − DL_{L'}(p^*) > 0` bits at fixed verification time `t(p^*)`, the guaranteed Levin search budget drops by the exact factor `2^{-ΔDL}`. Equivalently, at any fixed search budget `B`, every `ΔDL` bits of library compression multiplies the maximum verifiable execution time frontier by `2^{ΔDL}`.
+Furthermore, changing the underlying universal reference machine shifts `DL_L` by an additive compiler constant `c_U`, scaling worst-case search work by `2^{c_U}`.
+4. **Incremental Conditional-Complexity Bridge.** Solving a deep target `p_m` with initial description length `DL_{L_0}(p_m) ≫ log_2 B` in polynomial total work strictly requires an incremental curriculum `P_1, ..., P_m` along which updating `L_{i−1} → L_i` keeps every step inside the logarithmic window:
 
-**Proof.** Let `k^* = ⌈DL_L(p^*) + log₂ t(p^*)⌉`. Then `k^* ≥ DL_L(p^*) + log₂ t(p^*)`, so `2^{k^* − DL_L(p^*)} ≥ t(p^*)`. Because `t(p^*)` is an integer, `⌊2^{k^* − DL_L(p^*)}⌋ ≥ t(p^*)`, guaranteeing that `p^*` completes and passes verification no later than phase `k^*`. By definition of the ceiling function, `k^* < DL_L(p^*) + log₂ t(p^*) + 1`, whence
+$$DL_{L_{i-1}}(p_i) \le c_0 \log_2 B \qquad \forall i \in \{1, \dots, m\}$$
 
-$$2^{k^*} < 2^{DL_L(p^*) + 1} \cdot t(p^*)$$
+Under this bridge condition, total cumulative discovery work collapses from exponential `2^{DL_{L_0}(p_m)}` to polynomial `Σ_{i=1}^m O(B^{c_0} · t(p_i))`.
 
-In stateful resumption, every program `p` has executed at most `⌊2^{k^* − DL_L(p)}⌋` total steps by the end of phase `k^*`. Summing over all active programs and applying the Kraft inequality yields
+**Proof.** Let `k^* = ⌈DL_L(p^*) + log_2 t(p^*)⌉`. Then `⌊2^{k^* − DL_L(p^*)}⌋ ≥ t(p^*)`, so `p^*` completes by phase `k^*`. Since `k^* < DL_L(p^*) + log_2 t(p^*) + 1`, summing work across active programs and applying Lemma 2.1 gives `W_res ≤ 2^{k^*} Σ_{p ∈ Π} 2^{-DL_L(p)} ≤ 2^{k^*} < 2^{DL_L(p^*) + 1} · t(p^*)`. Setting `2^{DL_L(p^*) + 1} · t(p^*) ≤ B` and taking base-2 logarithms yields `DL_L(p^*) ≤ log_2(B / t(p^*)) − 1`. Shifting `DL` by `c_U` multiplies `2^{DL}` by `2^{c_U}`. Summing Part 1 across `i = 1, ..., m` under `DL_{L_{i−1}}(p_i) ≤ c_0 log_2 B` bounds each stage by `2 · B^{c_0} · t(p_i)`. QED.
 
-$$W_{\mathrm{res}} \le \sum_{p : DL_L(p) \le k^*} 2^{k^* - DL_L(p)} \le 2^{k^*} \sum_{p \in \Pi} 2^{-DL_L(p)} \le 2^{k^*} < 2^{DL_L(p^*) + 1} \cdot t(p^*)$$
+Note that **graph Dijkstra is not Levin enumeration**: genuine Levin enumeration time-slices candidate programs `p ∈ Π` by `(DL_L(p), steps)` with resumable execution state.
 
-In stateless search, phase `k` spends at most `2^k` total steps, so summing `k = 1, ..., k^*` gives `W_stateless ≤ Σ_{k=1}^{k^*} 2^k = 2^{k^* + 1} − 2 < 2^{DL_L(p^*) + 2} · t(p^*)`. Replacing `DL_L(p^*)` by `DL_L(p^*) − ΔDL` scales the upper bound by `2^{-ΔDL}`, proving Part 3. QED.
+## Exact Finite Adaptive No-Free-Lunch Conservation
 
-## Exact Finite No-Free-Lunch Conservation
+Compression, heuristics, and libraries accelerate search only on problem families possessing exploitable regularity. Across uniformly permuted unstructured problems, every non-repeating deterministic adaptive query tree achieves identical capability.
 
-Compression and search heuristics accelerate problem solving only when the problem distribution carries exploitable structure. On structure-free uniform distributions, all non-repeating deterministic search strategies have identical expected capability.
+**Theorem 2.4 (Exact Finite Adaptive No-Free-Lunch Conservation).** Let `X` be a finite search domain with `|X| = N`, let `Y` be a finite outcome set, and let `f_0 : X → Y` be any fixed objective landscape. Let `D_{S_N}` be the uniform distribution over all `N!` permuted problems `f_σ = f_0 ∘ σ` (`σ ∈ S_N`). Let `A` be any deterministic non-repeating adaptive query tree with integer budget `B ∈ {1, ..., N}` (at step `t`, `A` deterministically selects `x_t ∈ X \ {x_1, ..., x_{t−1}}` as a function of the full observed history `(x_1, y_1, ..., x_{t−1}, y_{t−1})`).
 
-**Theorem 2.4 (Exact Finite No-Free-Lunch Conservation).** Let `X` be a finite search domain with `|X| = N`, let `Y` be a finite outcome set, and let `f_0 : X → Y` be any fixed objective landscape (for example, a single goal state or a multi-level quality landscape). Let `D_{S_N}` be the uniform distribution over all `N!` permuted problems `f_σ = f_0 ∘ σ` for `σ ∈ S_N`. Let `A` be any deterministic non-repeating adaptive search strategy with query budget `B ∈ {1, ..., N}` (at step `t`, `A` selects `x_t ∈ X \ {x_1, ..., x_{t−1}}` deterministically from the history `(x_1, y_1, ..., x_{t−1}, y_{t−1})`).
-
-Then the induced probability distribution of the observed outcome tuple `(y_1, ..., y_B) = (f_σ(x_1), ..., f_σ(x_B))` is identical for every non-repeating strategy `A` and equals sampling `B` outcomes uniformly without replacement from the multiset `{f_0(x) | x ∈ X}`. Consequently, for every budget-indexed capability functional `I_B(A, D_{S_N}) = E_σ[Φ(y_1, ..., y_B)]`,
+Then the exact discrete frequency distribution of observed outcome tuples `(y_1, ..., y_B) = (f_σ(x_1), ..., f_σ(x_B))` across `σ ∈ S_N` is identical for every non-repeating adaptive strategy `A`, matching sampling `B` items without replacement from `{f_0(x) | x ∈ X}`. Consequently, for every budget-indexed capability functional `I_B(A, D_{S_N})` averaged over `S_N`:
 
 $$I_B(A_1, D_{S_N}) = I_B(A_2, D_{S_N})$$
 
-for all non-repeating deterministic strategies `A_1, A_2`. The same invariance holds over the uniform function space `Unif(Y^X)`, where every outcome tuple `y⃗ ∈ Y^B` occurs with exact probability `|Y|^{-B}`.
+for all non-repeating deterministic adaptive strategies `A_1, A_2`. The identical conservation holds across all `|Y|^N` functions in `Y^X`, where every outcome tuple `y⃗ ∈ Y^B` appears in exact fraction `|Y|^{-B}`.
 
-**Proof.** We prove the permutation result by induction on `B`. For `B = 1`, `A` deterministically selects a single initial query `x_1 ∈ X`. As `σ` ranges uniformly over `S_N`, `σ(x_1)` is uniform over `X`, so `y_1 = f_0(σ(x_1))` is distributed uniformly over the multiset `{f_0(x) | x ∈ X}` independently of `x_1`.
+**Proof.** Induct on `B`. For `B = 1`, `A` queries a fixed `x_1 ∈ X`. As `σ` ranges over all `N!` permutations in `S_N`, `σ(x_1)` takes each value in `X` exactly `(N − 1)!` times, making the distribution of `y_1 = f_0(σ(x_1))` independent of `x_1`.
 
-For the inductive step `B − 1 → B`, fix any feasible prefix of observed outcomes `h = (y_1, ..., y_{B−1})`. Because `A` is deterministic, `h` uniquely determines the query prefix `(x_1, ..., x_{B−1})` and the next distinct query `x_B ∉ {x_1, ..., x_{B−1}}`. Consider the set `Σ_h` of permutations `σ ∈ S_N` consistent with `h`. Partition `Σ_h` according to the ordered tuple of distinct image points `u⃗ = (u_1, ..., u_{B−1}) = (σ(x_1), ..., σ(x_{B−1}))` satisfying `f_0(u_j) = y_j`.
+For `B − 1 → B`, fix any feasible observed prefix `h = (y_1, ..., y_{B−1})`. Determinism of `A` fixes `(x_1, ..., x_{B−1})` and the next distinct query `x_B ∉ {x_1, ..., x_{B−1}}`. Partition the set `Σ_h` of permutations consistent with `h` by the ordered tuple of distinct images `u⃗ = (u_1, ..., u_{B−1}) = (σ(x_1), ..., σ(x_{B−1}))` satisfying `f_0(u_j) = y_j`. For each valid `u⃗`, exactly `(N − B + 1)!` permutations extend `x_j ↦ u_j`, and across them `σ(x_B)` visits every remaining element `u ∈ X \ {u_1, ..., u_{B−1}}` equally often. Because the remaining value multiset `M(h) := {f_0(x) | x ∈ X} \ {y_1, ..., y_{B−1}}` depends solely on `h` and never on `u⃗` or `x_B`, the exact conditional fraction of permutations yielding `y_B = y` equals `mult(y, M(h)) / (N − B + 1)` independently of `A`. Counting over `Y^X` follows immediately since `f(x_t)` is unconstrained by prior queries on `x_1, ..., x_{t−1}`. QED.
 
-For each fixed valid tuple `u⃗`, exactly `(N − B + 1)!` permutations `σ ∈ S_N` extend `x_j ↦ u_j`, and across those permutations `σ(x_B)` visits every remaining element `u ∈ X \ {u_1, ..., u_{B−1}}` equally often. Crucially, the remaining value multiset
-
-$$M(h) := \{ f_0(x) \mid x \in X \} \setminus \{ y_1, \dots, y_{B-1} \}$$
-
-depends solely on the observed values `h` and not on which elements `u_j` realized them or which query `x_B` was chosen. Therefore, for every `y ∈ Y`, the conditional probability `Pr[y_B = y | h]` equals the multiplicity of `y` in `M(h)` divided by `N − B + 1`, independent of `A`.
-
-By induction, the full joint distribution of `(y_1, ..., y_B)`, and hence every expectation `I_B(A, D_{S_N})`, is strictly invariant across all non-repeating `A`. For `Unif(Y^X)`, at every step `t` the unqueried point `x_t` has value `f(x_t)` independent of prior queries and uniform on `Y`, yielding `|Y|^{-B}` directly. QED.
-
-**Corollary 2.1 (Regularity Necessity).** For a single goal state in `N` states under `D_{S_N}`, every non-repeating solver achieves exact hit rate `I_B(A, D_{S_N}) = B / N`. For any two non-repeating solvers `A_1, A_2`, performance differences sum to zero over `S_N`:
-
-$$\sum_{\sigma \in S_N} \Bigl( I_B(A_1, f_\sigma) - I_B(A_2, f_\sigma) \Bigr) = 0$$
-
-Intelligence exceeding blind non-repeating search is therefore mathematically impossible without structural regularity in the problem distribution `D` (low conditional description length, Lipschitz continuity in a Lawvere metric, symmetry, or compositional reuse across tasks). Conversely, any strategy that repeats queries strictly underperforms the non-repeating conservation value.
+**Corollary 2.1 (Regularity Necessity and Anti-Memorization).** On `D_{S_N}` with a single goal state, every non-repeating adaptive solver achieves exact hit fraction `B / N`, and performance differences across `S_N` sum identically to zero. Intelligence exceeding blind non-repeating search requires exploitable regularity (low conditional `DL_L`, compositional reuse, symmetry, or factored causal structure), while enforcing finite `(B_mem, B_dl)` inside Structure II prevents trivial memorization of finite static tables and ties generalization to bounded-description streaming mistake bounds.

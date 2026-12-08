@@ -1,207 +1,230 @@
 # Lawvere Problem Geometry
 
-Deterministic problem solving is inherently directional. Actions such as breaking an object, consuming a resource, locking a one-way door, or hashing a state create shortest-path distances where reaching `y` from `x` costs far less than returning from `y` to `x`, or where return is impossible altogether. Symmetric Euclidean distances erase this geometry. Axiom `L1` models every deterministic problem space as a Lawvere metric space and lifts that geometry functorially to belief distributions under partial observability.
+Deterministic problem solving is inherently directional. Actions such as breaking an object, consuming a resource, locking a one-way door, or hashing a state create shortest-path costs where reaching `y` from `x` costs far less than returning from `y` to `x`, or where return is impossible altogether. Symmetric Euclidean distances erase this geometry. Axiom `L1` models every discrete problem space as a factored weighted action-game category enriched over the complete discrete quantale `(ℕ ∪ {∞}, ≥, +, 0)`, lifts partial observation natively to Spohn/Tropical cost-ranked beliefs and contingent policy trees, and characterizes the exact geometric walls and compositional escapes of discrete quasimetric representations.
 
-## Enriched Category Formulation
+## Discrete Quantale and Action-Game Category
 
-Let `V` denote the extended nonnegative real line `[0, ∞]` ordered by the reverse inequality `≥`, equipped with extended addition `+` (with `a + ∞ = ∞ + a = ∞`) and monoidal unit `0`. Under this ordering, a morphism `a → b` in `V` exists if and only if `a ≥ b`, making `V` a complete symmetric monoidal closed poset (a quantale).
+Let `Cost := ℕ ∪ {∞}` ordered by the reverse inequality `≥`, equipped with extended integer addition `+` (`a + ∞ = ∞ + a = ∞`) and monoidal unit `0`. Under this ordering, a morphism `a → b` exists in `Cost` if and only if `a ≥ b`. Because every subset of `ℕ ∪ {∞}` has a least element (greatest lower bound under `≤`, hence supremum under `≥`) and a supremum under `≤`, `(ℕ ∪ {∞}, ≥, +, 0)` is a **complete symmetric monoidal closed poset (a discrete quantale)**.
 
-**Definition 1.1 (Lawvere Metric Space).** A Lawvere metric space `(S, d)` is a `V`-enriched category. Concretely, it consists of a set of states `S` and an extended directed quasimetric `d : S × S → [0, ∞]` satisfying two axioms for all `x, y, z ∈ S`.
+Notice the exact algebraic distinctions among three related value spaces:
+
+- `(ℕ ∪ {∞}, ≥, +, 0)` is strictly discrete and order-complete (a genuine quantale on arbitrary sets `S`), yet indivisible (it contains no elements strictly between `0` and `1`).
+- `(ℚ_≥0 ∪ {∞}, ≥, +, 0)` is divisible and exact over integer pairs, yet fails order-completeness on infinite `S` (making it valid for finitary exact rational scaling on finite spaces `Z` rather than an infinite-state quantale).
+- `([0, ∞], ≥, +, 0)` is a continuous real quantale that sits strictly outside Link's discrete base and appears only in segregated analytic limit remarks below.
+
+**Definition 1.1 (Discrete Lawvere Metric Space and Action Category).** A discrete Lawvere metric space `(S, d)` is a `Cost`-enriched category consisting of a discrete state set `S` and an extended directed quasimetric `d : S × S → ℕ ∪ {∞}` satisfying for all `x, y, z ∈ S`:
 
 $$d(x, x) = 0$$
 
 $$d(x, z) \le d(x, y) + d(y, z)$$
 
-Neither symmetry (`d(x, y) = d(y, x)`) nor separation (`d(x, y) = 0 ⇒ x = y`) is assumed. Unreachability from `x` to `y` corresponds directly to `d(x, y) = ∞`.
+Neither symmetry (`d(x, y) = d(y, x)`) nor separation (`d(x, y) = 0 ⇒ x = y`) is assumed. Unreachability from `x` to `y` is represented natively by `d(x, y) = ∞`.
 
-Every weighted directed transition graph `G = (S, A, T, w)` with nonnegative step costs `w(s, a) ≥ 0` induces a canonical Lawvere metric space `(S, d^*)` where `d^*(x, y)` is the infimum of cumulative path cost over all finite admissible trajectories from `x` to `y`, taking value `∞` when no path exists.
+In Base v2, a multi-agent or single-agent discrete environment is presented as a **Factored Weighted Action-Game Category** `((S, ⊗), I, (M_i, ∘, ε), τ, λ, c)`, where factored discrete states `S ⊆ X_1 × ... × X_m` are acted upon partially by presented operator monoids `(M_i, ∘, ε)` for players `i ∈ I`. The partial action induces the **Grothendieck action category `S ⋊ M`** whose objects are states `s ∈ S` and whose state-indexed arrows are pairs `(s, w) : s → w · s` for `s ∈ dom(w)`. Execution cost `c` is strictly additive on the free path category `Path(G)` of primitive words (`c(g ∘ f) = c(f) + c(g)`), while induced shortest-path distance on `S ⋊ M` (and cost on behavioral quotients `Path(G) / ∼`) is sub-additive:
 
-## Internal Hom and Exact Monus
+$$d^*(x, y) := \min \bigl\{ c(w) \mid w \in M,\; x \in \mathrm{dom}(w),\; w \cdot x = y \bigr\} \in \mathbb{N} \cup \{\infty\}$$
 
-Because `V` is a quantale, addition admits an exact right adjoint called the extended monus `∸`.
+taking value `∞` when no finite admissible word maps `x` to `y`. For multi-objective viability control, scalar `Cost` lifts directly to the **Lexicographic-Pareto discrete cost quantale** `Q = ℕ_∞ ×_lex ℕ_∞^m`, placing hard viability violation strictly above `m` Pareto task-cost axes.
 
-**Definition 1.2 (Extended Monus).** For any `a, b ∈ [0, ∞]`, define
+## Internal Hom and Exact Discrete Monus
 
-$$a \mathbin{\dot{-}} b := \inf \bigl\{ c \in [0, \infty] \mid b + c \ge a \bigr\}$$
+Because `(ℕ ∪ {∞}, ≥, +, 0)` is a complete quantale, integer addition admits an exact right adjoint called the extended discrete monus `∸`.
 
-Evaluating all four finiteness regimes gives an explicit, total formula with zero undefined `∞ − ∞` forms.
+**Definition 1.2 (Extended Discrete Monus).** For any `a, b ∈ ℕ ∪ {∞}`, define
+
+$$a \mathbin{\dot{-}} b := \min \bigl\{ c \in \mathbb{N} \cup \{\infty\} \mid b + c \ge a \bigr\}$$
+
+Evaluating all finiteness regimes gives an explicit, total formula with zero undefined `∞ − ∞` forms:
 
 $$a \mathbin{\dot{-}} b = \begin{cases} \max(0,\, a - b) & \text{if } a < \infty \text{ and } b < \infty \\ \infty & \text{if } a = \infty \text{ and } b < \infty \\ 0 & \text{if } b = \infty \end{cases}$$
 
-**Lemma 1.1 (Monus Adjunction).** For all `a, b, c ∈ [0, ∞]`,
+**Lemma 1.1 (Exact Discrete Monus Adjunction).** For all `a, b, c ∈ ℕ ∪ {∞}`,
 
 $$b + c \ge a \iff c \ge a \mathbin{\dot{-}} b$$
 
-Furthermore, `a ∸ 0 = a` for every `a ∈ [0, ∞]`.
+Furthermore, `a ∸ 0 = a` for every `a ∈ ℕ ∪ {∞}`.
 
-**Proof.** When `a` and `b` are finite, `b + c ≥ a` holds if and only if `c ≥ a − b`, which for nonnegative `c` is equivalent to `c ≥ max(0, a − b)` (including `c = ∞`). When `a = ∞` and `b < ∞`, `b + c ≥ ∞` holds if and only if `c = ∞`, matching `c ≥ ∞`. When `b = ∞`, both `∞ + c ≥ a` and `c ≥ 0` hold identically for every `c ∈ [0, ∞]`. Setting `b = 0` yields `max(0, a) = a` for finite `a` and `∞ ∸ 0 = ∞` for `a = ∞`. QED.
+**Proof.** When `a` and `b` are finite integers, `b + c ≥ a` holds if and only if `c ≥ a − b`, which for `c ∈ ℕ ∪ {∞}` is equivalent to `c ≥ max(0, a − b)`. When `a = ∞` and `b < ∞`, `b + c ≥ ∞` holds if and only if `c = ∞`, matching `c ≥ ∞`. When `b = ∞`, both `∞ + c ≥ a` and `c ≥ 0` hold identically for every `c ∈ ℕ ∪ {∞}`. Setting `b = 0` yields `max(0, a) = a` for finite `a` and `∞ ∸ 0 = ∞` for `a = ∞`. QED.
 
 ## Exact Lawvere-Yoneda Potential Universality
 
-The enriched Yoneda lemma yields an unconditional exact potential representation of every extended directed quasimetric, including disconnected spaces with `∞` distances.
+The enriched Yoneda lemma yields an unconditional exact potential representation of every discrete Lawvere metric space, including disconnected spaces with `∞` distances.
 
-**Theorem 1.1 (Exact Lawvere-Yoneda Isometry).** For every Lawvere metric space `(S, d)` and all `x, y ∈ S`,
+**Theorem 1.1 (Exact Lawvere-Yoneda Isometry).** For every discrete Lawvere metric space `(S, d)` over `ℕ ∪ {∞}` and all `x, y ∈ S`,
 
 $$d(x, y) = \sup_{z \in S} \bigl( d(z, y) \mathbin{\dot{-}} d(z, x) \bigr) = \sup_{z \in S} \bigl( d(x, z) \mathbin{\dot{-}} d(y, z) \bigr)$$
 
-**Proof.** Fix `x, y ∈ S`. For the first equality, every `z ∈ S` satisfies the directed triangle inequality
+**Proof.** Fix `x, y ∈ S`. For the first equality, every `z ∈ S` obeys `d(z, x) + d(x, y) ≥ d(z, y)`. Applying Lemma 1.1 with `a = d(z, y)`, `b = d(z, x)`, and `c = d(x, y)` gives `d(x, y) ≥ d(z, y) ∸ d(z, x)`. Taking the supremum over `z ∈ S` yields `sup_z (d(z, y) ∸ d(z, x)) ≤ d(x, y)`. Choosing `z = x` attains `d(x, y) ∸ d(x, x) = d(x, y) ∸ 0 = d(x, y)`. For the second equality, `d(x, y) + d(y, z) ≥ d(x, z)` yields `d(x, y) ≥ d(x, z) ∸ d(y, z)` by Lemma 1.1, and choosing `z = y` attains `d(x, y) ∸ d(y, y) = d(x, y)`. QED.
 
-$$d(z, x) + d(x, y) \ge d(z, y)$$
+Categorically, `y(x) := d(−, x)` embeds `S` isometrically into the enriched presheaf category `[S^op, Cost]`, and `x ↦ d(x, −)` embeds `S` isometrically into `[S, Cost]^op`.
 
-Applying Lemma 1.1 with `a = d(z, y)`, `b = d(z, x)`, and `c = d(x, y)` gives
+## Additive L₁ Zero-Curl Obstruction
 
-$$d(x, y) \ge d(z, y) \mathbin{\dot{-}} d(z, x)$$
-
-Taking the supremum over all `z ∈ S` yields `sup_z (d(z, y) ∸ d(z, x)) ≤ d(x, y)`. For the reverse bound, choose `z = x`. Since `d(x, x) = 0`, Lemma 1.1 yields
-
-$$d(x, y) \mathbin{\dot{-}} d(x, x) = d(x, y) \mathbin{\dot{-}} 0 = d(x, y)$$
-
-Hence the supremum is attained at `z = x` and equals `d(x, y)` identically. For the second equality, `d(x, y) + d(y, z) ≥ d(x, z)` yields `d(x, y) ≥ d(x, z) ∸ d(y, z)` by Lemma 1.1, and choosing `z = y` attains `d(x, y) ∸ d(y, y) = d(x, y)`. QED.
-
-Categorically, the map `y(x) := d(−, x)` sends each state `x ∈ S` to a `V`-functor `S^op → V`. The enriched hom in `[S^op, V]` between `y(x)` and `y(y)` is precisely the left supremum above, so Theorem 1.1 states that the Lawvere-Yoneda embedding `y : S → [S^op, V]` is an exact isometry.
-
-## Additive L₁ Obstruction and Tropical L∞ Universality
-
-A common parametric quasimetric family aggregates nonnegative potential differences additively across `k` scalar features `f_1, ..., f_k : S → ℝ`.
+A widely used quasimetric parameterization aggregates nonnegative potential differences additively across `k` finite potentials `f_1, ..., f_k : S → ℤ` (or `ℝ`):
 
 $$d_{L_1}(x, y) = \sum_{i=1}^{k} \max\bigl(0,\, f_i(y) - f_i(x)\bigr)$$
 
-This family unconditionally satisfies reflexivity, nonnegativity, and the directed triangle inequality, and it permits strict asymmetry whenever `f_i(y) ≠ f_i(x)`. Despite its structural soundness, it fails to be universal even on three-state directed graphs.
+Although `d_{L_1}` unconditionally satisfies reflexivity, nonnegativity, and the directed triangle inequality, it fails structurally on every asymmetric directed cycle of length `m ≥ 3`.
 
 **Theorem 1.2 (Additive L₁ Zero-Curl Obstruction).** Let `d_{L_1}` be any finite additive potential quasimetric of arbitrary dimension `k ≥ 1` on `S`. Define the aggregate potential `Φ(x) = Σ_{i=1}^k f_i(x)`. Then for every pair `x, y ∈ S`,
 
 $$d_{L_1}(x, y) - d_{L_1}(y, x) = \Phi(y) - \Phi(x)$$
 
-Consequently, along every closed cycle `x_0, x_1, ..., x_m = x_0` of length `m ≥ 3`, forward and reverse cycle costs are strictly equal.
+Consequently, along every closed cycle `x_0, x_1, ..., x_m = x_0` of length `m ≥ 3`, forward and reverse cycle costs are strictly equal:
 
 $$\sum_{j=0}^{m-1} d_{L_1}(x_j, x_{j+1}) = \sum_{j=0}^{m-1} d_{L_1}(x_{j+1}, x_j)$$
 
-**Proof.** For any real numbers `u, v ∈ ℝ`, the elementary identity
+**Proof.** For any `u, v ∈ ℤ` (or `ℝ`), the identity `max(0, v − u) − max(0, u − v) = v − u` holds in both cases `v ≥ u` and `v < u`. Summing over `i = 1, ..., k` yields `d_{L_1}(x, y) − d_{L_1}(y, x) = Φ(y) − Φ(x)`. Summing along `x_0, ..., x_m = x_0` telescopes to `Φ(x_m) − Φ(x_0) = 0`. QED.
 
-$$\max(0,\, v - u) - \max(0,\, u - v) = v - u$$
+**Corollary 1.1 (Unbounded Distortion on Directed Cycles).** Consider the directed `n`-cycle `C_n` (`n ≥ 3`) with unit forward edges `j → (j + 1) mod n` and no reverse edges, so `d^*(j, j + 1) = 1` and `d^*(j + 1, j) = n − 1`. For any additive `L₁` quasimetric `d_{L_1}` of arbitrary finite dimension `k`:
 
-holds in both cases `v ≥ u` and `v < u`. Summing over `i = 1, ..., k` gives `d_{L_1}(x, y) − d_{L_1}(y, x) = Φ(y) − Φ(x)`. Summing this difference along any cycle `x_0, ..., x_m = x_0` telescopes identically to `Φ(x_m) − Φ(x_0) = 0`. QED.
+1. Maximum uniform additive error `ε = max_{x, y} |d_{L_1}(x, y) − d^*(x, y)|` satisfies `ε ≥ (n − 2) / 2`.
+2. Any multiplicative bi-Lipschitz embedding `α d^* ≤ d_{L_1} ≤ β d^*` with `α > 0` satisfies `β / α ≥ n − 1`.
 
-**Corollary 1.1 (Unbounded Distortion on Directed Cycles).** Consider the directed `n`-cycle `C_n` (`n ≥ 3`) with unit forward edges `j → (j + 1) mod n` and no reverse edges, so `d^*(j, j + 1) = 1` and `d^*(j + 1, j) = n − 1`. For any additive `L₁` quasimetric `d_{L_1}` of any finite dimension `k`:
+**Proof.** Let `F` and `R` be the forward and reverse cycle sums of `d_{L_1}`, while `F^* = n` and `R^* = n(n − 1)`. Theorem 1.2 enforces `F = R`. Hence `n(n − 2) = (R^* − F^*) − (R − F) = (R^* − R) + (F − F^*) ≤ 2 n ε`, giving `ε ≥ (n − 2) / 2`. Likewise `α n(n − 1) = α R^* ≤ R = F ≤ β F^* = β n`, giving `β / α ≥ n − 1`. QED.
 
-- The maximum uniform additive approximation error `ε = max_{x, y} |d_{L_1}(x, y) − d^*(x, y)|` satisfies
+Even on undirected graphs, `d_{L_1}` lies inside the cut cone and fails at five vertices (`K_{2,3}`). On directed problem graphs, zero-curl strikes immediately at three vertices.
 
-$$\varepsilon \ge \frac{n - 2}{2}$$
+## Tropical L∞ Universality and Dimension Walls
 
-- Any multiplicative bi-Lipschitz embedding `α d^* ≤ d_{L_1} ≤ β d^*` with `α > 0` satisfies
+Replacing the outer sum by tropical `max` removes the zero-curl obstruction, yet flat tropical tables carry exact geometric dimension lower bounds that force structured compositional quasimetrics in Base v2.
 
-$$\frac{\beta}{\alpha} \ge n - 1$$
+**Theorem 1.3 (Tropical L∞ Universality, `C_n` Dimension Lower Bound, and Modular Escape).**
 
-**Proof.** Let `F` and `R` denote the forward and reverse cycle sums of `d_{L_1}` around `C_n`, while `F^* = n` and `R^* = n(n − 1)`. Theorem 1.2 forces `F = R`. For the additive error bound,
-
-$$n(n - 2) = (R^* - F^*) - (R - F) = (R^* - R) + (F - F^*) \le n\varepsilon + n\varepsilon = 2n\varepsilon$$
-
-Dividing by `2n` gives `ε ≥ (n − 2) / 2`. For the multiplicative bound, `R ≥ α R^* = α n(n − 1)` and `F ≤ β F^* = β n`. Equating `F = R` yields `α n(n − 1) ≤ β n`, hence `β / α ≥ n − 1`. QED.
-
-On `C_4`, every additive `L₁` family incurs at least `ε ≥ 1` additive error and at least `3×` distortion regardless of feature dimension `k`. Even on symmetric spaces, `d_{L_1}` lies inside the directed cut cone, which already misses finite graph metrics at five vertices (such as `K_{2,3}`). On asymmetric problem graphs, the obstruction strikes immediately at three vertices whenever a state space contains reversible cycles of unequal forward and reverse cost.
-
-Replacing the outer sum with the tropical supremum removes this obstruction completely.
-
-**Theorem 1.3 (Tropical L∞ Exact Universality and Smooth L_p Approximation).**
-
-1. **Exact Tropical Representation.** For every finite Lawvere metric space `(S, d)` with `|S| = n`, there exist `n` extended potentials `f_1, ..., f_n : S → [0, ∞]` such that for all `x, y ∈ S`,
+1. **Exact Finite Tropical Representation.** For every finite discrete Lawvere metric space `(S, d)` with `|S| = n`, there exist `n` discrete potentials `f_1, ..., f_n : S → ℕ ∪ {∞}` such that for all `x, y ∈ S`,
 
 $$d(x, y) = \max_{1 \le i \le n} \bigl( f_i(y) \mathbin{\dot{-}} f_i(x) \bigr)$$
 
-2. **Smooth Differentiable L_p Universality.** For every finite Lawvere metric space `(S, d)` with finite distances, every `p ∈ [1, ∞)`, and any finite potential family `f_1, ..., f_k : S → ℝ`, the `L_p` asymmetric potential function
+2. **Exact `C_n` Tropical `L_∞` Dimension Lower Bound (`k · ⌊D⌋ ≥ n`).** Let `C_n` (`n ≥ 2`) be the directed `n`-cycle with `d^*(r, r + 1) = 1` and `d^*(r + 1, r) = n − 1`. Suppose `d_k(x, y) = max_{1 ≤ i ≤ k} (f_i(y) ∸ f_i(x))` embeds `C_n` with multiplicative distortion `D = β / α ≥ 1`, meaning `α d^*(x, y) ≤ d_k(x, y) ≤ β d^*(x, y)` for all `x, y ∈ C_n` (`α > 0`). Then:
 
-$$d_p(x, y) = \left( \sum_{i=1}^{k} \max\bigl(0,\, f_i(y) - f_i(x)\bigr)^p \right)^{1/p}$$
+$$k \cdot \lfloor D \rfloor \ge n, \qquad \text{hence} \qquad k \ge \left\lceil \frac{n}{\lfloor D \rfloor} \right\rceil$$
 
-is a valid Lawvere quasimetric on `S`. Choosing `k = n` with the Yoneda potentials `f_z(x) = d(z, x)` satisfies
+In particular, exact representation (`D = 1`) and every `< 2`-distortion approximation (`D < 2`) on `C_n` both force **`k = n = |S|`** flat channels identically.
 
-$$d(x, y) \le d_p(x, y) \le n^{1/p}\, d(x, y)$$
+3. **Modular Cyclic Coordinate Quasimetric Escape (`k = 1`).** For any integer modulus `m ≥ 2` and discrete coordinate map `θ : S → ℤ / mℤ` (with representatives in `{0, 1, ..., m − 1}`), define the modular cyclic quasimetric:
 
-In particular, for any tolerance `ε > 0`, selecting `p ≥ (log n) / log(1 + ε)` yields a differentiable `(1 + ε)`-bi-Lipschitz quasimetric representation of `(S, d)`.
+$$d_{\mathrm{mod}}(x, y) := \bigl(\theta(y) - \theta(x)\bigr) \bmod m \in \{0, 1, \dots, m - 1\} \subset \mathbb{N} \cup \{\infty\}$$
 
-**Proof.** Part 1 is immediate from Theorem 1.1 by enumerating `S = {z_1, ..., z_n}` and setting `f_i(x) = d(z_i, x)`. For Part 2, let `u_i = max(0, f_i(y) − f_i(x))`, `v_i = max(0, f_i(z) − f_i(y))`, and `w_i = max(0, f_i(z) − f_i(x))`. Since `f_i(z) − f_i(x) ≤ u_i + v_i` and `u_i + v_i ≥ 0`, every coordinate satisfies `0 ≤ w_i ≤ u_i + v_i`. Monotonicity of the `ℓ_p` norm on nonnegative vectors and Minkowski's inequality (`p ≥ 1`) yield
+Then `(S, d_mod)` is an exact discrete Lawvere metric space (`d_mod(x, x) = 0` and `d_mod(x, z) ≤ d_mod(x, y) + d_mod(y, z)`), and choosing `θ(r) = r` embeds `C_n` with exact distortion **`D = 1` in `k = 1` integer coordinate**, compressing `k = n` down to `k = 1` with zero curl obstruction.
 
-$$d_p(x, z) = \|w\|_p \le \|u + v\|_p \le \|u\|_p + \|v\|_p = d_p(x, y) + d_p(y, z)$$
+**Proof.** Part 1 follows immediately from Theorem 1.1 by enumerating `S = {z_1, ..., z_n}` and setting `f_i(x) = d(z_i, x)`.
 
-Reflexivity `d_p(x, x) = 0` is immediate. Finally, for any nonnegative vector `w ∈ ℝ^n`, standard norm comparison gives `‖w‖_∞ ≤ ‖w‖_p ≤ n^{1/p} ‖w‖_∞`. Substituting `‖w‖_∞ = d(x, y)` from Part 1 completes the proof. QED.
+For Part 2, because `d_k(x, y) ≤ β(n − 1) < ∞` for all `x, y ∈ C_n`, any coordinate `i` attaining a positive finite monus on `C_n` must take finite values everywhere on `C_n` (otherwise `∞ ∸ finite = ∞` would violate `≤ β d^*`). Discard any identically-`∞` coordinates. For each `j ∈ ℤ / nℤ`, the reverse step satisfies `d_k(j + 1, j) ≥ α(n − 1)`, so there exists at least one coordinate `i(j) ∈ {1, ..., k}` satisfying
 
-This explains mathematically why `L_1` potential sums work well on acyclic DAG structures while failing catastrophically on asymmetric loops, and why tropical `max` pooling (or high-`p` `L_p` / interval-union embeddings) is required for general problem geometry.
+$$\Delta_{i(j)}(j) := f_{i(j)}(j + 1) - f_{i(j)}(j) \le -\alpha(n - 1)$$
+
+Meanwhile, for every coordinate `i` and every forward step `r ∈ ℤ / nℤ`, `Δ_i(r) := f_i(r + 1) − f_i(r) ≤ d_k(r, r + 1) ≤ β`. Fix any coordinate `i` and let `m_i := |{ j ∈ ℤ / nℤ | i(j) = i }|`. Telescoping around the closed cycle gives `Σ_{r=0}^{n−1} Δ_i(r) = 0`, whence:
+
+$$0 = \sum_{j : i(j) = i} \Delta_i(j) + \sum_{r : i(r) \ne i} \Delta_i(r) \le -m_i \alpha(n - 1) + (n - m_i)\beta$$
+
+Dividing by `α > 0` and substituting `D = β / α` yields
+
+$$m_i (n - 1 + D) \le n D \implies m_i \le \frac{n D}{n - 1 + D} \le D$$
+
+because `n − 1 + D ≥ n` whenever `D ≥ 1`. Since `m_i` is a nonnegative integer, `m_i ≤ ⌊D⌋`. Summing across `i = 1, ..., k` gives
+
+$$n = \sum_{i=1}^{k} m_i \le k \cdot \lfloor D \rfloor$$
+
+proving `k ≥ ⌈n / ⌊D⌋⌉`. Whenever `1 ≤ D < 2`, `⌊D⌋ = 1`, forcing `k ≥ n`.
+
+For Part 3, `d_mod(x, x) = (θ(x) − θ(x)) mod m = 0`. For any `x, y, z ∈ S`, write `u = (θ(y) − θ(x)) mod m ∈ [0, m − 1]` and `v = (θ(z) − θ(y)) mod m ∈ [0, m − 1]`. Then `θ(z) − θ(x) ≡ u + v (mod m)`. Since `0 ≤ u + v < 2 m`, reducing modulo `m` gives either `u + v` (when `u + v < m`) or `u + v − m` (when `u + v ≥ m`). In both cases `((θ(z) − θ(x)) mod m) ≤ u + v = d_mod(x, y) + d_mod(y, z)`. On `C_n` with `m = n` and `θ(r) = r`, `d_mod(r, r + 1) = 1` and `d_mod(r + 1, r) = n − 1`, matching `d^*` identically in `k = 1` integer. QED.
+
+**Expander Dimension Wall (Matoušek Lower Bound).** Even for symmetric finite metrics, Matoušek proved that any `D`-distortion `L_∞` embedding of an `n`-vertex bounded-degree expander graph requires dimension `k = Ω(n^{1 / (2 D)})` (and `Ω(n^{1/2})` for small constant distortion). Flat global coordinate tables cannot escape expander complexity. Base v2 therefore constructs **Structured Compositional Discrete Quasimetrics `Φ`** over factored quotients `q_G` by combining:
+
+1. **Forward and Reverse `[N][K]` Node-Major Landmarks** (`f_k(x) = d(a_k, x)` and `g_k(x) = d(x, a_k)`), yielding exact lower bound `h_land(x, y) = max_k max(f_k(y) ∸ f_k(x), g_k(x) ∸ g_k(y))` in contiguous node-major memory.
+2. **Modular and Cyclic Coordinate Quasimetrics** `(θ_j(y) − θ_j(x)) mod m_j` for discovered periodic or group-cyclic quotients.
+3. **Pure-Integer `1`-Lipschitz Max-Plus Tropical Networks** operating strictly in `i32`/`u32` (zero floats) over factored state coordinates, preserving admissibility while generalizing across unseen states in constant channel width `K`.
 
 ## Functorial Admissible Heuristics
 
-A morphism `E : (S, d_S) → (Z, d_Z)` in the category of Lawvere metric spaces is precisely a `1`-Lipschitz map satisfying
+A `Cost`-functor `E : (S, d_S) → (Z, d_Z)` between discrete Lawvere metric spaces is precisely a `1`-Lipschitz map satisfying
 
-$$d_Z\bigl(E(x), E(y)\bigr) \le d_S(x, y) \quad \forall x, y \in S$$
+$$d_Z\bigl(E(x), E(y)\bigr) \le d_S(x, y) \qquad \forall x, y \in S$$
 
-For a transition graph `(S, A, T, w)` with induced shortest-path quasimetric `d_S`, a map `E : S → Z` is `1`-Lipschitz if and only if every single admissible edge satisfies `d_Z(E(s), E(T(s, a))) ≤ w(s, a)`.
+For a transition graph `(S, M, T, w)` with induced shortest-path quasimetric `d_S`, a map `E : S → Z` is `1`-Lipschitz if and only if every admissible primitive transition satisfies `d_Z(E(s), E(T(s, a))) ≤ w(s, a)`.
 
-**Theorem 1.4 (Functorial Admissible and Consistent Heuristic).** Let `E : (S, d_S) → (Z, d_Z)` be a `1`-Lipschitz map and let `G ⊆ S` be a nonempty goal set. Define the heuristic
+**Theorem 1.4 (Functorial Admissible and Consistent Heuristic).** Let `E : (S, d_S) → (Z, d_Z)` be a `1`-Lipschitz map over `ℕ ∪ {∞}` and let `G ⊆ S` be a nonempty goal set. Define the discrete heuristic:
 
-$$h_G(s) := \inf_{g \in G} d_Z\bigl(E(s), E(g)\bigr)$$
+$$h_G(s) := \min_{g \in G} d_Z\bigl(E(s), E(g)\bigr) \in \mathbb{N} \cup \{\infty\}$$
 
-Then three guarantees hold unconditionally.
+Then three guarantees hold unconditionally:
 
-1. **Global Admissibility.** For every `s ∈ S`, `h_G(s) ≤ d_S(s, G) := inf_{g ∈ G} d_S(s, g)`.
-2. **Global Consistency.** For every admissible transition `s' = T(s, a)` of cost `w(s, a)`,
+1. **Global Admissibility.** For every `s ∈ S`, `h_G(s) ≤ d_S(s, G) := min_{g ∈ G} d_S(s, g)`.
+2. **Global Consistency.** For every admissible transition `s' = T(s, a)` of cost `w(s, a) ∈ ℕ`,
 
 $$h_G(s) \le w(s, a) + h_G(s')$$
 
 3. **Unreachability Certification.** Whenever `h_G(s) = ∞`, no finite-cost concrete path reaches `G` from `s` (`d_S(s, G) = ∞`).
 
-**Proof.** For admissibility, `1`-Lipschitzness gives `h_G(s) ≤ d_Z(E(s), E(g)) ≤ d_S(s, g)` for every `g ∈ G`. Taking the infimum over `g ∈ G` gives `h_G(s) ≤ d_S(s, G)`. For consistency, fix an admissible transition `s' = T(s, a)` and any `g ∈ G`. The directed triangle inequality in `(Z, d_Z)` together with `d_Z(E(s), E(s')) ≤ d_S(s, s') ≤ w(s, a)` yields
+**Proof.** For admissibility, `1`-Lipschitzness gives `h_G(s) ≤ d_Z(E(s), E(g)) ≤ d_S(s, g)` for every `g ∈ G`. Taking the minimum over `g ∈ G` gives `h_G(s) ≤ d_S(s, G)`. For consistency, fix `s' = T(s, a)` and any `g ∈ G`. The directed triangle inequality in `(Z, d_Z)` together with `d_Z(E(s), E(s')) ≤ d_S(s, s') ≤ w(s, a)` yields
 
-$$h_G(s) \le d_Z\bigl(E(s), E(g)\bigr) \le d_Z\bigl(E(s), E(s')\bigr) + d_Z\bigl(E(s'), E(g)\bigr) \le w(s, a) + d_Z\bigl(E(s'), E(g)\bigr)$$
+$$h_G(s) \le d_Z\bigl(E(s), E(g)\bigr) \le w(s, a) + d_Z\bigl(E(s'), E(g)\bigr)$$
 
-Because `w(s, a)` does not depend on `g`, taking the infimum over `g ∈ G` on the right gives `h_G(s) ≤ w(s, a) + h_G(s')` (including when `h_G(s') = ∞`). Unreachability follows immediately from `∞ = h_G(s) ≤ d_S(s, G)`. QED.
+Taking the minimum over `g ∈ G` yields `h_G(s) ≤ w(s, a) + h_G(s')` (including when `h_G(s') = ∞`). Unreachability follows from `∞ = h_G(s) ≤ d_S(s, G)`. QED.
 
-Because `h_G` is both admissible and consistent, best-first `A*` search using `f(s) = g(s) + h_G(s)` expands each reachable state at most once and certifies optimal cost `d_S(s_0, G)` upon its first goal expansion.
+**A* Optimality and Termination Hypothesis.** Because `h_G` is admissible and consistent, best-first A* search ordered by `f(s) = g(s) + h_G(s)` expands every reachable state at most once and certifies optimal cost `d_S(s_0, G)` upon its first goal expansion, **provided either `S` is finite, or every transition satisfies a strictly positive step floor `w(s, a) ≥ w_min ≥ 1` with finite branching factor `|dom(s)| < ∞` at every state `s ∈ S`**. Without that finiteness or positive-weight condition, infinite zero-cost loops or infinite branching can prevent termination even with a consistent heuristic.
 
-## Stochastic Lifting via Directed Optimal Transport
+## Native Discrete Partial Observation: Spohn Ranked Beliefs and Contingent Policy Trees
 
-When initial states or transitions are uncertain, the agent tracks beliefs `μ ∈ Δ(S)` over the state space. On finite `S`, the simplex `Δ(S)` inherits an exact Lawvere metric structure from `(S, d)` via directed optimal transport.
+Unweighted powerset filtering `Pow(S)` fails on two fundamental obstructions: (1) a single flipped sensor bit causes `b' = ∅` deadlock, while rare transition slips explode `b'` to `S`, and (2) linear open-loop sequences `γ ∈ M*` yield `d* = ∞` on active-sensing tasks (such as `Two-Curtain`: `peek` to observe `L` or `R`, then execute `grab_L` or `grab_R`). Base v2 closes both obstructions strictly inside `(ℕ ∪ {∞}, ≥, +, 0)` with zero probabilities and zero floats.
 
-**Definition 1.3 (Directed Kantorovich-Wasserstein Quasimetric).** For `μ, ν ∈ Δ(S)`, let `Π(μ, ν)` be the polytope of joint distributions `π ∈ Δ(S × S)` with first marginal `μ` and second marginal `ν`. Using the convention `0 · ∞ = 0`, define
+**Definition 1.3 (Spohn Cost-Ranked Belief and Contingent Policy Tree).** Equip a discrete action-game environment with discrete transition fault costs `τ : S × M × S → ℕ ∪ {∞}` and additive cross-modal observation discrepancy costs `λ : S × O → ℕ ∪ {∞}`.
+
+1. A **Spohn/Tropical cost-ranked belief** is a finitely supported `Cost`-presheaf `β : S → ℕ ∪ {∞}` with `min_{s ∈ S} β(s) = 0`. For any plausibility threshold `r ∈ ℕ`, its `r`-plausible support is `B_r(β) := { s ∈ S | β(s) ≤ r }`.
+2. Given prior rank `β`, action `a`, and received observation `o'`, the exact discrete **Min-Plus Viterbi Update** computes:
+
+$$\tilde{\beta}'(s') := \lambda(s', o') + \min_{s \in S} \bigl(\beta(s) + \tau(s, a, s')\bigr), \qquad \beta'(s') := \tilde{\beta}'(s') \mathbin{\dot{-}} \min_{u \in S} \tilde{\beta}'(u)$$
+
+3. A **Contingent Policy Tree Morphism (AND-OR Hyperarrow)** is an inductively defined finite decision tree:
+
+$$\pi ::= \mathrm{stop} \mid \mathrm{branch}\bigl(a,\, \{ o \mapsto \pi_o \}\bigr)$$
+
+whose exact `r`-plausible minimax execution cost from belief `β` is:
+
+$$c_r(\mathrm{stop}, \beta) := 0, \qquad c_r\bigl(\mathrm{branch}(a, \{o \mapsto \pi_o\}),\, \beta\bigr) := c(a) + \max_{o : B_r(\beta'_o) \ne \emptyset} c_r(\pi_o,\, \beta'_o)$$
+
+**Theorem 1.5 (Spohn Belief Non-Collapse and Contingent Active-Sensing Soundness).**
+
+1. **Exact Recovery of `Pow(S)`.** When `τ(s, a, s') ∈ {0, ∞}` and `λ(s', o') ∈ {0, ∞}` (deterministic noise-free transitions and observations), the rank-`0` set `B_0(β')` equals the exact powerset filter `{ s' ∈ S | ∃ s ∈ B_0(β), τ(s, a, s') = 0 ∧ λ(s', o') = 0 }`.
+2. **Non-Collapse Under Bounded Sensor Faults.** Whenever there exists at least one reachable successor `s'` with finite `β(s) + τ(s, a, s') < ∞` and finite observation discrepancy `λ(s', o') < ∞`, the raw minimum `m := min_u β_tilde'(u)` is finite, `β'` is normalized with `min_u β'(u) = 0` (`B_0(β') ≠ ∅`), and every state `s'` minimizing accumulated discrete faults retains rank `0`.
+3. **Strict Separation Over Open-Loop Planning.** On the 4-state Two-Curtain active-sensing space (`S = {L, R, G, Dead}`, `β_0(L) = β_0(R) = 0`, `obs(L) = 0`, `obs(R) = 1`, actions `{peek, grab_L, grab_R}`), every open-loop word `γ ∈ M*` yields `d*_{open}(β_0, G) = ∞`, whereas the depth-`2` contingent policy tree `branch(peek, {0 ↦ branch(grab_L, stop), 1 ↦ branch(grab_R, stop)})` certifies `B_0(β_final) ⊆ G` with finite minimax cost `c(peek) + max(c(grab_L), c(grab_R))`.
+
+**Proof.** Part 1 holds because min-plus over `{0, ∞}` reduces to existential reachability and `0 ∸ 0 = 0`, `∞ ∸ 0 = ∞`. For Part 2, finiteness of `β(s) + τ(s, a, s') + λ(s', o')` guarantees `m = min_u β_tilde'(u) ∈ ℕ`. For any minimizer `u*` achieving `β_tilde'(u*) = m`, Lemma 1.1 gives `β'(u*) = m ∸ m = 0`, so `u* ∈ B_0(β') ≠ ∅`. Part 3 follows directly by evaluating both observation branches `o = 0` (`B_0 = {L} → {G}`) and `o = 1` (`B_0 = {R} → {G}`), whereas any open-loop sequence maps `{L, R}` into `{L, R}` or a set containing `Dead`. QED.
+
+## Analytic Limit Extensions (Non-Base Continuous Regimes)
+
+The following two results operate over the continuous real quantale `([0, ∞], ≥, +, 0)` and probability simplex `Δ(S)`. They sit strictly outside Link's discrete deterministic base and are documented as analytic bridges to continuous optimization and stochastic POMDP theory.
+
+### Smooth Differentiable L_p Approximation (Non-Base)
+
+On any finite Lawvere space `(S, d)` with **all pairwise distances finite** (`d(x, y) < ∞`) and real potentials `f_1, ..., f_k : S → ℝ`, the `L_p` asymmetric potential (`p ∈ [1, ∞)`)
+
+$$d_p(x, y) = \left( \sum_{i=1}^{k} \max\bigl(0,\, f_i(y) - f_i(x)\bigr)^p \right)^{1/p}$$
+
+satisfies reflexivity and the directed triangle inequality via Minkowski's inequality. Choosing `k = n` Yoneda potentials `f_z(x) = d(z, x)` obeys `d(x, y) ≤ d_p(x, y) ≤ n^{1/p} d(x, y)`, giving `(1 + ε)`-approximation for `p ≥ (log n) / log(1 + ε)`. Two sharp numerical limits apply: `d_p` breaks whenever any pair has `d = ∞`, and at `n = 10^{20}, ε = 0.01` it requires `p ≥ 4628`, overflowing IEEE-754 float64 immediately for any potential gap exceeding `1.17`.
+
+### Directed Optimal Transport and QMDP Collapse (Non-Base)
+
+On a finite Lawvere space `(S, d)` lifted to the probability simplex `Δ(S)`, define the directed Kantorovich-Wasserstein quasimetric over couplings `Π(μ, ν)` (with `0 · ∞ = 0`):
 
 $$W_d(\mu, \nu) := \inf_{\pi \in \Pi(\mu, \nu)} \sum_{x, y \in S} \pi(x, y)\, d(x, y)$$
 
-If every coupling places positive mass on at least one pair with `d(x, y) = ∞`, then `W_d(μ, ν) = ∞`.
+**Theorem 1.6 (Analytic Extension: Directed Kantorovich-Wasserstein Duality).** On finite `(S, d)`:
 
-**Theorem 1.5 (Lawvere Lifting and Extended Directed Duality).** Let `(S, d)` be a finite Lawvere metric space.
-
-1. **Lawvere Structure.** `(Δ(S), W_d)` is a Lawvere metric space, and the Dirac embedding `x ↦ δ_x` is an exact isometry (`W_d(δ_x, δ_y) = d(x, y)`).
-2. **Exact Directed Kantorovich-Rubinstein Duality.** For all `μ, ν ∈ Δ(S)`, including unreachable belief pairs with `W_d(μ, ν) = ∞`,
+1. `(Δ(S), W_d)` is a Lawvere metric space and `x ↦ δ_x` is an exact isometry.
+2. For all `μ, ν ∈ Δ(S)`, including unreachable pairs with `W_d(μ, ν) = ∞`,
 
 $$W_d(\mu, \nu) = \sup_{\substack{f : S \to \mathbb{R} \\ \forall x, y,\, f(y) - f(x) \le d(x, y)}} \bigl( \mathbb{E}_\nu[f] - \mathbb{E}_\mu[f] \bigr)$$
 
-**Proof.** For Part 1, nonnegativity is immediate, and the diagonal coupling `π_id(x, y) = μ(x) 1[x = y]` yields `W_d(μ, μ) = 0`. For `δ_x` and `δ_y`, `Π(δ_x, δ_y)` is the singleton `{δ_{(x, y)}}`, giving `W_d(δ_x, δ_y) = d(x, y)`. For the directed triangle inequality `W_d(μ, ρ) ≤ W_d(μ, ν) + W_d(ν, ρ)`, assume both right-hand distances are finite (else the bound is trivial). By compactness of `Π(μ, ν)` and `Π(ν, ρ)`, optimal finite-cost couplings `π_1` and `π_2` exist. Define the glued three-way coupling `γ` on `S³` by
+**Proof.** Gluing optimal finite-cost couplings via `γ(x, y, z) = π_1(x, y) π_2(y, z) / ν(y)` (and `0` when `ν(y) = 0`) yields the directed triangle inequality. Strong duality for finite `W_d` follows from LP duality over finite edges `E_fin` via `f(y) = inf_x (φ(x) + d(x, y))`. When `W_d(μ, ν) = ∞`, Max-Flow Min-Cut yields a forward-closed set `A ⊆ S` with `μ(A) > ν(A)`, and `f_M = M · 1_{S \ A}` is `1`-Lipschitz with `E_ν[f_M] − E_μ[f_M] = M(μ(A) − ν(A)) → ∞`. QED.
 
-$$\gamma(x, y, z) := \begin{cases} \dfrac{\pi_1(x, y)\,\pi_2(y, z)}{\nu(y)} & \text{if } \nu(y) > 0 \\ 0 & \text{if } \nu(y) = 0 \end{cases}$$
+**Corollary 1.2 (Exact QMDP Collapse and Posterior Belief Distinction).** Suppose an agent starts from initial marginal state distribution `b_0 ∈ Δ(S)` and executes a closed-loop history policy `π` reaching a terminal state `s_T ∈ G` with probability `1` and terminal marginal distribution `b_T ∈ Δ(G)`. Then:
 
-Whenever `ν(y) = 0`, marginal constraints force `π_1(x, y) = 0` and `π_2(y, z) = 0`. Hence `Σ_z γ(x, y, z) = π_1(x, y)` and `Σ_x γ(x, y, z) = π_2(y, z)` everywhere, so `π_3(x, z) := Σ_y γ(x, y, z)` belongs to `Π(μ, ρ)`. Every triple with `γ(x, y, z) > 0` has finite `d(x, y)` and `d(y, z)`, so `d(x, z) ≤ d(x, y) + d(y, z)`. Summing against `γ` yields
+1. **Exact QMDP Collapse Identity.** Minimizing open-loop optimal transport over target distributions `ν ∈ Δ(G)` collapses identically to the clairvoyant QMDP expectation:
 
-$$W_d(\mu, \rho) \le \sum_{x, y, z} \gamma(x, y, z)\, d(x, z) \le \sum_{x, y, z} \gamma(x, y, z)\bigl(d(x, y) + d(y, z)\bigr) = W_d(\mu, \nu) + W_d(\nu, \rho)$$
+$$\inf_{\nu \in \Delta(G)} W_d(b_0, \nu) = \mathbb{E}_{s_0 \sim b_0}\bigl[ d(s_0, G) \bigr]$$
 
-For Part 2, weak duality holds unconditionally since for any `1`-Lipschitz `f` and any finite-cost coupling `π ∈ Π(μ, ν)`,
+and lower-bounds every closed-loop policy: `E_π[C_exec] ≥ W_d(b_0, b_T) ≥ E_{s_0 ~ b_0}[d(s_0, G)]`.
+2. **Marginal vs Posterior Belief Distinction.** A closed-loop POMDP policy induces a distribution over posterior beliefs in `Δ(Δ(S))`, not merely a marginal state distribution in `Δ(S)`. Defining a Lawvere metric `d_Π(b, b')` over `Δ(S)` requires restricting to stopping-time policies that terminate at a single deterministic posterior belief `b'` (so policy concatenation `π_{b_1 → b_2}` followed by `π_{b_2 → b_3}` is well-defined and satisfies `d_Π(b_1, b_3) ≤ d_Π(b_1, b_2) + d_Π(b_2, b_3)`).
 
-$$\mathbb{E}_\nu[f] - \mathbb{E}_\mu[f] = \sum_{x, y} \pi(x, y)\bigl(f(y) - f(x)\bigr) \le \sum_{x, y} \pi(x, y)\, d(x, y)$$
-
-For strong duality when `W_d(μ, ν) < ∞`, linear programming duality over finite edges `E_fin = {(x, y) | d(x, y) < ∞}` yields potentials `φ, ψ : S → ℝ` satisfying `ψ(y) − φ(x) ≤ d(x, y)` everywhere with `E_ν[ψ] − E_μ[φ] = W_d(μ, ν)`. Define
-
-$$f(y) := \inf_{x \in S} \bigl( \phi(x) + d(x, y) \bigr)$$
-
-Since `d(y, y) = 0`, we have `ψ(y) ≤ f(y) ≤ φ(y)` for every `y ∈ S`, so `f` is real-valued everywhere and satisfies `E_ν[f] − E_μ[f] ≥ E_ν[ψ] − E_μ[φ] = W_d(μ, ν)`. Moreover, for any `x, y, z ∈ S`, `f(z) ≤ φ(x) + d(x, z) ≤ φ(x) + d(x, y) + d(y, z)`. Taking the infimum over `x` proves `f(z) − f(y) ≤ d(y, z)`.
-
-Finally, when `W_d(μ, ν) = ∞`, the finite-edge transportation LP is infeasible. By Max-Flow Min-Cut (or Farkas' Lemma), there exists a forward-closed subset `A ⊆ S` (meaning `x ∈ A` and `d(x, y) < ∞` implies `y ∈ A`) with `μ(A) > ν(A)`. For every `M > 0`, define `f_M(x) = 0` on `A` and `f_M(x) = M` on `S \ A`. Whenever `f_M(y) − f_M(x) > 0`, we have `x ∈ A` and `y ∉ A`, whence `d(x, y) = ∞ ≥ M`, so `f_M` is `1`-Lipschitz. Its dual value is
-
-$$\mathbb{E}_\nu[f_M] - \mathbb{E}_\mu[f_M] = M\bigl(\mu(A) - \nu(A)\bigr) \xrightarrow{M \to \infty} \infty$$
-
-establishing equality in the `∞` case as well. QED.
-
-**Corollary 1.2 (Clairvoyant Optimal-Transport Lower Bound for POMDPs).** Suppose an agent starts from initial belief `b_0 ∈ Δ(S)` and executes any closed-loop contingent history policy `π : H → A` over a problem space with underlying transition cost quasimetric `d`, reaching a terminal state `s_T ∈ G` with probability `1` and terminal distribution `b_T ∈ Δ(G)`. Then the expected execution cost of `π` satisfies
-
-$$\mathbb{E}_\pi\bigl[C_{\mathrm{exec}}\bigr] \ge W_d(b_0, b_T) \ge \inf_{\nu \in \Delta(G)} W_d(b_0, \nu)$$
-
-Furthermore, the minimum expected cost `d_Π(b, b')` across admissible closed-loop contingent policies from belief `b` to belief `b'` itself defines a Lawvere metric space `(Δ(S), d_Π)` dominating `W_d`.
-
-**Proof.** Executing `π` induces a joint distribution `π_joint ∈ Π(b_0, b_T)` over initial and terminal states `(s_0, s_T)`. Every realized concrete path from `s_0` to `s_T` has execution cost at least `d(s_0, s_T)`. Taking expectations yields `E_π[C_exec] ≥ E_{(s_0, s_T)}[d(s_0, s_T)] ≥ W_d(b_0, b_T) ≥ inf_{ν ∈ Δ(G)} W_d(b_0, ν)`. Policy concatenation satisfies reflexivity (`d_Π(b, b) = 0`) and the directed triangle inequality (`d_Π(b_1, b_3) ≤ d_Π(b_1, b_2) + d_Π(b_2, b_3)`), preserving `L1` directly on belief space. QED.
-
-Open-loop transport `W_d` therefore provides a tight, computable, admissible heuristic lower bound on closed-loop POMDP planning, while `d_Π(b_0, b_T) − W_d(b_0, b_T) ≥ 0` quantifies the exact irreducible cost of partial observability (information-gathering overhead).
+**Proof.** For any `ν ∈ Δ(G)` and coupling `π ∈ Π(b_0, ν)`, `Σ_{x, y} π(x, y) d(x, y) ≥ Σ_x b_0(x) d(x, G) = E_{s_0 ~ b_0}[d(s_0, G)]`. Equality is attained by coupling each `x ∈ S` deterministically to a minimizer `g^*(x) ∈ argmin_{g ∈ G} d(x, g)` and setting `ν = g^*_# b_0 ∈ Δ(G)`. The lower bound on `E_π[C_exec]` follows because the realized `(s_0, s_T)` joint law lies in `Π(b_0, b_T)`. Under the deterministic-posterior stopping-time hypothesis, concatenating `π_1` reaching exact posterior `b_2` with `π_2` starting from `b_2` yields a valid policy from `b_1` to `b_3` of expected cost `E[C(π_1)] + E[C(π_2)]`. QED.
