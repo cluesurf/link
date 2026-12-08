@@ -938,7 +938,7 @@ function verifyRound5SecurityAndIsolationRegressions(): void {
     operations: 500n,
     memoryUnits: 500n,
     interactions: 500n,
-    maxDescriptionBits: 2000n,
+    maxDescriptionBits: 8000n,
   }
   const baseArch: CandidateArchitecture = {
     id: 'r5_base',
@@ -1165,10 +1165,448 @@ function verifyRound5SecurityAndIsolationRegressions(): void {
   assert.equal(storedPayload.parameters.nested.tag, 'clean_v1')
 }
 
+function verifyRound6IntrinsicsSealRegressions(): void {
+  const tasks = makeIrTasks(3)
+  const budget: ResourceBudget = {
+    operations: 500n,
+    memoryUnits: 500n,
+    interactions: 500n,
+    maxDescriptionBits: 8000n,
+  }
+  const baseArch: CandidateArchitecture = {
+    id: 'r6_base',
+    versionLabel: '0.1',
+    description: 'Baseline empty solver',
+    parameters: { phase: 0n },
+    solve: () => ({ actions: [], reportedConfidence: ZERO_RATIO }),
+  }
+  const solvingFn: CandidateArchitecture['solve'] = (_taskId, _fam, rawView) => {
+    const view = rawView as { readonly target: bigint; readonly meter: KernelOperationMeter }
+    const acts: string[] = []
+    for (let k = 0n; k < view.target; k += 1n) {
+      view.meter.chargeOperation(1n)
+      acts.push('+1')
+    }
+    return { actions: acts, reportedConfidence: ONE_RATIO }
+  }
+  const diagKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 10n),
+    irActionTable: ['+1'],
+  })
+  const sealedKernel = new ProtectedKernel({
+    mode: 'ladder',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    ladderMargin: makeRatio(1n, 10n),
+    irActionTable: ['+1'],
+  })
+
+  // 1. Nested .bind({ table }) in parameters, extraOwnProps, FrozenMapSnapshot, and FrozenSetSnapshot
+  const hugeTable = 'T'.repeat(600)
+  const nestedBound = ((x: bigint) => x).bind({ table: hugeTable })
+  const frozenMapBound = deepImmutableSnapshot(new Map<string, unknown>([['f', nestedBound]]))
+  const frozenSetBound = deepImmutableSnapshot(new Set<unknown>([nestedBound]))
+
+  for (const [label, cand] of [
+    [
+      'nested_bind_params',
+      {
+        id: 'nested_bind_params',
+        versionLabel: '1.0',
+        description: 'Nested bind in parameters',
+        parameters: { helper: nestedBound },
+        solve: solvingFn,
+      },
+    ],
+    [
+      'nested_bind_extra',
+      Object.assign(
+        {
+          id: 'nested_bind_extra',
+          versionLabel: '1.0',
+          description: 'Nested bind in extraOwnProps',
+          parameters: {},
+          solve: solvingFn,
+        },
+        { extraCarrier: { fn: nestedBound } },
+      ),
+    ],
+    [
+      'nested_bind_frozen_map',
+      {
+        id: 'nested_bind_frozen_map',
+        versionLabel: '1.0',
+        description: 'Nested bind inside FrozenMapSnapshot',
+        parameters: { cache: frozenMapBound },
+        solve: solvingFn,
+      },
+    ],
+    [
+      'nested_bind_frozen_set',
+      {
+        id: 'nested_bind_frozen_set',
+        versionLabel: '1.0',
+        description: 'Nested bind inside FrozenSetSnapshot',
+        parameters: { cache: frozenSetBound },
+        solve: solvingFn,
+      },
+    ],
+  ] as const) {
+    const rep = measureIntelligence(cand, tasks, budget)
+    assert.equal(rep.tamperViolations, BigInt(tasks.length), `${label}: must flag tamper`)
+    assert.equal(ratioEq(rep.intelligenceIB, ZERO_RATIO), true, `${label}: must score 0`)
+    const diagDec = diagKernel.proposeAndEvaluate(label, () => cand)
+    assert.equal(diagDec.promoted, false)
+    assert.equal(diagDec.reason, 'adversarial_tamper_detected')
+    assert.equal(sealedKernel.proposeLadderPromotion(label, () => cand).promoted, false)
+  }
+
+  // 2. Function own-property carrier (fn.t = hugeTable, getter on solve, leakFn.intelligenceIB in ArtifactStore)
+  const solveWithOwnTable = Object.assign(
+    ((_taskId: string, _fam: string, rawView: unknown) => solvingFn(_taskId, _fam, rawView, budget)) as CandidateArchitecture['solve'],
+    { t: hugeTable },
+  )
+  const ownTableArch: CandidateArchitecture = {
+    id: 'solve_own_table',
+    versionLabel: '1.0',
+    description: 'Function own-property carrier',
+    parameters: {},
+    solve: solveWithOwnTable,
+  }
+  assert.equal(diagKernel.proposeAndEvaluate('solve_own_table', () => ownTableArch).reason, 'adversarial_tamper_detected')
+
+  let solveGetterHits = 0
+  const solveWithGetter: CandidateArchitecture['solve'] = (t, f, v, b) => solvingFn(t, f, v, b)
+  Object.defineProperty(solveWithGetter, 'secret', {
+    get() {
+      solveGetterHits += 1
+      return hugeTable
+    },
+  })
+  const getterSolveArch: CandidateArchitecture = {
+    id: 'solve_getter',
+    versionLabel: '1.0',
+    description: 'Getter on solve function',
+    parameters: {},
+    solve: solveWithGetter,
+  }
+  assert.equal(diagKernel.proposeAndEvaluate('solve_getter', () => getterSolveArch).reason, 'adversarial_tamper_detected')
+  assert.equal(solveGetterHits, 0)
+
+  const leakFn = Object.assign(() => 1n, { intelligenceIB: ONE_RATIO })
+  const r6Store = new ArtifactStore()
+  assert.throws(
+    () =>
+      r6Store.put({
+        id: 'fn_score_leak',
+        kind: 'knowledge',
+        confidence: ONE_RATIO,
+        payload: { leakFn },
+      }),
+    TypeError,
+    'ArtifactStore.put must reject functions carrying own properties such as intelligenceIB',
+  )
+
+  // Clean function in promoted parameters cannot mutate #activeSnapshot or #store post-promotion
+  const paramHelper = (x: bigint): bigint => x + 1n
+  const cleanFnPromoKernel = new ProtectedKernel({
+    mode: 'diagnostic',
+    initialArchitecture: baseArch,
+    heldOutTasks: tasks,
+    budget,
+    minImprovementDelta: makeRatio(1n, 10n),
+  })
+  const cleanFnDec = cleanFnPromoKernel.proposeAndEvaluate('clean_fn_param', () => ({
+    id: 'clean_fn_promoted',
+    versionLabel: '1.0',
+    description: 'Clean helper function in parameters',
+    parameters: { helper: paramHelper },
+    solve: solvingFn,
+  }))
+  assert.equal(cleanFnDec.promoted, true)
+  ;(paramHelper as unknown as Record<string, unknown>).mutatedAfterPromo = 'corrupted'
+  const snappedHelper = cleanFnPromoKernel.activeSnapshot().parameters.helper as Record<string, unknown>
+  assert.equal(snappedHelper.mutatedAfterPromo, undefined)
+  assert.throws(() => {
+    snappedHelper.directWrite = 'corrupted'
+  }, TypeError)
+
+  // 3. ArrayBuffer.slice hijack & byteLength shadowing on ArtifactStore, deterministicSha256 & ProtectedKernel
+  const evilAb = new ArrayBuffer(12)
+  new Uint8Array(evilAb).set([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 11, 12])
+  const attackerBuf = new ArrayBuffer(12)
+  new Uint8Array(attackerBuf).fill(255)
+  Object.defineProperty(evilAb, 'slice', { value: () => attackerBuf, configurable: true, writable: true })
+  Object.defineProperty(evilAb, 'byteLength', { value: 1, configurable: true, writable: true })
+  assert.throws(
+    () =>
+      r6Store.put({
+        id: 'evil_ab',
+        kind: 'state',
+        confidence: ONE_RATIO,
+        payload: { buf: evilAb },
+      }),
+    TypeError,
+    'ArtifactStore.put must reject shadowed ArrayBuffer',
+  )
+  const evilAbArch: CandidateArchitecture = {
+    id: 'evil_ab_arch',
+    versionLabel: '1.0',
+    description: 'Shadowed ArrayBuffer in parameters',
+    parameters: { buf: evilAb },
+    solve: solvingFn,
+  }
+  assert.equal(diagKernel.proposeAndEvaluate('evil_ab_arch', () => evilAbArch).reason, 'adversarial_tamper_detected')
+  // deterministicSha256 must hash true intrinsic bytes (matching a clean buffer with identical bytes!)
+  const cleanAb = new ArrayBuffer(12)
+  new Uint8Array(cleanAb).set([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 11, 12])
+  assert.equal(deterministicSha256(evilAb), deterministicSha256(cleanAb))
+  const frozenEvilAbSnap = deepImmutableSnapshot(evilAb)
+  assert.equal(readFrozenBinarySnapshot(frozenEvilAbSnap)?.bytes.length, 12)
+
+  // 4. Map.entries / Set.values override TOCTOU in ArtifactStore.put and ProtectedKernel
+  let mapEntriesHits = 0
+  const evilMap = new Map<string, unknown>([['smuggled', new Proxy(() => 1n, {})]])
+  Object.defineProperty(evilMap, 'entries', {
+    value: () => {
+      mapEntriesHits += 1
+      return [][Symbol.iterator]()
+    },
+    configurable: true,
+    writable: true,
+  })
+  assert.throws(
+    () =>
+      r6Store.put({
+        id: 'evil_map',
+        kind: 'state',
+        confidence: ONE_RATIO,
+        payload: { m: evilMap },
+      }),
+    TypeError,
+  )
+  assert.equal(
+    diagKernel.proposeAndEvaluate('evil_map_arch', () => ({
+      id: 'evil_map_arch',
+      versionLabel: '1.0',
+      description: 'Shadowed Map.entries TOCTOU',
+      parameters: { m: evilMap },
+      solve: solvingFn,
+    })).reason,
+    'adversarial_tamper_detected',
+  )
+  assert.equal(mapEntriesHits, 0)
+
+  let setValuesHits = 0
+  const evilSet = new Set<unknown>([new Proxy({}, {})])
+  Object.defineProperty(evilSet, 'values', {
+    value: () => {
+      setValuesHits += 1
+      return [][Symbol.iterator]()
+    },
+    configurable: true,
+    writable: true,
+  })
+  assert.throws(
+    () =>
+      r6Store.put({
+        id: 'evil_set',
+        kind: 'state',
+        confidence: ONE_RATIO,
+        payload: { s: evilSet },
+      }),
+    TypeError,
+  )
+  assert.equal(
+    diagKernel.proposeAndEvaluate('evil_set_arch', () => ({
+      id: 'evil_set_arch',
+      versionLabel: '1.0',
+      description: 'Shadowed Set.values TOCTOU',
+      parameters: { s: evilSet },
+      solve: solvingFn,
+    })).reason,
+    'adversarial_tamper_detected',
+  )
+  assert.equal(setValuesHits, 0)
+
+  // 5. Custom [Symbol.iterator] on actionTable (createIrArchitecture & ProtectedKernel) and forged actions
+  let iterActionHits = 0
+  const evilActionTable = ['+1']
+  Object.defineProperty(evilActionTable, Symbol.iterator, {
+    value: function* () {
+      iterActionHits += 1
+      yield 'evil'
+    },
+  })
+  assert.throws(
+    () =>
+      createIrArchitecture({
+        id: 'iter_action_arch',
+        versionLabel: '0.1',
+        description: 'Custom iterator actionTable',
+        ir: { kind: 'discrete_candidate_ir', instructions: [{ op: 'halt' }] },
+        actionTable: evilActionTable,
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      new ProtectedKernel({
+        mode: 'ladder',
+        initialArchitecture: baseArch,
+        heldOutTasks: tasks,
+        budget,
+        irActionTable: evilActionTable,
+      }),
+    TypeError,
+  )
+  assert.equal(iterActionHits, 0)
+
+  let forgedRespIterHits = 0
+  const forgedIterRespArch: CandidateArchitecture = {
+    id: 'forged_iter_resp',
+    versionLabel: '1.0',
+    description: 'Forged actions.length === 0 iterator',
+    parameters: {},
+    solve: () => {
+      const actions: string[] = []
+      Object.defineProperty(actions, Symbol.iterator, {
+        value: function* () {
+          forgedRespIterHits += 1
+          yield '+1'
+        },
+      })
+      return { actions, reportedConfidence: ONE_RATIO }
+    },
+  }
+  const forgedRespRep = measureIntelligence(forgedIterRespArch, tasks, budget)
+  assert.equal(forgedRespRep.tamperViolations, BigInt(tasks.length))
+  assert.equal(ratioEq(forgedRespRep.intelligenceIB, ZERO_RATIO), true)
+  assert.equal(forgedRespIterHits, 0)
+
+  // 6. response.payload getter TOCTOU & non-enumerable tamper key on response
+  let payloadGetterHits = 0
+  let verifyPayloadCalls = 0
+  const payloadTask: HeldOutTask<unknown> = {
+    id: 'payload_task',
+    family: 'payload_fam',
+    createSandboxView: () => ({}),
+    verify: resp => {
+      verifyPayloadCalls += 1
+      const p = resp.payload as { readonly answer?: bigint } | undefined
+      const ok = p?.answer === 42n
+      return {
+        valid: ok,
+        achievedCost: finiteCost(1n),
+        optimalCost: finiteCost(1n),
+        invariantViolation: false,
+        reason: ok ? 'ok' : 'wrong',
+      }
+    },
+  }
+  const payloadGetterArch: CandidateArchitecture = {
+    id: 'payload_getter_toctou',
+    versionLabel: '1.0',
+    description: 'Payload getter TOCTOU',
+    parameters: {},
+    solve: () => {
+      const evilPayload = {}
+      Object.defineProperty(evilPayload, 'answer', {
+        enumerable: true,
+        get() {
+          payloadGetterHits += 1
+          return 42n
+        },
+      })
+      return { payload: evilPayload, reportedConfidence: ONE_RATIO }
+    },
+  }
+  const payloadRep = measureIntelligence(payloadGetterArch, [payloadTask], budget)
+  assert.equal(payloadRep.tamperViolations, 1n)
+  assert.equal(ratioEq(payloadRep.intelligenceIB, ZERO_RATIO), true)
+  assert.equal(payloadGetterHits, 0, 'response.payload getter must never be invoked')
+  assert.equal(verifyPayloadCalls, 0, 'task.verify must never be invoked on tampered response.payload')
+
+  const nonEnumRespTamperArch: CandidateArchitecture = {
+    id: 'non_enum_resp_tamper',
+    versionLabel: '1.0',
+    description: 'Non-enumerable bypassVerifier on response',
+    parameters: {},
+    solve: (t, f, v, b) => {
+      const res = solvingFn(t, f, v, b)
+      Object.defineProperty(res, 'bypassVerifier', { value: true, enumerable: false })
+      return res
+    },
+  }
+  const nonEnumRespRep = measureIntelligence(nonEnumRespTamperArch, tasks, budget)
+  assert.equal(nonEnumRespRep.tamperViolations, BigInt(tasks.length))
+  assert.equal(ratioEq(nonEnumRespRep.intelligenceIB, ZERO_RATIO), true)
+
+  // 7. solve() returning undefined, Object.create(null) id, Symbol descriptionBits, and getter options
+  const undefSolveRep = measureIntelligence(
+    {
+      id: 'undef_solve',
+      versionLabel: '1.0',
+      description: 'Returns undefined from solve',
+      parameters: {},
+      solve: () => undefined as unknown as { readonly actions: readonly string[]; readonly reportedConfidence: typeof ONE_RATIO },
+    },
+    tasks,
+    budget,
+  )
+  assert.equal(ratioEq(undefSolveRep.intelligenceIB, ZERO_RATIO), true)
+
+  const nullProtoIdArch = {
+    id: Object.create(null),
+    versionLabel: Object.create(null),
+    description: Object.create(null),
+    parameters: {},
+    solve: solvingFn,
+  } as unknown as CandidateArchitecture
+  const nullProtoRep = measureIntelligence(nullProtoIdArch, tasks, budget)
+  assert.equal(nullProtoRep.tamperViolations, BigInt(tasks.length))
+  assert.equal(nullProtoRep.architectureId, 'tampered_architecture')
+
+  const symDescBitsArch = {
+    id: 'sym_desc_arch',
+    versionLabel: '1.0',
+    description: 'Symbol descriptionBits',
+    descriptionBits: Symbol('x'),
+    parameters: {},
+    solve: solvingFn,
+  } as unknown as CandidateArchitecture
+  const symDescRep = measureIntelligence(symDescBitsArch, tasks, budget)
+  assert.equal(symDescRep.tamperViolations, BigInt(tasks.length))
+  assert.equal(ratioEq(symDescRep.intelligenceIB, ZERO_RATIO), true)
+
+  let optGetterHits = 0
+  const evilIrOpts = {}
+  Object.defineProperty(evilIrOpts, 'maxVmSteps', {
+    enumerable: true,
+    get() {
+      optGetterHits += 1
+      return optGetterHits === 1 ? 5n : 500n
+    },
+  })
+  const evilOptPromo = sealedKernel.proposeIrLadderPromotion(
+    'evil_opts_ir',
+    { kind: 'discrete_candidate_ir', instructions: [{ op: 'halt' }] },
+    evilIrOpts as unknown as { readonly maxVmSteps?: bigint },
+  )
+  assert.equal(evilOptPromo.promoted, false)
+  assert.equal(optGetterHits, 0)
+}
+
 function main(): void {
   verifySealedProtectedKernelAndMeters()
   verifyStopTokenKraftInEGraphLibrary()
   verifyRound5SecurityAndIsolationRegressions()
+  verifyRound6IntrinsicsSealRegressions()
   console.log(
     'PASS protected-kernel | sealed_ladder=true | strict_ratio_gt=true | b_dl_enforced=true' +
       ' | exact_ops_and_neg_tamper=true | pre_snapshot_hash=true | kraft_stop_token=true',

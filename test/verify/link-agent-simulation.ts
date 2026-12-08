@@ -616,6 +616,82 @@ function verifyBlumHardtLadderReadoutIsolation(): void {
     dlLeanWin.promoted && dlLeanWin.promotionCount === 1n,
     'Lean winning candidate with empty potentials must promote cleanly within maxDescriptionBits',
   )
+
+  // 4. Round 6 Chair 2 MAJ-1: ProtectedEvaluationBoundary.#toKernelAgent MUST reject opaque/bound/Proxy/
+  //    property-bearing solverFn AND bill solverFn source against maxDescriptionBits!
+  const solverGateBoundary = new ProtectedEvaluationBoundary(
+    'solver_fn_dl_gate',
+    [tinySolveProb],
+    20n,
+    initAgent,
+    {
+      mode: 'ladder',
+      ladderMargin: makeRatio(1n, 4n),
+      maxDescriptionBits: 50_000n,
+    },
+  )
+  const solverGateDiag = new ProtectedEvaluationBoundary(
+    'solver_fn_diag_gate',
+    [tinySolveProb],
+    20n,
+    initAgent,
+    {
+      mode: 'diagnostic',
+      maxDescriptionBits: 50_000n,
+    },
+  )
+  const gateInit = solverGateBoundary.proposeLadderPromotion(initAgent, dummySolver, 0n)
+  assert(gateInit.promoted, 'Lean initial champion must initialize solverGateBoundary')
+
+  const boundWinSolver = winSolver.bind({ secretTable: 'S'.repeat(20_000) })
+  const proxyWinSolver = new Proxy(winSolver, {})
+  const ownPropWinSolver = Object.assign(() => ({ ops: ['win'] as readonly string[] }), {
+    t: 'T'.repeat(20_000),
+  })
+  const giantPadding = 'P'.repeat(10_000)
+  // Construct a legitimate JS function whose own source text exceeds 10,000 chars (> 80,000 bits > 50,000n!)
+  const giantSourceSolver = new Function(
+    'agent',
+    'prob',
+    'meter',
+    `const lookup = "${giantPadding}"; void lookup; void agent; void prob; void meter; return { ops: ['win'] };`,
+  ) as unknown as typeof winSolver
+
+  for (const [label, badSolver] of [
+    ['bound_solverFn', boundWinSolver],
+    ['proxy_solverFn', proxyWinSolver],
+    ['own_prop_solverFn', ownPropWinSolver],
+    ['10k_char_unbilled_solverFn', giantSourceSolver],
+  ] as const) {
+    const ladDec = solverGateBoundary.proposeLadderPromotion(
+      { ...initAgent, id: `bad_${label}` },
+      badSolver,
+      1n,
+    )
+    assert(
+      !ladDec.promoted,
+      `ProtectedEvaluationBoundary ladder MUST reject ${label} under maxDescriptionBits=50_000n`,
+    )
+    const diagRep = solverGateDiag.evaluateOnce(
+      { ...initAgent, id: `bad_${label}` },
+      badSolver,
+    )
+    assert(
+      diagRep.solvedCount === 0n,
+      `ProtectedEvaluationBoundary diagnostic MUST score 0 on ${label} under maxDescriptionBits=50_000n`,
+    )
+  }
+
+  // Lean honest winSolver still promotes cleanly under maxDescriptionBits = 50_000n!
+  const cleanGateWin = solverGateBoundary.proposeLadderPromotion(
+    { ...initAgent, id: 'clean_solver_winner' },
+    winSolver,
+    2n,
+  )
+  assert(
+    cleanGateWin.promoted && cleanGateWin.promotionCount === 1n,
+    'Clean lean winSolver must promote cleanly under maxDescriptionBits=50_000n',
+  )
 }
 
 function main(): void {

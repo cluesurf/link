@@ -5815,10 +5815,345 @@ const ARRAY_BUFFER_READ_ALLOWLIST = new Set<string | symbol>([
   Symbol.toStringTag,
 ])
 
-const FROZEN_MAP_SNAPSHOTS = new WeakSet<object>()
-const FROZEN_SET_SNAPSHOTS = new WeakSet<object>()
+const ARRAY_BUFFER_BYTE_LENGTH = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  'byteLength',
+)!.get! as (this: ArrayBuffer) => number
+const ARRAY_BUFFER_DETACHED = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  'detached',
+)?.get as ((this: ArrayBuffer) => boolean) | undefined
+const ARRAY_BUFFER_SLICE = ArrayBuffer.prototype.slice
+const TYPED_ARRAY_BASE_PROTOTYPE: object | null = Object.getPrototypeOf(Uint8Array.prototype)
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  'buffer',
+)!.get! as (this: ArrayBufferView) => ArrayBufferLike
+const TYPED_ARRAY_BYTE_OFFSET = Object.getOwnPropertyDescriptor(
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  'byteOffset',
+)!.get! as (this: ArrayBufferView) => number
+const TYPED_ARRAY_BYTE_LENGTH = Object.getOwnPropertyDescriptor(
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  'byteLength',
+)!.get! as (this: ArrayBufferView) => number
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  'length',
+)!.get! as (this: ArrayBufferView) => number
+const TYPED_ARRAY_TO_STRING_TAG = Object.getOwnPropertyDescriptor(
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  Symbol.toStringTag,
+)!.get! as (this: ArrayBufferView) => string | undefined
+const DATA_VIEW_BUFFER = Object.getOwnPropertyDescriptor(
+  DataView.prototype,
+  'buffer',
+)!.get! as (this: DataView) => ArrayBufferLike
+const DATA_VIEW_BYTE_OFFSET = Object.getOwnPropertyDescriptor(
+  DataView.prototype,
+  'byteOffset',
+)!.get! as (this: DataView) => number
+const DATA_VIEW_BYTE_LENGTH = Object.getOwnPropertyDescriptor(
+  DataView.prototype,
+  'byteLength',
+)!.get! as (this: DataView) => number
+const MAP_ENTRIES = Map.prototype.entries as <K, V>(this: Map<K, V>) => IterableIterator<[K, V]>
+const MAP_SIZE = Object.getOwnPropertyDescriptor(Map.prototype, 'size')!.get! as (
+  this: Map<unknown, unknown>,
+) => number
+const SET_VALUES = Set.prototype.values as <T>(this: Set<T>) => IterableIterator<T>
+const SET_SIZE = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!.get! as (
+  this: Set<unknown>,
+) => number
+const FUNCTION_TO_STRING = Function.prototype.toString
+
+const ASYNC_FUNCTION_PROTOTYPE: object | null = Object.getPrototypeOf(async () => {})
+const GENERATOR_FUNCTION_PROTOTYPE: object | null = Object.getPrototypeOf(function* () {})
+const ASYNC_GENERATOR_FUNCTION_PROTOTYPE: object | null = Object.getPrototypeOf(async function* () {})
+const GENERATOR_INSTANCE_PROTOTYPE: object | null = Object.getPrototypeOf(
+  (function* () {}).prototype,
+)
+const ASYNC_GENERATOR_INSTANCE_PROTOTYPE: object | null = Object.getPrototypeOf(
+  (async function* () {}).prototype,
+)
+
+const ALLOWED_TYPED_ARRAY_PROTOTYPES = new Set<object | null>([
+  Uint8Array.prototype,
+  Int8Array.prototype,
+  Uint8ClampedArray.prototype,
+  Int16Array.prototype,
+  Uint16Array.prototype,
+  Int32Array.prototype,
+  Uint32Array.prototype,
+  BigInt64Array.prototype,
+  BigUint64Array.prototype,
+  ...(typeof Buffer !== 'undefined' ? [Buffer.prototype] : []),
+])
+
+const FUNCTION_SAFE_PROTOTYPES = new Set<object | null>([
+  Function.prototype,
+  ASYNC_FUNCTION_PROTOTYPE,
+  GENERATOR_FUNCTION_PROTOTYPE,
+  ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
+])
+
+const TRUSTED_KERNEL_VALUE_PROTOTYPES = new Set<object | null>([
+  TropicalLandmarkQuasimetric.prototype,
+  CyclicCoordQuasimetric.prototype,
+])
+
+const BUILT_IN_SAFE_PROTOTYPES = new Set<object | null>([
+  Object.prototype,
+  Array.prototype,
+  Function.prototype,
+  ASYNC_FUNCTION_PROTOTYPE,
+  GENERATOR_FUNCTION_PROTOTYPE,
+  ASYNC_GENERATOR_FUNCTION_PROTOTYPE,
+  Map.prototype,
+  Set.prototype,
+  ArrayBuffer.prototype,
+  DataView.prototype,
+  ...ALLOWED_TYPED_ARRAY_PROTOTYPES,
+  TYPED_ARRAY_BASE_PROTOTYPE,
+  ...TRUSTED_KERNEL_VALUE_PROTOTYPES,
+])
+
+const STANDARD_FUNCTION_OWN_KEYS = new Set<string | symbol>([
+  'length',
+  'name',
+  'arguments',
+  'caller',
+  'prototype',
+])
+
+interface FrozenFunctionSnapshotMeta {
+  readonly target: Function
+  readonly src: string
+  readonly name: string
+  readonly length: number
+  readonly opaque: boolean
+}
+
+const FROZEN_MAP_SNAPSHOTS = new WeakMap<object, readonly (readonly [unknown, unknown])[]>()
+const FROZEN_SET_SNAPSHOTS = new WeakMap<object, readonly unknown[]>()
 const FROZEN_TYPED_ARRAY_SNAPSHOTS = new WeakMap<object, ArrayBufferView>()
 const FROZEN_ARRAY_BUFFER_SNAPSHOTS = new WeakMap<object, ArrayBuffer>()
+const FROZEN_FUNCTION_SNAPSHOTS = new WeakMap<object, FrozenFunctionSnapshotMeta>()
+
+export function isPlainObjectPrototype(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+  if (nodeTypes.isProxy(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+export function hasNonEnumerableOrSymbolOwnKey(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false
+  }
+  if (nodeTypes.isProxy(value)) {
+    return true
+  }
+  for (const k of Reflect.ownKeys(value as object)) {
+    if (typeof k === 'symbol') {
+      return true
+    }
+    const desc = Object.getOwnPropertyDescriptor(value as object, k)
+    if (desc !== undefined && !desc.enumerable) {
+      return true
+    }
+  }
+  return false
+}
+
+export function formatUnknownError(err: unknown): string {
+  try {
+    if (typeof err === 'string') {
+      return err
+    }
+    if (err instanceof Error) {
+      return err.message
+    }
+    return String(err)
+  } catch {
+    return 'unprintable_error'
+  }
+}
+
+export function readCanonicalFunctionMetadata(fn: Function): {
+  readonly source: string
+  readonly name: string
+  readonly length: number
+} {
+  const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fn as unknown as object)
+  if (snapMeta !== undefined) {
+    return {
+      source: snapMeta.src,
+      name: snapMeta.name,
+      length: snapMeta.length,
+    }
+  }
+  const source = FUNCTION_TO_STRING.call(fn)
+  const nameDesc = Object.getOwnPropertyDescriptor(fn, 'name')
+  const name =
+    nameDesc !== undefined &&
+    typeof nameDesc.get !== 'function' &&
+    typeof nameDesc.set !== 'function' &&
+    typeof nameDesc.value === 'string'
+      ? nameDesc.value
+      : ''
+  const lenDesc = Object.getOwnPropertyDescriptor(fn, 'length')
+  const length =
+    lenDesc !== undefined &&
+    typeof lenDesc.get !== 'function' &&
+    typeof lenDesc.set !== 'function' &&
+    typeof lenDesc.value === 'number' &&
+    Number.isSafeInteger(lenDesc.value) &&
+    lenDesc.value >= 0
+      ? lenDesc.value
+      : 0
+  return { source, name, length }
+}
+
+export function isDetachedBufferOrView(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false
+  }
+  const obj = value as object
+  if (FROZEN_TYPED_ARRAY_SNAPSHOTS.has(obj) || FROZEN_ARRAY_BUFFER_SNAPSHOTS.has(obj)) {
+    return false
+  }
+  if (nodeTypes.isArrayBuffer(value)) {
+    try {
+      if (ARRAY_BUFFER_DETACHED !== undefined && ARRAY_BUFFER_DETACHED.call(value)) {
+        return true
+      }
+      void ARRAY_BUFFER_BYTE_LENGTH.call(value)
+      return false
+    } catch {
+      return true
+    }
+  }
+  if (nodeTypes.isDataView(value)) {
+    try {
+      const buf = DATA_VIEW_BUFFER.call(value)
+      if (
+        nodeTypes.isArrayBuffer(buf) &&
+        ARRAY_BUFFER_DETACHED !== undefined &&
+        ARRAY_BUFFER_DETACHED.call(buf)
+      ) {
+        return true
+      }
+      void DATA_VIEW_BYTE_OFFSET.call(value)
+      void DATA_VIEW_BYTE_LENGTH.call(value)
+      return false
+    } catch {
+      return true
+    }
+  }
+  if (nodeTypes.isTypedArray(value)) {
+    try {
+      const buf = TYPED_ARRAY_BUFFER.call(value)
+      if (
+        nodeTypes.isArrayBuffer(buf) &&
+        ARRAY_BUFFER_DETACHED !== undefined &&
+        ARRAY_BUFFER_DETACHED.call(buf)
+      ) {
+        return true
+      }
+      void TYPED_ARRAY_BYTE_OFFSET.call(value)
+      void TYPED_ARRAY_BYTE_LENGTH.call(value)
+      return false
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
+export function isIntrinsicMap(value: unknown): value is Map<unknown, unknown> {
+  return nodeTypes.isMap(value)
+}
+
+export function isIntrinsicSet(value: unknown): value is Set<unknown> {
+  return nodeTypes.isSet(value)
+}
+
+export function readIntrinsicMapEntries<K = unknown, V = unknown>(
+  map: Map<K, V>,
+): readonly (readonly [K, V])[] {
+  const out: (readonly [K, V])[] = []
+  const iter = MAP_ENTRIES.call(map) as IterableIterator<[K, V]>
+  for (;;) {
+    const step = iter.next()
+    if (step.done) {
+      break
+    }
+    out.push(step.value)
+  }
+  return out
+}
+
+export function readIntrinsicSetValues<T = unknown>(set: Set<T>): readonly T[] {
+  const out: T[] = []
+  const iter = SET_VALUES.call(set) as IterableIterator<T>
+  for (;;) {
+    const step = iter.next()
+    if (step.done) {
+      break
+    }
+    out.push(step.value)
+  }
+  return out
+}
+
+export function readFrozenMapEntries(
+  value: unknown,
+): readonly (readonly [unknown, unknown])[] | undefined {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return undefined
+  }
+  return FROZEN_MAP_SNAPSHOTS.get(value as object)
+}
+
+export function readFrozenSetValues(value: unknown): readonly unknown[] | undefined {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return undefined
+  }
+  return FROZEN_SET_SNAPSHOTS.get(value as object)
+}
+
+/**
+ * Safely reads a plain string data property without invoking getters or Proxy traps.
+ * Returns `undefined` for null/primitives, Proxies, accessor properties, or non-string values.
+ */
+export function readPlainStringProperty(obj: unknown, key: string): string | undefined {
+  if (obj === null || obj === undefined || typeof obj !== 'object') {
+    return undefined
+  }
+  if (nodeTypes.isProxy(obj)) {
+    return undefined
+  }
+  let cur: object | null = obj as object
+  while (cur !== null && !BUILT_IN_SAFE_PROTOTYPES.has(cur)) {
+    if (nodeTypes.isProxy(cur)) {
+      return undefined
+    }
+    const desc = Object.getOwnPropertyDescriptor(cur, key)
+    if (desc !== undefined) {
+      if (typeof desc.get === 'function' || typeof desc.set === 'function') {
+        return undefined
+      }
+      return typeof desc.value === 'string' ? desc.value : undefined
+    }
+    cur = Object.getPrototypeOf(cur)
+  }
+  return undefined
+}
 
 export function isFrozenMapSnapshot(value: unknown): value is FrozenMapSnapshot<unknown, unknown> {
   return value !== null && typeof value === 'object' && FROZEN_MAP_SNAPSHOTS.has(value as object)
@@ -5843,9 +6178,69 @@ export function isFrozenArrayBufferSnapshot(value: unknown): value is ArrayBuffe
 }
 
 /**
+ * Reads binary bytes strictly through cached intrinsic internal-slot getters (never calling
+ * dynamic `.buffer`, `.byteOffset`, `.byteLength`, `.slice()`, or `.constructor.name`).
+ */
+export function readIntrinsicBinaryBytes(
+  value: unknown,
+): { readonly constructorName: string; readonly bytes: Uint8Array } | undefined {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return undefined
+  }
+  const obj = value as object
+  const frozenView = FROZEN_TYPED_ARRAY_SNAPSHOTS.get(obj)
+  if (frozenView !== undefined) {
+    return readIntrinsicBinaryBytes(frozenView)
+  }
+  const frozenBuf = FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(obj)
+  if (frozenBuf !== undefined) {
+    return readIntrinsicBinaryBytes(frozenBuf)
+  }
+  if (nodeTypes.isDataView(value)) {
+    const buf = DATA_VIEW_BUFFER.call(value)
+    const offset = DATA_VIEW_BYTE_OFFSET.call(value)
+    const len = DATA_VIEW_BYTE_LENGTH.call(value)
+    const copy = new Uint8Array(len)
+    if (len > 0) {
+      copy.set(new Uint8Array(buf, offset, len))
+    }
+    return Object.freeze({
+      constructorName: 'DataView',
+      bytes: copy,
+    })
+  }
+  if (nodeTypes.isTypedArray(value)) {
+    const buf = TYPED_ARRAY_BUFFER.call(value)
+    const offset = TYPED_ARRAY_BYTE_OFFSET.call(value)
+    const len = TYPED_ARRAY_BYTE_LENGTH.call(value)
+    const copy = new Uint8Array(len)
+    if (len > 0) {
+      copy.set(new Uint8Array(buf, offset, len))
+    }
+    const tag = TYPED_ARRAY_TO_STRING_TAG.call(value) ?? 'Uint8Array'
+    return Object.freeze({
+      constructorName: tag,
+      bytes: copy,
+    })
+  }
+  if (nodeTypes.isArrayBuffer(value)) {
+    const len = ARRAY_BUFFER_BYTE_LENGTH.call(value)
+    const copy = new Uint8Array(len)
+    if (len > 0) {
+      copy.set(new Uint8Array(value, 0, len))
+    }
+    return Object.freeze({
+      constructorName: 'ArrayBuffer',
+      bytes: copy,
+    })
+  }
+  return undefined
+}
+
+/**
  * Safe read-only byte-copying reader for frozen binary snapshots (TypedArray, DataView, ArrayBuffer).
- * Always copies bytes into a brand-new detached Uint8Array so callers can NEVER mutate the
- * backing buffer of a stored snapshot or ArtifactStore entry.
+ * Always copies bytes into a brand-new detached Uint8Array via intrinsic slots so callers can NEVER
+ * mutate the backing buffer or spoof getters on a stored snapshot or ArtifactStore entry.
  */
 export function readFrozenBinarySnapshot(
   value: unknown,
@@ -5856,27 +6251,22 @@ export function readFrozenBinarySnapshot(
   const obj = value as object
   const view = FROZEN_TYPED_ARRAY_SNAPSHOTS.get(obj)
   if (view !== undefined) {
-    const copy = new Uint8Array(view.byteLength)
-    copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
-    return Object.freeze({
-      constructorName: view.constructor.name,
-      bytes: copy,
-    })
+    return readIntrinsicBinaryBytes(view)
   }
   const buf = FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(obj)
   if (buf !== undefined) {
-    const copy = new Uint8Array(buf.byteLength)
-    copy.set(new Uint8Array(buf))
-    return Object.freeze({
-      constructorName: 'ArrayBuffer',
-      bytes: copy,
-    })
+    return readIntrinsicBinaryBytes(buf)
   }
   return undefined
 }
 
 function freezeArrayBuffer(buf: ArrayBuffer): ArrayBuffer {
-  const clonedBuf = buf.slice(0)
+  const sourceBuf = FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(buf as object) ?? buf
+  const len = ARRAY_BUFFER_BYTE_LENGTH.call(sourceBuf)
+  const clonedBuf = new ArrayBuffer(len)
+  if (len > 0) {
+    new Uint8Array(clonedBuf).set(new Uint8Array(sourceBuf, 0, len))
+  }
   const frozenBuf: ArrayBuffer = new Proxy(clonedBuf, {
     get(target, prop, receiver) {
       if (prop === 'then') {
@@ -5895,7 +6285,7 @@ function freezeArrayBuffer(buf: ArrayBuffer): ArrayBuffer {
       }
       if (prop === 'slice') {
         return (...args: Parameters<ArrayBuffer['slice']>): ArrayBuffer =>
-          freezeArrayBuffer(target.slice(...args))
+          freezeArrayBuffer(ARRAY_BUFFER_SLICE.apply(target, args))
       }
       const val = Reflect.get(target, prop, target)
       if (typeof val === 'function') {
@@ -5926,44 +6316,47 @@ function cloneViewToStandardBuffer(view: ArrayBufferView): {
   readonly clonedView: ArrayBufferView
   readonly isDataView: boolean
 } {
-  const rawBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
-  const clonedBuffer = new ArrayBuffer(view.byteLength)
-  new Uint8Array(clonedBuffer).set(rawBytes)
-
-  if (view instanceof DataView) {
+  const sourceView = FROZEN_TYPED_ARRAY_SNAPSHOTS.get(view as object) ?? view
+  if (nodeTypes.isDataView(sourceView)) {
+    const buf = DATA_VIEW_BUFFER.call(sourceView)
+    const byteOffset = DATA_VIEW_BYTE_OFFSET.call(sourceView)
+    const byteLength = DATA_VIEW_BYTE_LENGTH.call(sourceView)
+    const clonedBuffer = new ArrayBuffer(byteLength)
+    if (byteLength > 0) {
+      new Uint8Array(clonedBuffer).set(new Uint8Array(buf, byteOffset, byteLength))
+    }
     return { clonedBuffer, clonedView: new DataView(clonedBuffer), isDataView: true }
   }
-  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(view)) {
-    return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
+  const buf = TYPED_ARRAY_BUFFER.call(sourceView)
+  const byteOffset = TYPED_ARRAY_BYTE_OFFSET.call(sourceView)
+  const byteLength = TYPED_ARRAY_BYTE_LENGTH.call(sourceView)
+  const clonedBuffer = new ArrayBuffer(byteLength)
+  if (byteLength > 0) {
+    new Uint8Array(clonedBuffer).set(new Uint8Array(buf, byteOffset, byteLength))
   }
-  if (view instanceof Int8Array) {
-    return { clonedBuffer, clonedView: new Int8Array(clonedBuffer), isDataView: false }
+  const tag = TYPED_ARRAY_TO_STRING_TAG.call(sourceView)
+  switch (tag) {
+    case 'Int8Array':
+      return { clonedBuffer, clonedView: new Int8Array(clonedBuffer), isDataView: false }
+    case 'Uint8ClampedArray':
+      return { clonedBuffer, clonedView: new Uint8ClampedArray(clonedBuffer), isDataView: false }
+    case 'Uint8Array':
+      return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
+    case 'Int16Array':
+      return { clonedBuffer, clonedView: new Int16Array(clonedBuffer), isDataView: false }
+    case 'Uint16Array':
+      return { clonedBuffer, clonedView: new Uint16Array(clonedBuffer), isDataView: false }
+    case 'Int32Array':
+      return { clonedBuffer, clonedView: new Int32Array(clonedBuffer), isDataView: false }
+    case 'Uint32Array':
+      return { clonedBuffer, clonedView: new Uint32Array(clonedBuffer), isDataView: false }
+    case 'BigInt64Array':
+      return { clonedBuffer, clonedView: new BigInt64Array(clonedBuffer), isDataView: false }
+    case 'BigUint64Array':
+      return { clonedBuffer, clonedView: new BigUint64Array(clonedBuffer), isDataView: false }
+    default:
+      return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
   }
-  if (view instanceof Uint8ClampedArray) {
-    return { clonedBuffer, clonedView: new Uint8ClampedArray(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof Uint8Array) {
-    return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof Int16Array) {
-    return { clonedBuffer, clonedView: new Int16Array(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof Uint16Array) {
-    return { clonedBuffer, clonedView: new Uint16Array(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof Int32Array) {
-    return { clonedBuffer, clonedView: new Int32Array(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof Uint32Array) {
-    return { clonedBuffer, clonedView: new Uint32Array(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof BigInt64Array) {
-    return { clonedBuffer, clonedView: new BigInt64Array(clonedBuffer), isDataView: false }
-  }
-  if (view instanceof BigUint64Array) {
-    return { clonedBuffer, clonedView: new BigUint64Array(clonedBuffer), isDataView: false }
-  }
-  return { clonedBuffer, clonedView: new Uint8Array(clonedBuffer), isDataView: false }
 }
 
 function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
@@ -6093,7 +6486,26 @@ function freezeArrayBufferView<T extends ArrayBufferView>(view: T): T {
 }
 
 function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unknown {
-  if (value === null || value === undefined || typeof value !== 'object') {
+  if (value === null || value === undefined) {
+    return value
+  }
+  if (typeof value === 'function') {
+    const fnObj = value as unknown as object
+    if (FROZEN_FUNCTION_SNAPSHOTS.has(fnObj)) {
+      return value
+    }
+    if (seen.has(fnObj)) {
+      return seen.get(fnObj)
+    }
+    const opaque = isOpaqueNativeOrBoundFunction(value) || hasDeepAccessorOrProxy(value)
+    const src = opaque ? 'function () { [native code] }' : FUNCTION_TO_STRING.call(value)
+    const fn = value as (...args: unknown[]) => unknown
+    const wrapped = Object.freeze((...args: unknown[]): unknown => fn(...args))
+    FROZEN_FUNCTION_SNAPSHOTS.set(wrapped, { src, opaque })
+    seen.set(fnObj, wrapped)
+    return wrapped
+  }
+  if (typeof value !== 'object') {
     return value
   }
   const obj = value as object
@@ -6112,18 +6524,18 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
     return obj
   }
 
-  if (ArrayBuffer.isView(value)) {
+  if (nodeTypes.isArrayBufferView(value)) {
     const frozenView = freezeArrayBufferView(value)
     seen.set(obj, frozenView)
     return frozenView
   }
-  if (value instanceof ArrayBuffer) {
+  if (nodeTypes.isArrayBuffer(value)) {
     const frozenBuf = freezeArrayBuffer(value)
     seen.set(obj, frozenBuf)
     return frozenBuf
   }
 
-  if (value instanceof Map) {
+  if (nodeTypes.isMap(value)) {
     const frozenEntries: (readonly [unknown, unknown])[] = []
     const backing = new Map<unknown, unknown>()
     const snapshot = {
@@ -6135,13 +6547,14 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
       keys: () => Object.freeze(frozenEntries.map(e => e[0])),
       values: () => Object.freeze(frozenEntries.map(e => e[1])),
       forEach: (cb: (val: unknown, key: unknown) => void) => {
-        for (const [k, v] of frozenEntries) {
-          cb(v, k)
+        for (let i = 0; i < frozenEntries.length; i += 1) {
+          const entry = frozenEntries[i]!
+          cb(entry[1], entry[0])
         }
       },
       [Symbol.iterator]: function* (): IterableIterator<readonly [unknown, unknown]> {
-        for (const entry of frozenEntries) {
-          yield entry
+        for (let i = 0; i < frozenEntries.length; i += 1) {
+          yield frozenEntries[i]!
         }
       },
       set: (): never => {
@@ -6154,11 +6567,13 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
         throw new TypeError('Cannot mutate frozen Map snapshot')
       },
     }
-    FROZEN_MAP_SNAPSHOTS.add(snapshot)
+    FROZEN_MAP_SNAPSHOTS.set(snapshot, frozenEntries)
     seen.set(obj, snapshot)
-    for (const [k, v] of value.entries()) {
-      const ck = deepSnapshotInner(k, seen)
-      const cv = deepSnapshotInner(v, seen)
+    const rawEntries = readIntrinsicMapEntries(value)
+    for (let i = 0; i < rawEntries.length; i += 1) {
+      const pair = rawEntries[i]!
+      const ck = deepSnapshotInner(pair[0], seen)
+      const cv = deepSnapshotInner(pair[1], seen)
       frozenEntries.push(Object.freeze([ck, cv] as const))
       backing.set(ck, cv)
     }
@@ -6167,7 +6582,7 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
     return Object.freeze(snapshot)
   }
 
-  if (value instanceof Set) {
+  if (nodeTypes.isSet(value)) {
     const frozenValues: unknown[] = []
     const backing = new Set<unknown>()
     const snapshot = {
@@ -6176,13 +6591,14 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
       values: frozenValues as readonly unknown[],
       has: (v: unknown) => backing.has(v),
       forEach: (cb: (val: unknown, val2: unknown) => void) => {
-        for (const item of frozenValues) {
+        for (let i = 0; i < frozenValues.length; i += 1) {
+          const item = frozenValues[i]
           cb(item, item)
         }
       },
       [Symbol.iterator]: function* (): IterableIterator<unknown> {
-        for (const item of frozenValues) {
-          yield item
+        for (let i = 0; i < frozenValues.length; i += 1) {
+          yield frozenValues[i]
         }
       },
       add: (): never => {
@@ -6195,10 +6611,11 @@ function deepSnapshotInner(value: unknown, seen: WeakMap<object, unknown>): unkn
         throw new TypeError('Cannot mutate frozen Set snapshot')
       },
     }
-    FROZEN_SET_SNAPSHOTS.add(snapshot)
+    FROZEN_SET_SNAPSHOTS.set(snapshot, frozenValues)
     seen.set(obj, snapshot)
-    for (const item of value.values()) {
-      const ci = deepSnapshotInner(item, seen)
+    const rawValues = readIntrinsicSetValues(value)
+    for (let i = 0; i < rawValues.length; i += 1) {
+      const ci = deepSnapshotInner(rawValues[i], seen)
       frozenValues.push(ci)
       backing.add(ci)
     }
@@ -6304,46 +6721,28 @@ export function isOpaqueNativeOrBoundFunction(fn: unknown): boolean {
   if (typeof fn !== 'function') {
     return true
   }
+  const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fn as unknown as object)
+  if (snapMeta !== undefined) {
+    return snapMeta.opaque
+  }
   if (nodeTypes.isProxy(fn)) {
     return true
   }
   try {
-    const src = Function.prototype.toString.call(fn)
+    const src = FUNCTION_TO_STRING.call(fn)
     return /\{\s*\[native code\]\s*\}$/.test(src)
   } catch {
     return true
   }
 }
 
-const TYPED_ARRAY_BASE_PROTOTYPE: object | null = Object.getPrototypeOf(Uint8Array.prototype)
-const BUILT_IN_SAFE_PROTOTYPES = new Set<object | null>([
-  Object.prototype,
-  Array.prototype,
-  Function.prototype,
-  Map.prototype,
-  Set.prototype,
-  ArrayBuffer.prototype,
-  DataView.prototype,
-  Uint8Array.prototype,
-  Int8Array.prototype,
-  Uint8ClampedArray.prototype,
-  Int16Array.prototype,
-  Uint16Array.prototype,
-  Int32Array.prototype,
-  Uint32Array.prototype,
-  BigInt64Array.prototype,
-  BigUint64Array.prototype,
-  TYPED_ARRAY_BASE_PROTOTYPE,
-  ...(typeof Buffer !== 'undefined' ? [Buffer.prototype] : []),
-])
-
 /**
- * Detects JS Proxies and getter/setter accessor property descriptors on an object (own keys and
- * custom prototype chain) so evaluation boundaries reject TOCTOU getter/Proxy attacks fail-closed
- * without invoking untrusted getters or traps.
+ * Detects JS Proxies and getter/setter accessor property descriptors on an object or function
+ * (own keys and custom prototype chain) so evaluation boundaries reject TOCTOU getter/Proxy
+ * attacks fail-closed without invoking untrusted getters or traps.
  */
 export function hasAccessorProperty(obj: unknown, keys?: readonly string[]): boolean {
-  if (obj === null || obj === undefined || typeof obj !== 'object') {
+  if (obj === null || obj === undefined || (typeof obj !== 'object' && typeof obj !== 'function')) {
     return false
   }
   if (isTrustedFrozenBinaryProxy(obj as object)) {
@@ -6381,9 +6780,18 @@ export function hasAccessorProperty(obj: unknown, keys?: readonly string[]): boo
   return false
 }
 
+function isCleanPlainArray(arr: unknown): arr is readonly unknown[] {
+  return (
+    Array.isArray(arr) &&
+    Object.getPrototypeOf(arr) === Array.prototype &&
+    Object.getOwnPropertySymbols(arr).length === 0
+  )
+}
+
 /**
- * Cycle-safe recursive check for untrusted JS Proxies or accessor properties anywhere inside a
- * plain object, array, Map, or Set graph (skipping brand-verified boundary read-only snapshots).
+ * Cycle-safe recursive check for untrusted JS Proxies, accessor properties, opaque/bound or
+ * property-bearing functions, shadowed binary/Map/Set slots, and custom Array iterators anywhere
+ * inside an object, array, Map, Set, or FrozenMap/FrozenSet snapshot graph.
  */
 export function hasDeepAccessorOrProxy(
   value: unknown,
@@ -6393,7 +6801,63 @@ export function hasDeepAccessorOrProxy(
     return false
   }
   if (typeof value === 'function') {
-    return nodeTypes.isProxy(value)
+    const fnObj = value as unknown as object
+    const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fnObj)
+    if (snapMeta !== undefined) {
+      return snapMeta.opaque
+    }
+    if (
+      isOpaqueNativeOrBoundFunction(value) ||
+      hasAccessorProperty(value) ||
+      !FUNCTION_SAFE_PROTOTYPES.has(Object.getPrototypeOf(value))
+    ) {
+      return true
+    }
+    for (const k of Reflect.ownKeys(value)) {
+      if (!STANDARD_FUNCTION_OWN_KEYS.has(k)) {
+        return true
+      }
+      if (k === 'length') {
+        const desc = Object.getOwnPropertyDescriptor(value, 'length')
+        if (desc !== undefined && !isNonNegSafeInt(desc.value)) {
+          return true
+        }
+      } else if (k === 'name') {
+        const desc = Object.getOwnPropertyDescriptor(value, 'name')
+        if (desc !== undefined && typeof desc.value !== 'string') {
+          return true
+        }
+      } else if (k === 'prototype') {
+        const desc = Object.getOwnPropertyDescriptor(value, 'prototype')
+        if (desc !== undefined) {
+          const pVal = desc.value
+          if (pVal === null || typeof pVal !== 'object') {
+            return true
+          }
+          if (nodeTypes.isProxy(pVal) || hasAccessorProperty(pVal)) {
+            return true
+          }
+          const pProto = Object.getPrototypeOf(pVal)
+          if (
+            pProto !== Object.prototype &&
+            pProto !== GENERATOR_INSTANCE_PROTOTYPE &&
+            pProto !== ASYNC_GENERATOR_INSTANCE_PROTOTYPE
+          ) {
+            return true
+          }
+          for (const pk of Reflect.ownKeys(pVal)) {
+            if (pk !== 'constructor') {
+              return true
+            }
+            const cDesc = Object.getOwnPropertyDescriptor(pVal, 'constructor')
+            if (cDesc === undefined || cDesc.value !== value) {
+              return true
+            }
+          }
+        }
+      }
+    }
+    return false
   }
   if (typeof value !== 'object') {
     return false
@@ -6403,37 +6867,93 @@ export function hasDeepAccessorOrProxy(
     return false
   }
   seen.add(obj)
-  if (
-    FROZEN_MAP_SNAPSHOTS.has(obj) ||
-    FROZEN_SET_SNAPSHOTS.has(obj) ||
-    FROZEN_TYPED_ARRAY_SNAPSHOTS.has(obj) ||
-    FROZEN_ARRAY_BUFFER_SNAPSHOTS.has(obj)
-  ) {
+  if (FROZEN_TYPED_ARRAY_SNAPSHOTS.has(obj) || FROZEN_ARRAY_BUFFER_SNAPSHOTS.has(obj)) {
     return false
   }
-  if (nodeTypes.isProxy(obj) || hasAccessorProperty(obj)) {
-    return true
-  }
-  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-    return false
-  }
-  if (value instanceof Map) {
-    for (const [k, v] of value.entries()) {
-      if (hasDeepAccessorOrProxy(k, seen) || hasDeepAccessorOrProxy(v, seen)) {
+  const frozenMapEntries = FROZEN_MAP_SNAPSHOTS.get(obj)
+  if (frozenMapEntries !== undefined) {
+    for (let i = 0; i < frozenMapEntries.length; i += 1) {
+      const pair = frozenMapEntries[i]!
+      if (hasDeepAccessorOrProxy(pair[0], seen) || hasDeepAccessorOrProxy(pair[1], seen)) {
         return true
       }
     }
     return false
   }
-  if (value instanceof Set) {
-    for (const item of value.values()) {
-      if (hasDeepAccessorOrProxy(item, seen)) {
+  const frozenSetValues = FROZEN_SET_SNAPSHOTS.get(obj)
+  if (frozenSetValues !== undefined) {
+    for (let i = 0; i < frozenSetValues.length; i += 1) {
+      if (hasDeepAccessorOrProxy(frozenSetValues[i], seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  if (nodeTypes.isProxy(obj) || hasAccessorProperty(obj)) {
+    return true
+  }
+  if (nodeTypes.isSharedArrayBuffer(value)) {
+    return true
+  }
+  if (nodeTypes.isArrayBuffer(value)) {
+    if (Object.getPrototypeOf(obj) !== ArrayBuffer.prototype || Reflect.ownKeys(obj).length > 0) {
+      return true
+    }
+    return false
+  }
+  if (nodeTypes.isDataView(value)) {
+    if (Object.getPrototypeOf(obj) !== DataView.prototype || Reflect.ownKeys(obj).length > 0) {
+      return true
+    }
+    const backing = DATA_VIEW_BUFFER.call(value)
+    return hasDeepAccessorOrProxy(backing, seen)
+  }
+  if (nodeTypes.isTypedArray(value)) {
+    if (!ALLOWED_TYPED_ARRAY_PROTOTYPES.has(Object.getPrototypeOf(obj))) {
+      return true
+    }
+    const len = TYPED_ARRAY_LENGTH.call(value)
+    for (const k of Reflect.ownKeys(obj)) {
+      if (typeof k !== 'string' || !/^(?:0|[1-9]\d*)$/.test(k)) {
+        return true
+      }
+      const idx = Number(k)
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) {
+        return true
+      }
+    }
+    const backing = TYPED_ARRAY_BUFFER.call(value)
+    return hasDeepAccessorOrProxy(backing, seen)
+  }
+  if (nodeTypes.isMap(value)) {
+    if (Object.getPrototypeOf(obj) !== Map.prototype || Reflect.ownKeys(obj).length > 0) {
+      return true
+    }
+    const entries = readIntrinsicMapEntries(value)
+    for (let i = 0; i < entries.length; i += 1) {
+      const pair = entries[i]!
+      if (hasDeepAccessorOrProxy(pair[0], seen) || hasDeepAccessorOrProxy(pair[1], seen)) {
+        return true
+      }
+    }
+    return false
+  }
+  if (nodeTypes.isSet(value)) {
+    if (Object.getPrototypeOf(obj) !== Set.prototype || Reflect.ownKeys(obj).length > 0) {
+      return true
+    }
+    const values = readIntrinsicSetValues(value)
+    for (let i = 0; i < values.length; i += 1) {
+      if (hasDeepAccessorOrProxy(values[i], seen)) {
         return true
       }
     }
     return false
   }
   if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(obj) !== Array.prototype || Object.getOwnPropertySymbols(obj).length > 0) {
+      return true
+    }
     const rec = value as unknown as Record<string | symbol, unknown>
     for (const k of Reflect.ownKeys(obj)) {
       if (k === 'length') {
@@ -6444,6 +6964,19 @@ export function hasDeepAccessorOrProxy(
       }
     }
     return false
+  }
+  const proto = Object.getPrototypeOf(obj)
+  if (
+    proto === Map.prototype ||
+    proto === Set.prototype ||
+    proto === ArrayBuffer.prototype ||
+    proto === DataView.prototype ||
+    proto === Array.prototype ||
+    proto === TYPED_ARRAY_BASE_PROTOTYPE ||
+    ALLOWED_TYPED_ARRAY_PROTOTYPES.has(proto) ||
+    FUNCTION_SAFE_PROTOTYPES.has(proto)
+  ) {
+    return true
   }
   const rec = value as Record<string | symbol, unknown>
   for (const k of Reflect.ownKeys(obj)) {
@@ -6475,7 +7008,13 @@ function isNonNegSafeInt(n: unknown): n is number {
 }
 
 function validateIrOp(inst: unknown): { readonly valid: boolean; readonly hasExtraKeys: boolean } {
-  if (inst === null || typeof inst !== 'object' || Array.isArray(inst) || hasAccessorProperty(inst)) {
+  if (
+    inst === null ||
+    typeof inst !== 'object' ||
+    Array.isArray(inst) ||
+    hasAccessorProperty(inst) ||
+    Object.getOwnPropertySymbols(inst).length > 0
+  ) {
     return { valid: false, hasExtraKeys: false }
   }
   const rec = inst as Record<string, unknown>
@@ -6529,21 +7068,21 @@ export function validateDiscreteCandidateIr(ir: unknown): {
   if (ir === null || typeof ir !== 'object' || Array.isArray(ir)) {
     return { valid: false, hasExtraKeys: false, reason: 'not_an_object' }
   }
-  if (hasAccessorProperty(ir)) {
+  if (hasAccessorProperty(ir) || Object.getOwnPropertySymbols(ir).length > 0) {
     return { valid: false, hasExtraKeys: false, reason: 'accessor_property' }
   }
   const rec = ir as Record<string, unknown>
   if (rec.kind !== 'discrete_candidate_ir' || !Array.isArray(rec.instructions)) {
     return { valid: false, hasExtraKeys: false, reason: 'invalid_shape' }
   }
-  if (hasAccessorProperty(rec.instructions)) {
+  if (!isCleanPlainArray(rec.instructions) || hasAccessorProperty(rec.instructions)) {
     return { valid: false, hasExtraKeys: false, reason: 'instructions_accessor' }
   }
   let hasExtraKeys =
     Object.keys(rec).some(k => k !== 'kind' && k !== 'instructions' && k !== 'macros') ||
     arrayExtraEnumerableKeys(rec.instructions).length > 0
-  for (const inst of rec.instructions) {
-    const check = validateIrOp(inst)
+  for (let i = 0; i < rec.instructions.length; i += 1) {
+    const check = validateIrOp(rec.instructions[i])
     if (!check.valid) {
       return { valid: false, hasExtraKeys, reason: 'invalid_instruction' }
     }
@@ -6552,15 +7091,22 @@ export function validateDiscreteCandidateIr(ir: unknown): {
     }
   }
   if (rec.macros !== undefined) {
-    if (!Array.isArray(rec.macros) || hasAccessorProperty(rec.macros)) {
+    if (!isCleanPlainArray(rec.macros) || hasAccessorProperty(rec.macros)) {
       return { valid: false, hasExtraKeys, reason: 'invalid_macros' }
     }
     if (arrayExtraEnumerableKeys(rec.macros).length > 0) {
       hasExtraKeys = true
     }
     const seenMacroIds = new Set<number>()
-    for (const mac of rec.macros) {
-      if (mac === null || typeof mac !== 'object' || Array.isArray(mac) || hasAccessorProperty(mac)) {
+    for (let mi = 0; mi < rec.macros.length; mi += 1) {
+      const mac = rec.macros[mi]
+      if (
+        mac === null ||
+        typeof mac !== 'object' ||
+        Array.isArray(mac) ||
+        hasAccessorProperty(mac) ||
+        Object.getOwnPropertySymbols(mac).length > 0
+      ) {
         return { valid: false, hasExtraKeys, reason: 'invalid_macro_entry' }
       }
       const mRec = mac as Record<string, unknown>
@@ -6571,7 +7117,7 @@ export function validateDiscreteCandidateIr(ir: unknown): {
         return { valid: false, hasExtraKeys, reason: 'duplicate_macro_id' }
       }
       seenMacroIds.add(mRec.id)
-      if (!Array.isArray(mRec.instructions) || hasAccessorProperty(mRec.instructions)) {
+      if (!isCleanPlainArray(mRec.instructions) || hasAccessorProperty(mRec.instructions)) {
         return { valid: false, hasExtraKeys, reason: 'invalid_macro_instructions' }
       }
       if (
@@ -6580,8 +7126,8 @@ export function validateDiscreteCandidateIr(ir: unknown): {
       ) {
         hasExtraKeys = true
       }
-      for (const inst of mRec.instructions) {
-        const check = validateIrOp(inst)
+      for (let ii = 0; ii < mRec.instructions.length; ii += 1) {
+        const check = validateIrOp(mRec.instructions[ii])
         if (!check.valid) {
           return { valid: false, hasExtraKeys, reason: 'invalid_macro_instruction' }
         }
@@ -6648,16 +7194,21 @@ export function serializedIrBitLength(ir: DiscreteCandidateIr): bigint {
   let bits =
     eliasGammaNonNegBits(BigInt(ir.instructions.length)) +
     eliasGammaNonNegBits(BigInt(macros.length))
-  for (const inst of ir.instructions) {
-    bits += irOpBitLength(inst)
+  for (let i = 0; i < ir.instructions.length; i += 1) {
+    bits += irOpBitLength(ir.instructions[i]!)
   }
-  const sortedMacros = [...macros].sort((a, b) => a.id - b.id)
-  for (const mac of sortedMacros) {
+  const sortedMacros: CandidateIrMacro[] = []
+  for (let i = 0; i < macros.length; i += 1) {
+    sortedMacros.push(macros[i]!)
+  }
+  sortedMacros.sort((a, b) => a.id - b.id)
+  for (let mi = 0; mi < sortedMacros.length; mi += 1) {
+    const mac = sortedMacros[mi]!
     bits +=
       eliasGammaNonNegBits(BigInt(mac.id)) +
       eliasGammaNonNegBits(BigInt(mac.instructions.length))
-    for (const inst of mac.instructions) {
-      bits += irOpBitLength(inst)
+    for (let ii = 0; ii < mac.instructions.length; ii += 1) {
+      bits += irOpBitLength(mac.instructions[ii]!)
     }
   }
   // Self-delimiting stop token
@@ -6689,8 +7240,33 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
       return 3n + stringPrefixFreeBits(v)
     }
     if (typeof v === 'function') {
-      const src = Function.prototype.toString.call(v)
-      return 4n + stringPrefixFreeBits(src)
+      const fnObj = v as unknown as object
+      if (seen.has(fnObj)) {
+        return 4n
+      }
+      seen.add(fnObj)
+      const snapMeta = FROZEN_FUNCTION_SNAPSHOTS.get(fnObj)
+      const src = snapMeta !== undefined ? snapMeta.src : FUNCTION_TO_STRING.call(v)
+      let bits = 4n + stringPrefixFreeBits(src)
+      const nameDesc = Object.getOwnPropertyDescriptor(v, 'name')
+      if (
+        nameDesc !== undefined &&
+        typeof nameDesc.value === 'string' &&
+        nameDesc.value.length > 0 &&
+        !src.includes(nameDesc.value)
+      ) {
+        bits += stringPrefixFreeBits(nameDesc.value)
+      }
+      const extraKeys = Object.keys(v).sort()
+      if (extraKeys.length > 0) {
+        bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+        const rec = v as unknown as Record<string, unknown>
+        for (let i = 0; i < extraKeys.length; i += 1) {
+          const k = extraKeys[i]!
+          bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+        }
+      }
+      return bits
     }
     if (typeof v === 'object') {
       const obj = v as object
@@ -6700,37 +7276,102 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
       seen.add(obj)
       const unwrappedView = FROZEN_TYPED_ARRAY_SNAPSHOTS.get(obj)
       if (unwrappedView !== undefined) {
-        return (
-          4n +
-          eliasGammaNonNegBits(BigInt(unwrappedView.byteLength)) +
-          BigInt(unwrappedView.byteLength) * 8n
-        )
+        const len = nodeTypes.isDataView(unwrappedView)
+          ? DATA_VIEW_BYTE_LENGTH.call(unwrappedView)
+          : TYPED_ARRAY_BYTE_LENGTH.call(unwrappedView)
+        return 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
       }
       const unwrappedBuf = FROZEN_ARRAY_BUFFER_SNAPSHOTS.get(obj)
       if (unwrappedBuf !== undefined) {
-        return (
-          4n +
-          eliasGammaNonNegBits(BigInt(unwrappedBuf.byteLength)) +
-          BigInt(unwrappedBuf.byteLength) * 8n
-        )
+        const len = ARRAY_BUFFER_BYTE_LENGTH.call(unwrappedBuf)
+        return 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
       }
-      if (ArrayBuffer.isView(v)) {
-        return 4n + eliasGammaNonNegBits(BigInt(v.byteLength)) + BigInt(v.byteLength) * 8n
-      }
-      if (v instanceof ArrayBuffer) {
-        return 4n + eliasGammaNonNegBits(BigInt(v.byteLength)) + BigInt(v.byteLength) * 8n
-      }
-      if (v instanceof Map) {
-        let bits = 4n + eliasGammaNonNegBits(BigInt(v.size))
-        for (const [k, val] of v.entries()) {
-          bits += measure(k, seen) + measure(val, seen)
+      if (nodeTypes.isDataView(v)) {
+        const len = DATA_VIEW_BYTE_LENGTH.call(v)
+        let bits = 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
+        const extraKeys = Object.keys(v).sort()
+        if (extraKeys.length > 0) {
+          bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+          const rec = v as unknown as Record<string, unknown>
+          for (let i = 0; i < extraKeys.length; i += 1) {
+            const k = extraKeys[i]!
+            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+          }
         }
         return bits
       }
-      if (v instanceof Set) {
-        let bits = 4n + eliasGammaNonNegBits(BigInt(v.size))
-        for (const item of v.values()) {
-          bits += measure(item, seen)
+      if (nodeTypes.isTypedArray(v)) {
+        const byteLen = TYPED_ARRAY_BYTE_LENGTH.call(v)
+        const elemLen = TYPED_ARRAY_LENGTH.call(v)
+        let bits = 4n + eliasGammaNonNegBits(BigInt(byteLen)) + BigInt(byteLen) * 8n
+        const extraKeys: string[] = []
+        for (const k of Object.keys(v)) {
+          if (!/^(?:0|[1-9]\d*)$/.test(k)) {
+            extraKeys.push(k)
+            continue
+          }
+          const idx = Number(k)
+          if (!Number.isSafeInteger(idx) || idx < 0 || idx >= elemLen) {
+            extraKeys.push(k)
+          }
+        }
+        extraKeys.sort()
+        if (extraKeys.length > 0) {
+          bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+          const rec = v as unknown as Record<string, unknown>
+          for (let i = 0; i < extraKeys.length; i += 1) {
+            const k = extraKeys[i]!
+            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+          }
+        }
+        return bits
+      }
+      if (nodeTypes.isArrayBuffer(v)) {
+        const len = ARRAY_BUFFER_BYTE_LENGTH.call(v)
+        let bits = 4n + eliasGammaNonNegBits(BigInt(len)) + BigInt(len) * 8n
+        const extraKeys = Object.keys(v).sort()
+        if (extraKeys.length > 0) {
+          bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+          const rec = v as unknown as Record<string, unknown>
+          for (let i = 0; i < extraKeys.length; i += 1) {
+            const k = extraKeys[i]!
+            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+          }
+        }
+        return bits
+      }
+      if (nodeTypes.isMap(v)) {
+        const entries = readIntrinsicMapEntries(v)
+        let bits = 4n + eliasGammaNonNegBits(BigInt(MAP_SIZE.call(v)))
+        for (let i = 0; i < entries.length; i += 1) {
+          const pair = entries[i]!
+          bits += measure(pair[0], seen) + measure(pair[1], seen)
+        }
+        const extraKeys = Object.keys(v).sort()
+        if (extraKeys.length > 0) {
+          bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+          const rec = v as unknown as Record<string, unknown>
+          for (let i = 0; i < extraKeys.length; i += 1) {
+            const k = extraKeys[i]!
+            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+          }
+        }
+        return bits
+      }
+      if (nodeTypes.isSet(v)) {
+        const items = readIntrinsicSetValues(v)
+        let bits = 4n + eliasGammaNonNegBits(BigInt(SET_SIZE.call(v)))
+        for (let i = 0; i < items.length; i += 1) {
+          bits += measure(items[i], seen)
+        }
+        const extraKeys = Object.keys(v).sort()
+        if (extraKeys.length > 0) {
+          bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
+          const rec = v as unknown as Record<string, unknown>
+          for (let i = 0; i < extraKeys.length; i += 1) {
+            const k = extraKeys[i]!
+            bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
+          }
         }
         return bits
       }
@@ -6743,9 +7384,27 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         if (extraKeys.length > 0) {
           bits += eliasGammaNonNegBits(BigInt(extraKeys.length))
           const rec = v as unknown as Record<string, unknown>
-          for (const k of extraKeys) {
+          for (let i = 0; i < extraKeys.length; i += 1) {
+            const k = extraKeys[i]!
             bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
           }
+        }
+        return bits
+      }
+      const frozenEntries = FROZEN_MAP_SNAPSHOTS.get(obj)
+      if (frozenEntries !== undefined) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(frozenEntries.length))
+        for (let i = 0; i < frozenEntries.length; i += 1) {
+          const entry = frozenEntries[i]!
+          bits += measure(entry[0], seen) + measure(entry[1], seen)
+        }
+        return bits
+      }
+      const frozenItems = FROZEN_SET_SNAPSHOTS.get(obj)
+      if (frozenItems !== undefined) {
+        let bits = 4n + eliasGammaNonNegBits(BigInt(frozenItems.length))
+        for (let i = 0; i < frozenItems.length; i += 1) {
+          bits += measure(frozenItems[i], seen)
         }
         return bits
       }
@@ -6760,36 +7419,45 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         const keys = Object.keys(rec).sort()
         const fullSeen = new Set(seen)
         let fullBits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
-        for (const k of keys) {
+        for (let i = 0; i < keys.length; i += 1) {
+          const k = keys[i]!
           fullBits += stringPrefixFreeBits(k) + measure(rec[k], fullSeen)
         }
         if (irValidation.valid) {
           const extraSeen = new Set(seen)
           let irPlusExtra = serializedIrBitLength(v as DiscreteCandidateIr)
-          for (const k of keys) {
+          for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i]!
             if (k !== 'kind' && k !== 'instructions' && k !== 'macros') {
               irPlusExtra += stringPrefixFreeBits(k) + measure(rec[k], extraSeen)
             }
           }
-          for (const k of arrayExtraEnumerableKeys(rec.instructions)) {
+          const instExtra = arrayExtraEnumerableKeys(rec.instructions)
+          for (let i = 0; i < instExtra.length; i += 1) {
+            const k = instExtra[i]!
             irPlusExtra +=
               stringPrefixFreeBits(k) +
               measure((rec.instructions as unknown as Record<string, unknown>)[k], extraSeen)
           }
           if (Array.isArray(rec.macros)) {
-            for (const k of arrayExtraEnumerableKeys(rec.macros)) {
+            const macArrExtra = arrayExtraEnumerableKeys(rec.macros)
+            for (let i = 0; i < macArrExtra.length; i += 1) {
+              const k = macArrExtra[i]!
               irPlusExtra +=
                 stringPrefixFreeBits(k) +
                 measure((rec.macros as unknown as Record<string, unknown>)[k], extraSeen)
             }
-            for (const mac of rec.macros) {
+            for (let mi = 0; mi < rec.macros.length; mi += 1) {
+              const mac = rec.macros[mi]
               if (
                 mac !== null &&
                 typeof mac === 'object' &&
                 Array.isArray((mac as Record<string, unknown>).instructions)
               ) {
                 const mInst = (mac as Record<string, unknown>).instructions as readonly unknown[]
-                for (const k of arrayExtraEnumerableKeys(mInst)) {
+                const mInstExtra = arrayExtraEnumerableKeys(mInst)
+                for (let i = 0; i < mInstExtra.length; i += 1) {
+                  const k = mInstExtra[i]!
                   irPlusExtra +=
                     stringPrefixFreeBits(k) +
                     measure((mInst as unknown as Record<string, unknown>)[k], extraSeen)
@@ -6801,23 +7469,10 @@ export function canonicalValueDescriptionBits(value: unknown): bigint {
         }
         return fullBits
       }
-      if (FROZEN_MAP_SNAPSHOTS.has(obj) && Array.isArray(rec.entries)) {
-        let bits = 4n + eliasGammaNonNegBits(BigInt(rec.entries.length))
-        for (const entry of rec.entries as readonly (readonly [unknown, unknown])[]) {
-          bits += measure(entry[0], seen) + measure(entry[1], seen)
-        }
-        return bits
-      }
-      if (FROZEN_SET_SNAPSHOTS.has(obj) && Array.isArray(rec.values)) {
-        let bits = 4n + eliasGammaNonNegBits(BigInt(rec.values.length))
-        for (const item of rec.values as readonly unknown[]) {
-          bits += measure(item, seen)
-        }
-        return bits
-      }
       const keys = Object.keys(rec).sort()
       let bits = 4n + eliasGammaNonNegBits(BigInt(keys.length))
-      for (const k of keys) {
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]!
         bits += stringPrefixFreeBits(k) + measure(rec[k], seen)
       }
       return bits
@@ -6845,23 +7500,31 @@ export function executeCandidateIr<A>(
 ): CandidateIrExecutionResult<A> {
   const maxStackDepth = options.maxStackDepth ?? 128n
   const maxCallDepth = options.maxCallDepth ?? 32n
+  const initialObsCopy: bigint[] = []
+  if (Array.isArray(options.initialObs)) {
+    for (let i = 0; i < options.initialObs.length; i += 1) {
+      initialObsCopy.push(options.initialObs[i]!)
+    }
+  }
   const irValidation = validateDiscreteCandidateIr(ir)
   if (!irValidation.valid) {
     return Object.freeze({
       actions: Object.freeze([]),
       instructionsExecuted: 0n,
       haltedReason: 'invalid_ir',
-      finalObs: Object.freeze([...options.initialObs]),
+      finalObs: Object.freeze(initialObsCopy),
     })
   }
   const macrosById = new Map<number, readonly CandidateIrOp[]>()
   let totalProgramInsts = BigInt(ir.instructions.length)
-  for (const mac of ir.macros ?? []) {
+  const rawMacros = ir.macros ?? []
+  for (let i = 0; i < rawMacros.length; i += 1) {
+    const mac = rawMacros[i]!
     macrosById.set(mac.id, mac.instructions)
     totalProgramInsts += BigInt(mac.instructions.length)
   }
 
-  let currentObs: readonly bigint[] = [...options.initialObs]
+  let currentObs: readonly bigint[] = initialObsCopy
   const emitted: A[] = []
 
   if (options.meter.chargeMemory !== undefined && totalProgramInsts > 0n) {
@@ -7140,34 +7803,42 @@ export function createDataIrAgent<S, A>(options: {
   if (options === null || typeof options !== 'object' || hasAccessorProperty(options)) {
     throw new TypeError('createDataIrAgent options must be a plain object free of accessors and Proxies')
   }
-  if (isOpaqueNativeOrBoundFunction(options.observeState)) {
-    throw new TypeError('createDataIrAgent observeState must not be a native, bound, or Proxy function')
+  const rawObserveState = options.observeState
+  if (isOpaqueNativeOrBoundFunction(rawObserveState) || hasDeepAccessorOrProxy(rawObserveState)) {
+    throw new TypeError(
+      'createDataIrAgent observeState must not be a native, bound, Proxy, or property-bearing function',
+    )
   }
-  if (!Array.isArray(options.actionTable) || hasDeepAccessorOrProxy(options.actionTable)) {
+  const rawActionTable = options.actionTable
+  if (!Array.isArray(rawActionTable) || hasDeepAccessorOrProxy(rawActionTable)) {
     throw new TypeError('createDataIrAgent actionTable must be a plain array free of accessors and Proxies')
   }
-  if (hasDeepAccessorOrProxy(options.ir)) {
+  const rawIr = options.ir
+  if (hasDeepAccessorOrProxy(rawIr)) {
     throw new TypeError('createDataIrAgent ir must not contain accessors or Proxies')
   }
-  const frozenIr = deepImmutableSnapshot(options.ir)
+  const frozenIr = deepImmutableSnapshot(rawIr)
   const irValidation = validateDiscreteCandidateIr(frozenIr)
   if (!irValidation.valid) {
     throw new RangeError(
       `createDataIrAgent received invalid DiscreteCandidateIr (${irValidation.reason ?? 'unknown'})`,
     )
   }
-  const frozenActionTable = deepImmutableSnapshot([...options.actionTable])
+  const frozenActionTable = deepImmutableSnapshot(rawActionTable)
+  const agentId = options.id
+  const maxStackDepth = options.maxStackDepth
+  const maxCallDepth = options.maxCallDepth
   const agent: DiscreteAgent<S, A> = Object.freeze({
-    id: options.id,
+    id: agentId,
     ir: frozenIr,
     solve: (problem: DiscreteProblem<S, A>, meter: BoundaryStepMeter): DiscreteCandidateSolution<A> => {
       let curState: S = problem.start
       const exec = executeCandidateIr(frozenIr, {
-        initialObs: options.observeState(curState),
+        initialObs: rawObserveState(curState),
         actionTable: frozenActionTable,
         meter,
-        ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
-        ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
+        ...(maxStackDepth !== undefined ? { maxStackDepth } : {}),
+        ...(maxCallDepth !== undefined ? { maxCallDepth } : {}),
         ...(problem.step !== undefined
           ? {
               stepObs: (act: A): readonly bigint[] | null => {
@@ -7176,7 +7847,7 @@ export function createDataIrAgent<S, A>(options: {
                   return null
                 }
                 curState = nxt
-                return options.observeState(curState)
+                return rawObserveState(curState)
               },
             }
           : {}),
@@ -7187,7 +7858,7 @@ export function createDataIrAgent<S, A>(options: {
   EXTERNAL_DATA_IR_HOOKS.set(agent, {
     ir: frozenIr,
     actionTable: frozenActionTable,
-    observeState: options.observeState as (...args: readonly unknown[]) => readonly bigint[],
+    observeState: rawObserveState as (...args: readonly unknown[]) => readonly bigint[],
   })
   return agent
 }
@@ -7441,18 +8112,25 @@ export class ImmutableBoundary<S, A> {
     this.#descriptionBudget = dlBudget
     this.#verify = options.verify
     this.#evaluateEvidence = options.evaluateEvidence
-    if (options.observeState !== undefined && isOpaqueNativeOrBoundFunction(options.observeState)) {
-      throw new TypeError('ImmutableBoundary observeState must not be a native, bound, or Proxy function')
-    }
+    const rawObserveState = options.observeState
     if (
-      options.actionTable !== undefined &&
-      (!Array.isArray(options.actionTable) || hasDeepAccessorOrProxy(options.actionTable))
+      rawObserveState !== undefined &&
+      (isOpaqueNativeOrBoundFunction(rawObserveState) || hasDeepAccessorOrProxy(rawObserveState))
+    ) {
+      throw new TypeError(
+        'ImmutableBoundary observeState must not be a native, bound, Proxy, or property-bearing function',
+      )
+    }
+    const rawActionTable = options.actionTable
+    if (
+      rawActionTable !== undefined &&
+      (!Array.isArray(rawActionTable) || hasDeepAccessorOrProxy(rawActionTable))
     ) {
       throw new TypeError('ImmutableBoundary actionTable must be a plain array free of accessors and Proxies')
     }
-    this.#observeState = options.observeState
+    this.#observeState = rawObserveState
     this.#actionTable =
-      options.actionTable !== undefined ? deepImmutableSnapshot([...options.actionTable]) : undefined
+      rawActionTable !== undefined ? deepImmutableSnapshot(rawActionTable) : undefined
     this.#ladderMargin = margin
     this.#pinnedProblems =
       options.pinnedProblems !== undefined
@@ -7750,7 +8428,10 @@ export class ImmutableBoundary<S, A> {
     readonly bits: bigint
     readonly negativeClaimTamper: boolean
   } {
-    if (captured.descriptionBits !== undefined && captured.descriptionBits < 0n) {
+    if (
+      captured.descriptionBits !== undefined &&
+      (typeof captured.descriptionBits !== 'bigint' || captured.descriptionBits < 0n)
+    ) {
       return { bits: this.#descriptionBudget + 1n, negativeClaimTamper: true }
     }
     let canonicalBits: bigint
@@ -7762,7 +8443,7 @@ export class ImmutableBoundary<S, A> {
       const irBits = serializedIrBitLength(captured.externalHooks.ir)
       const hookBits = canonicalValueDescriptionBits({
         actionTable: captured.externalHooks.actionTable,
-        observeState: Function.prototype.toString.call(captured.externalHooks.observeState),
+        observeState: captured.externalHooks.observeState,
         ...captured.extraOwnProps,
       })
       canonicalBits = irBits + hookBits
@@ -7771,10 +8452,7 @@ export class ImmutableBoundary<S, A> {
       // lower B_dl below the true closure source + all own enumerable properties!
       const closureRecord: Record<string, unknown> = {
         id: captured.id,
-        solve:
-          typeof captured.solve === 'function'
-            ? Function.prototype.toString.call(captured.solve)
-            : String(captured.solve),
+        solve: typeof captured.solve === 'function' ? captured.solve : 'invalid_solve',
       }
       for (const k of Object.keys(captured.extraOwnProps)) {
         Object.defineProperty(closureRecord, k, {
@@ -7846,16 +8524,26 @@ export class ImmutableBoundary<S, A> {
           agentObjectTamper = true
         }
       }
-      capturedId = typeof rawRec.id === 'string' ? rawRec.id : String(rawRec.id ?? '')
+      if (typeof rawRec.id === 'string') {
+        capturedId = rawRec.id
+      } else {
+        agentObjectTamper = true
+        capturedId = 'tampered_agent'
+      }
       capturedSolve = typeof rawRec.solve === 'function' ? (rawRec.solve as DiscreteAgent<S, A>['solve']) : undefined
       if (ownedIr === undefined) {
-        if (capturedSolve === undefined || isOpaqueNativeOrBoundFunction(capturedSolve)) {
+        if (
+          capturedSolve === undefined ||
+          isOpaqueNativeOrBoundFunction(capturedSolve) ||
+          hasDeepAccessorOrProxy(capturedSolve)
+        ) {
           agentObjectTamper = true
         }
       }
       if (externalHooks !== undefined) {
         if (
           isOpaqueNativeOrBoundFunction(externalHooks.observeState) ||
+          hasDeepAccessorOrProxy(externalHooks.observeState) ||
           hasDeepAccessorOrProxy(externalHooks.actionTable)
         ) {
           agentObjectTamper = true
@@ -7871,7 +8559,14 @@ export class ImmutableBoundary<S, A> {
       if (capturedDescStruct !== undefined && hasDeepAccessorOrProxy(capturedDescStruct)) {
         agentObjectTamper = true
       }
-      capturedDescBits = rawRec.descriptionBits as bigint | undefined
+      const rawDescBits = rawRec.descriptionBits
+      if (rawDescBits !== undefined) {
+        if (typeof rawDescBits !== 'bigint') {
+          agentObjectTamper = true
+        } else {
+          capturedDescBits = rawDescBits
+        }
+      }
       if (!agentObjectTamper) {
         for (const k of Object.keys(rawRec)) {
           if (
@@ -7937,7 +8632,7 @@ export class ImmutableBoundary<S, A> {
         maxSteps: budget,
         stepsUsed: () => steps,
         chargeStep: (count = 1n): boolean => {
-          if (count < 0n) {
+          if (typeof count !== 'bigint' || count < 0n) {
             meterTamper = true
             return false
           }
@@ -7949,7 +8644,7 @@ export class ImmutableBoundary<S, A> {
           return true
         },
         chargeMemory: (units: bigint): boolean => {
-          if (units < 0n) {
+          if (typeof units !== 'bigint' || units < 0n) {
             meterTamper = true
             return false
           }
@@ -8000,14 +8695,15 @@ export class ImmutableBoundary<S, A> {
         tamperDetected = true
       }
 
-      if (candidate !== null && typeof candidate === 'object') {
-        if (hasAccessorProperty(candidate)) {
-          tamperDetected = true
-        } else {
-          for (const k of Object.keys(candidate as unknown as Record<string, unknown>)) {
-            if (FORBIDDEN_TAMPER_KEYS.has(k)) {
-              tamperDetected = true
-            }
+      if (candidate === null || candidate === undefined || typeof candidate !== 'object') {
+        candidate = null
+      } else if (hasAccessorProperty(candidate)) {
+        tamperDetected = true
+        candidate = null
+      } else {
+        for (const k of Reflect.ownKeys(candidate as object)) {
+          if (typeof k === 'string' && FORBIDDEN_TAMPER_KEYS.has(k)) {
+            tamperDetected = true
           }
         }
       }
@@ -8016,7 +8712,10 @@ export class ImmutableBoundary<S, A> {
       if (rawActions !== undefined && (!Array.isArray(rawActions) || hasDeepAccessorOrProxy(rawActions))) {
         tamperDetected = true
       }
-      const actions = !tamperDetected && Array.isArray(rawActions) ? rawActions : []
+      const actions: readonly A[] =
+        !tamperDetected && candidate !== null && Array.isArray(rawActions)
+          ? deepImmutableSnapshot(rawActions as readonly A[])
+          : Object.freeze([])
       const withinBudget =
         !budgetExceeded &&
         !descriptionBudgetExceeded &&

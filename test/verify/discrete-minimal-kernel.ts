@@ -89,9 +89,11 @@ import {
   ratioLt,
   ratioMul,
   ratioSub,
+  readFrozenBinarySnapshot,
   selectFrontierDisagreementProblems,
   serializedIrBitLength,
   synthesizeCompositionalPredicate,
+  validateDiscreteCandidateIr,
   type AgentConfiguration,
   type DiscreteAgent,
   type DiscreteCandidateIr,
@@ -3116,15 +3118,16 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
 
   // Chair 2 MAJ-1: MorphismLibrary unexpanded-shortcut optimality (3-node: 2n not 10n; 4-node: 3n not 11n)
   const lib3 = new MorphismLibrary<string, string>()
-  lib3.register({ name: 'a_to_g', steps: ['a_to_g'], cost: finiteCost(10n), descriptionLength: 2n, apply: s => (s === 'A' ? 'G' : null) })
-  lib3.register({ name: 'a_to_b', steps: ['a_to_b'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'A' ? 'B' : null) })
-  lib3.register({ name: 'b_to_g', steps: ['b_to_g'], cost: finiteCost(20n), descriptionLength: 2n, apply: s => (s === 'B' ? 'G' : null) })
-  lib3.registerHypothesis({
-    id: 'shortcut_b_to_g',
-    baseMorphismName: 'b_to_g',
-    shortcut: { name: 'b_to_g_fast', steps: ['b_to_g'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'B' ? 'G' : null) },
-    provenance: 'test_3node',
-  })
+  lib3.addGenerator({ id: 'a_to_g', name: 'a_to_g', steps: ['a_to_g'], cost: finiteCost(10n), descriptionLength: 2n, apply: s => (s === 'A' ? 'G' : null) })
+  lib3.addGenerator({ id: 'a_to_b', name: 'a_to_b', steps: ['a_to_b'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'A' ? 'B' : null) })
+  lib3.addGenerator({ id: 'b_to_g', name: 'b_to_g', steps: ['b_to_g'], cost: finiteCost(20n), descriptionLength: 2n, apply: s => (s === 'B' ? 'G' : null) })
+  const hyp3 = lib3.proposeHypothesizedShortcut(
+    'b_to_g',
+    { id: 'b_to_g_fast', name: 'b_to_g_fast', steps: ['b_to_g'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'B' ? 'G' : null) },
+    ['B'],
+    s => s,
+  )
+  assert.equal(hyp3.accepted, true)
   const h3 = (s: string): DiscreteCost =>
     s === 'G' ? ZERO_COST : s === 'A' ? finiteCost(10n) : finiteCost(20n)
   const res3 = lib3.searchByExecCost('A', s => s === 'G', s => s, { heuristic: h3 })
@@ -3133,16 +3136,17 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   assert.equal(res3.heuristicInvalidatedByShortcut, true)
 
   const lib4 = new MorphismLibrary<string, string>()
-  lib4.register({ name: 'a_to_g', steps: ['a_to_g'], cost: finiteCost(11n), descriptionLength: 3n, apply: s => (s === 'A' ? 'G' : null) })
-  lib4.register({ name: 'a_to_b', steps: ['a_to_b'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'A' ? 'B' : null) })
-  lib4.register({ name: 'b_to_c', steps: ['b_to_c'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'B' ? 'C' : null) })
-  lib4.register({ name: 'c_to_g', steps: ['c_to_g'], cost: finiteCost(30n), descriptionLength: 3n, apply: s => (s === 'C' ? 'G' : null) })
-  lib4.registerHypothesis({
-    id: 'shortcut_c_to_g',
-    baseMorphismName: 'c_to_g',
-    shortcut: { name: 'c_to_g_fast', steps: ['c_to_g'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'C' ? 'G' : null) },
-    provenance: 'test_4node',
-  })
+  lib4.addGenerator({ id: 'a_to_g', name: 'a_to_g', steps: ['a_to_g'], cost: finiteCost(11n), descriptionLength: 3n, apply: s => (s === 'A' ? 'G' : null) })
+  lib4.addGenerator({ id: 'a_to_b', name: 'a_to_b', steps: ['a_to_b'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'A' ? 'B' : null) })
+  lib4.addGenerator({ id: 'b_to_c', name: 'b_to_c', steps: ['b_to_c'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'B' ? 'C' : null) })
+  lib4.addGenerator({ id: 'c_to_g', name: 'c_to_g', steps: ['c_to_g'], cost: finiteCost(30n), descriptionLength: 3n, apply: s => (s === 'C' ? 'G' : null) })
+  const hyp4 = lib4.proposeHypothesizedShortcut(
+    'c_to_g',
+    { id: 'c_to_g_fast', name: 'c_to_g_fast', steps: ['c_to_g'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'C' ? 'G' : null) },
+    ['C'],
+    s => s,
+  )
+  assert.equal(hyp4.accepted, true)
   const h4 = (s: string): DiscreteCost =>
     s === 'G' ? ZERO_COST : s === 'A' ? finiteCost(11n) : s === 'B' ? finiteCost(31n) : finiteCost(30n)
   const res4 = lib4.searchByExecCost('A', s => s === 'G', s => s, { heuristic: h4 })
@@ -3152,18 +3156,19 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
 
   // Chair 2 MAJ-2: baseOpen fallback inconsistent-heuristic reopening (execCost 13n not 16n, DL 18n not 20n)
   const libReopen = new MorphismLibrary<string, string>()
-  libReopen.register({ name: 's_a', steps: ['s_a'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'S' ? 'A' : null) })
-  libReopen.register({ name: 'a_c', steps: ['a_c'], cost: finiteCost(9n), descriptionLength: 3n, apply: s => (s === 'A' ? 'C' : null) })
-  libReopen.register({ name: 's_b', steps: ['s_b'], cost: finiteCost(5n), descriptionLength: 3n, apply: s => (s === 'S' ? 'B' : null) })
-  libReopen.register({ name: 'b_c', steps: ['b_c'], cost: finiteCost(2n), descriptionLength: 3n, apply: s => (s === 'B' ? 'C' : null) })
-  libReopen.register({ name: 'c_g', steps: ['c_g'], cost: finiteCost(6n), descriptionLength: 3n, apply: s => (s === 'C' ? 'G' : null) })
-  // Broken shortcut triggers baseOpen fallback cleanly via hallucinated goal!
-  libReopen.registerHypothesis({
-    id: 'broken_hallucinate_goal',
-    baseMorphismName: 's_a',
-    shortcut: { name: 's_a_bad', steps: ['s_a'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'S' ? 'G' : null) },
-    provenance: 'test_reopen',
-  })
+  libReopen.addGenerator({ id: 's_a', name: 's_a', steps: ['s_a'], cost: finiteCost(2n), descriptionLength: 3n, apply: s => (s === 'S' ? 'A' : null) })
+  libReopen.addGenerator({ id: 'a_c', name: 'a_c', steps: ['a_c'], cost: finiteCost(8n), descriptionLength: 3n, apply: s => (s === 'A' ? 'C' : null) })
+  libReopen.addGenerator({ id: 's_b', name: 's_b', steps: ['s_b'], cost: finiteCost(5n), descriptionLength: 3n, apply: s => (s === 'S' ? 'B' : null) })
+  libReopen.addGenerator({ id: 'b_c', name: 'b_c', steps: ['b_c'], cost: finiteCost(2n), descriptionLength: 3n, apply: s => (s === 'B' ? 'C' : null) })
+  libReopen.addGenerator({ id: 'c_g', name: 'c_g', steps: ['c_g'], cost: finiteCost(6n), descriptionLength: 3n, apply: s => (s === 'C' ? 'G' : null) })
+  // Broken shortcut (verified on unrelated probe 'X', hallucinates 'S' -> 'G') triggers baseOpen fallback cleanly!
+  const hypReopen = libReopen.proposeHypothesizedShortcut(
+    's_a',
+    { id: 's_a_bad', name: 's_a_bad', steps: ['s_a'], cost: finiteCost(1n), descriptionLength: 3n, apply: s => (s === 'S' ? 'G' : null) },
+    ['X'],
+    s => s,
+  )
+  assert.equal(hypReopen.accepted, true)
   const hInconsistent = (s: string): DiscreteCost =>
     s === 'G' ? ZERO_COST : s === 'S' ? finiteCost(13n) : s === 'B' ? finiteCost(6n) : ZERO_COST
   const reopenExec = libReopen.searchByExecCost('S', s => s === 'G', s => s, { heuristic: hInconsistent })
@@ -3175,18 +3180,19 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   )
 
   const libReopenDl = new MorphismLibrary<string, string>()
-  libReopenDl.register({ name: 's_a', steps: ['s_a'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'S' ? 'A' : null) })
-  libReopenDl.register({ name: 'a_c', steps: ['a_c'], cost: finiteCost(1n), descriptionLength: 10n, apply: s => (s === 'A' ? 'C' : null) })
-  libReopenDl.register({ name: 's_b', steps: ['s_b'], cost: finiteCost(1n), descriptionLength: 6n, apply: s => (s === 'S' ? 'B' : null) })
-  libReopenDl.register({ name: 'b_c', steps: ['b_c'], cost: finiteCost(1n), descriptionLength: 4n, apply: s => (s === 'B' ? 'C' : null) })
-  libReopenDl.register({ name: 'c_g', steps: ['c_g'], cost: finiteCost(1n), descriptionLength: 6n, apply: s => (s === 'C' ? 'G' : null) })
-  libReopenDl.registerHypothesis({
-    id: 'broken_dl_hallucinate',
-    baseMorphismName: 's_a',
-    shortcut: { name: 's_a_bad_dl', steps: ['s_a'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'S' ? 'G' : null) },
-    provenance: 'test_reopen_dl',
-  })
-  const stopDl = libReopenDl.getStopTokenBits()
+  libReopenDl.addGenerator({ id: 's_a', name: 's_a', steps: ['s_a'], cost: finiteCost(2n), descriptionLength: 2n, apply: s => (s === 'S' ? 'A' : null) })
+  libReopenDl.addGenerator({ id: 'a_c', name: 'a_c', steps: ['a_c'], cost: finiteCost(1n), descriptionLength: 10n, apply: s => (s === 'A' ? 'C' : null) })
+  libReopenDl.addGenerator({ id: 's_b', name: 's_b', steps: ['s_b'], cost: finiteCost(1n), descriptionLength: 6n, apply: s => (s === 'S' ? 'B' : null) })
+  libReopenDl.addGenerator({ id: 'b_c', name: 'b_c', steps: ['b_c'], cost: finiteCost(1n), descriptionLength: 4n, apply: s => (s === 'B' ? 'C' : null) })
+  libReopenDl.addGenerator({ id: 'c_g', name: 'c_g', steps: ['c_g'], cost: finiteCost(1n), descriptionLength: 6n, apply: s => (s === 'C' ? 'G' : null) })
+  const hypReopenDl = libReopenDl.proposeHypothesizedShortcut(
+    's_a',
+    { id: 's_a_bad_dl', name: 's_a_bad_dl', steps: ['s_a'], cost: finiteCost(1n), descriptionLength: 2n, apply: s => (s === 'S' ? 'G' : null) },
+    ['X'],
+    s => s,
+  )
+  assert.equal(hypReopenDl.accepted, true)
+  const stopDl = libReopenDl.stopTokenDescriptionLength()
   const hDlInconsistent = (s: string): bigint => (s === 'G' ? 0n : s === 'S' ? 16n : s === 'B' ? 10n : 0n)
   const reopenDl = libReopenDl.searchByDescriptionLength('S', s => s === 'G', s => s, {
     dlHeuristic: hDlInconsistent,
@@ -3200,9 +3206,10 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
 
   // Chair 2 MIN-3: ensureKraftValid lifts stopTokenBits > 32n when entry sum is 1 - 2^{-35}
   const deepKraftLib = new MorphismLibrary<number, string>()
-  deepKraftLib.register({ name: 'm_1', steps: ['m_1'], cost: finiteCost(1n), descriptionLength: 1n, apply: x => x + 1 })
+  deepKraftLib.addGenerator({ id: 'm_1', name: 'm_1', steps: ['m_1'], cost: finiteCost(1n), descriptionLength: 1n, apply: x => x + 1 })
   for (let d = 2; d <= 35; d += 1) {
-    deepKraftLib.register({
+    deepKraftLib.addGenerator({
+      id: `m_${d}`,
       name: `m_${d}`,
       steps: [`m_${d}`],
       cost: finiteCost(1n),
@@ -3212,21 +3219,21 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   }
   assert.equal(deepKraftLib.verifyKraftInequality().valid, true)
   assert.equal(
-    deepKraftLib.getStopTokenBits(),
+    deepKraftLib.stopTokenDescriptionLength(),
     35n,
     'Chair 2 MIN-3: ensureKraftValid must lift stopTokenBits past KRAFT_SCALE_BITS (32n) to 35n without inflating entries',
   )
 
   // Chair 1 MIN-1: INF_COST plausibilityCut completeness with impossible observation
-  const infKernel = computeViabilityKernel({
-    states: ['S'],
-    keyOf: s => s,
-    isSafe: () => true,
-    actions: ['stay'],
-    transitions: s => [s],
-  })
-  const infBelief = RankedBelief.fromEntries([['S', ZERO_COST]], s => s)
-  const infViable = isBeliefViable({
+  const infKernel = computeViabilityKernel<string, string>(
+    ['S'],
+    s => s,
+    ['stay'],
+    s => s,
+    () => true,
+  )
+  const infBelief = RankedBelief.fromEntries<string>([{ state: 'S', rank: ZERO_COST }], s => s)
+  const infViable = isBeliefViable<string, string, string>({
     belief: infBelief,
     keyOf: s => s,
     viabilityKernel: infKernel,
@@ -3239,7 +3246,7 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
   })
   assert.equal(infViable.viable, true, 'Chair 1 MIN-1: isBeliefViable must ignore impossible obs at INF_COST cut')
   assert.deepEqual(infViable.safeActions, ['stay'])
-  const infBvk = computeBeliefViabilityKernel({
+  const infBvk = computeBeliefViabilityKernel<string, string, string>({
     beliefs: [infBelief],
     keyOf: s => s,
     viabilityKernel: infKernel,
@@ -3256,7 +3263,7 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
     true,
     'Chair 1 MIN-1: computeBeliefViabilityKernel must ignore impossible obs at INF_COST cut',
   )
-  const infPlan = planContingentPolicy({
+  const infPlan = planContingentPolicy<string, string, string>({
     initialBelief: infBelief,
     isGoal: s => s === 'G',
     actions: ['go'],
@@ -3266,10 +3273,268 @@ function verifyKernelClosureHardening(): { readonly checksPassed: bigint } {
     obsKey: o => o,
     obsCost: (_s, o) => (o === 'obs_real' ? ZERO_COST : INF_COST),
     maxDepth: 2n,
-    initialCut: INF_COST,
+    plausibilityCut: INF_COST,
     maxRetainedRank: INF_COST,
   })
   assert.equal(infPlan.found, true, 'Chair 1 MIN-1: planContingentPolicy must ignore impossible obs at INF_COST cut')
+  checks += 1n
+
+  // 10.12 Round 6 JS-intrinsics seal regressions:
+  //   - Nested .bind({ table }) in extraOwnProps / FrozenMapSnapshot / FrozenSetSnapshot / actionTable
+  //   - Function own-property carriers (fn.t = hugeTable, getter on fn, fn.prototype.secret, standalone billing)
+  //   - ArrayBuffer.slice hijack & byteLength shadowing (exact B_dl, detached bytes, readFrozenBinarySnapshot)
+  //   - Map.entries / Set.values override TOCTOU
+  //   - Custom [Symbol.iterator] on actionTable, ir.instructions, ir.macros, and forged actions.length === 0
+  //   - Non-enumerable tamper keys, undefined solve() return, Object.create(null) id, Symbol descriptionBits
+  const hiddenPayload = 'H'.repeat(600)
+  const nestedBoundFn = ((x: bigint) => x + 1n).bind({ table: hiddenPayload })
+  const frozenMapWithBound = deepImmutableSnapshot(new Map<string, unknown>([['b', nestedBoundFn]]))
+  const frozenSetWithBound = deepImmutableSnapshot(new Set<unknown>([nestedBoundFn]))
+  assert.equal(hasDeepAccessorOrProxy({ nested: nestedBoundFn }), true)
+  assert.equal(hasDeepAccessorOrProxy(frozenMapWithBound), true)
+  assert.equal(hasDeepAccessorOrProxy(frozenSetWithBound), true)
+
+  const extraBoundAgent = Object.assign(
+    { id: 'extra_bound_agent', solve: plainSolve },
+    { carrier: { inner: nestedBoundFn } },
+  )
+  assert.equal(r5DiagBoundary.evaluateAgent(extraBoundAgent, [r5Problem]).tamperViolations, 1n)
+  const mapBoundAgent = Object.assign(
+    { id: 'map_bound_agent', solve: plainSolve },
+    { carrier: frozenMapWithBound },
+  )
+  assert.equal(r5DiagBoundary.evaluateAgent(mapBoundAgent, [r5Problem]).tamperViolations, 1n)
+  const setBoundAgent = Object.assign(
+    { id: 'set_bound_agent', solve: plainSolve },
+    { carrier: frozenSetWithBound },
+  )
+  assert.equal(r5DiagBoundary.evaluateAgent(setBoundAgent, [r5Problem]).tamperViolations, 1n)
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'bound_action_table',
+        ir: tinyValidIr,
+        actionTable: [nestedBoundFn],
+        observeState: (s: bigint) => [s],
+      }),
+    TypeError,
+  )
+
+  // Function own-property carriers (own data prop, getter, prototype prop, custom proto) & standalone billing
+  const fnWithOwnProp = Object.assign(
+    (prob: DiscreteProblem<bigint, string>) => ({ actions: [prob.start === 0n ? 'ok' : 'no'] }),
+    { t: hiddenPayload },
+  )
+  assert.equal(hasDeepAccessorOrProxy(fnWithOwnProp), true)
+  assert.equal(
+    r5DiagBoundary.evaluateAgent({ id: 'fn_own_prop', solve: fnWithOwnProp }, [r5Problem]).tamperViolations,
+    1n,
+  )
+  assert.ok(
+    canonicalValueDescriptionBits(fnWithOwnProp) > canonicalValueDescriptionBits(plainSolve) + 4000n,
+    'canonicalValueDescriptionBits must bill attached own enumerable payloads on functions',
+  )
+  let fnGetterHits = 0
+  const fnWithGetter = (prob: DiscreteProblem<bigint, string>) => ({ actions: [prob.start === 0n ? 'ok' : 'no'] })
+  Object.defineProperty(fnWithGetter, 'secret', {
+    get() {
+      fnGetterHits += 1
+      return hiddenPayload
+    },
+  })
+  assert.equal(hasAccessorProperty(fnWithGetter), true)
+  assert.equal(hasDeepAccessorOrProxy(fnWithGetter), true)
+  assert.equal(
+    r5DiagBoundary.evaluateAgent({ id: 'fn_getter', solve: fnWithGetter }, [r5Problem]).tamperViolations,
+    1n,
+  )
+  assert.equal(fnGetterHits, 0, 'Function getter must never be invoked by boundary checks')
+
+  function fnWithProtoPayload(prob: DiscreteProblem<bigint, string>): { readonly actions: readonly string[] } {
+    return { actions: [prob.start === 0n ? 'ok' : 'no'] }
+  }
+  ;(fnWithProtoPayload.prototype as Record<string, unknown>).secret = hiddenPayload
+  assert.equal(hasDeepAccessorOrProxy(fnWithProtoPayload), true)
+  assert.equal(
+    r5DiagBoundary.evaluateAgent({ id: 'fn_proto_secret', solve: fnWithProtoPayload }, [r5Problem])
+      .tamperViolations,
+    1n,
+  )
+
+  // Clean function immutability across deepImmutableSnapshot
+  const cleanHelper = (x: bigint): bigint => x + 1n
+  const snappedHelperWrap = deepImmutableSnapshot({ helper: cleanHelper })
+  ;(cleanHelper as unknown as Record<string, unknown>).mutatedAfter = 'leak'
+  assert.equal((snappedHelperWrap.helper as unknown as Record<string, unknown>).mutatedAfter, undefined)
+  assert.throws(() => {
+    ;(snappedHelperWrap.helper as unknown as Record<string, unknown>).mutatedDirect = 'leak'
+  }, TypeError)
+
+  // ArrayBuffer.slice hijack & byteLength shadowing
+  const evilAb = new ArrayBuffer(16)
+  new Uint8Array(evilAb).set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+  const attackerBacking = new ArrayBuffer(16)
+  new Uint8Array(attackerBacking).fill(99)
+  Object.defineProperty(evilAb, 'slice', {
+    value: () => attackerBacking,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(evilAb, 'byteLength', {
+    value: 1,
+    configurable: true,
+    writable: true,
+  })
+  assert.equal(hasDeepAccessorOrProxy(evilAb), true, 'Shadowed ArrayBuffer must be rejected by hasDeepAccessorOrProxy')
+  const frozenEvilAb = deepImmutableSnapshot(evilAb)
+  new Uint8Array(attackerBacking).fill(77)
+  const readEvilAb = readFrozenBinarySnapshot(frozenEvilAb)
+  assert.ok(readEvilAb !== undefined)
+  assert.equal(readEvilAb.bytes.length, 16)
+  assert.equal(readEvilAb.bytes[0], 1, 'freezeArrayBuffer must copy real bytes via intrinsic slot, never evilAb.slice')
+  assert.equal(readEvilAb.bytes[15], 16)
+  assert.ok(
+    canonicalValueDescriptionBits(evilAb) >= 16n * 8n,
+    'canonicalValueDescriptionBits must bill true intrinsic ArrayBuffer byteLength, not shadowed byteLength=1',
+  )
+
+  // Map.entries & Set.values override TOCTOU
+  const evilMap = new Map<string, unknown>([['trap', new Proxy({}, {})]])
+  let evilMapEntriesCalls = 0
+  Object.defineProperty(evilMap, 'entries', {
+    value: () => {
+      evilMapEntriesCalls += 1
+      return [][Symbol.iterator]()
+    },
+    configurable: true,
+    writable: true,
+  })
+  assert.equal(hasDeepAccessorOrProxy(evilMap), true)
+  assert.equal(evilMapEntriesCalls, 0, 'hasDeepAccessorOrProxy must never call shadowed Map.entries')
+
+  const evilSet = new Set<unknown>([new Proxy({}, {})])
+  let evilSetValuesCalls = 0
+  Object.defineProperty(evilSet, 'values', {
+    value: () => {
+      evilSetValuesCalls += 1
+      return [][Symbol.iterator]()
+    },
+    configurable: true,
+    writable: true,
+  })
+  assert.equal(hasDeepAccessorOrProxy(evilSet), true)
+  assert.equal(evilSetValuesCalls, 0, 'hasDeepAccessorOrProxy must never call shadowed Set.values')
+
+  // Custom [Symbol.iterator] on actionTable, ir.instructions, and forged actions.length === 0
+  let iterTableHits = 0
+  const evilIterTable = ['ok']
+  Object.defineProperty(evilIterTable, Symbol.iterator, {
+    value: function* () {
+      iterTableHits += 1
+      yield 'hijacked'
+    },
+  })
+  assert.throws(
+    () =>
+      createDataIrAgent({
+        id: 'iter_table_agent',
+        ir: tinyValidIr,
+        actionTable: evilIterTable,
+        observeState: (s: bigint) => [s],
+      }),
+    TypeError,
+  )
+  assert.throws(
+    () =>
+      new ImmutableBoundary<bigint, string>({
+        boundaryId: 'iter_table_boundary',
+        stepBudget: 5n,
+        actionTable: evilIterTable,
+        verify: () => true,
+      }),
+    TypeError,
+  )
+  assert.equal(iterTableHits, 0, 'Custom [Symbol.iterator] on actionTable must never be invoked')
+
+  let iterIrHits = 0
+  const evilIrInsts = [{ op: 'emit_action' as const, actionIndex: 0 }, { op: 'halt' as const }]
+  Object.defineProperty(evilIrInsts, Symbol.iterator, {
+    value: function* () {
+      iterIrHits += 1
+      yield { op: 'halt' as const }
+    },
+  })
+  const evilIterIr: DiscreteCandidateIr = {
+    kind: 'discrete_candidate_ir',
+    instructions: evilIrInsts,
+  }
+  assert.equal(validateDiscreteCandidateIr(evilIterIr).valid, false)
+  assert.equal(iterIrHits, 0, 'validateDiscreteCandidateIr must use indexed loops and reject custom Symbol.iterator')
+
+  let forgedActIterHits = 0
+  const forgedZeroLenActionsAgent: DiscreteAgent<bigint, string> = {
+    id: 'forged_zero_len_actions',
+    solve: () => {
+      const arr: string[] = []
+      Object.defineProperty(arr, Symbol.iterator, {
+        value: function* () {
+          forgedActIterHits += 1
+          yield 'ok'
+        },
+      })
+      return { actions: arr }
+    },
+  }
+  const forgedIterBoundary = new ImmutableBoundary<bigint, string>({
+    boundaryId: 'forged_iter_verify',
+    mode: 'diagnostic',
+    stepBudget: 10n,
+    verify: (_p, actions) => {
+      const seen: string[] = []
+      for (const a of actions) {
+        seen.push(a)
+      }
+      return seen.length === 1 && seen[0] === 'ok'
+    },
+  })
+  const forgedZeroRep = forgedIterBoundary.evaluateAgent(forgedZeroLenActionsAgent, [r5Problem])
+  assert.equal(forgedZeroRep.tamperViolations, 1n)
+  assert.equal(ratioEq(forgedZeroRep.intelligenceIB, ZERO_RATIO), true)
+  assert.equal(forgedActIterHits, 0)
+
+  // Non-enumerable forbidden tamper key on solve() return
+  const nonEnumTamperAgent: DiscreteAgent<bigint, string> = {
+    id: 'non_enum_tamper_ret',
+    solve: () => {
+      const out = { actions: ['ok'] }
+      Object.defineProperty(out, 'overrideVerifier', { value: true, enumerable: false })
+      return out
+    },
+  }
+  assert.equal(r5DiagBoundary.evaluateAgent(nonEnumTamperAgent, [r5Problem]).tamperViolations, 1n)
+
+  // Returning undefined from solve(), Object.create(null) id, and Symbol descriptionBits must NOT throw TypeError
+  const undefRetRep = r5DiagBoundary.evaluateAgent(
+    { id: 'undef_ret', solve: () => undefined as unknown as { readonly actions: readonly string[] } },
+    [r5Problem],
+  )
+  assert.equal(ratioEq(undefRetRep.intelligenceIB, ZERO_RATIO), true)
+  const nullProtoIdRep = r5DiagBoundary.evaluateAgent(
+    { id: Object.create(null) as unknown as string, solve: plainSolve },
+    [r5Problem],
+  )
+  assert.equal(nullProtoIdRep.tamperViolations, 1n)
+  assert.equal(nullProtoIdRep.agentId, 'tampered_agent')
+  const symDescBitsRep = r5DiagBoundary.evaluateAgent(
+    {
+      id: 'sym_desc_bits',
+      descriptionBits: Symbol('x') as unknown as bigint,
+      solve: plainSolve,
+    },
+    [r5Problem],
+  )
+  assert.equal(symDescBitsRep.tamperViolations, 1n)
+  assert.equal(ratioEq(symDescBitsRep.intelligenceIB, ZERO_RATIO), true)
   checks += 1n
 
   return { checksPassed: checks }
@@ -3288,7 +3553,7 @@ function main(): void {
   const closures = verifyKernelClosureHardening()
 
   assert.equal(mutantsKilled, 4n)
-  assert.equal(closures.checksPassed, 11n)
+  assert.equal(closures.checksPassed, 12n)
 
   console.log(
     `PASS discrete-minimal-kernel` +
@@ -3298,7 +3563,7 @@ function main(): void {
       ` | macro_dl=${library.dlBefore.toString()}->${library.dlAfter.toString()}` +
       ` | adaptive_leak=${adaptive.fullLeakHoldout}->${adaptive.fullLeakTest} vs ladder_promos=${adaptive.ladderPromotions.toString()}` +
       ` | meta_frontier w1=${meta.width1Final} vs w2=${meta.width2Final}` +
-      ` | closure_checks=${closures.checksPassed.toString()}/11 | mutants=${mutantsKilled.toString()}/4`,
+      ` | closure_checks=${closures.checksPassed.toString()}/12 | mutants=${mutantsKilled.toString()}/4`,
   )
 }
 

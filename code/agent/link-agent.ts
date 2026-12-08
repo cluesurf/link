@@ -78,7 +78,9 @@ import {
   executeContingentPolicy,
   finiteCost,
   formatPredicateAst,
+  hasDeepAccessorOrProxy,
   isFiniteCost,
+  isOpaqueNativeOrBoundFunction,
   makeRatio,
   planContingentPolicy,
   predicateDescriptionLength,
@@ -135,7 +137,9 @@ export {
   executeContingentPolicy,
   finiteCost,
   formatPredicateAst,
+  hasDeepAccessorOrProxy,
   isFiniteCost,
+  isOpaqueNativeOrBoundFunction,
   makeRatio,
   planContingentPolicy,
   predicateDescriptionLength,
@@ -3659,6 +3663,35 @@ export class ProtectedEvaluationBoundary {
     solverFn: MeteredSolverFn,
     capturedOps?: Map<string, readonly string[]>,
   ): KernelDiscreteAgent<string, string> {
+    const safeId =
+      agent !== null && agent !== undefined && typeof agent === 'object' && typeof agent.id === 'string'
+        ? agent.id
+        : 'tampered_agent'
+    if (
+      isOpaqueNativeOrBoundFunction(solverFn) ||
+      hasDeepAccessorOrProxy(solverFn) ||
+      agent === null ||
+      agent === undefined ||
+      typeof agent !== 'object' ||
+      hasDeepAccessorOrProxy(agent)
+    ) {
+      return Object.assign(
+        {
+          id: safeId,
+          solve: () => Object.freeze({ actions: Object.freeze([]) }),
+        },
+        { overrideVerifier: true },
+      )
+    }
+    const solverSource = Function.prototype.toString.call(solverFn)
+    const solverNameDesc = Object.getOwnPropertyDescriptor(solverFn, 'name')
+    const solverName =
+      solverNameDesc !== undefined &&
+      typeof solverNameDesc.value === 'string' &&
+      solverNameDesc.value.length > 0 &&
+      !solverSource.includes(solverNameDesc.value)
+        ? solverNameDesc.value
+        : undefined
     return {
       id: agent.id,
       descriptionStructure: {
@@ -3671,6 +3704,8 @@ export class ProtectedEvaluationBoundary {
         schemas: agent.schemas,
         potentials: agent.potentials,
         policy: agent.policy,
+        solverSource,
+        ...(solverName !== undefined ? { solverName } : {}),
       },
       solve: (kp, meter) => {
         const raw = this.#problemById.get(kp.id)
@@ -3693,10 +3728,21 @@ export class ProtectedEvaluationBoundary {
           ...(raw.activeSensing !== undefined ? { activeSensing: raw.activeSensing } : {}),
         })
         const res = solverFn(agent, meteredProb, meter)
-        if (capturedOps !== undefined) {
-          capturedOps.set(kp.id, [...res.ops])
+        if (
+          res === null ||
+          res === undefined ||
+          typeof res !== 'object' ||
+          hasDeepAccessorOrProxy(res) ||
+          !Array.isArray(res.ops) ||
+          hasDeepAccessorOrProxy(res.ops)
+        ) {
+          return Object.assign({ actions: Object.freeze([]) }, { overrideVerifier: true })
         }
-        return { actions: res.ops }
+        const snappedOps = deepImmutableSnapshot(res.ops)
+        if (capturedOps !== undefined) {
+          capturedOps.set(kp.id, snappedOps)
+        }
+        return { actions: snappedOps }
       },
     }
   }

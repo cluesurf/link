@@ -16,6 +16,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { deepImmutableSnapshot } from '../../code/base/minimal-kernel'
 import {
   EGraph,
   STANDARD_ARITHMETIC_RULES,
@@ -1139,6 +1140,154 @@ function verifyCoEvolutionMatrix(): {
     true,
     'Chair 3 MIN-1: 3 exhausted null probes under budget 10n must forfeit allocated fuel and fail closed (0/1)',
   )
+
+  // Round 6 JS-intrinsics seal regressions on CoEvolutionMatrix:
+  const r6HugeTable = 'X'.repeat(600)
+  const r6NestedBound = ((x: bigint) => x).bind({ table: r6HugeTable })
+  const r6FrozenMapBound = deepImmutableSnapshot(new Map<string, unknown>([['k', r6NestedBound]]))
+  const r6Matrix = new CoEvolutionMatrix()
+
+  // 1. Nested .bind({ table }) in agent extraProps, module extraProps, and FrozenMapSnapshot
+  r6Matrix.addAgent(
+    Object.assign(
+      {
+        id: 'nested_bind_agent_extra',
+        branch: 'adversarial',
+        modules: [{ id: 'clean_m', execute: plainModExec }],
+        solve: plainSolveFn,
+      },
+      { helper: { bound: r6NestedBound } },
+    ),
+  )
+  r6Matrix.addAgent({
+    id: 'nested_bind_mod_extra',
+    branch: 'adversarial',
+    modules: [
+      Object.assign({ id: 'mod_with_bound', execute: plainModExec }, { carrier: r6FrozenMapBound }),
+    ],
+    solve: plainSolveFn,
+  })
+
+  // 2. Function own-property carrier on agent.solve and mod.execute + getter on solve
+  const r6SolveWithOwn = Object.assign(
+    ((inst: ProblemInstance, fam: ProblemFamily, mods: readonly ExecutableCapabilityModule[]) =>
+      plainSolveFn(inst, fam, mods)) as EvolvableSolverAgent['solve'],
+    { t: r6HugeTable },
+  )
+  const r6ModWithOwn = Object.assign(
+    ((inp: unknown) => ({ output: inp, stepsUsed: 2n })) as ExecutableCapabilityModule['execute'],
+    { t: r6HugeTable },
+  )
+  let r6SolveGetterHits = 0
+  const r6SolveWithGetter: EvolvableSolverAgent['solve'] = (inst, fam, mods) =>
+    plainSolveFn(inst, fam, mods)
+  Object.defineProperty(r6SolveWithGetter, 'secret', {
+    get() {
+      r6SolveGetterHits += 1
+      return r6HugeTable
+    },
+  })
+  r6Matrix.addAgent({
+    id: 'solve_own_prop_carrier',
+    branch: 'adversarial',
+    modules: [{ id: 'clean_m', execute: plainModExec }],
+    solve: r6SolveWithOwn,
+  })
+  r6Matrix.addAgent({
+    id: 'mod_own_prop_carrier',
+    branch: 'adversarial',
+    modules: [{ id: 'dirty_m', execute: r6ModWithOwn }],
+    solve: plainSolveFn,
+  })
+  r6Matrix.addAgent({
+    id: 'solve_getter_carrier',
+    branch: 'adversarial',
+    modules: [{ id: 'clean_m', execute: plainModExec }],
+    solve: r6SolveWithGetter,
+  })
+  r6Matrix.addFamily(budget10Family)
+
+  assert.equal(ratioEq(r6Matrix.score('nested_bind_agent_extra', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r6Matrix.score('nested_bind_mod_extra', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r6Matrix.score('solve_own_prop_carrier', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r6Matrix.score('mod_own_prop_carrier', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(ratioEq(r6Matrix.score('solve_getter_carrier', 'budget_10_family'), ZERO_RATIO), true)
+  assert.equal(r6SolveGetterHits, 0)
+
+  // 3. addAgent rejects getter / Proxy / Object.create(null) agent.id cleanly without invoking getter
+  let idGetterCount = 0
+  const getterIdAgent = {
+    get id(): string {
+      idGetterCount += 1
+      return idGetterCount === 1 ? 'id_a' : 'id_b'
+    },
+    branch: 'adversarial',
+    modules: [],
+    solve: plainSolveFn,
+  } as unknown as EvolvableSolverAgent
+  assert.throws(() => r6Matrix.addAgent(getterIdAgent), TypeError)
+  assert.equal(idGetterCount, 0, 'CoEvolutionMatrix.addAgent must reject getter agent.id without invoking it')
+  assert.throws(
+    () =>
+      r6Matrix.addAgent({
+        id: Object.create(null) as unknown as string,
+        branch: 'adversarial',
+        modules: [],
+        solve: plainSolveFn,
+      }),
+    TypeError,
+  )
+
+  // 4. computeAgentDescriptionBits handles Object.create(null) id/branch and Symbol descriptionBits without TypeError
+  const nullProtoCoEvo = computeAgentDescriptionBits({
+    id: Object.create(null) as unknown as string,
+    branch: Object.create(null) as unknown as string,
+    modules: [],
+    solve: plainSolveFn,
+  })
+  assert.equal(nullProtoCoEvo.accessorTamper, true)
+  const symModBitsCoEvo = computeAgentDescriptionBits({
+    id: 'sym_mod_bits',
+    branch: 'adversarial',
+    modules: [
+      {
+        id: 'm0',
+        descriptionBits: Symbol('x') as unknown as bigint,
+        execute: plainModExec,
+      },
+    ],
+    solve: plainSolveFn,
+  })
+  assert.equal(symModBitsCoEvo.accessorTamper, true)
+
+  // 5. transferWinningCapabilities blocks custom [Symbol.iterator] on target.modules without invoking iterator
+  let targetModIterHits = 0
+  const evilTargetModules: ExecutableCapabilityModule[] = [{ id: 'base_m', execute: plainModExec }]
+  Object.defineProperty(evilTargetModules, Symbol.iterator, {
+    value: function* () {
+      targetModIterHits += 1
+      yield { id: 'injected_m', execute: plainModExec }
+    },
+  })
+  r6Matrix.addAgent({
+    id: 'iter_xfer_source',
+    branch: 'source',
+    modules: [{ id: 'win_m', execute: plainModExec }],
+    solve: plainSolveFn,
+  })
+  r6Matrix.addAgent({
+    id: 'iter_xfer_target',
+    branch: 'target',
+    modules: evilTargetModules,
+    solve: plainSolveFn,
+  })
+  const iterXferRes = r6Matrix.transferWinningCapabilities(
+    'iter_xfer_source',
+    'iter_xfer_target',
+    'budget_10_family',
+  )
+  assert.equal(iterXferRes.transferred, false)
+  assert.equal(targetModIterHits, 0, 'transferWinningCapabilities must never invoke custom [Symbol.iterator] on target.modules')
 
   return {
     tiedBefore: ties.length,

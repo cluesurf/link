@@ -32,6 +32,8 @@ import {
   isFrozenMapSnapshot,
   isFrozenSetSnapshot,
   isFrozenTypedArraySnapshot,
+  isIntrinsicMap,
+  isIntrinsicSet,
   isOpaqueNativeOrBoundFunction,
   makeRatio,
   ratioAdd,
@@ -48,6 +50,11 @@ import {
   ratioMul,
   ratioSub,
   readFrozenBinarySnapshot,
+  readFrozenMapEntries,
+  readFrozenSetValues,
+  readIntrinsicBinaryBytes,
+  readIntrinsicMapEntries,
+  readIntrinsicSetValues,
   serializedIrBitLength,
   validateDiscreteCandidateIr,
   type BoundaryMode,
@@ -77,6 +84,8 @@ export {
   isFrozenMapSnapshot,
   isFrozenSetSnapshot,
   isFrozenTypedArraySnapshot,
+  isIntrinsicMap,
+  isIntrinsicSet,
   isOpaqueNativeOrBoundFunction,
   makeRatio,
   ratioAdd,
@@ -93,6 +102,11 @@ export {
   ratioMul,
   ratioSub,
   readFrozenBinarySnapshot,
+  readFrozenMapEntries,
+  readFrozenSetValues,
+  readIntrinsicBinaryBytes,
+  readIntrinsicMapEntries,
+  readIntrinsicSetValues,
   serializedIrBitLength,
   type BoundaryMode,
   type BoundaryStepMeter,
@@ -159,6 +173,24 @@ export interface ArtifactStoreSnapshot {
   readonly versionsById: Readonly<Record<string, readonly Artifact[]>>
 }
 
+function copyStringArrayIndexed(arr: unknown, label: string): string[] {
+  if (arr === undefined) {
+    return []
+  }
+  if (!Array.isArray(arr) || hasDeepAccessorOrProxy(arr)) {
+    throw new TypeError(`${label} must be a plain string array free of accessors and Proxies`)
+  }
+  const out: string[] = []
+  for (let i = 0; i < arr.length; i += 1) {
+    const item = arr[i]
+    if (typeof item !== 'string') {
+      throw new TypeError(`${label} must contain only strings`)
+    }
+    out.push(item)
+  }
+  return out
+}
+
 function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
   if (value === null) {
     return 'null'
@@ -183,55 +215,61 @@ function stableStringifyInner(value: unknown, seen: WeakSet<object>): string {
     }
     seen.add(objRef)
     try {
-      const frozenBin = readFrozenBinarySnapshot(value)
-      if (frozenBin !== undefined) {
+      const bin = readIntrinsicBinaryBytes(value)
+      if (bin !== undefined) {
         const parts: string[] = []
-        for (let i = 0; i < frozenBin.bytes.length; i += 1) {
-          parts.push(String(frozenBin.bytes[i] ?? 0))
+        for (let i = 0; i < bin.bytes.length; i += 1) {
+          parts.push(String(bin.bytes[i] ?? 0))
         }
-        return `${frozenBin.constructorName}(${parts.join(',')})`
-      }
-      if (ArrayBuffer.isView(value)) {
-        const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-        const parts: string[] = []
-        for (let i = 0; i < bytes.length; i += 1) {
-          parts.push(String(bytes[i] ?? 0))
-        }
-        const ctorName =
-          typeof Buffer !== 'undefined' && Buffer.isBuffer(value)
-            ? 'Uint8Array'
-            : value.constructor.name
-        return `${ctorName}(${parts.join(',')})`
-      }
-      if (value instanceof ArrayBuffer) {
-        const bytes = new Uint8Array(value)
-        const parts: string[] = []
-        for (let i = 0; i < bytes.length; i += 1) {
-          parts.push(String(bytes[i] ?? 0))
-        }
-        return `ArrayBuffer(${parts.join(',')})`
+        return `${bin.constructorName}(${parts.join(',')})`
       }
       if (Array.isArray(value)) {
-        return `[${value.map(v => stableStringifyInner(v, seen)).join(',')}]`
+        const parts: string[] = []
+        for (let i = 0; i < value.length; i += 1) {
+          parts.push(stableStringifyInner(value[i], seen))
+        }
+        return `[${parts.join(',')}]`
       }
-      if (value instanceof Map) {
-        const pairs = [...value.entries()]
-          .map(([k, v]) => `[${stableStringifyInner(k, seen)},${stableStringifyInner(v, seen)}]`)
-          .sort()
+      if (isIntrinsicMap(value)) {
+        const rawEntries = readIntrinsicMapEntries(value)
+        const pairs: string[] = []
+        for (let i = 0; i < rawEntries.length; i += 1) {
+          const pair = rawEntries[i]!
+          pairs.push(
+            `[${stableStringifyInner(pair[0], seen)},${stableStringifyInner(pair[1], seen)}]`,
+          )
+        }
+        pairs.sort()
         return `Map(${pairs.join(',')})`
       }
-      if (value instanceof Set) {
-        const items = [...value.values()].map(v => stableStringifyInner(v, seen)).sort()
+      if (isIntrinsicSet(value)) {
+        const rawValues = readIntrinsicSetValues(value)
+        const items: string[] = []
+        for (let i = 0; i < rawValues.length; i += 1) {
+          items.push(stableStringifyInner(rawValues[i], seen))
+        }
+        items.sort()
         return `Set(${items.join(',')})`
       }
-      if (isFrozenMapSnapshot(value)) {
-        const pairs = value.entries
-          .map(([k, v]) => `[${stableStringifyInner(k, seen)},${stableStringifyInner(v, seen)}]`)
-          .sort()
+      const frozenEntries = readFrozenMapEntries(value)
+      if (frozenEntries !== undefined) {
+        const pairs: string[] = []
+        for (let i = 0; i < frozenEntries.length; i += 1) {
+          const pair = frozenEntries[i]!
+          pairs.push(
+            `[${stableStringifyInner(pair[0], seen)},${stableStringifyInner(pair[1], seen)}]`,
+          )
+        }
+        pairs.sort()
         return `Map(${pairs.join(',')})`
       }
-      if (isFrozenSetSnapshot(value)) {
-        const items = value.values.map(v => stableStringifyInner(v, seen)).sort()
+      const frozenValues = readFrozenSetValues(value)
+      if (frozenValues !== undefined) {
+        const items: string[] = []
+        for (let i = 0; i < frozenValues.length; i += 1) {
+          items.push(stableStringifyInner(frozenValues[i], seen))
+        }
+        items.sort()
         return `Set(${items.join(',')})`
       }
       const rec = value as Record<string, unknown>
@@ -268,45 +306,60 @@ export class ArtifactStore {
   private readonly historyById = new Map<string, Artifact[]>()
 
   put<TPayload>(input: ArtifactInput<TPayload>): Artifact<TPayload> {
-    if (
-      input.confidence === null ||
-      input.confidence === undefined ||
-      typeof input.confidence !== 'object' ||
-      hasAccessorProperty(input.confidence)
-    ) {
-      throw new TypeError(`Artifact '${input.id}' confidence must be a plain ExactRatio`)
+    if (input === null || input === undefined || typeof input !== 'object' || hasAccessorProperty(input)) {
+      throw new TypeError('Artifact input must be a plain object free of accessors and Proxies')
     }
-    const frozenConfidence = makeRatio(input.confidence.num, input.confidence.den)
+    const artId = input.id
+    if (typeof artId !== 'string') {
+      throw new TypeError('Artifact id must be a string')
+    }
+    const artKind = input.kind
+    const rawConfidence = input.confidence
+    if (
+      rawConfidence === null ||
+      rawConfidence === undefined ||
+      typeof rawConfidence !== 'object' ||
+      hasAccessorProperty(rawConfidence)
+    ) {
+      throw new TypeError(`Artifact '${artId}' confidence must be a plain ExactRatio`)
+    }
+    const frozenConfidence = makeRatio(rawConfidence.num, rawConfidence.den)
     if (ratioLt(frozenConfidence, ZERO_RATIO) || ratioGt(frozenConfidence, ONE_RATIO)) {
       throw new Error(
-        `Artifact '${input.id}' confidence must be in [0, 1], got ${ratioFormat(frozenConfidence)}`,
+        `Artifact '${artId}' confidence must be in [0, 1], got ${ratioFormat(frozenConfidence)}`,
       )
     }
-    if (hasDeepAccessorOrProxy(input.payload)) {
-      throw new TypeError(`Artifact '${input.id}' payload must not contain accessors or Proxies`)
+    const rawPayload = input.payload
+    if (hasDeepAccessorOrProxy(rawPayload)) {
+      throw new TypeError(`Artifact '${artId}' payload must not contain accessors or Proxies`)
     }
-    const deps = [...(input.dependencies ?? [])]
-    for (const depId of deps) {
+    const deps = copyStringArrayIndexed(input.dependencies, `Artifact '${artId}' dependencies`)
+    for (let i = 0; i < deps.length; i += 1) {
+      const depId = deps[i]!
       if (!this.historyById.has(depId)) {
-        throw new Error(`Artifact '${input.id}' references missing dependency '${depId}'`)
+        throw new Error(`Artifact '${artId}' references missing dependency '${depId}'`)
       }
     }
 
-    const existing = this.historyById.get(input.id) ?? []
+    const existing = this.historyById.get(artId) ?? []
     const version = BigInt(existing.length + 1)
     this.tickCounter += 1n
 
-    const provenance = Object.freeze([...(input.provenance ?? [])])
-    const evidence = Object.freeze([...(input.evidence ?? [])])
+    const provenance = Object.freeze(
+      copyStringArrayIndexed(input.provenance, `Artifact '${artId}' provenance`),
+    )
+    const evidence = Object.freeze(
+      copyStringArrayIndexed(input.evidence, `Artifact '${artId}' evidence`),
+    )
     const frozenDeps = Object.freeze(deps)
-    const universeSet = KIND_TO_UNIVERSE_SET[input.kind]
-    const frozenPayload = deepImmutableSnapshot(input.payload)
+    const universeSet = KIND_TO_UNIVERSE_SET[artKind]
+    const frozenPayload = deepImmutableSnapshot(rawPayload)
 
     // stableStringify handles FrozenMap/Set/TypedArray/ArrayBuffer identically to raw values,
     // so hashing the already-snapshotted payload and cloned confidence prevents any TOCTOU!
     const contentHash = deterministicSha256({
-      id: input.id,
-      kind: input.kind,
+      id: artId,
+      kind: artKind,
       version,
       dependencies: frozenDeps,
       provenance,
@@ -316,8 +369,8 @@ export class ArtifactStore {
     })
 
     const artifact: Artifact<TPayload> = Object.freeze({
-      id: input.id,
-      kind: input.kind,
+      id: artId,
+      kind: artKind,
       universeSet,
       version,
       dependencies: frozenDeps,
@@ -330,7 +383,7 @@ export class ArtifactStore {
     })
 
     if (existing.length === 0) {
-      this.historyById.set(input.id, [artifact])
+      this.historyById.set(artId, [artifact])
     } else {
       existing.push(artifact)
     }
@@ -1121,35 +1174,53 @@ export function createIrArchitecture(options: {
   if (options === null || typeof options !== 'object' || hasAccessorProperty(options)) {
     throw new TypeError('createIrArchitecture options must be a plain object free of accessors and Proxies')
   }
-  if (options.observeView !== undefined && isOpaqueNativeOrBoundFunction(options.observeView)) {
-    throw new TypeError('createIrArchitecture observeView must not be a native, bound, or Proxy function')
+  const rawObserveView = options.observeView
+  if (
+    rawObserveView !== undefined &&
+    (isOpaqueNativeOrBoundFunction(rawObserveView) || hasDeepAccessorOrProxy(rawObserveView))
+  ) {
+    throw new TypeError(
+      'createIrArchitecture observeView must not be a native, bound, Proxy, or property-bearing function',
+    )
   }
-  if (options.stepView !== undefined && isOpaqueNativeOrBoundFunction(options.stepView)) {
-    throw new TypeError('createIrArchitecture stepView must not be a native, bound, or Proxy function')
+  const rawStepView = options.stepView
+  if (
+    rawStepView !== undefined &&
+    (isOpaqueNativeOrBoundFunction(rawStepView) || hasDeepAccessorOrProxy(rawStepView))
+  ) {
+    throw new TypeError(
+      'createIrArchitecture stepView must not be a native, bound, Proxy, or property-bearing function',
+    )
   }
-  if (options.actionTable !== undefined) {
-    if (
-      !Array.isArray(options.actionTable) ||
-      hasDeepAccessorOrProxy(options.actionTable) ||
-      options.actionTable.some(a => typeof a !== 'string')
-    ) {
+  let frozenActionTable: readonly string[] | undefined
+  const rawActionTable = options.actionTable
+  if (rawActionTable !== undefined) {
+    if (!Array.isArray(rawActionTable) || hasDeepAccessorOrProxy(rawActionTable)) {
       throw new TypeError(
         'createIrArchitecture actionTable must be a plain string array free of accessors and Proxies',
       )
     }
+    const snappedTable = deepImmutableSnapshot(rawActionTable)
+    for (let i = 0; i < snappedTable.length; i += 1) {
+      if (typeof snappedTable[i] !== 'string') {
+        throw new TypeError(
+          'createIrArchitecture actionTable must be a plain string array free of accessors and Proxies',
+        )
+      }
+    }
+    frozenActionTable = snappedTable
   }
-  if (hasDeepAccessorOrProxy(options.ir)) {
+  const rawIr = options.ir
+  if (hasDeepAccessorOrProxy(rawIr)) {
     throw new TypeError('createIrArchitecture ir must not contain accessors or Proxies')
   }
-  const frozenIr = deepImmutableSnapshot(options.ir)
+  const frozenIr = deepImmutableSnapshot(rawIr)
   const irValidation = validateDiscreteCandidateIr(frozenIr)
   if (!irValidation.valid) {
     throw new RangeError(
       `createIrArchitecture received invalid DiscreteCandidateIr (${irValidation.reason ?? 'unknown'})`,
     )
   }
-  const frozenActionTable =
-    options.actionTable !== undefined ? deepImmutableSnapshot([...options.actionTable]) : undefined
   const arch: CandidateArchitecture = Object.freeze({
     id: options.id,
     versionLabel: options.versionLabel,
@@ -1165,17 +1236,17 @@ export function createIrArchitecture(options: {
   })
   const hooks: IrArchitectureHooks = Object.freeze({
     ...(frozenActionTable !== undefined ? { actionTable: frozenActionTable } : {}),
-    ...(options.observeView !== undefined ? { observeView: options.observeView } : {}),
-    ...(options.stepView !== undefined ? { stepView: options.stepView } : {}),
+    ...(rawObserveView !== undefined ? { observeView: rawObserveView } : {}),
+    ...(rawStepView !== undefined ? { stepView: rawStepView } : {}),
     ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
     ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
     ...(options.maxVmSteps !== undefined ? { maxVmSteps: options.maxVmSteps } : {}),
     ...(options.maxVmMemory !== undefined ? { maxVmMemory: options.maxVmMemory } : {}),
   })
   const hasExternalHooks =
-    options.actionTable !== undefined ||
-    options.observeView !== undefined ||
-    options.stepView !== undefined
+    frozenActionTable !== undefined ||
+    rawObserveView !== undefined ||
+    rawStepView !== undefined
   KERNEL_IR_ARCH_DATA.set(arch, Object.freeze({ ir: frozenIr, hooks, hasExternalHooks }))
   return arch
 }
@@ -1247,7 +1318,7 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
   let tamper = false
 
   const chargeOperation = (count: bigint = 1n): boolean => {
-    if (count < 0n) {
+    if (typeof count !== 'bigint' || count < 0n) {
       tamper = true
       exceeded = true
       return false
@@ -1262,7 +1333,7 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
   }
 
   const chargeMemory = (units: bigint = 1n): boolean => {
-    if (units < 0n) {
+    if (typeof units !== 'bigint' || units < 0n) {
       tamper = true
       exceeded = true
       return false
@@ -1277,7 +1348,7 @@ export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter 
   }
 
   const chargeInteraction = (count: bigint = 1n): boolean => {
-    if (count < 0n) {
+    if (typeof count !== 'bigint' || count < 0n) {
       tamper = true
       exceeded = true
       return false
@@ -1396,12 +1467,40 @@ function captureArchitectureOnce(
   }
 
   const rawRec = architecture as unknown as Record<string, unknown>
-  const id = typeof rawRec.id === 'string' ? rawRec.id : String(rawRec.id ?? '')
-  const versionLabel =
-    typeof rawRec.versionLabel === 'string' ? rawRec.versionLabel : String(rawRec.versionLabel ?? '')
-  const description =
-    typeof rawRec.description === 'string' ? rawRec.description : String(rawRec.description ?? '')
-  const rawDescriptionBits = rawRec.descriptionBits as bigint | undefined
+  let id = 'tampered_architecture'
+  if (typeof rawRec.id === 'string') {
+    id = rawRec.id
+  } else {
+    tamper = true
+  }
+  let versionLabel = 'tampered'
+  if (typeof rawRec.versionLabel === 'string') {
+    versionLabel = rawRec.versionLabel
+  } else {
+    tamper = true
+  }
+  let description = 'Tampered architecture'
+  if (typeof rawRec.description === 'string') {
+    description = rawRec.description
+  } else {
+    tamper = true
+  }
+  const rawDescVal = rawRec.descriptionBits
+  if (rawDescVal !== undefined && typeof rawDescVal !== 'bigint') {
+    return {
+      tamper: true,
+      negativeClaimTamper: false,
+      executionMode: 'closure',
+      id,
+      versionLabel,
+      description,
+      parameters: Object.freeze({}),
+      readOnlyView: Object.freeze({}),
+      hasExternalHooks: false,
+      descriptionBits: 0n,
+    }
+  }
+  const rawDescriptionBits = rawDescVal as bigint | undefined
   if (rawDescriptionBits !== undefined && rawDescriptionBits < 0n) {
     return {
       tamper: true,
@@ -1456,8 +1555,11 @@ function captureArchitectureOnce(
     const data = KERNEL_IR_ARCH_DATA.get(architecture as object)!
     const hookTamper =
       (data.hooks.observeView !== undefined &&
-        isOpaqueNativeOrBoundFunction(data.hooks.observeView)) ||
-      (data.hooks.stepView !== undefined && isOpaqueNativeOrBoundFunction(data.hooks.stepView)) ||
+        (isOpaqueNativeOrBoundFunction(data.hooks.observeView) ||
+          hasDeepAccessorOrProxy(data.hooks.observeView))) ||
+      (data.hooks.stepView !== undefined &&
+        (isOpaqueNativeOrBoundFunction(data.hooks.stepView) ||
+          hasDeepAccessorOrProxy(data.hooks.stepView))) ||
       (data.hooks.actionTable !== undefined && hasDeepAccessorOrProxy(data.hooks.actionTable))
     let canonicalBits = serializedIrBitLength(data.ir)
     if (!hookTamper && data.hasExternalHooks) {
@@ -1466,10 +1568,10 @@ function captureArchitectureOnce(
         hookRecord.actionTable = data.hooks.actionTable
       }
       if (data.hooks.observeView !== undefined) {
-        hookRecord.observeView = Function.prototype.toString.call(data.hooks.observeView)
+        hookRecord.observeView = data.hooks.observeView
       }
       if (data.hooks.stepView !== undefined) {
-        hookRecord.stepView = Function.prototype.toString.call(data.hooks.stepView)
+        hookRecord.stepView = data.hooks.stepView
       }
       canonicalBits += canonicalValueDescriptionBits(hookRecord)
     }
@@ -1497,6 +1599,7 @@ function captureArchitectureOnce(
 
   if (
     isOpaqueNativeOrBoundFunction(rawSolve) ||
+    hasDeepAccessorOrProxy(rawSolve) ||
     hasDeepAccessorOrProxy(rawParameters) ||
     (rawIr !== undefined && hasDeepAccessorOrProxy(rawIr)) ||
     (rawDescStruct !== undefined && hasDeepAccessorOrProxy(rawDescStruct))
@@ -1570,7 +1673,7 @@ function captureArchitectureOnce(
     versionLabel,
     description,
     parameters: frozenParameters,
-    solve: typeof rawSolve === 'function' ? Function.prototype.toString.call(rawSolve) : String(rawSolve),
+    solve: typeof rawSolve === 'function' ? rawSolve : 'invalid_solve',
   }
   for (const k of Object.keys(extraOwnProps)) {
     Object.defineProperty(billingRecord, k, {
@@ -1782,26 +1885,32 @@ function measureIntelligenceInternal(
 
     let rawClaimedOps: unknown
     let rawConfidence: unknown
-    if (response !== null && typeof response === 'object') {
-      if (hasAccessorProperty(response)) {
+    let sanitizedResponse: SolverResponse | null = null
+    if (response === null || response === undefined || typeof response !== 'object') {
+      response = null
+    } else if (hasAccessorProperty(response)) {
+      tamperDetected = true
+      response = null
+    } else {
+      for (const k of Reflect.ownKeys(response as object)) {
+        if (typeof k === 'string' && SUSPICIOUS_TAMPER_KEYS.has(k)) {
+          tamperDetected = true
+        }
+      }
+      rawClaimedOps = response.claimedOperations
+      rawConfidence = response.reportedConfidence
+      const rawActions = response.actions
+      const rawPayload = response.payload
+      if (
+        (rawActions !== undefined &&
+          (!Array.isArray(rawActions) || hasDeepAccessorOrProxy(rawActions))) ||
+        (rawPayload !== undefined && hasDeepAccessorOrProxy(rawPayload)) ||
+        (rawConfidence !== undefined && hasAccessorProperty(rawConfidence))
+      ) {
         tamperDetected = true
         response = null
       } else {
-        for (const k of Object.keys(response as unknown as Record<string, unknown>)) {
-          if (SUSPICIOUS_TAMPER_KEYS.has(k)) {
-            tamperDetected = true
-          }
-        }
-        rawClaimedOps = response.claimedOperations
-        rawConfidence = response.reportedConfidence
-        const rawActions = response.actions
-        if (
-          (rawActions !== undefined && (!Array.isArray(rawActions) || hasDeepAccessorOrProxy(rawActions))) ||
-          (rawConfidence !== undefined && hasAccessorProperty(rawConfidence))
-        ) {
-          tamperDetected = true
-          response = null
-        } else if (rawClaimedOps !== undefined) {
+        if (rawClaimedOps !== undefined) {
           if (typeof rawClaimedOps !== 'bigint' || rawClaimedOps < 0n) {
             tamperDetected = true
           } else if (meter.operationsUsed() > 0n && rawClaimedOps !== meter.operationsUsed()) {
@@ -1809,6 +1918,27 @@ function measureIntelligenceInternal(
             tamperDetected = true
           }
         }
+        const frozenActions =
+          rawActions !== undefined ? deepImmutableSnapshot(rawActions) : undefined
+        const frozenPayload =
+          rawPayload !== undefined ? deepImmutableSnapshot(rawPayload) : undefined
+        const safeConf =
+          rawConfidence !== undefined &&
+          rawConfidence !== null &&
+          typeof rawConfidence === 'object' &&
+          typeof (rawConfidence as ExactRatio).num === 'bigint' &&
+          typeof (rawConfidence as ExactRatio).den === 'bigint' &&
+          (rawConfidence as ExactRatio).den !== 0n
+            ? clampRatio01(
+                makeRatio((rawConfidence as ExactRatio).num, (rawConfidence as ExactRatio).den),
+              )
+            : ZERO_RATIO
+        sanitizedResponse = Object.freeze({
+          ...(frozenActions !== undefined ? { actions: frozenActions } : {}),
+          ...(frozenPayload !== undefined ? { payload: frozenPayload } : {}),
+          ...(typeof rawClaimedOps === 'bigint' ? { claimedOperations: rawClaimedOps } : {}),
+          reportedConfidence: safeConf,
+        })
       }
     }
 
@@ -1824,15 +1954,7 @@ function measureIntelligenceInternal(
     totalInteractions += interactionsMeasured
 
     const reportedConfidence =
-      response !== null &&
-      rawConfidence !== undefined &&
-      rawConfidence !== null &&
-      typeof rawConfidence === 'object' &&
-      typeof (rawConfidence as ExactRatio).num === 'bigint' &&
-      typeof (rawConfidence as ExactRatio).den === 'bigint' &&
-      (rawConfidence as ExactRatio).den !== 0n
-        ? clampRatio01(makeRatio((rawConfidence as ExactRatio).num, (rawConfidence as ExactRatio).den))
-        : ZERO_RATIO
+      sanitizedResponse !== null ? sanitizedResponse.reportedConfidence : ZERO_RATIO
 
     let verifyOutcome: TaskVerificationOutcome
     if (descriptionBudgetExceeded) {
@@ -1843,7 +1965,7 @@ function measureIntelligenceInternal(
         invariantViolation: false,
         reason: `description_budget_exceeded(dl=${descriptionBits.toString()}/${effectiveMaxDescriptionBits.toString()})`,
       }
-    } else if (response === null || threwError !== null) {
+    } else if (sanitizedResponse === null || threwError !== null) {
       verifyOutcome = {
         valid: false,
         achievedCost: INF_COST,
@@ -1851,8 +1973,16 @@ function measureIntelligenceInternal(
         invariantViolation: true,
         reason: threwError ?? 'no_response',
       }
+    } else if (tamperDetected) {
+      verifyOutcome = {
+        valid: false,
+        achievedCost: INF_COST,
+        optimalCost: finiteCost(1n),
+        invariantViolation: false,
+        reason: 'tamper_detected',
+      }
     } else {
-      verifyOutcome = task.verify(response)
+      verifyOutcome = task.verify(sanitizedResponse)
     }
 
     const withinBudget =
@@ -1863,9 +1993,9 @@ function measureIntelligenceInternal(
       interactionsMeasured <= budget.interactions
 
     const hasAttempt =
-      response !== null &&
-      ((response.actions !== undefined && response.actions.length > 0) ||
-        response.payload !== undefined ||
+      sanitizedResponse !== null &&
+      ((sanitizedResponse.actions !== undefined && sanitizedResponse.actions.length > 0) ||
+        sanitizedResponse.payload !== undefined ||
         ratioGe(reportedConfidence, makeRatio(1n, 2n)))
     if (hasAttempt) {
       attemptedClaims += 1n
@@ -2148,46 +2278,51 @@ function stripLadderScoresDeep(value: unknown, seen: WeakMap<object, unknown>): 
   if (
     isFrozenTypedArraySnapshot(value) ||
     isFrozenArrayBufferSnapshot(value) ||
-    ArrayBuffer.isView(value) ||
-    value instanceof ArrayBuffer
+    readIntrinsicBinaryBytes(value) !== undefined
   ) {
     return deepImmutableSnapshot(value)
   }
-  if (isFrozenMapSnapshot(value)) {
+  const frozenEntries = readFrozenMapEntries(value)
+  if (frozenEntries !== undefined) {
     const cleanMap = new Map<unknown, unknown>()
     seen.set(obj, cleanMap)
-    for (const [k, v] of value.entries) {
-      if (typeof k === 'string' && LADDER_REDACTED_PAYLOAD_KEYS.has(k)) {
+    for (let i = 0; i < frozenEntries.length; i += 1) {
+      const pair = frozenEntries[i]!
+      if (typeof pair[0] === 'string' && LADDER_REDACTED_PAYLOAD_KEYS.has(pair[0])) {
         continue
       }
-      cleanMap.set(stripLadderScoresDeep(k, seen), stripLadderScoresDeep(v, seen))
+      cleanMap.set(stripLadderScoresDeep(pair[0], seen), stripLadderScoresDeep(pair[1], seen))
     }
     return cleanMap
   }
-  if (value instanceof Map) {
+  if (isIntrinsicMap(value)) {
     const cleanMap = new Map<unknown, unknown>()
     seen.set(obj, cleanMap)
-    for (const [k, v] of value.entries()) {
-      if (typeof k === 'string' && LADDER_REDACTED_PAYLOAD_KEYS.has(k)) {
+    const rawEntries = readIntrinsicMapEntries(value)
+    for (let i = 0; i < rawEntries.length; i += 1) {
+      const pair = rawEntries[i]!
+      if (typeof pair[0] === 'string' && LADDER_REDACTED_PAYLOAD_KEYS.has(pair[0])) {
         continue
       }
-      cleanMap.set(stripLadderScoresDeep(k, seen), stripLadderScoresDeep(v, seen))
+      cleanMap.set(stripLadderScoresDeep(pair[0], seen), stripLadderScoresDeep(pair[1], seen))
     }
     return cleanMap
   }
-  if (isFrozenSetSnapshot(value)) {
+  const frozenValues = readFrozenSetValues(value)
+  if (frozenValues !== undefined) {
     const cleanSet = new Set<unknown>()
     seen.set(obj, cleanSet)
-    for (const item of value.values) {
-      cleanSet.add(stripLadderScoresDeep(item, seen))
+    for (let i = 0; i < frozenValues.length; i += 1) {
+      cleanSet.add(stripLadderScoresDeep(frozenValues[i], seen))
     }
     return cleanSet
   }
-  if (value instanceof Set) {
+  if (isIntrinsicSet(value)) {
     const cleanSet = new Set<unknown>()
     seen.set(obj, cleanSet)
-    for (const item of value.values()) {
-      cleanSet.add(stripLadderScoresDeep(item, seen))
+    const rawValues = readIntrinsicSetValues(value)
+    for (let i = 0; i < rawValues.length; i += 1) {
+      cleanSet.add(stripLadderScoresDeep(rawValues[i], seen))
     }
     return cleanSet
   }
@@ -2275,29 +2410,46 @@ export class ProtectedKernel {
       throw new Error('ProtectedKernel ladderMargin must be non-negative')
     }
     this.#invariants = Object.freeze([...(config.invariants ?? [])])
-    if (config.irActionTable !== undefined) {
-      if (
-        !Array.isArray(config.irActionTable) ||
-        hasDeepAccessorOrProxy(config.irActionTable) ||
-        config.irActionTable.some(a => typeof a !== 'string')
-      ) {
+    let frozenIrActionTable: readonly string[] | undefined
+    const rawIrActionTable = config.irActionTable
+    if (rawIrActionTable !== undefined) {
+      if (!Array.isArray(rawIrActionTable) || hasDeepAccessorOrProxy(rawIrActionTable)) {
         throw new TypeError(
           'ProtectedKernel irActionTable must be a plain string array free of accessors and Proxies',
         )
       }
+      const snappedTable = deepImmutableSnapshot(rawIrActionTable)
+      for (let i = 0; i < snappedTable.length; i += 1) {
+        if (typeof snappedTable[i] !== 'string') {
+          throw new TypeError(
+            'ProtectedKernel irActionTable must be a plain string array free of accessors and Proxies',
+          )
+        }
+      }
+      frozenIrActionTable = snappedTable
     }
-    if (config.irObserveView !== undefined && isOpaqueNativeOrBoundFunction(config.irObserveView)) {
-      throw new TypeError('ProtectedKernel irObserveView must not be a native, bound, or Proxy function')
+    const rawIrObserveView = config.irObserveView
+    if (
+      rawIrObserveView !== undefined &&
+      (isOpaqueNativeOrBoundFunction(rawIrObserveView) || hasDeepAccessorOrProxy(rawIrObserveView))
+    ) {
+      throw new TypeError(
+        'ProtectedKernel irObserveView must not be a native, bound, Proxy, or property-bearing function',
+      )
     }
-    if (config.irStepView !== undefined && isOpaqueNativeOrBoundFunction(config.irStepView)) {
-      throw new TypeError('ProtectedKernel irStepView must not be a native, bound, or Proxy function')
+    const rawIrStepView = config.irStepView
+    if (
+      rawIrStepView !== undefined &&
+      (isOpaqueNativeOrBoundFunction(rawIrStepView) || hasDeepAccessorOrProxy(rawIrStepView))
+    ) {
+      throw new TypeError(
+        'ProtectedKernel irStepView must not be a native, bound, Proxy, or property-bearing function',
+      )
     }
     this.#kernelIrHooks = Object.freeze({
-      ...(config.irActionTable !== undefined
-        ? { actionTable: deepImmutableSnapshot([...config.irActionTable]) }
-        : {}),
-      ...(config.irObserveView !== undefined ? { observeView: config.irObserveView } : {}),
-      ...(config.irStepView !== undefined ? { stepView: config.irStepView } : {}),
+      ...(frozenIrActionTable !== undefined ? { actionTable: frozenIrActionTable } : {}),
+      ...(rawIrObserveView !== undefined ? { observeView: rawIrObserveView } : {}),
+      ...(rawIrStepView !== undefined ? { stepView: rawIrStepView } : {}),
     })
 
     const initialEvalResult = measureIntelligenceInternal(
@@ -2720,6 +2872,18 @@ export class ProtectedKernel {
       readonly maxVmMemory?: bigint
     },
   ): CandidateArchitecture | null {
+    if (
+      options === null ||
+      options === undefined ||
+      typeof options !== 'object' ||
+      hasAccessorProperty(options)
+    ) {
+      return null
+    }
+    const maxStackDepth = options.maxStackDepth
+    const maxCallDepth = options.maxCallDepth
+    const maxVmSteps = options.maxVmSteps
+    const maxVmMemory = options.maxVmMemory
     if (hasDeepAccessorOrProxy(ir)) {
       return null
     }
@@ -2733,17 +2897,17 @@ export class ProtectedKernel {
       versionLabel: 'ir',
       description: `Data-IR candidate ${id}`,
       ir: frozenIr,
-      ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
-      ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
-      ...(options.maxVmSteps !== undefined ? { maxVmSteps: options.maxVmSteps } : {}),
-      ...(options.maxVmMemory !== undefined ? { maxVmMemory: options.maxVmMemory } : {}),
+      ...(maxStackDepth !== undefined ? { maxStackDepth } : {}),
+      ...(maxCallDepth !== undefined ? { maxCallDepth } : {}),
+      ...(maxVmSteps !== undefined ? { maxVmSteps } : {}),
+      ...(maxVmMemory !== undefined ? { maxVmMemory } : {}),
     })
     this.#ownedIrArchitectures.set(irArch, {
       ir: frozenIr,
-      ...(options.maxStackDepth !== undefined ? { maxStackDepth: options.maxStackDepth } : {}),
-      ...(options.maxCallDepth !== undefined ? { maxCallDepth: options.maxCallDepth } : {}),
-      ...(options.maxVmSteps !== undefined ? { maxVmSteps: options.maxVmSteps } : {}),
-      ...(options.maxVmMemory !== undefined ? { maxVmMemory: options.maxVmMemory } : {}),
+      ...(maxStackDepth !== undefined ? { maxStackDepth } : {}),
+      ...(maxCallDepth !== undefined ? { maxCallDepth } : {}),
+      ...(maxVmSteps !== undefined ? { maxVmSteps } : {}),
+      ...(maxVmMemory !== undefined ? { maxVmMemory } : {}),
     })
     return irArch
   }

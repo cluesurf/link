@@ -42,6 +42,7 @@ import {
   ratioMin,
   ratioMul,
   ratioSub,
+  readPlainStringProperty,
   serializedIrBitLength,
   validateDiscreteCandidateIr,
   type BoundaryStepMeter,
@@ -931,7 +932,7 @@ function computeCapturedModuleDescriptionBits(mod: CapturedCapabilityModule): bi
   // or `structure: 0n` can never lower B_dl below the executed function or attached payload!
   const modBilling: Record<string, unknown> = {
     id: mod.id,
-    execute: Function.prototype.toString.call(mod.execute),
+    execute: mod.execute,
   }
   for (const k of Object.keys(mod.extraProps)) {
     Object.defineProperty(modBilling, k, {
@@ -979,14 +980,28 @@ function captureCoEvoAgentOnce(
   }
 
   const rawRec = agent as unknown as Record<string, unknown>
-  const id = typeof rawRec.id === 'string' ? rawRec.id : String(rawRec.id ?? '')
-  const branch = typeof rawRec.branch === 'string' ? rawRec.branch : String(rawRec.branch ?? '')
+  if (typeof rawRec.id !== 'string' || typeof rawRec.branch !== 'string') {
+    return {
+      tamper: true,
+      negativeTamper: false,
+      totalBits: 0n,
+      id: typeof rawRec.id === 'string' ? rawRec.id : 'tampered_agent',
+      branch: typeof rawRec.branch === 'string' ? rawRec.branch : 'tampered',
+      modules: Object.freeze([]),
+      readOnlyView: Object.freeze({}),
+    }
+  }
+  const id = rawRec.id
+  const branch = rawRec.branch
   const solve = rawRec.solve
   const rawModules = modulesOverride ?? rawRec.modules
 
   if (
     isOpaqueNativeOrBoundFunction(solve) ||
+    hasDeepAccessorOrProxy(solve) ||
     !Array.isArray(rawModules) ||
+    Object.getPrototypeOf(rawModules) !== Array.prototype ||
+    Object.getOwnPropertySymbols(rawModules).length > 0 ||
     hasAccessorProperty(rawModules)
   ) {
     return {
@@ -1041,17 +1056,31 @@ function captureCoEvoAgentOnce(
       }
     }
     const mRec = mod as Record<string, unknown>
-    const modId = typeof mRec.id === 'string' ? mRec.id : String(mRec.id ?? '')
+    if (typeof mRec.id !== 'string') {
+      return {
+        tamper: true,
+        negativeTamper: false,
+        totalBits: 0n,
+        id,
+        branch,
+        modules: Object.freeze([]),
+        readOnlyView: Object.freeze({}),
+      }
+    }
+    const modId = mRec.id
     const modExec = mRec.execute
     const modIr = mRec.ir as DiscreteCandidateIr | undefined
-    const modDescBits = mRec.descriptionBits as bigint | undefined
-    const modCodeLen = mRec.codeLengthBits as bigint | undefined
+    const rawModDescBits = mRec.descriptionBits
+    const rawModCodeLen = mRec.codeLengthBits
     const modStruct = mRec.structure
 
     if (
       isOpaqueNativeOrBoundFunction(modExec) ||
+      hasDeepAccessorOrProxy(modExec) ||
       (modIr !== undefined && hasDeepAccessorOrProxy(modIr)) ||
-      (modStruct !== undefined && hasDeepAccessorOrProxy(modStruct))
+      (modStruct !== undefined && hasDeepAccessorOrProxy(modStruct)) ||
+      (rawModDescBits !== undefined && typeof rawModDescBits !== 'bigint') ||
+      (rawModCodeLen !== undefined && typeof rawModCodeLen !== 'bigint')
     ) {
       return {
         tamper: true,
@@ -1063,6 +1092,8 @@ function captureCoEvoAgentOnce(
         readOnlyView: Object.freeze({}),
       }
     }
+    const modDescBits = rawModDescBits as bigint | undefined
+    const modCodeLen = rawModCodeLen as bigint | undefined
     if (modDescBits !== undefined && modDescBits < 0n) {
       return {
         tamper: false,
@@ -1118,7 +1149,7 @@ function captureCoEvoAgentOnce(
   const agentBillingRecord: Record<string, unknown> = {
     id,
     branch,
-    solve: Function.prototype.toString.call(solve),
+    solve,
   }
   for (const k of Object.keys(agentExtraProps)) {
     Object.defineProperty(agentBillingRecord, k, {
@@ -1250,7 +1281,7 @@ export class CoEvolutionMatrix {
         maxSteps: budget,
         stepsUsed: () => meterSteps,
         chargeStep: (count = 1n): boolean => {
-          if (count < 0n) {
+          if (typeof count !== 'bigint' || count < 0n) {
             meterTamper = true
             return false
           }
@@ -1375,12 +1406,19 @@ export class CoEvolutionMatrix {
   }
 
   addAgent(agent: EvolvableSolverAgent): void {
-    this.agents.set(agent.id, agent)
+    if (agent === null || agent === undefined || typeof agent !== 'object') {
+      throw new TypeError('CoEvolutionMatrix.addAgent requires a plain agent object')
+    }
+    const agentId = readPlainStringProperty(agent, 'id')
+    if (agentId === undefined) {
+      throw new TypeError('CoEvolutionMatrix.addAgent requires a plain string agent.id free of accessors and Proxies')
+    }
+    this.agents.set(agentId, agent)
     const row = new Map<string, ExactRatio>()
     for (const family of this.families.values()) {
       row.set(family.id, this.evaluateAgentOnFamily(agent, family))
     }
-    this.scores.set(agent.id, row)
+    this.scores.set(agentId, row)
   }
 
   getAgent(agentId: string): EvolvableSolverAgent | undefined {
@@ -1404,11 +1442,11 @@ export class CoEvolutionMatrix {
       return false
     }
     this.families.set(family.id, family)
-    for (const agent of this.agents.values()) {
-      let row = this.scores.get(agent.id)
+    for (const [agentId, agent] of this.agents.entries()) {
+      let row = this.scores.get(agentId)
       if (row === undefined) {
         row = new Map<string, ExactRatio>()
-        this.scores.set(agent.id, row)
+        this.scores.set(agentId, row)
       }
       row.set(family.id, this.evaluateAgentOnFamily(agent, family))
     }
@@ -1513,9 +1551,12 @@ export class CoEvolutionMatrix {
     let rejectedInadmissible = 0n
     let rejectedNonDistinguishing = 0n
 
-    const agentList = this.agentIds()
-      .map(id => this.agents.get(id))
-      .filter((a): a is EvolvableSolverAgent => a !== undefined)
+    const agentEntries: readonly (readonly [string, EvolvableSolverAgent])[] = this.agentIds()
+      .map(id => {
+        const a = this.agents.get(id)
+        return a !== undefined ? ([id, a] as const) : undefined
+      })
+      .filter((entry): entry is readonly [string, EvolvableSolverAgent] => entry !== undefined)
 
     for (const theta of candidateGrid) {
       candidatesEvaluated += 1n
@@ -1530,9 +1571,9 @@ export class CoEvolutionMatrix {
       const candidateScores: Record<string, ExactRatio> = {}
       let maxScore: ExactRatio | null = null
       let minScore: ExactRatio | null = null
-      for (const agent of agentList) {
+      for (const [agentId, agent] of agentEntries) {
         const sc = this.evaluateAgentOnFamily(agent, candidate)
-        candidateScores[agent.id] = sc
+        candidateScores[agentId] = sc
         if (maxScore === null || ratioGt(sc, maxScore)) {
           maxScore = sc
         }
@@ -1643,8 +1684,87 @@ export class CoEvolutionMatrix {
       }
     }
 
-    const targetModIds = new Set<string>(target.modules.map(m => m.id))
-    const missingModules = source.modules.filter(m => !targetModIds.has(m.id))
+    if (hasAccessorProperty(target) || hasAccessorProperty(source)) {
+      return {
+        transferred: false,
+        sourceAgentId,
+        targetAgentId,
+        transferredModuleIds: [],
+        familyId,
+        targetScoreBefore: beforeScore,
+        targetScoreAfter: beforeScore,
+        verifiedImprovement: false,
+        regressedFamilies: [],
+        rejectionReason: 'description_budget_exceeded',
+      }
+    }
+
+    const rawTargetModules = target.modules
+    const rawSourceModules = source.modules
+    if (
+      !Array.isArray(rawTargetModules) ||
+      !Array.isArray(rawSourceModules) ||
+      hasDeepAccessorOrProxy(rawTargetModules) ||
+      hasDeepAccessorOrProxy(rawSourceModules)
+    ) {
+      return {
+        transferred: false,
+        sourceAgentId,
+        targetAgentId,
+        transferredModuleIds: [],
+        familyId,
+        targetScoreBefore: beforeScore,
+        targetScoreAfter: beforeScore,
+        verifiedImprovement: false,
+        regressedFamilies: [],
+        rejectionReason: 'description_budget_exceeded',
+      }
+    }
+
+    const targetModulesCopy: ExecutableCapabilityModule[] = []
+    const targetModIds = new Set<string>()
+    for (let i = 0; i < rawTargetModules.length; i += 1) {
+      const m = rawTargetModules[i]
+      if (m === null || m === undefined || typeof m !== 'object' || typeof m.id !== 'string') {
+        return {
+          transferred: false,
+          sourceAgentId,
+          targetAgentId,
+          transferredModuleIds: [],
+          familyId,
+          targetScoreBefore: beforeScore,
+          targetScoreAfter: beforeScore,
+          verifiedImprovement: false,
+          regressedFamilies: [],
+          rejectionReason: 'description_budget_exceeded',
+        }
+      }
+      targetModulesCopy.push(m)
+      targetModIds.add(m.id)
+    }
+
+    const missingModules: ExecutableCapabilityModule[] = []
+    for (let i = 0; i < rawSourceModules.length; i += 1) {
+      const m = rawSourceModules[i]
+      if (m === null || m === undefined || typeof m !== 'object' || typeof m.id !== 'string') {
+        return {
+          transferred: false,
+          sourceAgentId,
+          targetAgentId,
+          transferredModuleIds: [],
+          familyId,
+          targetScoreBefore: beforeScore,
+          targetScoreAfter: beforeScore,
+          verifiedImprovement: false,
+          regressedFamilies: [],
+          rejectionReason: 'description_budget_exceeded',
+        }
+      }
+      if (!targetModIds.has(m.id)) {
+        missingModules.push(m)
+      }
+    }
+
     if (missingModules.length === 0) {
       return {
         transferred: false,
@@ -1660,7 +1780,14 @@ export class CoEvolutionMatrix {
       }
     }
 
-    const combinedModules = Object.freeze([...target.modules, ...missingModules])
+    const combinedList: ExecutableCapabilityModule[] = []
+    for (let i = 0; i < targetModulesCopy.length; i += 1) {
+      combinedList.push(targetModulesCopy[i]!)
+    }
+    for (let i = 0; i < missingModules.length; i += 1) {
+      combinedList.push(missingModules[i]!)
+    }
+    const combinedModules = Object.freeze(combinedList)
     const effectiveMaxDl = options.maxDescriptionBits ?? this.maxDescriptionBits
     const dlCheck = captureCoEvoAgentOnce(target, combinedModules)
     if (dlCheck.tamper || dlCheck.negativeTamper || dlCheck.totalBits > effectiveMaxDl) {
@@ -1692,10 +1819,25 @@ export class CoEvolutionMatrix {
       }
     }
 
-    const upgradedTarget: EvolvableSolverAgent = {
-      ...target,
-      modules: combinedModules,
+    const upgradedRec: Record<string, unknown> = {}
+    const targetRec = target as unknown as Record<string, unknown>
+    for (const k of Object.keys(targetRec)) {
+      Object.defineProperty(upgradedRec, k, {
+        value: k === 'modules' ? combinedModules : targetRec[k],
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     }
+    if (!Object.prototype.hasOwnProperty.call(upgradedRec, 'modules')) {
+      Object.defineProperty(upgradedRec, 'modules', {
+        value: combinedModules,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    const upgradedTarget = Object.freeze(upgradedRec) as unknown as EvolvableSolverAgent
 
     const nextScores = new Map<string, ExactRatio>()
     const regressedFamilies: string[] = []
