@@ -31,7 +31,7 @@ The four-lever Base v2 hypothesis stays continuously open to falsification:
 
 1. **Ground-Truth Procedural Suite**: evaluate across structurally diverse domains where exact optimal policies and minimal weighted bisimulations are known (directed asymmetric cycles `C_n`, noisy multi-object `64 × 64` occluded scenes, Two-Curtain active sensing, XOR/relational hidden-predicate worlds, Towers of Hanoi, equational string rewriting, finite-group Cayley graphs, and simultaneous vs sequential multi-agent games).
 2. **Exact Integer Knockout Ablation**: every component must demonstrate strictly positive integer held-out effect `Δ_ko = solved(do(on)) − solved(do(off)) > 0` under equal compute budgets against equal-budget baselines (`GreedySurfaceBaseline`, `SymmetricL1Baseline`).
-3. **Obstruction Hunting**: whenever a verifiable domain exposes an irreducible gap, either upgrade the minimal base cleanly (as Round 1 forced Spohn ranked beliefs, contingent policy trees, coinductive Hopcroft, modular coordinates, `P_DSL`, and 1-bit Blum-Hardt readout isolation) or prove an explicit impossibility wall (such as the Adversarial Determinism Minimax Obstruction on Matching Pennies or Matoušek's expander wall).
+3. **Obstruction Hunting**: whenever a verifiable domain exposes an irreducible gap, either upgrade the minimal base cleanly (introducing Spohn ranked beliefs, contingent policy trees, coinductive Hopcroft, modular coordinates, `P_DSL`, and 1-bit Blum-Hardt readout isolation) or prove an explicit impossibility wall (such as the Adversarial Determinism Minimax Obstruction on Matching Pennies or Matoušek's expander wall).
 
 ## 3. Five Mathematical Traps and Base v2 Escapes
 

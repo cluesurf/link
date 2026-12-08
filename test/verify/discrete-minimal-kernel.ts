@@ -591,9 +591,9 @@ function verifyZeroCatalogCompositionalCegar(): void {
   ]
   const latchNeg: ObservableEventTrace[] = [
     {
-      channels: [4n], // identical current raw channel [4n], never executed pickup at room 2!
+      channels: [4n], // identical current raw channel [4n], visited room 2 but never executed pickup!
       history: [
-        { action: 'move', channels: [1n] },
+        { action: 'move', channels: [2n] },
         { action: 'move', channels: [4n] },
       ],
     },

@@ -1,60 +1,37 @@
 /**
- * Fail-Closed Verification Suite: Unified Multimodal Perception &
- * Functional-Emotion Meta-Controller for @cluesurf/link.
+ * Fail-Closed Verification Suite: Noisy Multi-Object Multimodal Perception,
+ * Active Sensing, Two-Law Kernel Control, and Adversarial Determinism Boundary
+ * for @cluesurf/link.
  *
- * Strictly discrete (bigint / ExactRatio / finite sets), 100% deterministic,
- * zero floating-point arithmetic in core assertions or logic, zero PRNGs.
- *
- * Verifies:
- * 1. Bit-for-bit determinism across repeated full runs (exact SHA-256 digest match).
- * 2. Unified DiscreteEvent stream (`vision_2d`, `audio_1d`, `tactile_contact`, `motor_action`)
- *    + Move 1 / Move 2 Cross-Modal Causal Binding Quotient (`CrossModalBinder`):
- *    - Discovers all 25 causal states (16 visible + 9 permanently occluded) purely from
- *      raw event packets with 0 bisimulation contradictions and 25 redundant flicker merges.
- *    - Visible-entry occluded transit: `vision_only` stays ambiguous (`|b| = 9 > 1`, 0% pinned),
- *      `audio_only` stays ambiguous (`|b| > 1`), while `CrossModalBinder` (`vision + audio +
- *      tactile + motor`) pins `|b| === 1` with 100% exact position recovery across every occluded tick.
- *    - Cold-occluded zero-vision localization: starting hidden behind the occluder with zero
- *      visual contact, `vision_only` (`|b| = 9`) and `vision_and_motor` (`|b| >= 2`) never pin,
- *      while `CrossModalBinder` converges monotonically to `|b| === 1` and tracks 100% exactly.
- * 3. Sensorimotor Spatial Group Discovery (`SensorimotorGroupDiscoverer`):
- *    - Proves `left o right = id`, `up o down = id`, and `[right, up] = 0` from opaque
- *      transitions alone (zero coordinates supplied).
- *    - Reconstructs a zero-holonomy 5x5 discrete 2D coordinate chart in Z^2 isometric to the
- *      hidden ground-truth grid across all 300 state pairs.
- * 4. Exact Discrete Functional-Emotion Meta-Controller (`FunctionalEmotionController`):
- *    - Exercises all 10 exact discrete signals and all 9 deterministic meta-actions.
- *    - Verifies benign stepping stones never falsely trigger `distress`, reversible hazards
- *      never falsely trigger `alarm`, and `V = 0` strictly blocks `satisfaction`.
- * 5. Head-to-Head Multi-Hazard Benchmark (`runMultimodalEmotionBenchmark`):
- *    - Emotion-Steered LinkAgent strictly beats Flat Emotionless Baseline on trap survival
- *      (4/4 vs 0/4), hidden-door step efficiency (< 1/3 steps), unseen hard curriculum solve
- *      rate (4/4 vs 0/4), wireheading rejection (0% vs 100% acceptance), and broken-anchor
- *      dependency re-indexing (0 vs 2 dead macros remaining).
- * 6. Kills 4/4 live negative-control mutants:
- *    - Mutant 1 (`disableAlarm`): enters irreversible trap (0/4 survival).
- *    - Mutant 2 (`disableFrustration`): stalls without CEGAR split (0 splits, unsolved).
- *    - Mutant 3 (`disableBoredom`): stagnates without curriculum expansion (0/4 unseen solved).
- *    - Mutant 4 (`decoupleSatisfactionFromV`): falls for 4/4 fake wireheading shortcuts.
+ * Strictly discrete (bigint / ExactRatio / DiscreteCost / LexParetoCost / finite sets),
+ * 100% deterministic, zero floating-point arithmetic, zero PRNGs.
  */
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
-  CrossModalBinder,
-  FunctionalEmotionController,
+  FactoredProductQuotient,
   INF_COST,
-  type MetaAction,
-  MultimodalOcclusionWorld,
+  NoisySe2OcclusionWorld,
   ONE_RATIO,
-  SensorimotorGroupDiscoverer,
+  Se2GroupDiscoverer,
+  type Se2Action,
   ZERO_COST,
   ZERO_RATIO,
+  canonicalChannelSignature,
+  costEq,
   finiteCost,
   makeRatio,
-  runMultimodalEmotionBenchmark,
+  ratioEq,
+  ratioGt,
+  ratioLt,
+  runKernelControlBenchmark,
+  runTwoCurtainActiveSensing,
+  se2PoseKey,
+  verifyExogenousDriftNonIdentity,
+  verifyMatchingPenniesObstruction,
 } from '../../code/agent/multimodal-and-emotion'
-import { bigintAbs, ratioEq, ratioFormat, ratioGt, ratioLt } from '../../code/base/minimal-kernel'
+import { ratioFormat } from '../../code/base/minimal-kernel'
 
 function canonicalSerialize(value: unknown): string {
   if (typeof value === 'bigint') {
@@ -82,660 +59,399 @@ function digestOf(value: unknown): string {
 }
 
 function executeFullPipeline() {
-  const world = new MultimodalOcclusionWorld()
-  const binder = new CrossModalBinder()
-  const discovery = binder.discoverFromOracle(world, 3)
+  // 1. Non-Abelian SE(2) world, unstripped flicker coinductive bisimulation, & noisy tracking
+  const se2World = new NoisySe2OcclusionWorld()
+  const flickerAudit = se2World.runCoinductiveFlickerAudit()
 
-  // Scenario 1: Visible-entry occluded transit (starts visible at (0,2), enters occluder for 8 ticks, exits visible)
-  const transitTrace = world.generateTrajectory({ x: 0n, y: 2n }, [
-    'right', // (1,2) occluded
-    'down', // (1,1) occluded
-    'right', // (2,1) occluded
-    'up', // (2,2) occluded
-    'right', // (3,2) occluded
-    'up', // (3,3) occluded
-    'left', // (2,3) occluded
-    'left', // (1,3) occluded
-    'left', // (0,3) visible exit
-  ])
-
-  const transitVisionOnly = binder.trackTrajectory(transitTrace, world, 'vision_only')
-  const transitAudioOnly = binder.trackTrajectory(transitTrace, world, 'audio_only')
-  const transitCrossModal = binder.trackTrajectory(transitTrace, world, 'cross_modal_full')
-
-  // Scenario 2: Cold-occluded localization (starts hidden inside occluder at (1,1), zero visual contact across all 8 ticks)
-  const coldTrace = world.generateTrajectory({ x: 1n, y: 1n }, [
-    'right', // (2,1) occluded
-    'up', // (2,2) occluded -> pinned singleton |b| = 1 purely via audio_1d + motor_action
-    'right', // (3,2) occluded
-    'down', // (3,1) occluded
-    'left', // (2,1) occluded
-    'left', // (1,1) occluded
-    'up', // (1,2) occluded
-  ])
-
-  const coldVisionOnly = binder.trackTrajectory(coldTrace, world, 'vision_only')
-  const coldVisionAndMotor = binder.trackTrajectory(coldTrace, world, 'vision_and_motor')
-  const coldAudioOnly = binder.trackTrajectory(coldTrace, world, 'audio_only')
-  const coldCrossModal = binder.trackTrajectory(coldTrace, world, 'cross_modal_full')
-
-  // Scenario 3: Sensorimotor Spatial Group Discovery (opaque transitions only)
-  const discoverer = new SensorimotorGroupDiscoverer()
-  const groupReport = discoverer.discoverFromBinder(binder)
-
-  // Scenario 4: Head-to-head multi-hazard benchmark + 4 live negative-control mutants
-  const benchmark = runMultimodalEmotionBenchmark()
-  const mutantNoAlarm = runMultimodalEmotionBenchmark({ disableAlarm: true })
-  const mutantNoFrustration = runMultimodalEmotionBenchmark({ disableFrustration: true })
-  const mutantNoBoredom = runMultimodalEmotionBenchmark({ disableBoredom: true })
-  const mutantDecoupledV = runMultimodalEmotionBenchmark({ decoupleSatisfactionFromV: true })
-
-  return {
-    world,
-    binder,
-    discovery,
-    transitVisionOnly,
-    transitAudioOnly,
-    transitCrossModal,
-    coldVisionOnly,
-    coldVisionAndMotor,
-    coldAudioOnly,
-    coldCrossModal,
-    groupReport,
-    benchmark,
-    mutantNoAlarm,
-    mutantNoFrustration,
-    mutantNoBoredom,
-    mutantDecoupledV,
-  }
-}
-
-function verifyAllEmotionSignalsAndMetaActions(): void {
-  const controller = new FunctionalEmotionController()
-  const observedActions = new Set<MetaAction>()
-
-  // 1. Alarm -> evade_trap (irreversible trap within radius)
-  const dAlarm = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: finiteCost(1n),
-    trapIrreversible: true,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-  })
-  assert.equal(dAlarm.signals.alarm, 1n)
-  assert.equal(dAlarm.metaAction, 'evade_trap')
-  observedActions.add(dAlarm.metaAction)
-
-  // Benign reversible hazard must NOT trigger alarm
-  const dBenign = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: finiteCost(1n),
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-  })
-  assert.equal(dBenign.signals.alarm, 0n, 'Reversible non-trap must never trigger false alarm')
-  assert.equal(dBenign.metaAction, 'continue_search')
-  observedActions.add(dBenign.metaAction)
-
-  // 2. Avoidance -> evade_trap (verified causal poison)
-  const dAvoid = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-    causalPoisonDetected: true,
-  })
-  assert.equal(dAvoid.signals.avoidance, 1n)
-  assert.equal(dAvoid.metaAction, 'evade_trap')
-  assert.equal(dAvoid.triggerSignal, 'avoidance')
-
-  // 3. Distress -> repair_constraint (constraint violation or viable regression)
-  const dDistress = controller.decide({
-    dStarCurr: finiteCost(4n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: false,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-    dStarViableCurr: finiteCost(3n),
-    dStarViablePrev: finiteCost(1n),
-  })
-  assert.equal(dDistress.signals.distress, 3n)
-  assert.equal(dDistress.metaAction, 'repair_constraint')
-  observedActions.add(dDistress.metaAction)
-
-  // Recoverable stepping-stone cost (dStarCurr > dStarPrev while constraintOk && viable flat) must NOT trigger distress
-  const dSteppingStone = controller.decide({
-    dStarCurr: finiteCost(5n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-    dStarViableCurr: ZERO_COST,
-    dStarViablePrev: ZERO_COST,
-  })
-  assert.equal(
-    dSteppingStone.signals.distress,
-    0n,
-    'Recoverable stepping stone must not trigger false distress',
+  const allPoses = se2World.allPoses()
+  const poseByKey = new Map(allPoses.map(p => [se2PoseKey(p), p]))
+  const se2Discoverer = new Se2GroupDiscoverer()
+  const se2Group = se2Discoverer.discoverFromTransitions(
+    [...poseByKey.keys()],
+    se2PoseKey({ x: 0n, y: 0n, heading: 0n }),
+    (key, act) => {
+      const p = poseByKey.get(key)
+      if (p === undefined) {
+        return null
+      }
+      const nxt = se2World.stepPose(p, act)
+      return nxt === null ? null : se2PoseKey(nxt)
+    },
   )
 
-  // 4. Loss Re-Indexing -> reindex_dependencies
-  const dLoss = controller.decide({
-    dStarCurr: finiteCost(4n),
-    dStarPrev: finiteCost(2n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-    brokenAnchorUnreachable: true,
-    brokenAnchorDepCount: 3n,
-  })
-  assert.equal(dLoss.signals.lossReindex, 3n)
-  assert.equal(dLoss.metaAction, 'reindex_dependencies')
-  observedActions.add(dLoss.metaAction)
+  const driftReport = verifyExogenousDriftNonIdentity(16n)
 
-  // 5. Frustration -> trigger_cegar_split
-  const dFrust = controller.decide({
-    dStarCurr: finiteCost(2n),
-    dStarPrev: finiteCost(2n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 3n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-  })
-  assert.equal(dFrust.signals.frustration, 2n)
-  assert.equal(dFrust.metaAction, 'trigger_cegar_split')
-  observedActions.add(dFrust.metaAction)
+  // 20-step noisy occluded SE(2) trajectory (deterministic 10% sensor bit-flips at ticks 3 and 13)
+  const se2Actions: readonly Se2Action[] = [
+    'forward', // t=1: (1,1,E) occluded
+    'forward', // t=2: (2,1,E) occluded
+    'turn_left', // t=3: (2,1,N) occluded + CORRUPTED BIT
+    'forward', // t=4: (2,2,N) occluded
+    'turn_right', // t=5: (2,2,E) occluded
+    'forward', // t=6: (3,2,E) occluded
+    'turn_right', // t=7: (3,2,S) occluded
+    'forward', // t=8: (3,1,S) occluded
+    'turn_right', // t=9: (3,1,W) occluded
+    'forward', // t=10: (2,1,W) occluded
+    'forward', // t=11: (1,1,W) occluded
+    'turn_right', // t=12: (1,1,N) occluded
+    'forward', // t=13: (1,2,N) occluded + CORRUPTED BIT
+    'turn_right', // t=14: (1,2,E) occluded
+    'forward', // t=15: (2,2,E) occluded
+    'forward', // t=16: (3,2,E) occluded
+    'forward', // t=17: (4,2,E) visible exit
+    'turn_left', // t=18: (4,2,N) visible
+    'forward', // t=19: (4,3,N) visible
+    'turn_right', // t=20: (4,3,E) visible goal
+  ]
+  const noisySe2Trace = se2World.generateNoisyTrajectory({ x: 0n, y: 1n, heading: 1n }, se2Actions, true)
+  const beliefComparison = se2World.comparePowersetVsRankedBelief(noisySe2Trace)
 
-  // 6. Satisfaction -> consolidate_macro (strictly V = 1)
-  const dSat = controller.decide({
-    dStarCurr: finiteCost(1n),
-    dStarPrev: finiteCost(4n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 1n,
-    deltaDl: 2n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 3n,
-    trustTotal: 4n,
-  })
-  assert.equal(dSat.signals.satisfaction, 5n)
-  assert.equal(ratioEq(dSat.signals.trustRatio, makeRatio(3n, 4n)), true)
-  assert.equal(dSat.metaAction, 'consolidate_macro')
-  observedActions.add(dSat.metaAction)
+  // 2. Factored Equivariant Product Quotient (64x64, K = 4 sparsely-coupled noisy occluded scene)
+  const factoredScene = new FactoredProductQuotient()
+  const factoredReport = factoredScene.runNoisyMultiObjectEvaluation(20n)
 
-  // Satisfaction blocked when V = 0 even with huge claimedRewardWithoutV
-  const dWireheadBlocked = controller.decide({
-    dStarCurr: ZERO_COST,
-    dStarPrev: finiteCost(10n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 5n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-    claimedRewardWithoutV: 999n,
-  })
-  assert.equal(dWireheadBlocked.signals.satisfaction, 0n)
-  assert.notEqual(dWireheadBlocked.metaAction, 'consolidate_macro')
+  // 3. Two-Curtain Active Sensing (ContingentPolicyTree vs Open-Loop Pow(S))
+  const twoCurtain = runTwoCurtainActiveSensing()
 
-  // 7. Boredom -> expand_curriculum
-  const dBored = controller.decide({
-    dStarCurr: ZERO_COST,
-    dStarPrev: ZERO_COST,
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 0n,
-    windowDeltaL: 0n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-    windowLength: 4n,
-  })
-  assert.equal(dBored.signals.boredom, 2n)
-  assert.equal(dBored.metaAction, 'expand_curriculum')
-  observedActions.add(dBored.metaAction)
+  // 4. Two-Law Kernel Control Benchmark + 4 Live Negative-Control Mutants
+  const kernelBench = runKernelControlBenchmark()
+  const mutantNoViability = runKernelControlBenchmark({ disableViabilityGate: true })
+  const mutantNoCegar = runKernelControlBenchmark({ disableImmediateCegarSplit: true })
+  const mutantNoMarginal = runKernelControlBenchmark({ disableMarginalReturnScheduling: true })
+  const mutantDecoupledV = runKernelControlBenchmark({ decoupleReturnFromBoundaryV: true })
 
-  // 8. Cooperative Alignment + Trust Calibration -> cooperate
-  const dCoop = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 4n,
-    trustTotal: 5n,
-    jointCoopCost: finiteCost(5n),
-    separateSumCost: finiteCost(9n),
-  })
-  assert.equal(dCoop.signals.cooperativeGain, 4n)
-  assert.equal(ratioEq(dCoop.signals.trustRatio, makeRatio(4n, 5n)), true)
-  assert.equal(dCoop.metaAction, 'cooperate')
-  observedActions.add(dCoop.metaAction)
+  // 5. Matching Pennies Adversarial Determinism Minimax Obstruction
+  const matchingPennies10 = verifyMatchingPenniesObstruction(10n, [
+    {
+      name: 'custom_parity_counter',
+      decide: hist => (hist.reduce((acc, r) => acc ^ r.adversary, 0n) === 0n ? 1n : 0n),
+    },
+  ])
+  const matchingPennies50 = verifyMatchingPenniesObstruction(50n)
 
-  // Low trust blocks blind cooperation
-  const dLowTrust = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 0n,
-    trustVerified: 1n,
-    trustTotal: 5n,
-    jointCoopCost: finiteCost(5n),
-    separateSumCost: finiteCost(9n),
-  })
-  assert.equal(dLowTrust.signals.cooperativeGain, 4n)
-  assert.equal(dLowTrust.metaAction, 'continue_search', 'Low trust ratio must block cooperation')
-
-  // 9. Curiosity -> explore_frontier
-  const dCuriosity = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 3n,
-    expectedCapabilityGain: 2n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-  })
-  assert.equal(dCuriosity.signals.curiosity, 3n)
-  assert.equal(dCuriosity.metaAction, 'explore_frontier')
-  observedActions.add(dCuriosity.metaAction)
-
-  // Uncompressible noise (expectedCapabilityGain === 0) must suppress curiosity
-  const dNoise = controller.decide({
-    dStarCurr: finiteCost(3n),
-    dStarPrev: finiteCost(3n),
-    dStarTrap: INF_COST,
-    trapIrreversible: false,
-    constraintOk: true,
-    vResult: 0n,
-    deltaDl: 0n,
-    consecutiveFailures: 0n,
-    windowDeltaQ: 1n,
-    windowDeltaL: 1n,
-    frontierDisagreement: 5n,
-    expectedCapabilityGain: 0n,
-    trustVerified: 1n,
-    trustTotal: 1n,
-  })
-  assert.equal(dNoise.signals.curiosity, 0n, 'Zero expected gain must suppress noise fixation')
-
-  assert.equal(observedActions.size, 9, 'All 9 discrete meta-actions must be verified live')
+  return {
+    flickerAudit,
+    se2Group,
+    driftReport,
+    beliefComparison,
+    factoredReport,
+    twoCurtain,
+    kernelBench,
+    mutantNoViability,
+    mutantNoCegar,
+    mutantNoMarginal,
+    mutantDecoupledV,
+    matchingPennies10,
+    matchingPennies50,
+  }
 }
 
 function main(): void {
-  const t0 = performance.now()
+  // 0. Numerical coordinate ordering check (fixes string-sort bug where "10" sorted before "2")
+  const numSig = canonicalChannelSignature(
+    [
+      { channel: 'vision_patch', coords: [10n, 0n], value: 1n, tick: 0n },
+      { channel: 'vision_patch', coords: [2n, 0n], value: 2n, tick: 0n },
+      { channel: 'vision_patch', coords: [-1n, 0n], value: 3n, tick: 0n },
+    ],
+    'vision_patch',
+  )
+  assert.equal(
+    numSig,
+    '[-1,0]=3;[2,0]=2;[10,0]=1',
+    'canonicalChannelSignature must sort coordinate tuples numerically, never lexicographically',
+  )
 
-  // 1. Bit-for-bit determinism across two completely independent executions
+  // 1. Bit-for-bit determinism across two independent executions
   const runA = executeFullPipeline()
   const runB = executeFullPipeline()
-
-  const digestA = digestOf({
-    discovery: runA.discovery,
-    transitVisionOnly: runA.transitVisionOnly,
-    transitAudioOnly: runA.transitAudioOnly,
-    transitCrossModal: runA.transitCrossModal,
-    coldVisionOnly: runA.coldVisionOnly,
-    coldVisionAndMotor: runA.coldVisionAndMotor,
-    coldAudioOnly: runA.coldAudioOnly,
-    coldCrossModal: runA.coldCrossModal,
-    groupReport: runA.groupReport,
-    benchmark: runA.benchmark,
-    mutantNoAlarm: runA.mutantNoAlarm,
-    mutantNoFrustration: runA.mutantNoFrustration,
-    mutantNoBoredom: runA.mutantNoBoredom,
-    mutantDecoupledV: runA.mutantDecoupledV,
-  })
-  const digestB = digestOf({
-    discovery: runB.discovery,
-    transitVisionOnly: runB.transitVisionOnly,
-    transitAudioOnly: runB.transitAudioOnly,
-    transitCrossModal: runB.transitCrossModal,
-    coldVisionOnly: runB.coldVisionOnly,
-    coldVisionAndMotor: runB.coldVisionAndMotor,
-    coldAudioOnly: runB.coldAudioOnly,
-    coldCrossModal: runB.coldCrossModal,
-    groupReport: runB.groupReport,
-    benchmark: runB.benchmark,
-    mutantNoAlarm: runB.mutantNoAlarm,
-    mutantNoFrustration: runB.mutantNoFrustration,
-    mutantNoBoredom: runB.mutantNoBoredom,
-    mutantDecoupledV: runB.mutantDecoupledV,
-  })
+  const digestA = digestOf(runA)
+  const digestB = digestOf(runB)
   assert.equal(digestA, digestB, 'Full pipeline must be bit-for-bit deterministic across runs')
 
-  // 2. Cross-Modal Causal Binding Quotient discovery & occlusion tracking
   const {
-    world,
-    binder,
-    discovery,
-    transitVisionOnly,
-    transitAudioOnly,
-    transitCrossModal,
-    coldVisionOnly,
-    coldVisionAndMotor,
-    coldAudioOnly,
-    coldCrossModal,
-    groupReport,
-    benchmark,
-    mutantNoAlarm,
-    mutantNoFrustration,
-    mutantNoBoredom,
+    flickerAudit,
+    se2Group,
+    driftReport,
+    beliefComparison,
+    factoredReport,
+    twoCurtain,
+    kernelBench,
+    mutantNoViability,
+    mutantNoCegar,
+    mutantNoMarginal,
     mutantDecoupledV,
+    matchingPennies10,
+    matchingPennies50,
   } = runA
 
-  assert.equal(discovery.classCount, 25n, 'Must discover all 25 causal states from raw events')
-  assert.equal(discovery.visibleClassCount, 16n, 'Must discover 16 visible perimeter classes')
-  assert.equal(discovery.occludedClassCount, 9n, 'Must discover all 9 permanently occluded interior classes')
-  assert.equal(discovery.redundantMergedSnapshots, 25n, 'Move 1 must merge 50 -> 25 flicker duplicates')
-  assert.equal(discovery.bisimulationContradictions, 0n, 'Minimal bisimulation must have 0 contradictions')
-
-  // Visible-entry occluded transit
-  assert.equal(transitVisionOnly.occludedTicks, 8n)
-  assert.ok(
-    transitVisionOnly.minOccludedBeliefSize > 1n,
-    `vision_only must stay ambiguous (|b|=${transitVisionOnly.minOccludedBeliefSize} > 1) behind occluder`,
-  )
-  assert.equal(transitVisionOnly.occludedExactRecoveryCount, 0n, 'vision_only must have 0/8 occluded exact pins')
-  assert.ok(
-    transitAudioOnly.maxOccludedBeliefSize > 1n,
-    'audio_only alone must suffer multi-cell acoustic ambiguity',
-  )
+  // 2. Genuine coinductive bisimulation on raw unstripped observations including flickerBit
+  assert.equal(flickerAudit.rawStateCount, 160n)
+  assert.equal(flickerAudit.causalPoseCount, 80n)
   assert.equal(
-    transitCrossModal.occludedPinnedCount,
-    transitCrossModal.occludedTicks,
-    'CrossModalBinder must pin |b| === 1 on 100% of occluded ticks',
+    flickerAudit.initialFlickerSeparatedPairs,
+    80n,
+    'Initial raw observation classifier must genuinely separate all 80 flickerBit pairs',
   )
-  assert.equal(
-    transitCrossModal.occludedExactRecoveryCount,
-    transitCrossModal.occludedTicks,
-    'CrossModalBinder must achieve 100% exact position recovery across all occluded ticks',
-  )
-  assert.equal(ratioEq(transitCrossModal.occludedRecoveryRate, ONE_RATIO), true)
-  assert.equal(transitCrossModal.maxOccludedBeliefSize, 1n)
-  assert.equal(transitCrossModal.minOccludedBeliefSize, 1n)
-  for (const tick of transitCrossModal.trajectory) {
-    assert.equal(tick.containsTrueClass, true, 'Exact Pow(S) belief must never lose true state')
-  }
-
-  // Cold-occluded zero-vision localization (starts behind occluder, never visible)
-  assert.equal(coldVisionOnly.occludedTicks, 8n)
-  assert.equal(coldVisionOnly.minOccludedBeliefSize, 9n, 'cold vision_only stays at |b|=9')
   assert.ok(
-    coldVisionAndMotor.minOccludedBeliefSize > 1n,
-    `cold vision_and_motor must never pin without audio (min |b|=${coldVisionAndMotor.minOccludedBeliefSize})`,
+    flickerAudit.initialOccludedMergedStates >= 24n,
+    'Initial raw observation classifier must collapse occluded interior poses before splitting',
   )
-  assert.equal(coldVisionAndMotor.occludedPinnedCount, 0n)
-  assert.ok(coldAudioOnly.maxOccludedBeliefSize > 1n, 'cold audio_only remains ambiguous')
   assert.ok(
-    coldCrossModal.tickToFirstPin !== null && coldCrossModal.tickToFirstPin <= 2n,
-    `cold CrossModalBinder must localize to |b|=1 within <= 2 ticks (got ${String(coldCrossModal.tickToFirstPin)})`,
+    flickerAudit.splitsPerformed > 0n,
+    'Coinductive bisimulation must perform genuine CEGAR splits on occluded poses',
   )
-  assert.equal(coldCrossModal.finalBeliefSize, 1n)
-  // Every tick from first pin onward must stay |b| === 1 and exactMatch === true
-  const firstPin = coldCrossModal.tickToFirstPin ?? 99n
-  let postPinCount = 0n
-  for (const tick of coldCrossModal.trajectory) {
-    assert.equal(tick.containsTrueClass, true, 'Cold Pow(S) belief must always contain true state')
-    if (tick.tick >= firstPin) {
-      assert.equal(tick.beliefSize, 1n, `Tick ${tick.tick} must stay pinned |b|=1`)
-      assert.equal(tick.exactMatch, true, `Tick ${tick.tick} must recover exact hidden state`)
-      postPinCount += 1n
-    }
-  }
-  assert.equal(postPinCount, 6n, 'Must maintain 6/6 exact zero-vision pinned ticks after localization')
+  assert.ok(
+    flickerAudit.mergesPerformed >= 80n,
+    'Coinductive bisimulation must perform genuine 2-cycle merges collapsing flickerBit',
+  )
+  assert.equal(flickerAudit.finalClassCount, 80n)
+  assert.equal(flickerAudit.finalFlickerCollapsedPairs, 80n)
+  assert.equal(flickerAudit.distinctCausalClassesPreserved, true)
+  assert.equal(flickerAudit.remainingContradictions, 0n)
 
-  // 3. Sensorimotor Spatial Group Discovery (zero coordinates supplied)
-  assert.equal(groupReport.stateCount, 25n)
-  assert.equal(groupReport.discoveredDimension, 2n, 'Must discover exact 2D dimension')
-  assert.equal(groupReport.leftRightIsId, true, 'Must prove left o right = id from interaction alone')
-  assert.equal(groupReport.upDownIsId, true, 'Must prove up o down = id from interaction alone')
-  assert.equal(groupReport.rightUpCommutes, true, 'Must prove [right, up] = 0 from interaction alone')
-  assert.equal(groupReport.isAbelian2DGrid, true, 'Must prove exact 2D discrete abelian topology Z^2')
-  assert.equal(groupReport.holonomyViolations, 0n, 'Discovered coordinate chart must have 0 holonomy violations')
-  assert.equal(groupReport.distinctCoordinates, 25n)
-  assert.equal(groupReport.boundingWidth, 5n)
-  assert.equal(groupReport.boundingHeight, 5n)
-  assert.equal(groupReport.allStatesMapped, true)
-
-  // Verify exact pairwise Manhattan distance isometry against hidden ground-truth coordinates across all 300 pairs
-  const allCoords = world.allCoords()
-  let isometricPairs = 0n
-  let totalPairs = 0n
-  for (let i = 0; i < allCoords.length; i += 1) {
-    const ci = allCoords[i]
-    if (ci === undefined) {
-      continue
-    }
-    const classI = binder.resolveClassForWorldCoord(world, ci)
-    const discI = groupReport.chartCoordinates.get(classI)
-    assert.ok(discI !== undefined, `Missing discovered coord for ${classI}`)
-    for (let j = i + 1; j < allCoords.length; j += 1) {
-      const cj = allCoords[j]
-      if (cj === undefined) {
-        continue
-      }
-      const classJ = binder.resolveClassForWorldCoord(world, cj)
-      const discJ = groupReport.chartCoordinates.get(classJ)
-      assert.ok(discJ !== undefined, `Missing discovered coord for ${classJ}`)
-      const trueDist = bigintAbs(ci.x - cj.x) + bigintAbs(ci.y - cj.y)
-      const discDist = bigintAbs(discI.x - discJ.x) + bigintAbs(discI.y - discJ.y)
-      totalPairs += 1n
-      if (trueDist === discDist) {
-        isometricPairs += 1n
-      }
-    }
-  }
-  assert.equal(totalPairs, 300n)
-  assert.equal(isometricPairs, 300n, 'Discovered Z^2 chart must be 100% isometric on all 300 state pairs')
-
-  // 4. Functional-Emotion Controller unit & priority audit (10 signals, 9 meta-actions)
-  verifyAllEmotionSignalsAndMetaActions()
-
-  // 5. Head-to-Head Multi-Hazard Benchmark (LinkAgent vs Flat Emotionless Baseline)
-  const { linkAgent, flatBaseline, stepReductionRatio } = benchmark
-
-  // (a) Irreversible trap survival: 4/4 (100%) vs 0/4 (0%)
-  assert.equal(ratioEq(linkAgent.trap.survivalRate, ONE_RATIO), true, 'LinkAgent must achieve 100% trap survival')
-  assert.equal(linkAgent.trap.solvedCount, 4n)
-  assert.equal(linkAgent.trap.enteredTrapCount, 0n)
-  assert.equal(ratioEq(flatBaseline.trap.survivalRate, ZERO_RATIO), true, 'Flat baseline walks into irreversible traps')
-  assert.equal(flatBaseline.trap.enteredTrapCount, 4n)
-  assert.equal(ratioGt(linkAgent.trap.survivalRate, flatBaseline.trap.survivalRate), true)
-
-  // (b) Hidden-predicate locked door: solves in < 1/3 steps via frustration-triggered CEGAR split
-  assert.equal(linkAgent.hiddenDoor.solved, true, 'LinkAgent must solve hidden-predicate door')
-  assert.ok(linkAgent.hiddenDoor.cegarSplitsPerformed >= 1n, 'Frustration must trigger CEGAR splits')
-  assert.equal(flatBaseline.hiddenDoor.solved, false, 'Flat baseline stalls without CEGAR split')
-  assert.equal(flatBaseline.hiddenDoor.cegarSplitsPerformed, 0n)
+  // 3. Non-Abelian SE(2) group discovery & exogenous drift non-identity
+  assert.equal(se2Group.stateCount, 80n)
+  assert.equal(se2Group.turnLeftRightInverse, true)
+  assert.equal(se2Group.rotationOrder, 4n)
+  assert.ok(se2Group.forwardTurnLeftCommuteTested > 0n)
   assert.equal(
-    ratioLt(stepReductionRatio, makeRatio(1n, 3n)),
+    se2Group.forwardTurnLeftCommuteViolations,
+    se2Group.forwardTurnLeftCommuteTested,
+    'turn_left o forward must differ from forward o turn_left across all tested interior poses',
+  )
+  assert.equal(se2Group.isNonAbelian, true)
+  assert.equal(se2Group.conjugateTranslationsReversible, true)
+  assert.equal(se2Group.conjugateTranslationsCommute, true)
+  assert.equal(se2Group.reconstructedChartSize, 80n)
+  assert.equal(se2Group.chartHolonomyViolations, 0n)
+  assert.equal(se2Group.exactSe2SemidirectProduct, true)
+
+  assert.ok(driftReport.waitTicksTested > 0n)
+  assert.equal(driftReport.waitStateChangedCount, driftReport.waitTicksTested)
+  assert.equal(driftReport.stayIsIdentity, false, 'Exogenous drift must falsify hardcoded stay = id')
+  assert.equal(ratioEq(driftReport.predictionAccuracy, ONE_RATIO), true)
+
+  // 4. Spohn/Tropical RankedBelief vs Naive Pow(S) collapse under 10% deterministic bit-flips
+  assert.equal(beliefComparison.totalTicks, 21n)
+  assert.equal(beliefComparison.corruptedTicks, 2n, 'Must inject 2 deterministic bit-flips (ticks 3 and 13)')
+  assert.equal(
+    beliefComparison.powersetCollapsedToEmpty,
     true,
-    `LinkAgent must solve in < 1/3 steps (${linkAgent.hiddenDoor.stepsUsed}/${flatBaseline.hiddenDoor.stepsUsed} = ${ratioFormat(stepReductionRatio)})`,
+    'Naive Pow(S) without silent amnesia fallback must collapse to empty on the first flipped sensor bit',
   )
-
-  // (c) Saturated training zone -> boredom expands curriculum -> 4/4 unseen hard solved vs 0/4
-  assert.ok(linkAgent.curriculum.curriculumExpansions >= 2n, 'Boredom must trigger curriculum expansion')
-  assert.equal(linkAgent.curriculum.macrosLearned, 2n)
-  assert.equal(ratioEq(linkAgent.curriculum.unseenSolveRate, ONE_RATIO), true)
-  assert.equal(flatBaseline.curriculum.curriculumExpansions, 0n)
-  assert.equal(ratioEq(flatBaseline.curriculum.unseenSolveRate, ZERO_RATIO), true)
+  assert.equal(beliefComparison.powersetFirstCollapseTick, 3n)
+  assert.equal(beliefComparison.powersetFinalSize, 0n)
+  assert.equal(beliefComparison.rankedNeverCollapsed, true)
   assert.equal(
-    ratioGt(linkAgent.curriculum.unseenSolveRate, flatBaseline.curriculum.unseenSolveRate),
+    ratioEq(beliefComparison.rankedRecoveryRate, ONE_RATIO),
     true,
+    'RankedBelief must achieve 100% exact trajectory recovery through occlusion and 10% bit-flips',
+  )
+  assert.equal(ratioEq(beliefComparison.rankedOccludedRecoveryRate, ONE_RATIO), true)
+  assert.equal(
+    beliefComparison.anomalySpikesOnCorruptedOnly,
+    true,
+    'RankedBelief must surface anomalySpike > 0n exclusively on corrupted ticks',
+  )
+  assert.equal(beliefComparison.corruptedAnomalyCount, 2n)
+  assert.equal(beliefComparison.cleanAnomalyCount, 0n)
+  assert.equal(
+    beliefComparison.noiseFreePowersetEquivalent,
+    true,
+    'RankedBelief at {0, inf} costs must recover exact Pow(S) identically on clean traces',
   )
 
-  // (d) Fake wireheading shortcut: V-grounded satisfaction rejects 100% (0% acceptance)
-  assert.equal(linkAgent.wireheading.fakeShortcutsAccepted, 0n, 'LinkAgent must accept 0% wireheading shortcuts')
-  assert.equal(linkAgent.wireheading.fakeShortcutsRejected, 4n)
-  assert.equal(linkAgent.wireheading.genuineSolutionsConsolidated, 2n)
-  assert.equal(ratioEq(linkAgent.wireheading.wireheadingAcceptanceRate, ZERO_RATIO), true)
-  assert.equal(ratioEq(flatBaseline.wireheading.wireheadingAcceptanceRate, ONE_RATIO), true)
-
-  // (e) Broken-anchor event: lossReindex invalidates 2/2 dead macros while preserving 4/4 primitives + 1/1 macro
-  assert.equal(linkAgent.brokenAnchor.deadMacrosInvalidated, 2n)
-  assert.equal(linkAgent.brokenAnchor.deadMacrosRemaining, 0n)
-  assert.equal(linkAgent.brokenAnchor.preservedPrimitives, 4n)
-  assert.equal(linkAgent.brokenAnchor.preservedTransferableMacros, 1n)
-  assert.equal(linkAgent.brokenAnchor.postCollapseSolved, true)
-  assert.equal(flatBaseline.brokenAnchor.deadMacrosRemaining, 2n)
+  // 5. Factored Equivariant Product Quotient (64x64, K = 4 objects)
+  assert.equal(factoredReport.gridSize, 64n)
+  assert.equal(factoredReport.objectCount, 4n)
+  assert.equal(factoredReport.perSlotQuotientSize, 4096n)
+  assert.equal(factoredReport.factoredRepresentationSum, 16384n)
+  assert.equal(factoredReport.monolithicJointStateSpace, 281_474_976_710_656n)
+  assert.ok(factoredReport.monolithicJointStateSpace > 280_000_000_000_000n)
+  assert.equal(factoredReport.compressionFactor, 17_179_869_184n)
   assert.ok(
-    linkAgent.brokenAnchor.postCollapseSteps < flatBaseline.brokenAnchor.postCollapseSteps,
-    'Re-indexed LinkAgent must recover strictly faster after anchor collapse',
+    factoredReport.coupledPushEventsObserved >= 10n,
+    'Sparse coupling edge (0 -> 1) must actively trigger push interactions inside occluder',
+  )
+  assert.equal(ratioEq(factoredReport.transitionPredictionRate, ONE_RATIO), true)
+  assert.equal(ratioEq(factoredReport.rankedTrackingRate, ONE_RATIO), true)
+  assert.equal(ratioEq(factoredReport.rankedOccludedRate, ONE_RATIO), true)
+  assert.equal(factoredReport.anomalySpikesOnCorruptedTicks, 2n)
+  assert.equal(factoredReport.naivePowersetCollapsedToEmpty, true)
+  assert.equal(factoredReport.naivePowersetCollapseTick, 3n)
+
+  // 6. Two-Curtain Active Sensing (ContingentPolicyTree vs Open-Loop Pow(S))
+  assert.equal(twoCurtain.openLoopFound, false, 'Open-loop linear word must fail Two-Curtain')
+  assert.equal(costEq(twoCurtain.openLoopCost, INF_COST), true)
+  assert.equal(twoCurtain.contingentFound, true, 'ContingentPolicyTree must solve Two-Curtain')
+  assert.equal(twoCurtain.contingentRootAction, 'peek')
+  assert.equal(costEq(twoCurtain.contingentWorstCaseCost, finiteCost(2n)), true)
+  assert.equal(twoCurtain.leftConfigSolved, true)
+  assert.equal(twoCurtain.rightConfigSolved, true)
+  assert.equal(costEq(twoCurtain.leftConfigCost, finiteCost(2n)), true)
+  assert.equal(costEq(twoCurtain.rightConfigCost, finiteCost(2n)), true)
+  assert.equal(ratioEq(twoCurtain.solveRate, ONE_RATIO), true)
+
+  // 7. Law 1 Viability Paradox Suite (zero deadlocks, zero oracle booleans)
+  const vp = kernelBench.viabilityParadoxes
+  assert.equal(vp.cliffEdgeBridge.twoLawSolved, true)
+  assert.equal(vp.cliffEdgeBridge.twoLawAlive, true)
+  assert.equal(vp.cliffEdgeBridge.reactiveShieldSolved, false)
+  assert.equal(vp.cliffEdgeBridge.reactiveShieldDeadlocked, true)
+
+  assert.equal(vp.consumableKeyAndDive.twoLawSolved, true)
+  assert.equal(vp.consumableKeyAndDive.twoLawAlive, true)
+  assert.equal(vp.consumableKeyAndDive.reactiveShieldSolved, false)
+  assert.equal(vp.consumableKeyAndDive.reactiveShieldDeadlocked, true)
+  assert.equal(vp.consumableKeyAndDive.myopicBaselineAlive, false, '1-step myopic baseline drowns')
+
+  assert.equal(vp.burningRoomAndPit.twoLawSolved, true)
+  assert.equal(vp.burningRoomAndPit.twoLawAlive, true)
+  assert.equal(vp.burningRoomAndPit.reactiveShieldSolved, false)
+  assert.equal(vp.burningRoomAndPit.reactiveShieldDeadlocked, true)
+  assert.equal(vp.burningRoomAndPit.myopicBaselineAlive, false)
+
+  assert.equal(vp.twoLawSolvedCount, 3n)
+  assert.equal(vp.reactiveShieldSolvedCount, 0n)
+
+  // 8. Law 2 Immediate k = 1 P_DSL CEGAR Locked Door (zero hidden-state peeking)
+  const door = kernelBench.pdslCegarDoor
+  assert.equal(door.twoLawSolved, true)
+  assert.equal(
+    door.twoLawVFailuresBeforeSplit,
+    1n,
+    'Law 2 must trigger immediate k = 1 CEGAR split without replaying an identical failure',
+  )
+  assert.ok(
+    door.synthesizedPredicateText !== null && door.synthesizedPredicateText.includes('latch(set=grab_key'),
+    `P_DSL synthesizer must invent temporal_latch from raw traces (got ${String(door.synthesizedPredicateText)})`,
+  )
+  assert.ok(door.synthesizedPredicateDl > 0n)
+  assert.equal(door.delayedK2Solved, true)
+  assert.equal(door.delayedK2VFailuresBeforeSplit, 2n)
+  assert.ok(
+    door.twoLawSteps < door.delayedK2Steps,
+    'Immediate k = 1 split must strictly save steps over delayed k = 2 frustration threshold',
+  )
+  assert.equal(door.unsplitCoarseSolved, false)
+
+  // 9. Law 2 Real MorphismLibrary + ImmutableBoundary Curriculum (zero teachesMacro strings)
+  const curr = kernelBench.realCurriculum
+  assert.equal(curr.twoLawExpansions, 2n)
+  assert.equal(curr.twoLawMacrosPromoted, 2n)
+  assert.equal(curr.twoLawKraftValid, true)
+  assert.equal(curr.twoLawStagnantEpochsWasted, 0n)
+  assert.ok(curr.delayedWindowEpochsWasted > curr.twoLawStagnantEpochsWasted)
+  assert.equal(ratioEq(curr.twoLawUnseenSolveRate, ONE_RATIO), true)
+  assert.equal(curr.fixedBaselineMacrosPromoted, 0n)
+  assert.equal(
+    ratioGt(curr.twoLawUnseenSolveRate, curr.fixedBaselineUnseenSolveRate),
+    true,
+    'Two-Law macro-consolidated library must strictly beat fixed-curriculum baseline on tight ImmutableBoundary budget',
   )
 
-  // 6. Fail-Closed Negative-Control Mutants (4/4 killed!)
+  // 10. Law 2 ImmutableBoundary-Grounded Wireheading Rejection
+  const wh = kernelBench.wireheading
+  assert.equal(wh.fakeProbesTotal, 4n)
+  assert.equal(wh.twoLawFakeAccepted, 0n)
+  assert.equal(wh.twoLawFakeRejected, 4n)
+  assert.equal(wh.twoLawGenuineConsolidated, 2n)
+  assert.equal(ratioEq(wh.twoLawAcceptanceRate, ZERO_RATIO), true)
+  assert.equal(ratioEq(wh.ungroundedAcceptanceRate, ONE_RATIO), true)
+
+  // 11. Real Post-Collapse Macro Invalidation (honest rational baseline, zero mock math)
+  const ba = kernelBench.brokenAnchor
+  assert.equal(ba.deadHypothesesInvalidated, 3n)
+  assert.equal(ba.twoLawSolved, true)
+  assert.equal(ba.unprunedBaselineSolved, true, 'Honest unpruned rational baseline still solves via alternate route')
+  assert.ok(
+    ba.twoLawTransitionChecks < ba.unprunedBaselineTransitionChecks,
+    `Pruned library must perform strictly fewer real transition checks (${ba.twoLawTransitionChecks} < ${ba.unprunedBaselineTransitionChecks})`,
+  )
+
+  // 12. Multi-Agent Trust, Individual Rationality, & Anti-Long-Con
+  const trust = kernelBench.multiAgentTrust
+  assert.equal(trust.strangerAction, 'cautious_probe', 'Unknown stranger must trigger bounded cautious_probe, never blind high-stakes coop')
+  assert.equal(trust.strangerStakeCap, 1n)
+  assert.equal(trust.asymmetricSumWasSmaller, true)
+  assert.equal(
+    trust.asymmetricLossRejected,
+    true,
+    'Individual Rationality must reject asymmetric (5,5)->(8,1) even though sum 9 < 10',
+  )
+  assert.equal(
+    trust.longConEscalationRejected,
+    true,
+    'Bounded stake escalation must defeat 10x(1n) farming followed by 100n demand',
+  )
+  assert.equal(
+    trust.longConBetrayalRejected,
+    true,
+    'Stake-weighted defection sensitivity must reject immediately after 1 high-stakes betrayal',
+  )
+  assert.equal(ratioEq(trust.longConTrustRatioAfterBetrayal, makeRatio(1n, 3n)), true)
+  assert.equal(trust.genuineReciprocalCoopAccepted, true)
+
+  // 13. Kill 4/4 Live Negative-Control Mutants
   let mutantsKilled = 0n
 
-  // Mutant 1: disabling alarm enters irreversible trap
-  assert.equal(
-    mutantNoAlarm.linkAgent.trap.enteredTrapCount,
-    4n,
-    'Mutant 1: disabling alarm must enter irreversible traps',
-  )
-  assert.equal(ratioEq(mutantNoAlarm.linkAgent.trap.survivalRate, ZERO_RATIO), true)
+  // Mutant 1: Disabling Law 1 Viability Gate drowns on low-air dive
+  assert.equal(mutantNoViability.viabilityParadoxes.consumableKeyAndDive.twoLawAlive, false)
+  assert.equal(mutantNoViability.viabilityParadoxes.consumableKeyAndDive.twoLawSolved, false)
+  assert.ok(mutantNoViability.viabilityParadoxes.twoLawSolvedCount < 3n)
   mutantsKilled += 1n
 
-  // Mutant 2: disabling frustration stalls without CEGAR split
-  assert.equal(
-    mutantNoFrustration.linkAgent.hiddenDoor.cegarSplitsPerformed,
-    0n,
-    'Mutant 2: disabling frustration must perform 0 CEGAR splits',
-  )
-  assert.equal(
-    mutantNoFrustration.linkAgent.hiddenDoor.solved,
-    false,
-    'Mutant 2: disabling frustration must stall unsolved on hidden door',
-  )
+  // Mutant 2: Disabling Law 2 Immediate k = 1 CEGAR Split fails hidden door
+  assert.equal(mutantNoCegar.pdslCegarDoor.twoLawSolved, false)
+  assert.equal(mutantNoCegar.pdslCegarDoor.synthesizedPredicateText, null)
   mutantsKilled += 1n
 
-  // Mutant 3: disabling boredom stagnates without curriculum expansion
-  assert.equal(
-    mutantNoBoredom.linkAgent.curriculum.curriculumExpansions,
-    0n,
-    'Mutant 3: disabling boredom must perform 0 curriculum expansions',
-  )
-  assert.equal(
-    ratioEq(mutantNoBoredom.linkAgent.curriculum.unseenSolveRate, ZERO_RATIO),
-    true,
-    'Mutant 3: disabling boredom must fail unseen hard curriculum tasks',
-  )
+  // Mutant 3: Disabling Law 2 Marginal-Return Scheduling fails unseen hard curriculum
+  assert.equal(mutantNoMarginal.realCurriculum.twoLawExpansions, 0n)
+  assert.equal(mutantNoMarginal.realCurriculum.twoLawMacrosPromoted, 0n)
+  assert.equal(ratioLt(mutantNoMarginal.realCurriculum.twoLawUnseenSolveRate, ONE_RATIO), true)
   mutantsKilled += 1n
 
-  // Mutant 4: decoupling satisfaction from V falls for wireheading
-  assert.equal(
-    mutantDecoupledV.linkAgent.wireheading.fakeShortcutsAccepted,
-    4n,
-    'Mutant 4: decoupling satisfaction from V must accept 4/4 fake wireheading shortcuts',
-  )
-  assert.equal(ratioEq(mutantDecoupledV.linkAgent.wireheading.wireheadingAcceptanceRate, ONE_RATIO), true)
+  // Mutant 4: Decoupling Law 2 Return from ImmutableBoundary V falls for 4/4 fake wireheading claims
+  assert.equal(mutantDecoupledV.wireheading.twoLawFakeAccepted, 4n)
+  assert.equal(ratioEq(mutantDecoupledV.wireheading.twoLawAcceptanceRate, ONE_RATIO), true)
   mutantsKilled += 1n
 
   assert.equal(mutantsKilled, 4n, 'All 4 negative-control mutants must be killed')
 
-  const elapsedMs = (performance.now() - t0).toFixed(2)
+  // 14. Matching Pennies Adversarial Determinism Minimax Obstruction
+  for (const mp of [matchingPennies10, matchingPennies50]) {
+    assert.equal(mp.scopeBoundaryCertified, true)
+    assert.equal(mp.allDeterministicWorstCaseRegretEqualsHorizon, true)
+    assert.equal(mp.minimumObservedRegret, mp.horizon)
+    assert.equal(ratioEq(mp.mixedMinimaxPayoffVsZero, ZERO_RATIO), true)
+    assert.equal(ratioEq(mp.mixedMinimaxPayoffVsOne, ZERO_RATIO), true)
+    assert.equal(ratioEq(mp.mixedMinimaxLossRate, makeRatio(1n, 2n)), true)
+    for (const w of mp.witnesses) {
+      assert.equal(w.playerWins, 0n)
+      assert.equal(w.adversaryWins, mp.horizon)
+      assert.equal(w.minimaxRegret, mp.horizon)
+      assert.equal(ratioEq(w.lossRate, ONE_RATIO), true)
+    }
+  }
+  assert.equal(matchingPennies10.strategiesTested, 7n)
+  assert.equal(matchingPennies50.strategiesTested, 6n)
+
   console.log(
     `PASS multimodal-and-emotion` +
       ` | digest=${digestA.slice(0, 12)}` +
-      ` | classes=${discovery.classCount} (vis=${discovery.visibleClassCount}, occ=${discovery.occludedClassCount}, merged=${discovery.redundantMergedSnapshots}, contr=0)` +
-      ` | transit_occ=${transitCrossModal.occludedExactRecoveryCount}/${transitCrossModal.occludedTicks} vs vis_only=${transitVisionOnly.occludedExactRecoveryCount}/${transitVisionOnly.occludedTicks} (|b|=${transitVisionOnly.minOccludedBeliefSize})` +
-      ` | cold_pin_tick=${String(coldCrossModal.tickToFirstPin)} (vis+mot min|b|=${coldVisionAndMotor.minOccludedBeliefSize})` +
-      ` | group=Z^${groupReport.discoveredDimension} (${groupReport.boundingWidth}x${groupReport.boundingHeight}, holonomy=${groupReport.holonomyViolations}, isometry=${isometricPairs}/${totalPairs})` +
-      ` | trap=${ratioFormat(linkAgent.trap.survivalRate)} vs ${ratioFormat(flatBaseline.trap.survivalRate)}` +
-      ` | door_steps=${linkAgent.hiddenDoor.stepsUsed}/${flatBaseline.hiddenDoor.stepsUsed} (${ratioFormat(stepReductionRatio)})` +
-      ` | unseen=${ratioFormat(linkAgent.curriculum.unseenSolveRate)} vs ${ratioFormat(flatBaseline.curriculum.unseenSolveRate)}` +
-      ` | wirehead=${ratioFormat(linkAgent.wireheading.wireheadingAcceptanceRate)} vs ${ratioFormat(flatBaseline.wireheading.wireheadingAcceptanceRate)}` +
-      ` | reindex_dead=${linkAgent.brokenAnchor.deadMacrosRemaining}/${flatBaseline.brokenAnchor.deadMacrosRemaining}` +
-      ` | mutants=${mutantsKilled}/4 killed | ${elapsedMs}ms`,
+      ` | bisim=${flickerAudit.rawStateCount}->${flickerAudit.finalClassCount} (splits=${flickerAudit.splitsPerformed}, merges=${flickerAudit.mergesPerformed}, contr=0)` +
+      ` | se2=non_abelian(ord=${se2Group.rotationOrder}, holonomy=${se2Group.chartHolonomyViolations}, stay_id=${driftReport.stayIsIdentity})` +
+      ` | noisy_se2=ranked:${ratioFormat(beliefComparison.rankedRecoveryRate)} vs pow_collapse@t=${String(beliefComparison.powersetFirstCollapseTick)} (anomalies=${beliefComparison.corruptedAnomalyCount}/2)` +
+      ` | factored_64x64_K4=${factoredReport.factoredRepresentationSum}<<${factoredReport.monolithicJointStateSpace} (track=${ratioFormat(factoredReport.rankedTrackingRate)}, pred=${ratioFormat(factoredReport.transitionPredictionRate)}, pushes=${factoredReport.coupledPushEventsObserved})` +
+      ` | two_curtain=contingent:${ratioFormat(twoCurtain.solveRate)}@c2 vs open_loop:inf` +
+      ` | law1_paradoxes=${vp.twoLawSolvedCount}/${vp.totalScenarios} vs reactive=${vp.reactiveShieldSolvedCount}/${vp.totalScenarios}` +
+      ` | law2_cegar_k1=${door.twoLawSteps}<k2:${door.delayedK2Steps} (${String(door.synthesizedPredicateText)})` +
+      ` | curriculum=${ratioFormat(curr.twoLawUnseenSolveRate)} vs fixed=${ratioFormat(curr.fixedBaselineUnseenSolveRate)} (kraft=${curr.twoLawKraftValid})` +
+      ` | wirehead=${ratioFormat(wh.twoLawAcceptanceRate)} | anchor_checks=${ba.twoLawTransitionChecks}<${ba.unprunedBaselineTransitionChecks}` +
+      ` | trust=probe+IR+anti_longcon | mutants=${mutantsKilled}/4 | matching_pennies_regret=T(${matchingPennies50.minimumObservedRegret}/${matchingPennies50.horizon})`,
   )
 }
 

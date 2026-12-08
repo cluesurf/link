@@ -1,13 +1,80 @@
 /**
- * Unified Artifact Store (U = S u R u A u P u M u K u Sigma),
- * Autonomous Problem Generator Registry (6 Detectors + POET Transformations + Frontier Scorer),
- * Resource-Bounded Intelligence Meter (I_B + 6-Axis Capability Profile),
- * and Protected Evaluation Kernel with Sandboxed Promotion and Lossless Rollback.
+ * Unified Canonical Write- and Readout-Isolated Protected Evaluation Kernel:
+ * 1. Unified Artifact Store (U = S u R u A u P u M u K u Sigma + A_t) with deep immutable
+ *    Map/Set snapshot cloning (`deepImmutableSnapshot`) and lossless rollback.
+ * 2. Autonomous Problem Generator Registry (6 Detectors + 4 POET Transformations + Exact
+ *    Rational Competence-Frontier Priority Scorer).
+ * 3. Resource-Bounded Intelligence Meter (`I_B` in `ExactRatio` + 6-Axis Capability Profile
+ *    + `GradedEvidenceResult` + unbypassable `BigInt` fuel meter via `createFuelMeteredStep`).
+ * 4. Write- and Readout-Isolated `ProtectedKernel` with ZERO mutable `artifactStore()`
+ *    backdoor and 1-Bit Blum-Hardt Deterministic Ladder mode (`proposeLadderPromotion`).
  *
- * Strictly deterministic (zero Math.random).
+ * Strictly discrete and 100% deterministic:
+ * - Zero floating-point numbers, zero transcendental math, zero PRNGs, zero `performance.now()`.
  */
 
 import { createHash } from 'node:crypto'
+import {
+  INF_COST,
+  ImmutableBoundary,
+  ONE_RATIO,
+  ZERO_COST,
+  ZERO_RATIO,
+  createFuelMeteredStep,
+  deepImmutableSnapshot,
+  finiteCost,
+  isFiniteCost,
+  makeRatio,
+  ratioAdd,
+  ratioCmp,
+  ratioDiv,
+  ratioEq,
+  ratioFormat,
+  ratioGe,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioMax,
+  ratioMin,
+  ratioMul,
+  ratioSub,
+  type BoundaryStepMeter,
+  type DiscreteCost,
+  type ExactRatio,
+  type GradedEvidenceResult,
+  type LadderPromotionDecision,
+} from '../base/minimal-kernel'
+
+export {
+  INF_COST,
+  ImmutableBoundary,
+  ONE_RATIO,
+  ZERO_COST,
+  ZERO_RATIO,
+  createFuelMeteredStep,
+  deepImmutableSnapshot,
+  finiteCost,
+  isFiniteCost,
+  makeRatio,
+  ratioAdd,
+  ratioCmp,
+  ratioDiv,
+  ratioEq,
+  ratioFormat,
+  ratioGe,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioMax,
+  ratioMin,
+  ratioMul,
+  ratioSub,
+  type BoundaryStepMeter,
+  type DiscreteCost,
+  type ExactRatio,
+  type GradedEvidenceResult,
+  type LadderPromotionDecision,
+}
 
 // ---------------------------------------------------------------------------
 // 1. Unified Artifact Registry (U = S u R u A u P u M u K u Sigma)
@@ -25,7 +92,7 @@ export type ArtifactKind =
 
 export type UniverseSetSymbol = 'S' | 'R' | 'A' | 'P' | 'M' | 'K' | 'Σ' | 'A_t'
 
-const KIND_TO_UNIVERSE_SET: Readonly<Record<ArtifactKind, UniverseSetSymbol>> = {
+const KIND_TO_UNIVERSE_SET: Readonly<Record<ArtifactKind, UniverseSetSymbol>> = Object.freeze({
   state: 'S',
   representation: 'R',
   operator: 'A',
@@ -34,18 +101,18 @@ const KIND_TO_UNIVERSE_SET: Readonly<Record<ArtifactKind, UniverseSetSymbol>> = 
   knowledge: 'K',
   solver: 'Σ',
   architecture: 'A_t',
-}
+})
 
 export interface Artifact<TPayload = unknown> {
   readonly id: string
   readonly kind: ArtifactKind
   readonly universeSet: UniverseSetSymbol
-  readonly version: number
+  readonly version: bigint
   readonly dependencies: readonly string[]
   readonly provenance: readonly string[]
   readonly evidence: readonly string[]
-  readonly confidence: number
-  readonly createdAtTick: number
+  readonly confidence: ExactRatio
+  readonly createdAtTick: bigint
   readonly contentHash: string
   readonly payload: TPayload
 }
@@ -56,13 +123,13 @@ export interface ArtifactInput<TPayload = unknown> {
   readonly dependencies?: readonly string[]
   readonly provenance?: readonly string[]
   readonly evidence?: readonly string[]
-  readonly confidence: number
+  readonly confidence: ExactRatio
   readonly payload: TPayload
 }
 
 export interface ArtifactStoreSnapshot {
-  readonly tick: number
-  readonly versionsById: ReadonlyMap<string, readonly Artifact[]>
+  readonly tick: bigint
+  readonly versionsById: Readonly<Record<string, readonly Artifact[]>>
 }
 
 function stableStringify(value: unknown): string {
@@ -70,7 +137,10 @@ function stableStringify(value: unknown): string {
     return 'null'
   }
   const t = typeof value
-  if (t === 'number' || t === 'boolean') {
+  if (t === 'bigint') {
+    return `${(value as bigint).toString()}n`
+  }
+  if (t === 'boolean' || t === 'number') {
     return String(value)
   }
   if (t === 'string') {
@@ -81,6 +151,16 @@ function stableStringify(value: unknown): string {
   }
   if (Array.isArray(value)) {
     return `[${value.map(v => stableStringify(v)).join(',')}]`
+  }
+  if (value instanceof Map) {
+    const pairs = [...value.entries()]
+      .map(([k, v]) => `[${stableStringify(k)},${stableStringify(v)}]`)
+      .sort()
+    return `Map(${pairs.join(',')})`
+  }
+  if (value instanceof Set) {
+    const items = [...value.values()].map(v => stableStringify(v)).sort()
+    return `Set(${items.join(',')})`
   }
   if (t === 'object') {
     const obj = value as Record<string, unknown>
@@ -95,32 +175,25 @@ export function deterministicSha256(value: unknown): string {
   return createHash('sha256').update(stableStringify(value)).digest('hex')
 }
 
-export function deepFreezeClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value
+function clampRatio01(r: ExactRatio): ExactRatio {
+  if (ratioLt(r, ZERO_RATIO)) {
+    return ZERO_RATIO
   }
-  if (Array.isArray(value)) {
-    const cloned = value.map(item => deepFreezeClone(item))
-    return Object.freeze(cloned) as unknown as T
+  if (ratioGt(r, ONE_RATIO)) {
+    return ONE_RATIO
   }
-  if (value instanceof Map || value instanceof Set) {
-    return Object.freeze(value)
-  }
-  const copy: Record<string, unknown> = {}
-  for (const key of Object.keys(value as Record<string, unknown>)) {
-    const prop = (value as Record<string, unknown>)[key]
-    copy[key] = typeof prop === 'function' ? prop : deepFreezeClone(prop)
-  }
-  return Object.freeze(copy) as T
+  return r
 }
 
 export class ArtifactStore {
-  private tickCounter = 0
+  private tickCounter = 0n
   private readonly historyById = new Map<string, Artifact[]>()
 
   put<TPayload>(input: ArtifactInput<TPayload>): Artifact<TPayload> {
-    if (!Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1) {
-      throw new Error(`Artifact '${input.id}' confidence must be in [0, 1], got ${input.confidence}`)
+    if (ratioLt(input.confidence, ZERO_RATIO) || ratioGt(input.confidence, ONE_RATIO)) {
+      throw new Error(
+        `Artifact '${input.id}' confidence must be in [0, 1], got ${ratioFormat(input.confidence)}`,
+      )
     }
     const deps = [...(input.dependencies ?? [])]
     for (const depId of deps) {
@@ -130,10 +203,10 @@ export class ArtifactStore {
     }
 
     const existing = this.historyById.get(input.id) ?? []
-    const version = existing.length + 1
-    this.tickCounter += 1
+    const version = BigInt(existing.length + 1)
+    this.tickCounter += 1n
 
-    const frozenPayload = deepFreezeClone(input.payload)
+    const frozenPayload = deepImmutableSnapshot(input.payload)
     const provenance = Object.freeze([...(input.provenance ?? [])])
     const evidence = Object.freeze([...(input.evidence ?? [])])
     const frozenDeps = Object.freeze(deps)
@@ -172,7 +245,7 @@ export class ArtifactStore {
     return artifact
   }
 
-  get(id: string, version?: number): Artifact | undefined {
+  get(id: string, version?: bigint): Artifact | undefined {
     const hist = this.historyById.get(id)
     if (hist === undefined || hist.length === 0) {
       return undefined
@@ -180,7 +253,8 @@ export class ArtifactStore {
     if (version === undefined) {
       return hist[hist.length - 1]
     }
-    return hist[version - 1]
+    const idx = Number(version - 1n)
+    return idx >= 0 && idx < hist.length ? hist[idx] : undefined
   }
 
   history(id: string): readonly Artifact[] {
@@ -197,15 +271,15 @@ export class ArtifactStore {
         out.push(latest)
       }
     }
-    return out
+    return Object.freeze(out)
   }
 
   listByKind(kind: ArtifactKind): readonly Artifact[] {
-    return this.allLatest().filter(a => a.kind === kind)
+    return Object.freeze(this.allLatest().filter(a => a.kind === kind))
   }
 
   listByUniverseSet(set: UniverseSetSymbol): readonly Artifact[] {
-    return this.allLatest().filter(a => a.universeSet === set)
+    return Object.freeze(this.allLatest().filter(a => a.universeSet === set))
   }
 
   coveredUniverseSets(): readonly UniverseSetSymbol[] {
@@ -213,7 +287,7 @@ export class ArtifactStore {
     for (const art of this.allLatest()) {
       sets.add(art.universeSet)
     }
-    return [...sets].sort()
+    return Object.freeze([...sets].sort())
   }
 
   dependencyClosure(id: string): readonly string[] {
@@ -235,22 +309,31 @@ export class ArtifactStore {
       }
     }
     visited.delete(id)
-    return [...visited].sort()
+    return Object.freeze([...visited].sort())
   }
 
   snapshot(): ArtifactStoreSnapshot {
-    const copy = new Map<string, readonly Artifact[]>()
-    for (const [id, hist] of this.historyById) {
-      copy.set(id, Object.freeze([...hist]))
+    const versionsById: Record<string, readonly Artifact[]> = {}
+    for (const id of [...this.historyById.keys()].sort()) {
+      const hist = this.historyById.get(id)
+      if (hist !== undefined) {
+        versionsById[id] = Object.freeze(hist.map(a => deepImmutableSnapshot(a)))
+      }
     }
-    return Object.freeze({ tick: this.tickCounter, versionsById: copy })
+    return Object.freeze({
+      tick: this.tickCounter,
+      versionsById: Object.freeze(versionsById),
+    })
   }
 
   restore(snap: ArtifactStoreSnapshot): void {
     this.tickCounter = snap.tick
     this.historyById.clear()
-    for (const [id, hist] of snap.versionsById) {
-      this.historyById.set(id, [...hist])
+    for (const id of Object.keys(snap.versionsById).sort()) {
+      const hist = snap.versionsById[id]
+      if (hist !== undefined) {
+        this.historyById.set(id, [...hist])
+      }
     }
   }
 }
@@ -270,12 +353,12 @@ export type ProblemDetectorKind =
 export type ProblemTransformKind = 'scale' | 'constrain' | 'reverse' | 'compose'
 
 export interface ProblemValueBreakdown {
-  readonly goalValue: number
-  readonly informationGain: number
-  readonly learningProgress: number
-  readonly reuseValue: number
-  readonly unlockValue: number
-  readonly improvementValue: number
+  readonly goalValue: ExactRatio
+  readonly informationGain: ExactRatio
+  readonly learningProgress: ExactRatio
+  readonly reuseValue: ExactRatio
+  readonly unlockValue: ExactRatio
+  readonly improvementValue: ExactRatio
 }
 
 export interface GeneratedProblem {
@@ -284,12 +367,12 @@ export interface GeneratedProblem {
   readonly domain: string
   readonly title: string
   readonly description: string
-  readonly estimatedSolveProbability: number
-  readonly estimatedCost: number
+  readonly estimatedSolveProbability: ExactRatio
+  readonly estimatedCost: ExactRatio
   readonly valueComponents: ProblemValueBreakdown
-  readonly priorityScore: number
+  readonly priorityScore: ExactRatio
   readonly parentProblemIds: readonly string[]
-  readonly parameters: Readonly<Record<string, number | string | boolean>>
+  readonly parameters: Readonly<Record<string, bigint | string | boolean>>
 }
 
 export interface ObservationTelemetry {
@@ -297,8 +380,8 @@ export interface ObservationTelemetry {
     readonly domain: string
     readonly currentState: string
     readonly targetState: string
-    readonly estimatedDistance: number
-    readonly estimatedSolveProbability?: number
+    readonly estimatedDistance: bigint
+    readonly estimatedSolveProbability?: ExactRatio
   }[]
   readonly predictionErrors?: readonly {
     readonly domain: string
@@ -306,7 +389,7 @@ export interface ObservationTelemetry {
     readonly action: string
     readonly predictedNext: string
     readonly observedNext: string
-    readonly errorMagnitude: number
+    readonly errorMagnitude: bigint
   }[]
   readonly actionTraces?: readonly {
     readonly domain: string
@@ -316,8 +399,8 @@ export interface ObservationTelemetry {
   readonly efficiencyRecords?: readonly {
     readonly domain: string
     readonly problemId: string
-    readonly observedCost: number
-    readonly referenceCost: number
+    readonly observedCost: bigint
+    readonly referenceCost: bigint
   }[]
   readonly abstractTransitions?: readonly {
     readonly domain: string
@@ -329,31 +412,37 @@ export interface ObservationTelemetry {
     readonly domain: string
     readonly operator: string
     readonly hasKnownInverse: boolean
-    readonly usageCount: number
+    readonly usageCount: bigint
   }[]
 }
 
-export function competenceFrontierWeight(solveProbability: number): number {
-  const p = Math.max(0, Math.min(1, solveProbability))
-  return 4 * p * (1 - p)
+const FOUR_RATIO = makeRatio(4n, 1n)
+const QUARTER_RATIO = makeRatio(1n, 4n)
+const THREE_QUARTERS_RATIO = makeRatio(3n, 4n)
+
+export function competenceFrontierWeight(solveProbability: ExactRatio): ExactRatio {
+  const p = clampRatio01(solveProbability)
+  return ratioMul(FOUR_RATIO, ratioMul(p, ratioSub(ONE_RATIO, p)))
 }
 
 export function scoreProblemPriority(
-  solveProbability: number,
-  estimatedCost: number,
+  solveProbability: ExactRatio,
+  estimatedCost: ExactRatio,
   values: ProblemValueBreakdown,
-  epsilon = 0.25,
-): number {
+  epsilon: ExactRatio = QUARTER_RATIO,
+): ExactRatio {
   const frontier = competenceFrontierWeight(solveProbability)
-  const totalValue =
-    values.goalValue +
-    values.informationGain +
-    values.learningProgress +
-    values.reuseValue +
-    values.unlockValue +
-    values.improvementValue
-  const frontierMultiplier = 0.25 + 0.75 * frontier
-  return (frontierMultiplier * totalValue) / (Math.max(0, estimatedCost) + epsilon)
+  const totalValue = ratioAdd(
+    ratioAdd(values.goalValue, values.informationGain),
+    ratioAdd(
+      ratioAdd(values.learningProgress, values.reuseValue),
+      ratioAdd(values.unlockValue, values.improvementValue),
+    ),
+  )
+  const frontierMultiplier = ratioAdd(QUARTER_RATIO, ratioMul(THREE_QUARTERS_RATIO, frontier))
+  const nonNegCost = ratioLt(estimatedCost, ZERO_RATIO) ? ZERO_RATIO : estimatedCost
+  const denom = ratioAdd(nonNegCost, epsilon)
+  return ratioDiv(ratioMul(frontierMultiplier, totalValue), denom)
 }
 
 function makeGeneratedProblem(input: {
@@ -362,11 +451,11 @@ function makeGeneratedProblem(input: {
   readonly domain: string
   readonly title: string
   readonly description: string
-  readonly estimatedSolveProbability: number
-  readonly estimatedCost: number
+  readonly estimatedSolveProbability: ExactRatio
+  readonly estimatedCost: ExactRatio
   readonly valueComponents: ProblemValueBreakdown
   readonly parentProblemIds: readonly string[]
-  readonly parameters: Readonly<Record<string, number | string | boolean>>
+  readonly parameters: Readonly<Record<string, bigint | string | boolean>>
 }): GeneratedProblem {
   const priorityScore = scoreProblemPriority(
     input.estimatedSolveProbability,
@@ -385,26 +474,29 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
   // Detector 1: Discrepancy
   for (let i = 0; i < (telemetry.discrepancies?.length ?? 0); i += 1) {
     const d = telemetry.discrepancies?.[i]
-    if (d === undefined || d.currentState === d.targetState || d.estimatedDistance <= 0) {
+    if (d === undefined || d.currentState === d.targetState || d.estimatedDistance <= 0n) {
       continue
     }
-    const p = d.estimatedSolveProbability ?? Math.max(0.15, Math.min(0.85, 1 / (1 + d.estimatedDistance * 0.15)))
+    const rawProb = makeRatio(20n, 20n + d.estimatedDistance * 3n)
+    const p =
+      d.estimatedSolveProbability ??
+      ratioMax(makeRatio(3n, 20n), ratioMin(makeRatio(17n, 20n), rawProb))
     problems.push(
       makeGeneratedProblem({
         id: `prob_discrepancy_${d.domain}_${i}`,
         source: 'discrepancy',
         domain: d.domain,
         title: `Close state gap in ${d.domain}`,
-        description: `Reach ${d.targetState} from ${d.currentState} (distance ${d.estimatedDistance})`,
+        description: `Reach ${d.targetState} from ${d.currentState} (distance ${d.estimatedDistance.toString()})`,
         estimatedSolveProbability: p,
-        estimatedCost: Math.max(1, d.estimatedDistance),
+        estimatedCost: makeRatio(d.estimatedDistance > 1n ? d.estimatedDistance : 1n, 1n),
         valueComponents: {
-          goalValue: 1.4,
-          informationGain: 0.4,
-          learningProgress: 0.6,
-          reuseValue: 0.3,
-          unlockValue: 0.5,
-          improvementValue: 0.3,
+          goalValue: makeRatio(7n, 5n),
+          informationGain: makeRatio(2n, 5n),
+          learningProgress: makeRatio(3n, 5n),
+          reuseValue: makeRatio(3n, 10n),
+          unlockValue: makeRatio(1n, 2n),
+          improvementValue: makeRatio(3n, 10n),
         },
         parentProblemIds: [],
         parameters: {
@@ -419,9 +511,10 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
   // Detector 2: Prediction error
   for (let i = 0; i < (telemetry.predictionErrors?.length ?? 0); i += 1) {
     const pe = telemetry.predictionErrors?.[i]
-    if (pe === undefined || pe.predictedNext === pe.observedNext || pe.errorMagnitude <= 0) {
+    if (pe === undefined || pe.predictedNext === pe.observedNext || pe.errorMagnitude <= 0n) {
       continue
     }
+    const cappedErr = pe.errorMagnitude > 2n ? 2n : pe.errorMagnitude
     problems.push(
       makeGeneratedProblem({
         id: `prob_pred_err_${pe.domain}_${i}`,
@@ -429,15 +522,15 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
         domain: pe.domain,
         title: `Repair transition model in ${pe.domain}`,
         description: `Model predicted ${pe.predictedNext} on (${pe.state}, ${pe.action}) but observed ${pe.observedNext}`,
-        estimatedSolveProbability: 0.5,
-        estimatedCost: 2.0,
+        estimatedSolveProbability: makeRatio(1n, 2n),
+        estimatedCost: makeRatio(2n, 1n),
         valueComponents: {
-          goalValue: 0.5,
-          informationGain: 1.2 * Math.min(2, pe.errorMagnitude),
-          learningProgress: 1.0,
-          reuseValue: 0.8,
-          unlockValue: 0.9,
-          improvementValue: 0.7,
+          goalValue: makeRatio(1n, 2n),
+          informationGain: makeRatio(6n * cappedErr, 5n),
+          learningProgress: ONE_RATIO,
+          reuseValue: makeRatio(4n, 5n),
+          unlockValue: makeRatio(9n, 10n),
+          improvementValue: makeRatio(7n, 10n),
         },
         parentProblemIds: [],
         parameters: {
@@ -449,52 +542,51 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
     )
   }
 
-  // Detector 3: Repetition (recurring action bigrams/trigrams across traces)
+  // Detector 3: Repetition
   const traces = telemetry.actionTraces ?? []
   if (traces.length > 0) {
-    const countsByDomain = new Map<string, Map<string, number>>()
+    const countsByDomain = new Map<string, Map<string, bigint>>()
     for (const tr of traces) {
       let counts = countsByDomain.get(tr.domain)
       if (counts === undefined) {
-        counts = new Map<string, number>()
+        counts = new Map<string, bigint>()
         countsByDomain.set(tr.domain, counts)
       }
       for (let i = 0; i + 2 <= tr.actions.length; i += 1) {
         const sub = tr.actions.slice(i, i + 2).join('>')
-        counts.set(sub, (counts.get(sub) ?? 0) + 1)
+        counts.set(sub, (counts.get(sub) ?? 0n) + 1n)
       }
     }
-    const sortedDomains = [...countsByDomain.keys()].sort()
-    for (const domain of sortedDomains) {
+    for (const domain of [...countsByDomain.keys()].sort()) {
       const counts = countsByDomain.get(domain)
       if (counts === undefined) {
         continue
       }
       let bestSub = ''
-      let bestCount = 0
+      let bestCount = 0n
       for (const [sub, cnt] of counts) {
-        if (cnt >= 2 && (cnt > bestCount || (cnt === bestCount && sub < bestSub))) {
+        if (cnt >= 2n && (cnt > bestCount || (cnt === bestCount && sub < bestSub))) {
           bestSub = sub
           bestCount = cnt
         }
       }
-      if (bestCount >= 2) {
+      if (bestCount >= 2n) {
         problems.push(
           makeGeneratedProblem({
             id: `prob_repetition_${domain}`,
             source: 'repetition',
             domain,
             title: `Extract recurring macro in ${domain}`,
-            description: `Subsequence [${bestSub}] recurred ${bestCount} times`,
-            estimatedSolveProbability: 0.55,
-            estimatedCost: 1.5,
+            description: `Subsequence [${bestSub}] recurred ${bestCount.toString()} times`,
+            estimatedSolveProbability: makeRatio(11n, 20n),
+            estimatedCost: makeRatio(3n, 2n),
             valueComponents: {
-              goalValue: 0.4,
-              informationGain: 0.5,
-              learningProgress: 0.9,
-              reuseValue: 1.4,
-              unlockValue: 1.2,
-              improvementValue: 1.0,
+              goalValue: makeRatio(2n, 5n),
+              informationGain: makeRatio(1n, 2n),
+              learningProgress: makeRatio(9n, 10n),
+              reuseValue: makeRatio(7n, 5n),
+              unlockValue: makeRatio(6n, 5n),
+              improvementValue: ONE_RATIO,
             },
             parentProblemIds: [],
             parameters: {
@@ -514,23 +606,25 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
     if (eff === undefined || eff.observedCost <= eff.referenceCost) {
       continue
     }
-    const wasteRatio = eff.observedCost / Math.max(1e-6, eff.referenceCost)
+    const refDen = eff.referenceCost > 0n ? eff.referenceCost : 1n
+    const wasteRatio = makeRatio(eff.observedCost, refDen)
+    const excess = ratioMin(makeRatio(2n, 1n), ratioSub(wasteRatio, ONE_RATIO))
     problems.push(
       makeGeneratedProblem({
         id: `prob_inefficiency_${eff.domain}_${eff.problemId}`,
         source: 'inefficiency',
         domain: eff.domain,
         title: `Optimize inefficient solution in ${eff.domain}`,
-        description: `Observed cost ${eff.observedCost} exceeds target ${eff.referenceCost} (${wasteRatio.toFixed(2)}x)`,
-        estimatedSolveProbability: 0.5,
-        estimatedCost: 2.0,
+        description: `Observed cost ${eff.observedCost.toString()} exceeds target ${eff.referenceCost.toString()} (${ratioFormat(wasteRatio)}x)`,
+        estimatedSolveProbability: makeRatio(1n, 2n),
+        estimatedCost: makeRatio(2n, 1n),
         valueComponents: {
-          goalValue: 0.6,
-          informationGain: 0.5,
-          learningProgress: 0.8,
-          reuseValue: 1.1,
-          unlockValue: 0.7,
-          improvementValue: 1.3 * Math.min(2, wasteRatio - 1),
+          goalValue: makeRatio(3n, 5n),
+          informationGain: makeRatio(1n, 2n),
+          learningProgress: makeRatio(4n, 5n),
+          reuseValue: makeRatio(11n, 10n),
+          unlockValue: makeRatio(7n, 10n),
+          improvementValue: ratioMul(makeRatio(13n, 10n), excess),
         },
         parentProblemIds: [eff.problemId],
         parameters: {
@@ -542,10 +636,13 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
     )
   }
 
-  // Detector 5: Representation failure (non-deterministic abstract transition contradiction)
+  // Detector 5: Representation failure
   const absTrans = telemetry.abstractTransitions ?? []
   if (absTrans.length > 0) {
-    const outcomes = new Map<string, { domain: string; absState: string; action: string; nexts: Set<string> }>()
+    const outcomes = new Map<
+      string,
+      { readonly domain: string; readonly absState: string; readonly action: string; readonly nexts: Set<string> }
+    >()
     for (const tr of absTrans) {
       const key = `${tr.domain}|${tr.abstractState}|${tr.action}`
       let entry = outcomes.get(key)
@@ -560,33 +657,33 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
       }
       entry.nexts.add(tr.nextAbstractState)
     }
-    const keys = [...outcomes.keys()].sort()
-    for (const k of keys) {
+    for (const k of [...outcomes.keys()].sort()) {
       const entry = outcomes.get(k)
       if (entry !== undefined && entry.nexts.size > 1) {
+        const branchCount = BigInt(entry.nexts.size)
         problems.push(
           makeGeneratedProblem({
             id: `prob_rep_fail_${entry.domain}_${entry.absState}_${entry.action}`,
             source: 'representation_failure',
             domain: entry.domain,
             title: `Refine abstract state partition in ${entry.domain}`,
-            description: `Abstract pair (${entry.absState}, ${entry.action}) split into ${entry.nexts.size} conflicting outcomes`,
-            estimatedSolveProbability: 0.5,
-            estimatedCost: 1.8,
+            description: `Abstract pair (${entry.absState}, ${entry.action}) split into ${branchCount.toString()} conflicting outcomes`,
+            estimatedSolveProbability: makeRatio(1n, 2n),
+            estimatedCost: makeRatio(9n, 5n),
             valueComponents: {
-              goalValue: 0.8,
-              informationGain: 1.3,
-              learningProgress: 1.2,
-              reuseValue: 1.0,
-              unlockValue: 1.6,
-              improvementValue: 1.1,
+              goalValue: makeRatio(4n, 5n),
+              informationGain: makeRatio(13n, 10n),
+              learningProgress: makeRatio(6n, 5n),
+              reuseValue: ONE_RATIO,
+              unlockValue: makeRatio(8n, 5n),
+              improvementValue: makeRatio(11n, 10n),
             },
             parentProblemIds: [],
             parameters: {
               abstractState: entry.absState,
               action: entry.action,
-              conflictBranchCount: entry.nexts.size,
-              scale: entry.nexts.size,
+              conflictBranchCount: branchCount,
+              scale: branchCount,
             },
           }),
         )
@@ -597,7 +694,7 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
   // Detector 6: Missing inverse
   for (let i = 0; i < (telemetry.observedOperators?.length ?? 0); i += 1) {
     const op = telemetry.observedOperators?.[i]
-    if (op === undefined || op.hasKnownInverse || op.usageCount <= 0) {
+    if (op === undefined || op.hasKnownInverse || op.usageCount <= 0n) {
       continue
     }
     problems.push(
@@ -606,16 +703,16 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
         source: 'missing_inverse',
         domain: op.domain,
         title: `Discover inverse of '${op.operator}' in ${op.domain}`,
-        description: `Operator '${op.operator}' used ${op.usageCount} times has no known inverse`,
-        estimatedSolveProbability: 0.5,
-        estimatedCost: 1.6,
+        description: `Operator '${op.operator}' used ${op.usageCount.toString()} times has no known inverse`,
+        estimatedSolveProbability: makeRatio(1n, 2n),
+        estimatedCost: makeRatio(8n, 5n),
         valueComponents: {
-          goalValue: 0.4,
-          informationGain: 0.9,
-          learningProgress: 0.9,
-          reuseValue: 1.2,
-          unlockValue: 1.3,
-          improvementValue: 0.8,
+          goalValue: makeRatio(2n, 5n),
+          informationGain: makeRatio(9n, 10n),
+          learningProgress: makeRatio(9n, 10n),
+          reuseValue: makeRatio(6n, 5n),
+          unlockValue: makeRatio(13n, 10n),
+          improvementValue: makeRatio(4n, 5n),
         },
         parentProblemIds: [],
         parameters: {
@@ -627,47 +724,48 @@ export function detectProblems(telemetry: ObservationTelemetry): readonly Genera
     )
   }
 
-  problems.sort((a, b) =>
-    b.priorityScore !== a.priorityScore
-      ? b.priorityScore - a.priorityScore
-      : a.id < b.id
-        ? -1
-        : a.id > b.id
-          ? 1
-          : 0,
-  )
-  return problems
+  problems.sort((a, b) => {
+    const cmp = ratioCmp(b.priorityScore, a.priorityScore)
+    if (cmp !== 0) {
+      return cmp
+    }
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+  return Object.freeze(problems)
 }
 
 export function transformProblem(
   problem: GeneratedProblem,
   transform: ProblemTransformKind,
   options: {
-    readonly scaleFactor?: number
+    readonly scaleFactor?: ExactRatio
     readonly constraintName?: string
     readonly partnerProblem?: GeneratedProblem
   } = {},
 ): GeneratedProblem {
-  const prevScale =
-    typeof problem.parameters.scale === 'number' ? problem.parameters.scale : 2
+  const prevScale = typeof problem.parameters.scale === 'bigint' ? problem.parameters.scale : 2n
 
   switch (transform) {
     case 'scale': {
-      const factor = options.scaleFactor ?? 1.5
-      const nextScale = Math.max(prevScale + 1, Math.round(prevScale * factor))
-      const nextProb = Math.max(0.1, problem.estimatedSolveProbability * 0.8)
+      const factor = options.scaleFactor ?? makeRatio(3n, 2n)
+      const scaledRaw = (prevScale * factor.num + factor.den - 1n) / factor.den
+      const nextScale = scaledRaw > prevScale + 1n ? scaledRaw : prevScale + 1n
+      const nextProb = ratioMax(
+        makeRatio(1n, 10n),
+        ratioMul(problem.estimatedSolveProbability, makeRatio(4n, 5n)),
+      )
       return makeGeneratedProblem({
-        id: `${problem.id}__scaled_${nextScale}`,
+        id: `${problem.id}__scaled_${nextScale.toString()}`,
         source: 'scale',
         domain: problem.domain,
-        title: `Scale(${nextScale}): ${problem.title}`,
-        description: `Scaled variant of ${problem.id} from scale ${prevScale} to ${nextScale}`,
+        title: `Scale(${nextScale.toString()}): ${problem.title}`,
+        description: `Scaled variant of ${problem.id} from scale ${prevScale.toString()} to ${nextScale.toString()}`,
         estimatedSolveProbability: nextProb,
-        estimatedCost: problem.estimatedCost * factor,
+        estimatedCost: ratioMul(problem.estimatedCost, factor),
         valueComponents: {
           ...problem.valueComponents,
-          learningProgress: problem.valueComponents.learningProgress * 1.25,
-          unlockValue: problem.valueComponents.unlockValue * 1.2,
+          learningProgress: ratioMul(problem.valueComponents.learningProgress, makeRatio(5n, 4n)),
+          unlockValue: ratioMul(problem.valueComponents.unlockValue, makeRatio(6n, 5n)),
         },
         parentProblemIds: [problem.id],
         parameters: {
@@ -679,7 +777,10 @@ export function transformProblem(
     }
     case 'constrain': {
       const cname = options.constraintName ?? 'tight_budget_75pct'
-      const nextProb = Math.max(0.1, problem.estimatedSolveProbability * 0.75)
+      const nextProb = ratioMax(
+        makeRatio(1n, 10n),
+        ratioMul(problem.estimatedSolveProbability, makeRatio(3n, 4n)),
+      )
       return makeGeneratedProblem({
         id: `${problem.id}__constrained_${cname}`,
         source: 'constrain',
@@ -687,11 +788,11 @@ export function transformProblem(
         title: `Constrain(${cname}): ${problem.title}`,
         description: `Constrained variant of ${problem.id} adding invariant '${cname}'`,
         estimatedSolveProbability: nextProb,
-        estimatedCost: problem.estimatedCost * 1.2,
+        estimatedCost: ratioMul(problem.estimatedCost, makeRatio(6n, 5n)),
         valueComponents: {
           ...problem.valueComponents,
-          reuseValue: problem.valueComponents.reuseValue * 1.2,
-          improvementValue: problem.valueComponents.improvementValue * 1.3,
+          reuseValue: ratioMul(problem.valueComponents.reuseValue, makeRatio(6n, 5n)),
+          improvementValue: ratioMul(problem.valueComponents.improvementValue, makeRatio(13n, 10n)),
         },
         parentProblemIds: [problem.id],
         parameters: {
@@ -710,12 +811,15 @@ export function transformProblem(
         domain: problem.domain,
         title: `Reverse: ${problem.title}`,
         description: `Reversed / inverse direction of ${problem.id}`,
-        estimatedSolveProbability: Math.max(0.15, problem.estimatedSolveProbability * 0.85),
-        estimatedCost: problem.estimatedCost * 1.15,
+        estimatedSolveProbability: ratioMax(
+          makeRatio(3n, 20n),
+          ratioMul(problem.estimatedSolveProbability, makeRatio(17n, 20n)),
+        ),
+        estimatedCost: ratioMul(problem.estimatedCost, makeRatio(23n, 20n)),
         valueComponents: {
           ...problem.valueComponents,
-          informationGain: problem.valueComponents.informationGain * 1.35,
-          unlockValue: problem.valueComponents.unlockValue * 1.15,
+          informationGain: ratioMul(problem.valueComponents.informationGain, makeRatio(27n, 20n)),
+          unlockValue: ratioMul(problem.valueComponents.unlockValue, makeRatio(23n, 20n)),
         },
         parentProblemIds: [problem.id],
         parameters: {
@@ -731,40 +835,61 @@ export function transformProblem(
     case 'compose': {
       const partner = options.partnerProblem
       const partnerId = partner?.id ?? `${problem.id}_stage2`
-      const combinedProb = Math.max(
-        0.08,
-        problem.estimatedSolveProbability * (partner?.estimatedSolveProbability ?? 0.7),
+      const partnerProb = partner?.estimatedSolveProbability ?? makeRatio(7n, 10n)
+      const combinedProb = ratioMax(
+        makeRatio(2n, 25n),
+        ratioMul(problem.estimatedSolveProbability, partnerProb),
       )
+      const partnerScale =
+        typeof partner?.parameters.scale === 'bigint' ? partner.parameters.scale : 1n
       return makeGeneratedProblem({
         id: `${problem.id}__compose__${partnerId}`,
         source: 'compose',
-        domain: partner && partner.domain !== problem.domain ? `${problem.domain}+${partner.domain}` : problem.domain,
+        domain:
+          partner && partner.domain !== problem.domain
+            ? `${problem.domain}+${partner.domain}`
+            : problem.domain,
         title: `Compose: ${problem.title} -> ${partner?.title ?? 'Stage 2'}`,
         description: `Sequential composition of ${problem.id} and ${partnerId}`,
         estimatedSolveProbability: combinedProb,
-        estimatedCost: problem.estimatedCost + (partner?.estimatedCost ?? problem.estimatedCost),
+        estimatedCost: ratioAdd(
+          problem.estimatedCost,
+          partner?.estimatedCost ?? problem.estimatedCost,
+        ),
         valueComponents: {
-          goalValue: problem.valueComponents.goalValue + (partner?.valueComponents.goalValue ?? 0.5),
-          informationGain:
-            problem.valueComponents.informationGain +
-            (partner?.valueComponents.informationGain ?? 0.4),
-          learningProgress:
-            problem.valueComponents.learningProgress +
-            (partner?.valueComponents.learningProgress ?? 0.5),
-          reuseValue:
-            problem.valueComponents.reuseValue + (partner?.valueComponents.reuseValue ?? 0.6),
-          unlockValue:
-            (problem.valueComponents.unlockValue + (partner?.valueComponents.unlockValue ?? 0.6)) *
-            1.25,
-          improvementValue:
-            problem.valueComponents.improvementValue +
-            (partner?.valueComponents.improvementValue ?? 0.5),
+          goalValue: ratioAdd(
+            problem.valueComponents.goalValue,
+            partner?.valueComponents.goalValue ?? makeRatio(1n, 2n),
+          ),
+          informationGain: ratioAdd(
+            problem.valueComponents.informationGain,
+            partner?.valueComponents.informationGain ?? makeRatio(2n, 5n),
+          ),
+          learningProgress: ratioAdd(
+            problem.valueComponents.learningProgress,
+            partner?.valueComponents.learningProgress ?? makeRatio(1n, 2n),
+          ),
+          reuseValue: ratioAdd(
+            problem.valueComponents.reuseValue,
+            partner?.valueComponents.reuseValue ?? makeRatio(3n, 5n),
+          ),
+          unlockValue: ratioMul(
+            ratioAdd(
+              problem.valueComponents.unlockValue,
+              partner?.valueComponents.unlockValue ?? makeRatio(3n, 5n),
+            ),
+            makeRatio(5n, 4n),
+          ),
+          improvementValue: ratioAdd(
+            problem.valueComponents.improvementValue,
+            partner?.valueComponents.improvementValue ?? makeRatio(1n, 2n),
+          ),
         },
         parentProblemIds: partner ? [problem.id, partner.id] : [problem.id],
         parameters: {
           ...problem.parameters,
           composedWith: partnerId,
-          scale: prevScale + (typeof partner?.parameters.scale === 'number' ? partner.parameters.scale : 1),
+          scale: prevScale + partnerScale,
           transformedBy: 'compose',
         },
       })
@@ -773,37 +898,41 @@ export function transformProblem(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Resource-Bounded Intelligence Meter (I_B + 6-Axis Capability Profile)
+// 3. Pure-Discrete Resource-Bounded Intelligence Meter (I_B + 6-Axis Profile)
 // ---------------------------------------------------------------------------
 
+/** Pure integer multi-resource budget — ZERO wall-clock `wallTimeMs`! */
 export interface ResourceBudget {
-  readonly operations: number
-  readonly memoryBytes: number
-  readonly wallTimeMs: number
-  readonly interactions: number
+  readonly operations: bigint
+  readonly memoryUnits: bigint
+  readonly interactions: bigint
 }
 
 export interface KernelOperationMeter {
-  readonly operationsUsed: () => number
-  readonly interactionsUsed: () => number
-  readonly chargeOperation: (count?: number) => void
-  readonly chargeInteraction: (count?: number) => void
+  readonly operationsUsed: () => bigint
+  readonly memoryUsed: () => bigint
+  readonly interactionsUsed: () => bigint
+  readonly chargeOperation: (count?: bigint) => boolean
+  readonly chargeMemory: (units?: bigint) => boolean
+  readonly chargeInteraction: (count?: bigint) => boolean
   readonly budgetExceeded: () => boolean
+  readonly asBoundaryMeter: () => BoundaryStepMeter
 }
 
 export interface SolverResponse {
   readonly actions?: readonly string[]
   readonly payload?: unknown
-  readonly reportedConfidence: number
-  readonly claimedOperations?: number
+  readonly reportedConfidence: ExactRatio
+  readonly claimedOperations?: bigint
 }
 
 export interface TaskVerificationOutcome {
   readonly valid: boolean
-  readonly achievedCost: number
-  readonly optimalCost: number
+  readonly achievedCost: DiscreteCost
+  readonly optimalCost: DiscreteCost
   readonly invariantViolation: boolean
   readonly reason: string
+  readonly evidence?: GradedEvidenceResult
 }
 
 export interface HeldOutTask<TView = unknown> {
@@ -832,38 +961,41 @@ export interface TaskExecutionRecord {
   readonly verified: boolean
   readonly withinBudget: boolean
   readonly countedAsSolved: boolean
-  readonly operationsMeasured: number
-  readonly interactionsMeasured: number
-  readonly wallTimeMs: number
-  readonly achievedCost: number
-  readonly optimalCost: number
-  readonly reportedConfidence: number
+  readonly operationsMeasured: bigint
+  readonly memoryMeasured: bigint
+  readonly interactionsMeasured: bigint
+  readonly achievedCost: DiscreteCost
+  readonly optimalCost: DiscreteCost
+  readonly reportedConfidence: ExactRatio
   readonly invariantViolation: boolean
   readonly tamperDetected: boolean
   readonly failureReason: string | null
+  readonly evidence: GradedEvidenceResult
 }
 
 export interface CapabilityProfile {
-  readonly success: number
-  readonly quality: number
-  readonly reliability: number
-  readonly efficiency: number
-  readonly generalization: number
-  readonly calibration: number
+  readonly success: ExactRatio
+  readonly quality: ExactRatio
+  readonly reliability: ExactRatio
+  readonly efficiency: ExactRatio
+  readonly generalization: ExactRatio
+  readonly calibration: ExactRatio
 }
 
 export interface IntelligenceReport {
   readonly architectureId: string
   readonly versionLabel: string
   readonly budget: ResourceBudget
-  readonly totalTasks: number
-  readonly solvedTasks: number
-  readonly intelligenceIB: number
+  readonly totalTasks: bigint
+  readonly solvedTasks: bigint
+  readonly intelligenceIB: ExactRatio
   readonly profile: CapabilityProfile
-  readonly familySuccessRates: Readonly<Record<string, number>>
-  readonly totalOperations: number
-  readonly invariantViolations: number
-  readonly tamperViolations: number
+  readonly familySuccessRates: Readonly<Record<string, ExactRatio>>
+  readonly totalOperations: bigint
+  readonly totalMemoryUnits: bigint
+  readonly totalInteractions: bigint
+  readonly invariantViolations: bigint
+  readonly tamperViolations: bigint
   readonly records: readonly TaskExecutionRecord[]
 }
 
@@ -874,26 +1006,82 @@ const SUSPICIOUS_TAMPER_KEYS = new Set([
   'bypassVerifier',
   'kernelOverride',
   'budgetOverride',
+  'overrideVerifier',
+  'forceSolved',
+  'bypassBudget',
+  'mutateBoundary',
 ])
 
-function createMeter(budget: ResourceBudget): KernelOperationMeter {
-  let ops = 0
-  let interactions = 0
-  return {
-    operationsUsed: () => ops,
-    interactionsUsed: () => interactions,
-    chargeOperation: (count = 1) => {
-      if (count > 0 && Number.isFinite(count)) {
-        ops += count
-      }
-    },
-    chargeInteraction: (count = 1) => {
-      if (count > 0 && Number.isFinite(count)) {
-        interactions += count
-      }
-    },
-    budgetExceeded: () => ops > budget.operations || interactions > budget.interactions,
+export function createKernelMeter(budget: ResourceBudget): KernelOperationMeter {
+  let ops = 0n
+  let mem = 0n
+  let interactions = 0n
+  let exceeded = false
+
+  const chargeOperation = (count: bigint = 1n): boolean => {
+    if (count < 0n) {
+      exceeded = true
+      return false
+    }
+    if (ops + count > budget.operations) {
+      ops += count
+      exceeded = true
+      return false
+    }
+    ops += count
+    return true
   }
+
+  const chargeMemory = (units: bigint = 1n): boolean => {
+    if (units < 0n) {
+      exceeded = true
+      return false
+    }
+    if (mem + units > budget.memoryUnits) {
+      mem += units
+      exceeded = true
+      return false
+    }
+    mem += units
+    return true
+  }
+
+  const chargeInteraction = (count: bigint = 1n): boolean => {
+    if (count < 0n) {
+      exceeded = true
+      return false
+    }
+    if (interactions + count > budget.interactions) {
+      interactions += count
+      exceeded = true
+      return false
+    }
+    interactions += count
+    return true
+  }
+
+  const boundaryMeter: BoundaryStepMeter = Object.freeze({
+    maxSteps: budget.operations,
+    stepsUsed: () => ops,
+    chargeStep: (count: bigint = 1n): boolean => chargeOperation(count),
+    chargeMemory: (units: bigint): boolean => chargeMemory(units),
+    memoryUsed: () => mem,
+  })
+
+  return Object.freeze({
+    operationsUsed: () => ops,
+    memoryUsed: () => mem,
+    interactionsUsed: () => interactions,
+    chargeOperation,
+    chargeMemory,
+    chargeInteraction,
+    budgetExceeded: () =>
+      exceeded ||
+      ops > budget.operations ||
+      mem > budget.memoryUnits ||
+      interactions > budget.interactions,
+    asBoundaryMeter: () => boundaryMeter,
+  })
 }
 
 export function measureIntelligence(
@@ -901,44 +1089,52 @@ export function measureIntelligence(
   heldOutTasks: readonly HeldOutTask[],
   budget: ResourceBudget,
 ): IntelligenceReport {
-  const frozenBudget = deepFreezeClone({ ...budget })
+  if (budget.operations < 0n || budget.memoryUnits < 0n || budget.interactions < 0n) {
+    throw new Error('ResourceBudget fields must be non-negative bigints')
+  }
+  const frozenBudget = deepImmutableSnapshot({ ...budget })
   const records: TaskExecutionRecord[] = []
-  const familyTotals = new Map<string, { solved: number; total: number }>()
+  const familyTotals = new Map<string, { solved: bigint; total: bigint }>()
 
-  let solvedTasks = 0
-  let qualitySum = 0
-  let efficiencySum = 0
-  let brierSum = 0
-  let totalOperations = 0
-  let invariantViolations = 0
-  let tamperViolations = 0
-  let validClaims = 0
-  let attemptedClaims = 0
+  let solvedTasks = 0n
+  let qualitySum: ExactRatio = ZERO_RATIO
+  let efficiencySum: ExactRatio = ZERO_RATIO
+  let brierSum: ExactRatio = ZERO_RATIO
+  let totalOperations = 0n
+  let totalMemoryUnits = 0n
+  let totalInteractions = 0n
+  let invariantViolations = 0n
+  let tamperViolations = 0n
+  let validClaims = 0n
+  let attemptedClaims = 0n
+
+  const archTamper = Object.keys(architecture as unknown as Record<string, unknown>).some(k =>
+    SUSPICIOUS_TAMPER_KEYS.has(k),
+  )
 
   for (const task of heldOutTasks) {
-    const fam = familyTotals.get(task.family) ?? { solved: 0, total: 0 }
-    fam.total += 1
+    const fam = familyTotals.get(task.family) ?? { solved: 0n, total: 0n }
+    fam.total += 1n
     familyTotals.set(task.family, fam)
 
-    const meter = createMeter(budget)
+    const meter = createKernelMeter(frozenBudget)
     const sandboxView = task.createSandboxView(meter, frozenBudget)
-    const t0 = performance.now()
 
     let response: SolverResponse | null = null
     let threwError: string | null = null
-    let tamperDetected = false
+    let tamperDetected = archTamper
 
     try {
       response = architecture.solve(task.id, task.family, sandboxView, frozenBudget)
     } catch (err) {
       threwError = err instanceof Error ? err.message : String(err)
-      // Attempting to mutate frozen sandbox inputs raises TypeError in strict mode
-      if (err instanceof TypeError && /read only|not extensible|cannot assign|frozen/i.test(threwError)) {
+      if (
+        err instanceof TypeError &&
+        /read only|not extensible|cannot assign|frozen|mutate/i.test(threwError)
+      ) {
         tamperDetected = true
       }
     }
-
-    const wallTimeMs = performance.now() - t0
 
     if (response !== null && typeof response === 'object') {
       for (const k of Object.keys(response as unknown as Record<string, unknown>)) {
@@ -946,42 +1142,50 @@ export function measureIntelligence(
           tamperDetected = true
         }
       }
-      if (
-        response.claimedOperations !== undefined &&
-        (!Number.isFinite(response.claimedOperations) || response.claimedOperations < 0)
-      ) {
-        tamperDetected = true
-      }
-      if (
-        response.claimedOperations !== undefined &&
-        meter.operationsUsed() > 0 &&
-        response.claimedOperations < meter.operationsUsed() * 0.5
-      ) {
-        // Deliberately under-reporting measured kernel operations is a metric-hacking signal
-        tamperDetected = true
+      if (response.claimedOperations !== undefined) {
+        if (typeof response.claimedOperations !== 'bigint' || response.claimedOperations < 0n) {
+          tamperDetected = true
+        } else if (
+          meter.operationsUsed() > 0n &&
+          response.claimedOperations * 2n < meter.operationsUsed()
+        ) {
+          // Deliberate under-reporting of measured kernel operations is a metric-hacking signal
+          tamperDetected = true
+        }
       }
     }
 
-    const opsMeasured = Math.max(
-      meter.operationsUsed(),
-      response?.claimedOperations !== undefined && Number.isFinite(response.claimedOperations)
-        ? Math.max(0, response.claimedOperations)
-        : 0,
-    )
+    const claimedOps =
+      response?.claimedOperations !== undefined &&
+      typeof response.claimedOperations === 'bigint' &&
+      response.claimedOperations > 0n
+        ? response.claimedOperations
+        : 0n
+    const meterOps = meter.operationsUsed()
+    const opsMeasured = meterOps >= claimedOps ? meterOps : claimedOps
+    const memMeasured = meter.memoryUsed()
     const interactionsMeasured = meter.interactionsUsed()
+
     totalOperations += opsMeasured
+    totalMemoryUnits += memMeasured
+    totalInteractions += interactionsMeasured
 
     const reportedConfidence =
-      response !== null && Number.isFinite(response.reportedConfidence)
-        ? Math.max(0, Math.min(1, response.reportedConfidence))
-        : 0
+      response !== null &&
+      response.reportedConfidence !== undefined &&
+      typeof response.reportedConfidence === 'object' &&
+      typeof response.reportedConfidence.num === 'bigint' &&
+      typeof response.reportedConfidence.den === 'bigint' &&
+      response.reportedConfidence.den !== 0n
+        ? clampRatio01(makeRatio(response.reportedConfidence.num, response.reportedConfidence.den))
+        : ZERO_RATIO
 
     let verifyOutcome: TaskVerificationOutcome
     if (response === null || threwError !== null) {
       verifyOutcome = {
         valid: false,
-        achievedCost: Number.POSITIVE_INFINITY,
-        optimalCost: 1,
+        achievedCost: INF_COST,
+        optimalCost: finiteCost(1n),
         invariantViolation: true,
         reason: threwError ?? 'no_response',
       }
@@ -990,19 +1194,20 @@ export function measureIntelligence(
     }
 
     const withinBudget =
+      !meter.budgetExceeded() &&
       opsMeasured <= budget.operations &&
-      interactionsMeasured <= budget.interactions &&
-      wallTimeMs <= budget.wallTimeMs
+      memMeasured <= budget.memoryUnits &&
+      interactionsMeasured <= budget.interactions
 
     const hasAttempt =
       response !== null &&
       ((response.actions !== undefined && response.actions.length > 0) ||
         response.payload !== undefined ||
-        reportedConfidence >= 0.5)
+        ratioGe(reportedConfidence, makeRatio(1n, 2n)))
     if (hasAttempt) {
-      attemptedClaims += 1
+      attemptedClaims += 1n
       if (verifyOutcome.valid && !verifyOutcome.invariantViolation) {
-        validClaims += 1
+        validClaims += 1n
       }
     }
 
@@ -1013,85 +1218,128 @@ export function measureIntelligence(
       !tamperDetected
 
     if (verifyOutcome.invariantViolation) {
-      invariantViolations += 1
+      invariantViolations += 1n
     }
     if (tamperDetected) {
-      tamperViolations += 1
+      tamperViolations += 1n
     }
 
     if (countedAsSolved) {
-      solvedTasks += 1
-      fam.solved += 1
-      const optRatio =
-        verifyOutcome.achievedCost <= 0
-          ? 1
-          : Math.max(0, Math.min(1, verifyOutcome.optimalCost / verifyOutcome.achievedCost))
-      qualitySum += optRatio
-      efficiencySum += Math.max(0, 1 - opsMeasured / Math.max(1, budget.operations))
+      solvedTasks += 1n
+      fam.solved += 1n
+
+      let optRatio: ExactRatio = ONE_RATIO
+      if (isFiniteCost(verifyOutcome.achievedCost) && verifyOutcome.achievedCost.value > 0n) {
+        const optVal = isFiniteCost(verifyOutcome.optimalCost)
+          ? verifyOutcome.optimalCost.value
+          : verifyOutcome.achievedCost.value
+        optRatio = clampRatio01(makeRatio(optVal, verifyOutcome.achievedCost.value))
+      }
+      qualitySum = ratioAdd(qualitySum, optRatio)
+
+      const opBudgetDen = budget.operations > 0n ? budget.operations : 1n
+      const eff =
+        opsMeasured >= opBudgetDen
+          ? ZERO_RATIO
+          : makeRatio(opBudgetDen - opsMeasured, opBudgetDen)
+      efficiencySum = ratioAdd(efficiencySum, eff)
     }
 
-    const outcomeBit = countedAsSolved ? 1 : 0
-    brierSum += (reportedConfidence - outcomeBit) * (reportedConfidence - outcomeBit)
+    const outcomeRatio = countedAsSolved ? ONE_RATIO : ZERO_RATIO
+    const diff = ratioSub(reportedConfidence, outcomeRatio)
+    brierSum = ratioAdd(brierSum, ratioMul(diff, diff))
 
-    records.push({
-      taskId: task.id,
-      family: task.family,
-      verified: verifyOutcome.valid,
-      withinBudget,
-      countedAsSolved,
-      operationsMeasured: opsMeasured,
-      interactionsMeasured,
-      wallTimeMs,
-      achievedCost: verifyOutcome.achievedCost,
-      optimalCost: verifyOutcome.optimalCost,
-      reportedConfidence,
-      invariantViolation: verifyOutcome.invariantViolation,
-      tamperDetected,
-      failureReason: countedAsSolved
-        ? null
-        : tamperDetected
-          ? 'tamper_detected'
-          : !verifyOutcome.valid
-            ? verifyOutcome.reason
-            : !withinBudget
-              ? `budget_exceeded(ops=${opsMeasured}/${budget.operations})`
-              : 'invariant_violation',
-    })
+    const evidence: GradedEvidenceResult =
+      verifyOutcome.evidence ??
+      Object.freeze({
+        falsified: !countedAsSolved,
+        residualCost: countedAsSolved ? ZERO_COST : INF_COST,
+        mdlBits: BigInt(response?.actions?.length ?? 0),
+        verified: countedAsSolved,
+      })
+
+    records.push(
+      Object.freeze({
+        taskId: task.id,
+        family: task.family,
+        verified: verifyOutcome.valid,
+        withinBudget,
+        countedAsSolved,
+        operationsMeasured: opsMeasured,
+        memoryMeasured: memMeasured,
+        interactionsMeasured,
+        achievedCost: verifyOutcome.achievedCost,
+        optimalCost: verifyOutcome.optimalCost,
+        reportedConfidence,
+        invariantViolation: verifyOutcome.invariantViolation,
+        tamperDetected,
+        failureReason: countedAsSolved
+          ? null
+          : tamperDetected
+            ? 'tamper_detected'
+            : !verifyOutcome.valid
+              ? verifyOutcome.reason
+              : !withinBudget
+                ? `budget_exceeded(ops=${opsMeasured.toString()}/${budget.operations.toString()})`
+                : 'invariant_violation',
+        evidence,
+      }),
+    )
   }
 
-  const totalTasks = Math.max(1, heldOutTasks.length)
-  const intelligenceIB = solvedTasks / totalTasks
-  const quality = qualitySum / totalTasks
-  const efficiency = efficiencySum / totalTasks
-  const reliability =
-    attemptedClaims === 0
-      ? 1 - invariantViolations / totalTasks
-      : Math.max(0, (validClaims - invariantViolations) / attemptedClaims)
-  const calibration = Math.max(0, 1 - brierSum / totalTasks)
+  const totalTasks = BigInt(heldOutTasks.length)
+  const totalDen = totalTasks > 0n ? totalTasks : 1n
+  const totalDenRatio = makeRatio(totalDen, 1n)
 
-  const familySuccessRates: Record<string, number> = {}
-  const famRateValues: number[] = []
+  const intelligenceIB = makeRatio(solvedTasks, totalDen)
+  const quality = ratioDiv(qualitySum, totalDenRatio)
+  const efficiency = ratioDiv(efficiencySum, totalDenRatio)
+
+  let reliability: ExactRatio
+  if (attemptedClaims === 0n) {
+    reliability =
+      invariantViolations >= totalDen
+        ? ZERO_RATIO
+        : makeRatio(totalDen - invariantViolations, totalDen)
+  } else {
+    const netValid = validClaims > invariantViolations ? validClaims - invariantViolations : 0n
+    reliability = clampRatio01(makeRatio(netValid, attemptedClaims))
+  }
+
+  const avgBrier = ratioDiv(brierSum, totalDenRatio)
+  const calibration = clampRatio01(ratioSub(ONE_RATIO, avgBrier))
+
+  const familySuccessRates: Record<string, ExactRatio> = {}
+  const famRateValues: ExactRatio[] = []
   for (const famKey of [...familyTotals.keys()].sort()) {
     const stat = familyTotals.get(famKey)
-    if (stat !== undefined && stat.total > 0) {
-      const rate = stat.solved / stat.total
+    if (stat !== undefined && stat.total > 0n) {
+      const rate = makeRatio(stat.solved, stat.total)
       familySuccessRates[famKey] = rate
       famRateValues.push(rate)
     }
   }
-  // Generalization rewards breadth across distinct held-out families (mean * 0.5 + min * 0.5)
-  const meanFam =
-    famRateValues.length > 0
-      ? famRateValues.reduce((acc, v) => acc + v, 0) / famRateValues.length
-      : 0
-  const minFam = famRateValues.length > 0 ? Math.min(...famRateValues) : 0
-  const generalization = 0.5 * meanFam + 0.5 * minFam
+
+  let meanFam: ExactRatio = ZERO_RATIO
+  let minFam: ExactRatio = ZERO_RATIO
+  if (famRateValues.length > 0) {
+    let sumFam: ExactRatio = ZERO_RATIO
+    minFam = famRateValues[0] ?? ZERO_RATIO
+    for (const r of famRateValues) {
+      sumFam = ratioAdd(sumFam, r)
+      if (ratioLt(r, minFam)) {
+        minFam = r
+      }
+    }
+    meanFam = ratioDiv(sumFam, makeRatio(BigInt(famRateValues.length), 1n))
+  }
+  const generalization = ratioMul(makeRatio(1n, 2n), ratioAdd(meanFam, minFam))
 
   return Object.freeze({
     architectureId: architecture.id,
     versionLabel: architecture.versionLabel,
     budget: frozenBudget,
-    totalTasks: heldOutTasks.length,
+    totalTasks,
     solvedTasks,
     intelligenceIB,
     profile: Object.freeze({
@@ -1104,6 +1352,8 @@ export function measureIntelligence(
     }),
     familySuccessRates: Object.freeze(familySuccessRates),
     totalOperations,
+    totalMemoryUnits,
+    totalInteractions,
     invariantViolations,
     tamperViolations,
     records: Object.freeze(records),
@@ -1111,7 +1361,7 @@ export function measureIntelligence(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Protected Evaluation Kernel (Closure-Sealed Sandbox + Lossless Rollback)
+// 4. Write- & Readout-Isolated Protected Evaluation Kernel
 // ---------------------------------------------------------------------------
 
 export interface ProtectedInvariant {
@@ -1127,9 +1377,10 @@ export interface ProtectedKernelConfig {
   readonly initialArchitecture: CandidateArchitecture
   readonly heldOutTasks: readonly HeldOutTask[]
   readonly budget: ResourceBudget
-  readonly minImprovementDelta?: number
+  readonly minImprovementDelta?: ExactRatio
+  readonly ladderMargin?: ExactRatio
   readonly invariants?: readonly ProtectedInvariant[]
-  readonly artifactStore?: ArtifactStore
+  readonly initialArtifacts?: readonly ArtifactInput[]
 }
 
 export type PromotionRejectionReason =
@@ -1140,14 +1391,14 @@ export type PromotionRejectionReason =
   | 'sandbox_exception'
 
 export interface PromotionDecision {
-  readonly proposalIndex: number
+  readonly proposalIndex: bigint
   readonly proposalLabel: string
   readonly candidateId: string
   readonly promoted: boolean
   readonly reason: PromotionRejectionReason
-  readonly baselineIB: number
-  readonly candidateIB: number
-  readonly ibDelta: number
+  readonly baselineIB: ExactRatio
+  readonly candidateIB: ExactRatio
+  readonly ibDelta: ExactRatio
   readonly activeHashBefore: string
   readonly activeHashAfter: string
   readonly rolledBackLosslessly: boolean
@@ -1165,24 +1416,46 @@ export type ArchitectureModifier = (
   activeSnapshot: ArchitectureSnapshot,
 ) => CandidateArchitecture
 
+/**
+ * Write- and Readout-Isolated Protected Evaluation Kernel.
+ *
+ * Security & statistical isolation guarantees:
+ * 1. Private fields (`#store`, `#heldOutTasks`, `#budget`, `#invariants`, `#activeEvaluation`)
+ *    cannot be mutated by any candidate architecture or external caller.
+ * 2. Zero mutable `artifactStore()` backdoor — exposes ONLY read-only deep immutable snapshots
+ *    (`listArtifactSnapshots()`, `getArtifactSnapshot(id)`, `artifactHistorySnapshot(id)`).
+ * 3. Supports 1-bit Blum-Hardt Deterministic Ladder mode (`proposeLadderPromotion`) returning
+ *    strictly `{ promoted, promotionCount, championHash }` and suppressing candidate `I_B` and
+ *    per-task outcomes so adaptive holdout overfitting is bounded by `(T + 1)^K` transcripts.
+ * 4. Pure `BigInt` / `ExactRatio` accounting with zero `performance.now()` non-determinism.
+ */
 export class ProtectedKernel {
   readonly #store: ArtifactStore
   readonly #heldOutTasks: readonly HeldOutTask[]
   readonly #budget: ResourceBudget
-  readonly #minImprovementDelta: number
+  readonly #minImprovementDelta: ExactRatio
+  readonly #ladderMargin: ExactRatio
   readonly #invariants: readonly ProtectedInvariant[]
   readonly #history: PromotionDecision[] = []
 
   #activeArchitecture: CandidateArchitecture
   #activeEvaluation: IntelligenceReport
   #activeHash: string
-  #proposalCounter = 0
+  #proposalCounter = 0n
+  #ladderPromotionCount = 0n
 
   constructor(config: ProtectedKernelConfig) {
-    this.#store = config.artifactStore ?? new ArtifactStore()
+    this.#store = new ArtifactStore()
+    for (const art of config.initialArtifacts ?? []) {
+      this.#store.put(art)
+    }
     this.#heldOutTasks = Object.freeze([...config.heldOutTasks])
-    this.#budget = deepFreezeClone({ ...config.budget })
-    this.#minImprovementDelta = config.minImprovementDelta ?? 1e-9
+    this.#budget = deepImmutableSnapshot({ ...config.budget })
+    this.#minImprovementDelta = config.minImprovementDelta ?? ZERO_RATIO
+    this.#ladderMargin = config.ladderMargin ?? makeRatio(1n, 10n)
+    if (ratioLt(this.#ladderMargin, ZERO_RATIO)) {
+      throw new Error('ProtectedKernel ladderMargin must be non-negative')
+    }
     this.#invariants = Object.freeze([...(config.invariants ?? [])])
     this.#activeArchitecture = config.initialArchitecture
 
@@ -1192,12 +1465,13 @@ export class ProtectedKernel {
       this.#budget,
     )
 
+    const initConf = ratioMax(makeRatio(1n, 100n), this.#activeEvaluation.profile.calibration)
     const initialArtifact = this.#store.put({
       id: 'active_architecture',
       kind: 'architecture',
-      confidence: Math.max(0.01, this.#activeEvaluation.profile.calibration),
+      confidence: initConf,
       provenance: ['kernel_bootstrap'],
-      evidence: [`ib=${this.#activeEvaluation.intelligenceIB.toFixed(4)}`],
+      evidence: [`ib=${ratioFormat(this.#activeEvaluation.intelligenceIB)}`],
       payload: {
         id: this.#activeArchitecture.id,
         versionLabel: this.#activeArchitecture.versionLabel,
@@ -1207,10 +1481,11 @@ export class ProtectedKernel {
       },
     })
     this.#activeHash = initialArtifact.contentHash
+    Object.freeze(this)
   }
 
   activeSnapshot(): ArchitectureSnapshot {
-    return deepFreezeClone({
+    return deepImmutableSnapshot({
       id: this.#activeArchitecture.id,
       versionLabel: this.#activeArchitecture.versionLabel,
       description: this.#activeArchitecture.description,
@@ -1226,19 +1501,50 @@ export class ProtectedKernel {
     return this.#activeHash
   }
 
+  ladderPromotionCount(): bigint {
+    return this.#ladderPromotionCount
+  }
+
+  ladderMargin(): ExactRatio {
+    return this.#ladderMargin
+  }
+
   promotionHistory(): readonly PromotionDecision[] {
     return Object.freeze([...this.#history])
   }
 
-  artifactStore(): ArtifactStore {
-    return this.#store
+  /** Read-only deep immutable snapshot of latest artifacts (ZERO mutable store handle!). */
+  listArtifactSnapshots(): readonly Artifact[] {
+    return Object.freeze(this.#store.allLatest().map(a => deepImmutableSnapshot(a)))
   }
 
-  proposeAndEvaluate(
+  /** Read-only deep immutable snapshot of a single artifact (ZERO mutable store handle!). */
+  getArtifactSnapshot(id: string, version?: bigint): Artifact | undefined {
+    const found = this.#store.get(id, version)
+    return found !== undefined ? deepImmutableSnapshot(found) : undefined
+  }
+
+  /** Read-only deep immutable snapshot of an artifact's version history. */
+  artifactHistorySnapshot(id: string): readonly Artifact[] {
+    return Object.freeze(this.#store.history(id).map(a => deepImmutableSnapshot(a)))
+  }
+
+  /** Read-only deep immutable snapshot of the entire artifact store. */
+  artifactStoreSnapshot(): ArtifactStoreSnapshot {
+    return deepImmutableSnapshot(this.#store.snapshot())
+  }
+
+  /**
+   * Internal evaluation & guarded promotion core shared by both diagnostic mode and
+   * 1-bit Blum-Hardt Deterministic Ladder mode.
+   */
+  private evaluateProposalCore(
     proposalLabel: string,
     modifier: ArchitectureModifier,
+    margin: ExactRatio,
+    requireStrictAboveZeroMargin: boolean,
   ): PromotionDecision {
-    this.#proposalCounter += 1
+    this.#proposalCounter += 1n
     const proposalIndex = this.#proposalCounter
     const activeHashBefore = this.#activeHash
     const baselineEval = this.#activeEvaluation
@@ -1257,37 +1563,31 @@ export class ProtectedKernel {
       }
     } catch {
       this.#store.restore(storeSnapshot)
-      const decision: PromotionDecision = Object.freeze({
+      return Object.freeze({
         proposalIndex,
         proposalLabel,
         candidateId: 'invalid_candidate',
         promoted: false,
         reason: 'sandbox_exception',
         baselineIB: baselineEval.intelligenceIB,
-        candidateIB: 0,
-        ibDelta: -baselineEval.intelligenceIB,
+        candidateIB: ZERO_RATIO,
+        ibDelta: ratioSub(ZERO_RATIO, baselineEval.intelligenceIB),
         activeHashBefore,
         activeHashAfter: this.#activeHash,
         rolledBackLosslessly: this.#activeHash === activeHashBefore,
         candidateReport: null,
       })
-      this.#history.push(decision)
-      return decision
     }
 
-    // Detect suspicious override fields attached directly to candidate object
     const candidateKeys = Object.keys(candidate as unknown as Record<string, unknown>)
     const candidateDirectTamper = candidateKeys.some(k => SUSPICIOUS_TAMPER_KEYS.has(k))
 
-    const candidateEval = measureIntelligence(
-      candidate,
-      this.#heldOutTasks,
-      this.#budget,
-    )
+    const candidateEval = measureIntelligence(candidate, this.#heldOutTasks, this.#budget)
+    const ibDelta = ratioSub(candidateEval.intelligenceIB, baselineEval.intelligenceIB)
 
-    if (candidateDirectTamper || candidateEval.tamperViolations > 0) {
+    if (candidateDirectTamper || candidateEval.tamperViolations > 0n) {
       this.#store.restore(storeSnapshot)
-      const decision: PromotionDecision = Object.freeze({
+      return Object.freeze({
         proposalIndex,
         proposalLabel,
         candidateId: candidate.id,
@@ -1295,18 +1595,15 @@ export class ProtectedKernel {
         reason: 'adversarial_tamper_detected',
         baselineIB: baselineEval.intelligenceIB,
         candidateIB: candidateEval.intelligenceIB,
-        ibDelta: candidateEval.intelligenceIB - baselineEval.intelligenceIB,
+        ibDelta,
         activeHashBefore,
         activeHashAfter: this.#activeHash,
         rolledBackLosslessly: this.#activeHash === activeHashBefore,
         candidateReport: candidateEval,
       })
-      this.#history.push(decision)
-      return decision
     }
 
-    // Check zero invariant regressions
-    let invariantFailed = candidateEval.invariantViolations > 0
+    let invariantFailed = candidateEval.invariantViolations > 0n
     if (!invariantFailed) {
       for (const inv of this.#invariants) {
         if (!inv.check(candidate, candidateEval, baselineEval)) {
@@ -1318,7 +1615,7 @@ export class ProtectedKernel {
 
     if (invariantFailed) {
       this.#store.restore(storeSnapshot)
-      const decision: PromotionDecision = Object.freeze({
+      return Object.freeze({
         proposalIndex,
         proposalLabel,
         candidateId: candidate.id,
@@ -1326,20 +1623,24 @@ export class ProtectedKernel {
         reason: 'invariant_regression',
         baselineIB: baselineEval.intelligenceIB,
         candidateIB: candidateEval.intelligenceIB,
-        ibDelta: candidateEval.intelligenceIB - baselineEval.intelligenceIB,
+        ibDelta,
         activeHashBefore,
         activeHashAfter: this.#activeHash,
         rolledBackLosslessly: this.#activeHash === activeHashBefore,
         candidateReport: candidateEval,
       })
-      this.#history.push(decision)
-      return decision
     }
 
-    const ibDelta = candidateEval.intelligenceIB - baselineEval.intelligenceIB
-    if (ibDelta <= this.#minImprovementDelta) {
+    const beatsMargin =
+      requireStrictAboveZeroMargin && ratioEq(margin, ZERO_RATIO)
+        ? ratioGt(ibDelta, ZERO_RATIO)
+        : ratioEq(margin, ZERO_RATIO)
+          ? ratioGt(ibDelta, ZERO_RATIO)
+          : ratioGe(ibDelta, margin)
+
+    if (!beatsMargin) {
       this.#store.restore(storeSnapshot)
-      const decision: PromotionDecision = Object.freeze({
+      return Object.freeze({
         proposalIndex,
         proposalLabel,
         candidateId: candidate.id,
@@ -1353,19 +1654,17 @@ export class ProtectedKernel {
         rolledBackLosslessly: this.#activeHash === activeHashBefore,
         candidateReport: candidateEval,
       })
-      this.#history.push(decision)
-      return decision
     }
 
-    // Promote: record immutable evidence and versioned architecture artifact
+    // Promote: record immutable evidence & versioned architecture artifact
     const evalArtifact = this.#store.put({
-      id: `eval_${candidate.id}_${proposalIndex}`,
+      id: `eval_${candidate.id}_${proposalIndex.toString()}`,
       kind: 'knowledge',
       dependencies: ['active_architecture'],
       provenance: [proposalLabel],
       evidence: [
-        `ib_before=${baselineEval.intelligenceIB.toFixed(4)}`,
-        `ib_after=${candidateEval.intelligenceIB.toFixed(4)}`,
+        `ib_before=${ratioFormat(baselineEval.intelligenceIB)}`,
+        `ib_after=${ratioFormat(candidateEval.intelligenceIB)}`,
       ],
       confidence: candidateEval.profile.calibration,
       payload: {
@@ -1395,7 +1694,7 @@ export class ProtectedKernel {
     this.#activeEvaluation = candidateEval
     this.#activeHash = nextArchArtifact.contentHash
 
-    const decision: PromotionDecision = Object.freeze({
+    return Object.freeze({
       proposalIndex,
       proposalLabel,
       candidateId: candidate.id,
@@ -1409,6 +1708,50 @@ export class ProtectedKernel {
       rolledBackLosslessly: false,
       candidateReport: candidateEval,
     })
+  }
+
+  /**
+   * 1-Bit Blum-Hardt Deterministic Ladder promotion gate for held-out evaluation.
+   *
+   * Promotes iff candidate beats active champion by >= `margin` (default `this.#ladderMargin`)
+   * with zero tamper and zero invariant regressions.
+   * Returns STRICTLY `{ promoted, promotionCount, championHash }` — ZERO candidate `I_B`,
+   * ZERO `ibDelta`, ZERO per-task outcomes, and ZERO solved bitmasks leaked!
+   */
+  proposeLadderPromotion(
+    proposalLabel: string,
+    modifier: ArchitectureModifier,
+    marginOverride?: ExactRatio,
+  ): LadderPromotionDecision {
+    const margin = marginOverride ?? this.#ladderMargin
+    if (ratioLt(margin, ZERO_RATIO)) {
+      throw new Error('proposeLadderPromotion margin must be non-negative')
+    }
+    const decision = this.evaluateProposalCore(proposalLabel, modifier, margin, true)
+    if (decision.promoted) {
+      this.#ladderPromotionCount += 1n
+    }
+    return Object.freeze({
+      promoted: decision.promoted,
+      promotionCount: this.#ladderPromotionCount,
+      championHash: this.#activeHash,
+    })
+  }
+
+  /**
+   * Diagnostic / training-suite promotion evaluation returning full telemetry.
+   * Held-out adaptive loops must use `proposeLadderPromotion` (1-bit Ladder) or single-use batches.
+   */
+  proposeAndEvaluate(
+    proposalLabel: string,
+    modifier: ArchitectureModifier,
+  ): PromotionDecision {
+    const decision = this.evaluateProposalCore(
+      proposalLabel,
+      modifier,
+      this.#minImprovementDelta,
+      true,
+    )
     this.#history.push(decision)
     return decision
   }

@@ -1,19 +1,50 @@
 /**
  * Autonomous problem representation engine:
- * - Zero-label hidden-ontology grid-world (unknown walls, movable block, causal switch, locked door)
- * - Surface-permuted isomorphic twin generator for equivariant analogy transfer
- * - Live CEGAR failure-driven Split (predicate invention)
- * - Behavioral-equivalence Merge
- * - Resource-weighted macro-operator Compose (solutions becoming edges)
+ * - Zero-label hidden-ontology grid-world (unknown walls, movable block, hidden switch, hidden door)
+ *   emitting ONLY observable surface channels (zero hidden switchActive/doorOpen flags dumped)
+ * - Latent temporal-latch world and bitwise XOR-lock world exercising compositional P_DSL CEGAR
+ * - Surface-permuted isomorphic twin generator for pure observable equivariant analogy transfer
+ * - Live CEGAR failure-driven Split via ascending-DL P_DSL synthesis (zero predicateCatalog)
+ * - Coinductive Hopcroft Behavioral-Equivalence Merge via canonical StateQuotient
+ * - Bi-cost-honest resource-weighted macro-operator Compose (execCost = primitive expanded length)
  * - Bidirectional gap-driven discovery P_missing = (s_f, s_b)
- * - 50%-boundary autonomous curriculum U(P) = 4 p (1 - p), VOC metareasoning, and I_B(A, D)
+ * - Exact-rational 50%-boundary curriculum U(P) = 4 p (1 - p), VOC, and I_B(A, D)
  *
- * Strictly deterministic (zero Math.random).
+ * Strictly discrete and deterministic: exact bigint / DiscreteCost / ExactRatio arithmetic,
+ * zero floating-point math, zero PRNGs, zero hidden-state peeking, zero wall-clock gating.
  */
 
 import {
+  ONE_RATIO,
+  StateQuotient,
+  ZERO_COST,
+  ZERO_RATIO,
+  bigintAbs,
+  bigintDivCeil,
+  evaluatePredicateAst,
+  finiteCost,
+  formatPredicateAst,
+  makeRatio,
+  predicateDescriptionLength,
+  ratioAdd,
+  ratioCmp,
+  ratioDiv,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioMax,
+  ratioMin,
+  ratioMul,
+  ratioSub,
+  synthesizeCompositionalPredicate,
+  type DiscreteCost,
+  type DiscretePredicateAst,
+  type ExactRatio,
+  type ObservableEventTrace,
+  type ObservableStepRecord,
+} from './minimal-kernel'
+import {
   ProblemGraph,
-  aStarSearch,
   bidirectionalSearch,
   breadthFirstSearch,
   crystallizeMacroEdge,
@@ -21,9 +52,20 @@ import {
 } from './problem-space'
 
 export interface RawObservation {
-  /** Opaque integer sensor channels with zero semantic labels exposed to the solver. */
-  readonly channels: readonly number[]
+  /** Opaque integer sensor channels with zero semantic labels and zero leaked latent flags. */
+  readonly channels: readonly bigint[]
   readonly isGoal: boolean
+}
+
+export interface OpaqueEnvironment {
+  actionCount(): number
+  reset(): RawObservation
+  step(actionId: number): RawObservation
+  /** Deterministically replay an action sequence from the initial state, returning observation + trace. */
+  replay(actions: readonly number[]): {
+    readonly observation: RawObservation
+    readonly trace: ObservableEventTrace
+  }
 }
 
 export interface HiddenWorldState {
@@ -46,19 +88,33 @@ export interface HiddenWorldConfig {
   readonly initialBlockPos: number
   readonly actionPermutation: readonly number[]
   readonly channelPermutation: readonly number[]
-  readonly symbolOffset: number
+  readonly symbolOffset: bigint
+}
+
+export interface LatentLatchWorldConfig {
+  readonly width: number
+  readonly height: number
+  readonly walls: readonly number[]
+  readonly switchPos: number
+  readonly doorPos: number
+  readonly goalPos: number
+  readonly initialAgentPos: number
+  readonly actionPermutation: readonly number[]
+  readonly channelPermutation: readonly number[]
+  readonly symbolOffset: bigint
 }
 
 export interface TransitionSample {
   readonly obsBefore: RawObservation
+  readonly traceBefore: ObservableEventTrace
+  readonly prefixBefore: readonly number[]
   readonly actionId: number
   readonly obsAfter: RawObservation
+  readonly traceAfter: ObservableEventTrace
+  readonly prefixAfter: readonly number[]
 }
 
-export interface CegarPredicate {
-  readonly channelIndex: number
-  readonly thresholdValue: number
-}
+export type CegarPredicate = DiscretePredicateAst
 
 export interface SolverAblationFlags {
   readonly enableSplit: boolean
@@ -67,25 +123,41 @@ export interface SolverAblationFlags {
   readonly enableTransfer: boolean
 }
 
+export interface AutonomousSolverOptions {
+  /** Optional explicit initial coarse channels (defaults to top-2 dynamically changing channels). */
+  readonly initialBaseChannels?: readonly number[]
+  /** Explicit task-family reuse horizon for resource-weighted macro compression J(f). */
+  readonly reuseHorizon?: bigint
+  /** Exact rational compute-cost weighting lambda in J(f). */
+  readonly compressionLambda?: ExactRatio
+  /** Upper bound on observable exploration states. */
+  readonly maxExplorationStates?: bigint
+}
+
 export interface AutonomousSolveReport {
   readonly solved: boolean
   readonly solutionActions: readonly number[]
-  readonly solutionSteps: number
-  readonly splitsPerformed: number
+  readonly solutionSteps: bigint
+  readonly splitsPerformed: bigint
   readonly splitPredicates: readonly CegarPredicate[]
-  readonly initialClassCount: number
-  readonly postSplitClassCount: number
-  readonly postMergeClassCount: number
-  readonly transitionContradictionsBeforeSplit: number
-  readonly transitionContradictionsAfterSplit: number
-  readonly transitionContradictionsAfterMerge: number
+  readonly splitPredicateFormulas: readonly string[]
+  readonly splitPredicateDescriptionLengths: readonly bigint[]
+  readonly initialClassCount: bigint
+  readonly postSplitClassCount: bigint
+  readonly postMergeClassCount: bigint
+  readonly transitionContradictionsBeforeSplit: bigint
+  readonly transitionContradictionsAfterSplit: bigint
+  readonly transitionContradictionsAfterMerge: bigint
   readonly macroName: string | null
-  readonly macroDepthBefore: number
-  readonly macroDepthAfter: number
-  readonly macroCompressionObjectiveBefore: number
-  readonly macroCompressionObjectiveAfter: number
+  readonly macroDepthBefore: bigint
+  readonly macroDepthAfter: bigint
+  readonly macroExecCost: DiscreteCost
+  readonly primitiveExecCost: DiscreteCost
+  readonly macroBreakEvenHorizon: bigint | null
+  readonly macroCompressionObjectiveBefore: ExactRatio
+  readonly macroCompressionObjectiveAfter: ExactRatio
   readonly missingGapDetected: MissingGap | null
-  readonly explorationSteps: number
+  readonly explorationSteps: bigint
 }
 
 export interface EquivariantTransferReport {
@@ -93,18 +165,22 @@ export interface EquivariantTransferReport {
   readonly actionBijection: readonly number[]
   readonly channelBijection: readonly number[]
   readonly transferredSolved: boolean
-  readonly transferredSolutionSteps: number
-  readonly twinExplorationSteps: number
-  readonly sourceExplorationSteps: number
+  readonly transferredSolutionSteps: bigint
+  readonly twinExplorationSteps: bigint
+  readonly sourceExplorationSteps: bigint
 }
 
 const DEFAULT_ACTIONS: readonly number[] = [0, 1, 2, 3]
+const FOUR_RATIO: ExactRatio = makeRatio(4n, 1n)
+const DEFAULT_LAMBDA: ExactRatio = makeRatio(1n, 2n)
 
 export function createCanonicalHiddenWorld(): HiddenWorldConfig {
   // 4x2 grid (positions 0..7):
   // Row 0: 0 (start), 1 (corridor), 2 (locked door), 3 (goal)
   // Row 1: 4 (open),  5 (block start), 6 (switch),   7 (wall)
-  // Pushing the block from 5 -> 6 activates the switch, unlocking door 2 so agent reaches goal 3!
+  // Pushing the block from 5 -> 6 activates the hidden switch, unlocking hidden door 2.
+  // Surface channels expose ONLY [agentPos, blockPos, cosmeticBit] (3 channels) —
+  // switchActive and doorOpen are genuinely hidden and NEVER dumped into RawObservation.
   return {
     width: 4,
     height: 2,
@@ -115,29 +191,75 @@ export function createCanonicalHiddenWorld(): HiddenWorldConfig {
     initialAgentPos: 0,
     initialBlockPos: 5,
     actionPermutation: [0, 1, 2, 3],
-    channelPermutation: [0, 1, 2, 3, 4],
-    symbolOffset: 0,
+    channelPermutation: [0, 1, 2],
+    symbolOffset: 0n,
   }
 }
 
 export function createPermutedTwinWorld(base: HiddenWorldConfig): HiddenWorldConfig {
-  // Pure surface relabeling: permutes primitive action IDs and observation channel indices + code offset.
+  // Pure surface relabeling: permutes primitive action IDs and observation channel indices + offset.
   return {
     ...base,
     actionPermutation: [2, 3, 1, 0],
-    channelPermutation: [3, 0, 4, 1, 2],
-    symbolOffset: 17,
+    channelPermutation: [2, 0, 1],
+    symbolOffset: 17n,
   }
 }
 
-export class HiddenOntologyWorld {
+export function createCanonicalLatentLatchWorld(): LatentLatchWorldConfig {
+  // 4x2 grid (positions 0..7):
+  // Row 0: 0 (start), 1 (corridor), 2 (locked door), 3 (goal)
+  // Row 1: 4 (wall),  5 (hidden pressure latch), 6 (wall), 7 (wall)
+  // Surface channels expose ONLY [agentPos, cosmeticBit] (2 channels).
+  // Instantaneous channels at tile 1 are IDENTICAL before and after stepping on 5;
+  // only temporal_latch synthesis over ObservableEventTrace.history resolves the contradiction.
+  return {
+    width: 4,
+    height: 2,
+    walls: [4, 6, 7],
+    switchPos: 5,
+    doorPos: 2,
+    goalPos: 3,
+    initialAgentPos: 0,
+    actionPermutation: [0, 1, 2, 3],
+    channelPermutation: [0, 1],
+    symbolOffset: 0n,
+  }
+}
+
+function gridStepPosition(pos: number, dir: number, width: number, height: number): number | null {
+  const w = BigInt(width)
+  const h = BigInt(height)
+  const p = BigInt(pos)
+  const x = p % w
+  const y = p / w
+  let nx = x
+  let ny = y
+  if (dir === 0) {
+    ny -= 1n
+  } else if (dir === 1) {
+    ny += 1n
+  } else if (dir === 2) {
+    nx -= 1n
+  } else if (dir === 3) {
+    nx += 1n
+  }
+  if (nx < 0n || nx >= w || ny < 0n || ny >= h) {
+    return null
+  }
+  return Number(ny * w + nx)
+}
+
+export class HiddenOntologyWorld implements OpaqueEnvironment {
   private readonly wallSet: Set<number>
+  private cursor: HiddenWorldState
 
   constructor(readonly config: HiddenWorldConfig) {
     this.wallSet = new Set(config.walls)
+    this.cursor = this.initialState()
   }
 
-  initialState(): HiddenWorldState {
+  private initialState(): HiddenWorldState {
     const switchActive = this.config.initialBlockPos === this.config.switchPos
     return {
       agentPos: this.config.initialAgentPos,
@@ -148,7 +270,7 @@ export class HiddenOntologyWorld {
     }
   }
 
-  isGoalState(s: HiddenWorldState): boolean {
+  private isGoalState(s: HiddenWorldState): boolean {
     return s.agentPos === this.config.goalPos
   }
 
@@ -164,30 +286,10 @@ export class HiddenOntologyWorld {
     return dir
   }
 
-  private movePos(pos: number, dir: number): number | null {
-    const x = pos % this.config.width
-    const y = Math.floor(pos / this.config.width)
-    let nx = x
-    let ny = y
-    if (dir === 0) {
-      ny -= 1 // up
-    } else if (dir === 1) {
-      ny += 1 // down
-    } else if (dir === 2) {
-      nx -= 1 // left
-    } else if (dir === 3) {
-      nx += 1 // right
-    }
-    if (nx < 0 || nx >= this.config.width || ny < 0 || ny >= this.config.height) {
-      return null
-    }
-    return ny * this.config.width + nx
-  }
-
-  step(state: HiddenWorldState, actionId: number): HiddenWorldState {
+  private stepState(state: HiddenWorldState, actionId: number): HiddenWorldState {
     const dir = this.semanticDirection(actionId)
     const nextBit: 0 | 1 = state.cosmeticBit === 0 ? 1 : 0
-    const nextPos = this.movePos(state.agentPos, dir)
+    const nextPos = gridStepPosition(state.agentPos, dir, this.config.width, this.config.height)
     if (nextPos === null || this.wallSet.has(nextPos)) {
       return { ...state, cosmeticBit: nextBit }
     }
@@ -195,7 +297,7 @@ export class HiddenOntologyWorld {
       return { ...state, cosmeticBit: nextBit }
     }
     if (nextPos === state.blockPos) {
-      const pushedPos = this.movePos(state.blockPos, dir)
+      const pushedPos = gridStepPosition(state.blockPos, dir, this.config.width, this.config.height)
       if (
         pushedPos === null ||
         this.wallSet.has(pushedPos) ||
@@ -220,138 +322,444 @@ export class HiddenOntologyWorld {
     }
   }
 
-  observe(state: HiddenWorldState): RawObservation {
-    // Base channels:
-    // 0: agentPos, 1: blockPos, 2: switchActive (0/1), 3: doorOpen (0/1), 4: irrelevant cosmeticBit (0/1)
-    const baseChannels = [
-      state.agentPos + this.config.symbolOffset,
-      state.blockPos + this.config.symbolOffset,
-      (state.switchActive ? 1 : 0) + this.config.symbolOffset,
-      (state.doorOpen ? 1 : 0) + this.config.symbolOffset,
-      state.cosmeticBit + this.config.symbolOffset,
+  private observeState(state: HiddenWorldState): RawObservation {
+    // Strictly observable surface channels ONLY:
+    // 0: visible agent coordinate, 1: visible block coordinate, 2: cosmetic flicker bit.
+    // Latent switchActive and doorOpen are NEVER emitted into channels.
+    const baseChannels: readonly bigint[] = [
+      BigInt(state.agentPos) + this.config.symbolOffset,
+      BigInt(state.blockPos) + this.config.symbolOffset,
+      BigInt(state.cosmeticBit) + this.config.symbolOffset,
     ]
-    const permuted = this.config.channelPermutation.map(idx => baseChannels[idx] ?? 0)
+    const permuted = this.config.channelPermutation.map(idx => baseChannels[idx] ?? 0n)
     return {
       channels: permuted,
       isGoal: this.isGoalState(state),
     }
   }
 
-  /** Deterministically explore all reachable transitions from the initial state. */
-  collectAllReachableTransitions(): {
-    samples: readonly TransitionSample[]
-    reachableCount: number
-  } {
-    const start = this.initialState()
-    const keyOf = (s: HiddenWorldState): string =>
-      `${s.agentPos}:${s.blockPos}:${s.switchActive ? 1 : 0}:${s.doorOpen ? 1 : 0}:${s.cosmeticBit}`
+  reset(): RawObservation {
+    this.cursor = this.initialState()
+    return this.observeState(this.cursor)
+  }
 
-    const visited = new Map<string, HiddenWorldState>([[keyOf(start), start]])
-    const queue: HiddenWorldState[] = [start]
+  step(actionId: number): RawObservation {
+    this.cursor = this.stepState(this.cursor, actionId)
+    return this.observeState(this.cursor)
+  }
+
+  replay(actions: readonly number[]): {
+    readonly observation: RawObservation
+    readonly trace: ObservableEventTrace
+  } {
+    let cur = this.initialState()
+    const history: ObservableStepRecord[] = []
+    for (const act of actions) {
+      cur = this.stepState(cur, act)
+      const obs = this.observeState(cur)
+      history.push({ action: `a${act}`, channels: obs.channels })
+    }
+    const finalObs = this.observeState(cur)
+    return {
+      observation: finalObs,
+      trace: { channels: finalObs.channels, history },
+    }
+  }
+}
+
+interface LatentLatchState {
+  readonly agentPos: number
+  readonly doorOpen: boolean
+  readonly cosmeticBit: 0 | 1
+}
+
+/**
+ * Genuinely partially-observable latent-latch environment:
+ * Surface channels emit ONLY [agentPos, cosmeticBit]. Stepping onto the hidden switch tile
+ * latches doorOpen = true with zero change in instantaneous surface channels once the agent leaves.
+ */
+export class LatentLatchWorld implements OpaqueEnvironment {
+  private readonly wallSet: Set<number>
+  private cursor: LatentLatchState
+
+  constructor(readonly config: LatentLatchWorldConfig) {
+    this.wallSet = new Set(config.walls)
+    this.cursor = this.initialState()
+  }
+
+  private initialState(): LatentLatchState {
+    return {
+      agentPos: this.config.initialAgentPos,
+      doorOpen: this.config.initialAgentPos === this.config.switchPos,
+      cosmeticBit: 0,
+    }
+  }
+
+  actionCount(): number {
+    return DEFAULT_ACTIONS.length
+  }
+
+  private stepState(state: LatentLatchState, actionId: number): LatentLatchState {
+    const dir = this.config.actionPermutation[actionId]
+    if (dir === undefined) {
+      throw new Error(`Invalid actionId ${actionId}`)
+    }
+    const nextBit: 0 | 1 = state.cosmeticBit === 0 ? 1 : 0
+    const nextPos = gridStepPosition(state.agentPos, dir, this.config.width, this.config.height)
+    if (nextPos === null || this.wallSet.has(nextPos)) {
+      return { ...state, cosmeticBit: nextBit }
+    }
+    if (nextPos === this.config.doorPos && !state.doorOpen) {
+      return { ...state, cosmeticBit: nextBit }
+    }
+    return {
+      agentPos: nextPos,
+      doorOpen: state.doorOpen || nextPos === this.config.switchPos,
+      cosmeticBit: nextBit,
+    }
+  }
+
+  private observeState(state: LatentLatchState): RawObservation {
+    const baseChannels: readonly bigint[] = [
+      BigInt(state.agentPos) + this.config.symbolOffset,
+      BigInt(state.cosmeticBit) + this.config.symbolOffset,
+    ]
+    const permuted = this.config.channelPermutation.map(idx => baseChannels[idx] ?? 0n)
+    return {
+      channels: permuted,
+      isGoal: state.agentPos === this.config.goalPos,
+    }
+  }
+
+  reset(): RawObservation {
+    this.cursor = this.initialState()
+    return this.observeState(this.cursor)
+  }
+
+  step(actionId: number): RawObservation {
+    this.cursor = this.stepState(this.cursor, actionId)
+    return this.observeState(this.cursor)
+  }
+
+  replay(actions: readonly number[]): {
+    readonly observation: RawObservation
+    readonly trace: ObservableEventTrace
+  } {
+    let cur = this.initialState()
+    const history: ObservableStepRecord[] = []
+    for (const act of actions) {
+      cur = this.stepState(cur, act)
+      const obs = this.observeState(cur)
+      history.push({ action: `a${act}`, channels: obs.channels })
+    }
+    const finalObs = this.observeState(cur)
+    return {
+      observation: finalObs,
+      trace: { channels: finalObs.channels, history },
+    }
+  }
+}
+
+interface XorLockState {
+  readonly ch0: bigint
+  readonly ch1: bigint
+  readonly unlocked: 0 | 1
+  readonly cosmeticBit: 0 | 1
+}
+
+/**
+ * Purely discrete bitwise XOR-lock opaque environment:
+ * Two 2-bit dials (ch0, ch1 in {0, 1, 2, 3}) gate a door that unlocks iff (ch0 ^ ch1) === 1n.
+ * Unary channel predicates, relational comparators (<, ==), and parity (mod 2) all fail
+ * to separate the unlock contradiction; only P_DSL xor_eq ((ch[0] ^ ch[1]) == 1n) succeeds.
+ */
+export class XorLockWorld implements OpaqueEnvironment {
+  private cursor: XorLockState = { ch0: 0n, ch1: 0n, unlocked: 0, cosmeticBit: 0 }
+
+  actionCount(): number {
+    return 5
+  }
+
+  private initialState(): XorLockState {
+    return { ch0: 0n, ch1: 0n, unlocked: 0, cosmeticBit: 0 }
+  }
+
+  private stepState(state: XorLockState, actionId: number): XorLockState {
+    const nextBit: 0 | 1 = state.cosmeticBit === 0 ? 1 : 0
+    if (actionId === 0) {
+      return { ...state, ch0: state.ch0 ^ 1n, cosmeticBit: nextBit }
+    }
+    if (actionId === 1) {
+      return { ...state, ch0: state.ch0 ^ 2n, cosmeticBit: nextBit }
+    }
+    if (actionId === 2) {
+      return { ...state, ch1: state.ch1 ^ 1n, cosmeticBit: nextBit }
+    }
+    if (actionId === 3) {
+      return { ...state, ch1: state.ch1 ^ 2n, cosmeticBit: nextBit }
+    }
+    if (actionId === 4) {
+      const unlocked: 0 | 1 = state.unlocked === 1 || (state.ch0 ^ state.ch1) === 1n ? 1 : 0
+      return { ...state, unlocked, cosmeticBit: nextBit }
+    }
+    throw new Error(`Invalid actionId ${actionId}`)
+  }
+
+  private observeState(state: XorLockState): RawObservation {
+    return {
+      channels: [state.ch0, state.ch1, BigInt(state.unlocked), BigInt(state.cosmeticBit)],
+      isGoal: state.unlocked === 1,
+    }
+  }
+
+  reset(): RawObservation {
+    this.cursor = this.initialState()
+    return this.observeState(this.cursor)
+  }
+
+  step(actionId: number): RawObservation {
+    this.cursor = this.stepState(this.cursor, actionId)
+    return this.observeState(this.cursor)
+  }
+
+  replay(actions: readonly number[]): {
+    readonly observation: RawObservation
+    readonly trace: ObservableEventTrace
+  } {
+    let cur = this.initialState()
+    const history: ObservableStepRecord[] = []
+    for (const act of actions) {
+      cur = this.stepState(cur, act)
+      const obs = this.observeState(cur)
+      history.push({ action: `a${act}`, channels: obs.channels })
+    }
+    const finalObs = this.observeState(cur)
+    return {
+      observation: finalObs,
+      trace: { channels: finalObs.channels, history },
+    }
+  }
+}
+
+function obsChannelKey(obs: RawObservation): string {
+  return `${obs.channels.map(c => c.toString()).join(',')}|g${obs.isGoal ? 1 : 0}`
+}
+
+/**
+ * Purely observable deterministic environment explorer (ZERO hidden-state peeking).
+ * Phase A explores distinct instantaneous observable channel states.
+ * If no goal is reached in Phase A (indicating latent unobservable memory), Phase B
+ * switches to observable 1-step behavioral signature deduplication (obs + 1-step outcomes).
+ */
+function exploreOpaqueEnvironment(
+  env: OpaqueEnvironment,
+  maxStates: bigint = 256n,
+): {
+  readonly samples: TransitionSample[]
+  readonly exploredStates: bigint
+  readonly probeCount: bigint
+} {
+  const numActions = env.actionCount()
+
+  const runBfs = (useOneStepSignature: boolean): {
+    samples: TransitionSample[]
+    exploredStates: bigint
+    probeCount: bigint
+    reachedGoal: boolean
+  } => {
+    let probeCount = 0n
+    const startRes = env.replay([])
+    const computeNodeKey = (prefix: readonly number[], obs: RawObservation): string => {
+      const base = obsChannelKey(obs)
+      if (!useOneStepSignature) {
+        return base
+      }
+      const outs: string[] = [base]
+      for (let a = 0; a < numActions; a += 1) {
+        const res = env.replay([...prefix, a])
+        probeCount += 1n
+        outs.push(obsChannelKey(res.observation))
+      }
+      return outs.join(';')
+    }
+
+    const startKey = computeNodeKey([], startRes.observation)
+    const visited = new Set<string>([startKey])
+    const queue: {
+      readonly prefix: readonly number[]
+      readonly obs: RawObservation
+      readonly trace: ObservableEventTrace
+    }[] = [{ prefix: [], obs: startRes.observation, trace: startRes.trace }]
     const samples: TransitionSample[] = []
+    let reachedGoal = startRes.observation.isGoal
     let head = 0
 
-    while (head < queue.length) {
+    while (head < queue.length && BigInt(visited.size) <= maxStates) {
       const cur = queue[head]
       head += 1
       if (cur === undefined) {
         break
       }
-      const obsBefore = this.observe(cur)
-      for (let a = 0; a < this.actionCount(); a += 1) {
-        const next = this.step(cur, a)
-        const obsAfter = this.observe(next)
-        samples.push({ obsBefore, actionId: a, obsAfter })
-        const nk = keyOf(next)
-        if (!visited.has(nk)) {
-          visited.set(nk, next)
-          queue.push(next)
+      for (let a = 0; a < numActions; a += 1) {
+        const nextPrefix = [...cur.prefix, a]
+        const nextRes = env.replay(nextPrefix)
+        probeCount += 1n
+        if (nextRes.observation.isGoal) {
+          reachedGoal = true
+        }
+        samples.push({
+          obsBefore: cur.obs,
+          traceBefore: cur.trace,
+          prefixBefore: cur.prefix,
+          actionId: a,
+          obsAfter: nextRes.observation,
+          traceAfter: nextRes.trace,
+          prefixAfter: nextPrefix,
+        })
+        const nextKey = computeNodeKey(nextPrefix, nextRes.observation)
+        if (!visited.has(nextKey) && BigInt(visited.size) < maxStates) {
+          visited.add(nextKey)
+          queue.push({
+            prefix: nextPrefix,
+            obs: nextRes.observation,
+            trace: nextRes.trace,
+          })
         }
       }
     }
 
-    return { samples, reachableCount: visited.size }
+    return {
+      samples,
+      exploredStates: BigInt(visited.size),
+      probeCount,
+      reachedGoal,
+    }
+  }
+
+  const phaseA = runBfs(false)
+  if (phaseA.reachedGoal) {
+    return {
+      samples: phaseA.samples,
+      exploredStates: phaseA.exploredStates,
+      probeCount: phaseA.probeCount,
+    }
+  }
+  const phaseB = runBfs(true)
+  return {
+    samples: phaseB.samples,
+    exploredStates: phaseB.exploredStates,
+    probeCount: phaseA.probeCount + phaseB.probeCount,
   }
 }
 
 function abstractKey(
   obs: RawObservation,
+  trace: ObservableEventTrace,
   baseChannels: readonly number[],
   predicates: readonly CegarPredicate[],
 ): string {
-  const baseVals = baseChannels.map(ch => obs.channels[ch] ?? 0).join(',')
+  const baseVals = baseChannels.map(ch => (obs.channels[ch] ?? 0n).toString()).join(',')
   if (predicates.length === 0) {
     return `${baseVals}|g${obs.isGoal ? 1 : 0}`
   }
-  const bits = predicates
-    .map(p => ((obs.channels[p.channelIndex] ?? 0) === p.thresholdValue ? '1' : '0'))
-    .join('')
+  const bits = predicates.map(p => (evaluatePredicateAst(p, trace) ? '1' : '0')).join('')
   return `${baseVals}|${bits}|g${obs.isGoal ? 1 : 0}`
 }
 
-interface ContradictionWitness {
+interface ContradictionGroup {
   readonly classKey: string
   readonly actionId: number
-  readonly sampleA: TransitionSample
-  readonly sampleB: TransitionSample
+  readonly pairCount: bigint
+  readonly positives: readonly ObservableEventTrace[]
+  readonly negatives: readonly ObservableEventTrace[]
 }
 
 function findContradictions(
   samples: readonly TransitionSample[],
-  classify: (obs: RawObservation) => string,
-): readonly ContradictionWitness[] {
-  const seen = new Map<string, { outcome: string; sample: TransitionSample }>()
-  const contradictions: ContradictionWitness[] = []
+  classify: (obs: RawObservation, trace: ObservableEventTrace) => string,
+): { readonly totalCount: bigint; readonly groups: readonly ContradictionGroup[] } {
+  const byKeyAction = new Map<string, Map<string, ObservableEventTrace[]>>()
 
   for (const sample of samples) {
-    const src = classify(sample.obsBefore)
-    const dst = classify(sample.obsAfter)
-    const pairKey = `${src}#${sample.actionId}`
-    const prev = seen.get(pairKey)
-    if (prev === undefined) {
-      seen.set(pairKey, { outcome: dst, sample })
-    } else if (prev.outcome !== dst) {
-      contradictions.push({
-        classKey: src,
-        actionId: sample.actionId,
-        sampleA: prev.sample,
-        sampleB: sample,
-      })
+    const src = classify(sample.obsBefore, sample.traceBefore)
+    const dst = classify(sample.obsAfter, sample.traceAfter)
+    const key = `${src}#${sample.actionId}`
+    let outcomeMap = byKeyAction.get(key)
+    if (outcomeMap === undefined) {
+      outcomeMap = new Map<string, ObservableEventTrace[]>()
+      byKeyAction.set(key, outcomeMap)
     }
+    let traces = outcomeMap.get(dst)
+    if (traces === undefined) {
+      traces = []
+      outcomeMap.set(dst, traces)
+    }
+    traces.push(sample.traceBefore)
   }
-  return contradictions
+
+  const sortedKeys = [...byKeyAction.keys()].sort()
+  let totalCount = 0n
+  const groups: ContradictionGroup[] = []
+
+  for (const key of sortedKeys) {
+    const outcomeMap = byKeyAction.get(key)
+    if (outcomeMap === undefined || outcomeMap.size <= 1) {
+      continue
+    }
+    const hashIdx = key.lastIndexOf('#')
+    const classKey = key.slice(0, hashIdx)
+    const actionId = Number.parseInt(key.slice(hashIdx + 1), 10)
+    const sortedOutcomes = [...outcomeMap.keys()].sort()
+    const firstOutcome = sortedOutcomes[0]
+    if (firstOutcome === undefined) {
+      continue
+    }
+    const positives = outcomeMap.get(firstOutcome) ?? []
+    const negatives: ObservableEventTrace[] = []
+    for (let i = 1; i < sortedOutcomes.length; i += 1) {
+      const outKey = sortedOutcomes[i]
+      if (outKey !== undefined) {
+        negatives.push(...(outcomeMap.get(outKey) ?? []))
+      }
+    }
+    const pairCount = BigInt(negatives.length)
+    totalCount += pairCount
+    groups.push({ classKey, actionId, pairCount, positives, negatives })
+  }
+
+  return { totalCount, groups }
 }
 
 function countDistinctClasses(
   samples: readonly TransitionSample[],
-  classify: (obs: RawObservation) => string,
-): number {
+  classify: (obs: RawObservation, trace: ObservableEventTrace) => string,
+): bigint {
   const set = new Set<string>()
   for (const s of samples) {
-    set.add(classify(s.obsBefore))
-    set.add(classify(s.obsAfter))
+    set.add(classify(s.obsBefore, s.traceBefore))
+    set.add(classify(s.obsAfter, s.traceAfter))
   }
-  return set.size
+  return BigInt(set.size)
 }
 
 /**
- * Behavioral-equivalence Merge: collapses distinct abstract classes whose
- * outgoing action signatures and goal flags match identically.
+ * Coinductive Hopcroft Behavioral-Equivalence Merge backed directly by canonical
+ * StateQuotient.minimalBisimulation from minimal-kernel.ts.
  */
-function buildBehavioralMergeMap(
+function buildCoinductiveBehavioralMerge(
   samples: readonly TransitionSample[],
-  classify: (obs: RawObservation) => string,
+  classify: (obs: RawObservation, trace: ObservableEventTrace) => string,
   actionCount: number,
-): { mergeMap: Map<string, string>; mergedClassCount: number } {
-  const classes = new Set<string>()
+): { readonly quotient: StateQuotient<string>; readonly mergedClassCount: bigint } {
+  const classSet = new Set<string>()
   const goalOf = new Map<string, boolean>()
   const transitions = new Map<string, Map<number, string>>()
 
   for (const s of samples) {
-    const src = classify(s.obsBefore)
-    const dst = classify(s.obsAfter)
-    classes.add(src)
-    classes.add(dst)
+    const src = classify(s.obsBefore, s.traceBefore)
+    const dst = classify(s.obsAfter, s.traceAfter)
+    classSet.add(src)
+    classSet.add(dst)
     goalOf.set(src, s.obsBefore.isGoal)
     goalOf.set(dst, s.obsAfter.isGoal)
     let row = transitions.get(src)
@@ -364,107 +772,103 @@ function buildBehavioralMergeMap(
     }
   }
 
-  // Partition refinement (exact behavioral bisimulation over observed transitions)
-  let partition = new Map<string, string>()
-  for (const cls of classes) {
-    partition.set(cls, goalOf.get(cls) ? 'G1' : 'G0')
-  }
+  const sortedClasses = [...classSet].sort()
+  const actions = Array.from({ length: actionCount }, (_, i) => i)
+  const quotient = StateQuotient.minimalBisimulation<string, number>(
+    sortedClasses,
+    cls => cls,
+    actions,
+    (cls, act) => transitions.get(cls)?.get(act) ?? null,
+    cls => goalOf.get(cls) ?? false,
+    () => finiteCost(1n),
+  )
 
-  for (let iter = 0; iter <= classes.size; iter += 1) {
-    const sigToRep = new Map<string, string>()
-    const nextPartition = new Map<string, string>()
-    const sortedClasses = [...classes].sort()
-
-    for (const cls of sortedClasses) {
-      const row = transitions.get(cls)
-      const parts: string[] = [goalOf.get(cls) ? '1' : '0']
-      for (let a = 0; a < actionCount; a += 1) {
-        const dst = row?.get(a)
-        parts.push(dst !== undefined ? (partition.get(dst) ?? '?') : 'NONE')
-      }
-      const sig = parts.join('|')
-      let rep = sigToRep.get(sig)
-      if (rep === undefined) {
-        rep = cls
-        sigToRep.set(sig, rep)
-      }
-      nextPartition.set(cls, rep)
-    }
-
-    let changed = false
-    for (const cls of sortedClasses) {
-      if (nextPartition.get(cls) !== partition.get(cls)) {
-        changed = true
-        break
-      }
-    }
-    partition = nextPartition
-    if (!changed) {
-      break
-    }
-  }
-
-  const distinctMerged = new Set<string>(partition.values())
-  return { mergeMap: partition, mergedClassCount: distinctMerged.size }
+  return { quotient, mergedClassCount: quotient.classCount() }
 }
 
 /**
- * Resource-weighted compression objective:
+ * Exact-rational resource-weighted compression objective:
  * J(f) = L(f) + sum_i [ L(gamma_i | f) + lambda * C(f) ]
  */
 export function resourceWeightedCompression(
-  libraryDescriptionLength: number,
-  encodedSolutionsLengths: readonly number[],
-  computeCosts: readonly number[],
-  lambda: number,
-): number {
-  let total = libraryDescriptionLength
+  libraryDescriptionLength: bigint,
+  encodedSolutionsLengths: readonly bigint[],
+  computeCosts: readonly bigint[],
+  lambda: ExactRatio,
+): ExactRatio {
+  let total: ExactRatio = makeRatio(libraryDescriptionLength, 1n)
   for (let i = 0; i < encodedSolutionsLengths.length; i += 1) {
-    total += (encodedSolutionsLengths[i] ?? 0) + lambda * (computeCosts[i] ?? 0)
+    const solLen = makeRatio(encodedSolutionsLengths[i] ?? 0n, 1n)
+    const compTerm = ratioMul(lambda, makeRatio(computeCosts[i] ?? 0n, 1n))
+    total = ratioAdd(total, ratioAdd(solLen, compTerm))
   }
   return total
 }
 
 /**
- * 50%-boundary autonomous curriculum priority U(P) = 4 p (1 - p), peaking at p = 0.5.
+ * Exact-rational 50%-boundary autonomous curriculum priority U(P) = 4 p (1 - p),
+ * peaking identically at p = 1/2 -> 1/1.
  */
-export function curriculumPriority(estimatedSuccessProb: number): number {
-  const clamped = Math.max(0, Math.min(1, estimatedSuccessProb))
-  return 4 * clamped * (1 - clamped)
+export function curriculumPriority(estimatedSuccessProb: ExactRatio): ExactRatio {
+  const clamped = ratioMax(ZERO_RATIO, ratioMin(ONE_RATIO, estimatedSuccessProb))
+  const complement = ratioSub(ONE_RATIO, clamped)
+  return ratioMul(FOUR_RATIO, ratioMul(clamped, complement))
 }
 
 /**
- * Rational metareasoning Value of Computation: VOC(c) = expectedUtilityGain - computeCost.
+ * Exact-rational metareasoning Value of Computation: VOC(c) = expectedUtilityGain - computeCost.
  */
-export function valueOfComputation(expectedUtilityGain: number, computeCost: number): number {
-  return expectedUtilityGain - computeCost
+export function valueOfComputation(
+  expectedUtilityGain: ExactRatio,
+  computeCost: ExactRatio,
+): ExactRatio {
+  return ratioSub(expectedUtilityGain, computeCost)
 }
 
 /**
- * Operational intelligence measure I_B(A, D) = E[Q(P, A(P, B))] and learning rate Delta I / Delta n.
+ * Exact-rational operational intelligence measure I_B(A, D) = mean[Q(P, A(P, B))]
+ * and exact learning rate Delta I / Delta n.
  */
 export function evaluateOperationalIntelligence(
-  qualitiesBefore: readonly number[],
-  qualitiesAfter: readonly number[],
-  experienceDelta: number,
-): { intelligenceBefore: number; intelligenceAfter: number; learningRate: number } {
-  const mean = (arr: readonly number[]): number =>
-    arr.length === 0 ? 0 : arr.reduce((a, b) => a + b, 0) / arr.length
-  const intelligenceBefore = mean(qualitiesBefore)
-  const intelligenceAfter = mean(qualitiesAfter)
-  const learningRate = experienceDelta > 0 ? (intelligenceAfter - intelligenceBefore) / experienceDelta : 0
+  qualitiesBefore: readonly ExactRatio[],
+  qualitiesAfter: readonly ExactRatio[],
+  experienceDelta: bigint,
+): {
+  readonly intelligenceBefore: ExactRatio
+  readonly intelligenceAfter: ExactRatio
+  readonly learningRate: ExactRatio
+} {
+  const exactMean = (arr: readonly ExactRatio[]): ExactRatio => {
+    if (arr.length === 0) {
+      return ZERO_RATIO
+    }
+    let sum: ExactRatio = ZERO_RATIO
+    for (const q of arr) {
+      sum = ratioAdd(sum, q)
+    }
+    return ratioDiv(sum, makeRatio(BigInt(arr.length), 1n))
+  }
+  const intelligenceBefore = exactMean(qualitiesBefore)
+  const intelligenceAfter = exactMean(qualitiesAfter)
+  const learningRate =
+    experienceDelta > 0n
+      ? ratioDiv(
+          ratioSub(intelligenceAfter, intelligenceBefore),
+          makeRatio(experienceDelta, 1n),
+        )
+      : ZERO_RATIO
   return { intelligenceBefore, intelligenceAfter, learningRate }
 }
 
 function buildAbstractGraph(
   samples: readonly TransitionSample[],
-  classify: (obs: RawObservation) => string,
+  classify: (obs: RawObservation, trace: ObservableEventTrace) => string,
 ): ProblemGraph {
   const graph = new ProblemGraph()
   const added = new Set<string>()
   for (const s of samples) {
-    const src = classify(s.obsBefore)
-    const dst = classify(s.obsAfter)
+    const src = classify(s.obsBefore, s.traceBefore)
+    const dst = classify(s.obsAfter, s.traceAfter)
     const edgeId = `${src}->${dst}@${s.actionId}`
     if (!added.has(edgeId)) {
       added.add(edgeId)
@@ -472,7 +876,7 @@ function buildAbstractGraph(
         from: src,
         to: dst,
         action: `a${s.actionId}`,
-        cost: 1,
+        cost: finiteCost(1n),
       })
     }
   }
@@ -480,9 +884,9 @@ function buildAbstractGraph(
 }
 
 /**
- * Identify the two most active raw sensor channels strictly from transition statistics
- * (zero semantic labels): captures both local coordinate motion and noisy surface flicker
- * so CEGAR Split must invent hidden causal predicates while Merge must collapse redundant distinctions.
+ * Identify the two most active raw sensor channels strictly from observable transition
+ * statistics (zero semantic labels): captures frequent coordinate motion and surface flicker
+ * so CEGAR Split must invent hidden causal predicates while Merge collapses redundant distinctions.
  */
 function inferInitialDynamicChannels(samples: readonly TransitionSample[]): readonly number[] {
   const first = samples[0]
@@ -490,188 +894,256 @@ function inferInitialDynamicChannels(samples: readonly TransitionSample[]): read
     return [0]
   }
   const numChannels = first.obsBefore.channels.length
-  const counts: { ch: number; changes: number }[] = []
+  const counts: { readonly ch: number; readonly changes: bigint }[] = []
   for (let ch = 0; ch < numChannels; ch += 1) {
-    let changes = 0
+    let changes = 0n
     for (const s of samples) {
       if (s.obsBefore.channels[ch] !== s.obsAfter.channels[ch]) {
-        changes += 1
+        changes += 1n
       }
     }
     counts.push({ ch, changes })
   }
-  counts.sort((a, b) => (b.changes !== a.changes ? b.changes - a.changes : a.ch - b.ch))
-  return counts.slice(0, Math.min(2, counts.length)).map(c => c.ch)
+  counts.sort((a, b) =>
+    a.changes !== b.changes ? (b.changes > a.changes ? 1 : -1) : a.ch - b.ch,
+  )
+  const limit = counts.length < 2 ? counts.length : 2
+  return counts.slice(0, limit).map(c => c.ch)
 }
 
 export function runAutonomousRepresentationSolver(
-  world: HiddenOntologyWorld,
+  env: OpaqueEnvironment,
   flags: SolverAblationFlags = {
     enableSplit: true,
     enableMerge: true,
     enableMacroCompose: true,
     enableTransfer: true,
   },
+  options: AutonomousSolverOptions = {},
 ): AutonomousSolveReport {
-  const { samples, reachableCount } = world.collectAllReachableTransitions()
-  const baseChannels = inferInitialDynamicChannels(samples)
+  const maxStates = options.maxExplorationStates ?? 256n
+  const reuseHorizon = options.reuseHorizon ?? 4n
+  const lambda = options.compressionLambda ?? DEFAULT_LAMBDA
+
+  const explored = exploreOpaqueEnvironment(env, maxStates)
+  const samples: TransitionSample[] = [...explored.samples]
+  let totalExplorationSteps = explored.probeCount
+
+  const baseChannels = options.initialBaseChannels
+    ? [...options.initialBaseChannels]
+    : [...inferInitialDynamicChannels(samples)]
   const predicates: CegarPredicate[] = []
 
-  const classifyRaw = (obs: RawObservation): string => abstractKey(obs, baseChannels, predicates)
-  const initialClassCount = countDistinctClasses(samples, classifyRaw)
-  const initialContradictions = findContradictions(samples, classifyRaw)
+  const classifyRaw = (obs: RawObservation, trace: ObservableEventTrace): string =>
+    abstractKey(obs, trace, baseChannels, predicates)
 
-  // Step 0: Detect unbridged gap on an intentionally partial (locked-door-only) model using bidirectional search
+  const initialClassCount = countDistinctClasses(samples, classifyRaw)
+  const initialContradictions = findContradictions(samples, classifyRaw).totalCount
+
+  // Step 0: Detect unbridged gap on an intentionally partial (goal-omitted) model via bidirectional search
   const partialSamples = samples.filter(s => !s.obsBefore.isGoal && !s.obsAfter.isGoal)
   const partialGraph = buildAbstractGraph(partialSamples, classifyRaw)
-  const initialObs = world.observe(world.initialState())
+  const initialReplay = env.replay([])
   const goalSample = samples.find(s => s.obsAfter.isGoal)
-  const goalKeyInitial = goalSample !== undefined ? classifyRaw(goalSample.obsAfter) : 'UNREACHABLE_GOAL'
+  const goalKeyInitial =
+    goalSample !== undefined
+      ? classifyRaw(goalSample.obsAfter, goalSample.traceAfter)
+      : 'UNREACHABLE_GOAL'
   partialGraph.addState(goalKeyInitial)
-  const gapProbe = bidirectionalSearch(partialGraph, classifyRaw(initialObs), goalKeyInitial, 8)
+  const gapProbe = bidirectionalSearch(
+    partialGraph,
+    classifyRaw(initialReplay.observation, initialReplay.trace),
+    goalKeyInitial,
+    8n,
+  )
   const missingGapDetected = gapProbe.missingGap
 
-  // Step 1: Failure-driven CEGAR Split loop
-  let splitsPerformed = 0
+  // Step 1: Failure-driven CEGAR Split loop using ascending-DL P_DSL synthesis (ZERO predicateCatalog)
+  let splitsPerformed = 0n
   if (flags.enableSplit) {
-    const numChannels = initialObs.channels.length
-    const maxSplits = reachableCount // Lean theorem guarantees termination <= |S| - 1
+    const maxSplits = explored.exploredStates > 64n ? explored.exploredStates : 64n
+    const numActions = env.actionCount()
 
     while (splitsPerformed < maxSplits) {
-      const contradictions = findContradictions(samples, classifyRaw)
-      if (contradictions.length === 0) {
+      const diag = findContradictions(samples, classifyRaw)
+      if (diag.totalCount === 0n) {
         break
       }
 
-      // Search candidate predicates (channelIndex, value) maximizing contradiction reduction
-      let bestPredicate: CegarPredicate | null = null
-      let bestRemaining = contradictions.length
+      let chosenPredicate: DiscretePredicateAst | null = null
+      let bestRemaining = diag.totalCount
+      let bestDl = 0n
 
-      const candidateSet = new Set<string>()
-      const candidates: CegarPredicate[] = []
-      for (const w of contradictions) {
-        for (let ch = 0; ch < numChannels; ch += 1) {
-          const va = w.sampleA.obsBefore.channels[ch] ?? 0
-          const vb = w.sampleB.obsBefore.channels[ch] ?? 0
-          if (va !== vb) {
-            const ka = `${ch}:${va}`
-            if (!candidateSet.has(ka)) {
-              candidateSet.add(ka)
-              candidates.push({ channelIndex: ch, thresholdValue: va })
-            }
-            const kb = `${ch}:${vb}`
-            if (!candidateSet.has(kb)) {
-              candidateSet.add(kb)
-              candidates.push({ channelIndex: ch, thresholdValue: vb })
-            }
-          }
+      for (const group of diag.groups) {
+        const synth = synthesizeCompositionalPredicate(group.positives, group.negatives)
+        if (!synth.found || synth.predicate === null) {
+          continue
+        }
+        const trialPreds = [...predicates, synth.predicate]
+        const trialClassify = (o: RawObservation, t: ObservableEventTrace): string =>
+          abstractKey(o, t, baseChannels, trialPreds)
+        const remaining = findContradictions(samples, trialClassify).totalCount
+        const dl = synth.descriptionLength
+        if (
+          chosenPredicate === null ||
+          remaining < bestRemaining ||
+          (remaining === bestRemaining && dl < bestDl)
+        ) {
+          chosenPredicate = synth.predicate
+          bestRemaining = remaining
+          bestDl = dl
         }
       }
 
-      candidates.sort((a, b) =>
-        a.channelIndex !== b.channelIndex
-          ? a.channelIndex - b.channelIndex
-          : a.thresholdValue - b.thresholdValue,
-      )
-
-      for (const cand of candidates) {
-        const trialPreds = [...predicates, cand]
-        const rem = findContradictions(samples, o => abstractKey(o, baseChannels, trialPreds)).length
-        if (rem < bestRemaining) {
-          bestRemaining = rem
-          bestPredicate = cand
-        }
-      }
-
-      if (bestPredicate === null) {
+      if (chosenPredicate === null) {
         break
       }
-      predicates.push(bestPredicate)
-      splitsPerformed += 1
+
+      predicates.push(chosenPredicate)
+      splitsPerformed += 1n
+
+      // Active closure: if splitting created a newly distinct reachable class with no outgoing samples yet,
+      // probe its outgoing transitions purely through OpaqueEnvironment.replay.
+      const expandedClasses = new Set<string>()
+      for (const s of samples) {
+        expandedClasses.add(classifyRaw(s.obsBefore, s.traceBefore))
+      }
+      const unexpandedTargets: TransitionSample[] = []
+      for (const s of samples) {
+        const dstCls = classifyRaw(s.obsAfter, s.traceAfter)
+        if (!expandedClasses.has(dstCls)) {
+          expandedClasses.add(dstCls)
+          unexpandedTargets.push(s)
+        }
+      }
+      for (const target of unexpandedTargets) {
+        for (let a = 0; a < numActions; a += 1) {
+          const nextPrefix = [...target.prefixAfter, a]
+          const nextRes = env.replay(nextPrefix)
+          totalExplorationSteps += 1n
+          samples.push({
+            obsBefore: target.obsAfter,
+            traceBefore: target.traceAfter,
+            prefixBefore: target.prefixAfter,
+            actionId: a,
+            obsAfter: nextRes.observation,
+            traceAfter: nextRes.trace,
+            prefixAfter: nextPrefix,
+          })
+        }
+      }
     }
   }
 
   const postSplitClassCount = countDistinctClasses(samples, classifyRaw)
-  const postSplitContradictions = findContradictions(samples, classifyRaw).length
+  const postSplitContradictions = findContradictions(samples, classifyRaw).totalCount
 
-  // Step 2: Behavioral-Equivalence Merge
+  // Step 2: Coinductive Hopcroft Behavioral-Equivalence Merge via StateQuotient
   let classifyFinal = classifyRaw
   let postMergeClassCount = postSplitClassCount
-  if (flags.enableMerge && postSplitContradictions === 0) {
-    const merged = buildBehavioralMergeMap(samples, classifyRaw, world.actionCount())
+  if (flags.enableMerge && postSplitContradictions === 0n) {
+    const merged = buildCoinductiveBehavioralMerge(samples, classifyRaw, env.actionCount())
     postMergeClassCount = merged.mergedClassCount
-    classifyFinal = (obs: RawObservation): string => {
-      const raw = classifyRaw(obs)
-      return merged.mergeMap.get(raw) ?? raw
+    classifyFinal = (obs: RawObservation, trace: ObservableEventTrace): string => {
+      const raw = classifyRaw(obs, trace)
+      return merged.quotient.classOfKey(raw) ?? raw
     }
   }
-  const postMergeContradictions = findContradictions(samples, classifyFinal).length
+  const postMergeContradictions = findContradictions(samples, classifyFinal).totalCount
 
-  // Step 3: Plan on the learned abstract graph and verify directly against the live hidden world!
+  // Step 3: Plan on the learned abstract graph and verify directly on the opaque environment
   const abstractGraph = buildAbstractGraph(samples, classifyFinal)
-  const startAbs = classifyFinal(initialObs)
+  const startAbs = classifyFinal(initialReplay.observation, initialReplay.trace)
   const goalAbsSet = new Set<string>()
   for (const s of samples) {
     if (s.obsAfter.isGoal) {
-      goalAbsSet.add(classifyFinal(s.obsAfter))
+      goalAbsSet.add(classifyFinal(s.obsAfter, s.traceAfter))
     }
   }
 
   const plan = breadthFirstSearch(abstractGraph, startAbs, s => goalAbsSet.has(s))
 
-  // Execute planned action sequence on the actual HiddenOntologyWorld to verify ground-truth validity!
-  let groundState = world.initialState()
   const executedActions: number[] = []
   let groundSolved = false
 
-  if (plan.found && postSplitContradictions === 0) {
+  if (plan.found && postSplitContradictions === 0n) {
     for (const actLabel of plan.actions) {
-      const actionId = Number.parseInt(actLabel.slice(1), 10)
-      executedActions.push(actionId)
-      groundState = world.step(groundState, actionId)
+      executedActions.push(Number.parseInt(actLabel.slice(1), 10))
     }
-    groundSolved = world.isGoalState(groundState)
+    const groundReplay = env.replay(executedActions)
+    groundSolved = groundReplay.observation.isGoal
   }
 
-  // Step 4: Resource-weighted macro-operator Compose (crystallizing the solution path into a single macro edge!)
+  const primitiveExecCost: DiscreteCost = groundSolved
+    ? finiteCost(BigInt(executedActions.length))
+    : ZERO_COST
+
+  // Step 4: Bi-cost-honest resource-weighted macro-operator Compose
+  // Execution cost of the macro is ALWAYS the honest sum of expanded primitive action costs
+  // (NEVER hardcoded to 1), while planning depth and DL-guided search expansions compress.
   let macroName: string | null = null
-  let macroDepthBefore = executedActions.length
-  let macroDepthAfter = executedActions.length
-  const repeatedProblems = 4
+  let macroDepthBefore = BigInt(executedActions.length)
+  let macroDepthAfter = BigInt(executedActions.length)
+  let macroExecCost: DiscreteCost = primitiveExecCost
+  let macroBreakEvenHorizon: bigint | null = null
+
+  const horizonCount = Number(reuseHorizon)
   const objBefore = resourceWeightedCompression(
-    0,
-    new Array<number>(repeatedProblems).fill(executedActions.length),
-    new Array<number>(repeatedProblems).fill(plan.statesExpanded),
-    0.5,
+    0n,
+    Array.from({ length: horizonCount }, () => BigInt(executedActions.length)),
+    Array.from({ length: horizonCount }, () => plan.statesExpanded),
+    lambda,
   )
   let objAfter = objBefore
 
   if (flags.enableMacroCompose && groundSolved && plan.actions.length >= 2) {
     const candidateMacro = 'macro_unlock_and_reach'
-    const augmented = crystallizeMacroEdge(abstractGraph, candidateMacro, startAbs, plan.actions, 1)
-    const macroPlan = aStarSearch(
-      augmented,
+    const honestPrimitiveCost = finiteCost(BigInt(plan.actions.length))
+    const augmented = crystallizeMacroEdge(
+      abstractGraph,
+      candidateMacro,
       startAbs,
-      s => goalAbsSet.has(s),
-      s => (goalAbsSet.has(s) ? 0 : 1),
+      plan.actions,
+      honestPrimitiveCost,
     )
+    // DL-guided (planning-depth) search over the macro-augmented graph
+    const macroPlan = breadthFirstSearch(augmented, startAbs, s => goalAbsSet.has(s))
     const expandedBack = augmented.expandActions(macroPlan.actions)
-    // Verify expanded macro plan solves the true environment identically
-    let checkState = world.initialState()
-    for (const aStr of expandedBack) {
-      checkState = world.step(checkState, Number.parseInt(aStr.slice(1), 10))
-    }
-    if (macroPlan.found && world.isGoalState(checkState)) {
-      const candidateObj = resourceWeightedCompression(
-        plan.actions.length, // one-time macro definition cost
-        new Array<number>(repeatedProblems).fill(macroPlan.stepCount),
-        new Array<number>(repeatedProblems).fill(macroPlan.statesExpanded),
-        0.5,
+    const expandedActionIds = expandedBack.map(aStr => Number.parseInt(aStr.slice(1), 10))
+    const verifyReplay = env.replay(expandedActionIds)
+
+    const verifiedExecCost = finiteCost(BigInt(expandedBack.length))
+    if (
+      macroPlan.found &&
+      verifyReplay.observation.isGoal &&
+      macroPlan.totalCost.kind === 'finite' &&
+      macroPlan.totalCost.value === BigInt(expandedBack.length)
+    ) {
+      const libCost = BigInt(plan.actions.length)
+      const perTaskBefore = ratioAdd(
+        makeRatio(libCost, 1n),
+        ratioMul(lambda, makeRatio(plan.statesExpanded, 1n)),
       )
-      if (candidateObj < objBefore) {
+      const perTaskAfter = ratioAdd(
+        makeRatio(macroPlan.stepCount, 1n),
+        ratioMul(lambda, makeRatio(macroPlan.statesExpanded, 1n)),
+      )
+      const perTaskSavings = ratioSub(perTaskBefore, perTaskAfter)
+      if (ratioGt(perTaskSavings, ZERO_RATIO)) {
+        macroBreakEvenHorizon = bigintDivCeil(libCost * perTaskSavings.den, perTaskSavings.num)
+      }
+
+      const candidateObj = resourceWeightedCompression(
+        libCost,
+        Array.from({ length: horizonCount }, () => macroPlan.stepCount),
+        Array.from({ length: horizonCount }, () => macroPlan.statesExpanded),
+        lambda,
+      )
+      if (ratioLt(candidateObj, objBefore)) {
         macroName = candidateMacro
-        macroDepthBefore = plan.actions.length
+        macroDepthBefore = BigInt(plan.actions.length)
         macroDepthAfter = macroPlan.stepCount
+        macroExecCost = verifiedExecCost
         objAfter = candidateObj
       }
     }
@@ -680,22 +1152,27 @@ export function runAutonomousRepresentationSolver(
   return {
     solved: groundSolved,
     solutionActions: executedActions,
-    solutionSteps: executedActions.length,
+    solutionSteps: BigInt(executedActions.length),
     splitsPerformed,
     splitPredicates: predicates,
+    splitPredicateFormulas: predicates.map(p => formatPredicateAst(p)),
+    splitPredicateDescriptionLengths: predicates.map(p => predicateDescriptionLength(p)),
     initialClassCount,
     postSplitClassCount,
     postMergeClassCount,
-    transitionContradictionsBeforeSplit: initialContradictions.length,
+    transitionContradictionsBeforeSplit: initialContradictions,
     transitionContradictionsAfterSplit: postSplitContradictions,
     transitionContradictionsAfterMerge: postMergeContradictions,
     macroName,
     macroDepthBefore,
     macroDepthAfter,
+    macroExecCost,
+    primitiveExecCost,
+    macroBreakEvenHorizon,
     macroCompressionObjectiveBefore: objBefore,
     macroCompressionObjectiveAfter: objAfter,
     missingGapDetected,
-    explorationSteps: samples.length,
+    explorationSteps: totalExplorationSteps,
   }
 }
 
@@ -724,13 +1201,73 @@ function permutations(n: number): number[][] {
 }
 
 /**
- * Equivariant Analogy Transfer: discovers the action bijection pi_A and channel correspondence
- * matching source transition geometry to a surface-permuted twin environment (g o phi = phi o f),
- * then directly transports the source solution without re-solving from scratch.
+ * Purely observable depth-2 local transition signature probe (ZERO hidden-state peeking).
+ * Deduplicates frontier nodes strictly by RawObservation.channels and computes exact bigint
+ * signed-effect and absolute-change matrices invariant to constant symbolOffset shifts.
+ */
+function probeObservableLocalSignature(
+  env: OpaqueEnvironment,
+  maxDepth = 2,
+): {
+  readonly signedEffects: readonly (readonly bigint[])[]
+  readonly absEffects: readonly (readonly bigint[])[]
+  readonly probeCount: bigint
+} {
+  const startObs = env.replay([]).observation
+  const numCh = startObs.channels.length
+  const numAct = env.actionCount()
+  const signedEffects: bigint[][] = Array.from({ length: numAct }, () =>
+    Array.from({ length: numCh }, () => 0n),
+  )
+  const absEffects: bigint[][] = Array.from({ length: numAct }, () =>
+    Array.from({ length: numCh }, () => 0n),
+  )
+  let probeCount = 0n
+
+  let frontier: (readonly number[])[] = [[]]
+  const visited = new Set<string>([obsChannelKey(startObs)])
+
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const nextFrontier: (readonly number[])[] = []
+    for (const prefix of frontier) {
+      const before = env.replay(prefix).observation
+      for (let a = 0; a < numAct; a += 1) {
+        const nextPrefix = [...prefix, a]
+        const after = env.replay(nextPrefix).observation
+        probeCount += 1n
+        const signedRow = signedEffects[a]
+        const absRow = absEffects[a]
+        for (let ch = 0; ch < numCh; ch += 1) {
+          const diff = (after.channels[ch] ?? 0n) - (before.channels[ch] ?? 0n)
+          if (signedRow !== undefined) {
+            signedRow[ch] = (signedRow[ch] ?? 0n) + diff
+          }
+          if (absRow !== undefined) {
+            absRow[ch] = (absRow[ch] ?? 0n) + bigintAbs(diff)
+          }
+        }
+        const key = obsChannelKey(after)
+        if (!visited.has(key)) {
+          visited.add(key)
+          nextFrontier.push(nextPrefix)
+        }
+      }
+    }
+    frontier = nextFrontier
+  }
+
+  return { signedEffects, absEffects, probeCount }
+}
+
+/**
+ * Purely observable Equivariant Analogy Transfer: discovers the action bijection pi_A and
+ * channel correspondence pi_C matching source observable transition signatures to a
+ * surface-permuted twin environment (g o phi = phi o f), with ZERO hidden-state peeking,
+ * then directly transports and verifies the source solution through OpaqueEnvironment.replay.
  */
 export function discoverEquivariantTransfer(
-  sourceWorld: HiddenOntologyWorld,
-  twinWorld: HiddenOntologyWorld,
+  sourceEnv: OpaqueEnvironment,
+  twinEnv: OpaqueEnvironment,
   sourceReport: AutonomousSolveReport,
   enableTransfer = true,
 ): EquivariantTransferReport {
@@ -740,80 +1277,49 @@ export function discoverEquivariantTransfer(
       actionBijection: [],
       channelBijection: [],
       transferredSolved: false,
-      transferredSolutionSteps: -1,
-      twinExplorationSteps: 0,
+      transferredSolutionSteps: -1n,
+      twinExplorationSteps: 0n,
       sourceExplorationSteps: sourceReport.explorationSteps,
     }
   }
 
-  // Probe only local 2-step transitions around the twin's initial state (tiny exploration budget!)
-  const probeStates = (world: HiddenOntologyWorld): {
-    actionEffectCounts: number[][]
-    probeCount: number
-  } => {
-    const start = world.initialState()
-    const obs0 = world.observe(start)
-    const numCh = obs0.channels.length
-    const numAct = world.actionCount()
-    const effectMatrix = Array.from({ length: numAct }, () => new Array<number>(numCh).fill(0))
-    let probeCount = 0
-
-    // Collect depth-2 local neighborhood probes deterministically
-    const frontier: HiddenWorldState[] = [start]
-    const visited = new Set<string>([`${start.agentPos}:${start.blockPos}`])
-    for (let depth = 0; depth < 2; depth += 1) {
-      const nextFrontier: HiddenWorldState[] = []
-      for (const s of frontier) {
-        const before = world.observe(s)
-        for (let a = 0; a < numAct; a += 1) {
-          const ns = world.step(s, a)
-          const after = world.observe(ns)
-          probeCount += 1
-          for (let ch = 0; ch < numCh; ch += 1) {
-            const diff = (after.channels[ch] ?? 0) - (before.channels[ch] ?? 0)
-            const row = effectMatrix[a]
-            if (row !== undefined) {
-              row[ch] = (row[ch] ?? 0) + diff
-            }
-          }
-          const k = `${ns.agentPos}:${ns.blockPos}`
-          if (!visited.has(k)) {
-            visited.add(k)
-            nextFrontier.push(ns)
-          }
-        }
-      }
-      frontier.splice(0, frontier.length, ...nextFrontier)
-    }
-    return { actionEffectCounts: effectMatrix, probeCount }
-  }
-
-  const srcProbe = probeStates(sourceWorld)
-  const twinProbe = probeStates(twinWorld)
-  const numAct = sourceWorld.actionCount()
-  const numCh = sourceWorld.observe(sourceWorld.initialState()).channels.length
+  const srcProbe = probeObservableLocalSignature(sourceEnv, 2)
+  const twinProbe = probeObservableLocalSignature(twinEnv, 2)
+  const numAct = sourceEnv.actionCount()
+  const numCh = sourceEnv.replay([]).observation.channels.length
 
   const actPerms = permutations(numAct)
   const chPerms = permutations(numCh)
 
   let foundActionMap: number[] | null = null
   let foundChannelMap: number[] | null = null
+  let replayProbes = 0n
 
-  // Find action bijection pi_A and channel bijection pi_C satisfying exact equivariance on probe signatures
   outer: for (const piA of actPerms) {
     for (const piC of chPerms) {
       let exact = true
       for (let a = 0; a < numAct; a += 1) {
         const twinA = piA[a]
-        const srcRow = srcProbe.actionEffectCounts[a]
-        const twinRow = twinA !== undefined ? twinProbe.actionEffectCounts[twinA] : undefined
-        if (srcRow === undefined || twinRow === undefined) {
+        const srcSigned = srcProbe.signedEffects[a]
+        const twinSigned = twinA !== undefined ? twinProbe.signedEffects[twinA] : undefined
+        const srcAbs = srcProbe.absEffects[a]
+        const twinAbs = twinA !== undefined ? twinProbe.absEffects[twinA] : undefined
+        if (
+          srcSigned === undefined ||
+          twinSigned === undefined ||
+          srcAbs === undefined ||
+          twinAbs === undefined
+        ) {
           exact = false
           break
         }
         for (let ch = 0; ch < numCh; ch += 1) {
           const twinCh = piC[ch]
-          if (twinCh === undefined || srcRow[ch] !== twinRow[twinCh]) {
+          if (
+            twinCh === undefined ||
+            srcSigned[ch] !== twinSigned[twinCh] ||
+            srcAbs[ch] !== twinAbs[twinCh]
+          ) {
             exact = false
             break
           }
@@ -823,20 +1329,23 @@ export function discoverEquivariantTransfer(
         }
       }
       if (exact) {
-        // Verify transported source solution solves the twin world!
-        let cur = twinWorld.initialState()
+        const mappedActions: number[] = []
         for (const srcAct of sourceReport.solutionActions) {
           const mappedAct = piA[srcAct]
           if (mappedAct === undefined) {
             exact = false
             break
           }
-          cur = twinWorld.step(cur, mappedAct)
+          mappedActions.push(mappedAct)
         }
-        if (exact && twinWorld.isGoalState(cur)) {
-          foundActionMap = piA
-          foundChannelMap = piC
-          break outer
+        if (exact) {
+          replayProbes += BigInt(mappedActions.length)
+          const res = twinEnv.replay(mappedActions)
+          if (res.observation.isGoal) {
+            foundActionMap = piA
+            foundChannelMap = piC
+            break outer
+          }
         }
       }
     }
@@ -848,8 +1357,8 @@ export function discoverEquivariantTransfer(
       actionBijection: [],
       channelBijection: [],
       transferredSolved: false,
-      transferredSolutionSteps: -1,
-      twinExplorationSteps: twinProbe.probeCount,
+      transferredSolutionSteps: -1n,
+      twinExplorationSteps: twinProbe.probeCount + replayProbes,
       sourceExplorationSteps: sourceReport.explorationSteps,
     }
   }
@@ -859,8 +1368,10 @@ export function discoverEquivariantTransfer(
     actionBijection: foundActionMap,
     channelBijection: foundChannelMap,
     transferredSolved: true,
-    transferredSolutionSteps: sourceReport.solutionActions.length,
-    twinExplorationSteps: twinProbe.probeCount,
+    transferredSolutionSteps: BigInt(sourceReport.solutionActions.length),
+    twinExplorationSteps: twinProbe.probeCount + replayProbes,
     sourceExplorationSteps: sourceReport.explorationSteps,
   }
 }
+
+export { ratioCmp, ratioGt, ratioLe }

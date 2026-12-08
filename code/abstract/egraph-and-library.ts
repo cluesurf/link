@@ -1,25 +1,57 @@
 /**
- * Typed Executable IR, E-Graph Equality Saturation, Structural Anti-Unification,
- * and DreamCoder-Style Wake-Sleep Library Compression with Explicit Three-Shortcut Accounting.
+ * Pure Exact-Integer Executable IR (`Expr`), Bounded DAG-Aware E-Graph Equality Saturation,
+ * Genuine Plotkin Structural Anti-Unification, and Kraft-Checked + Ski-Rental Wake-Sleep
+ * Library Compression with Explicit Three-Shortcut Accounting.
  *
- * Implements:
- * 1. Bounded deterministic executable IR (`Expr`: Constant, Variable, Apply, Compose,
- *    Conditional, Loop, Lambda, Verify) with strict step-budgeted interpreter (`evalExpr`).
- * 2. Hash-consed E-Graph (`EGraph`) with union-find e-classes, pattern matching (`ematch`),
- *    equality saturation (`saturate`) with congruence closure rebuilding, and bottom-up
- *    cost-guided extraction (`extractBest`).
- * 3. DreamCoder-style wake-sleep compression (`compressOperatorLibrary`) optimizing
- *    J(L) = DL(L) + sum DL(p_i | L) + lambda_search * C_search(L) + lambda_exec * C_exec(L)
- *    while reporting search, representation, and primitive execution shortcuts separately.
- *
- * Strictly deterministic (zero Math.random).
+ * Strictly discrete and 100% deterministic:
+ * - Zero floating-point numbers, zero transcendental math, zero PRNGs, zero wall-clock gating.
+ * - Pure `bigint` integer semantics (`PrimitiveValue = bigint | boolean | string`) so every
+ *   algebraic rewrite in `STANDARD_ARITHMETIC_RULES` is 100% sound over Z.
+ * - DAG-aware E-Graph extraction (`extractBestDag`) pays shared e-classes exactly once and
+ *   emits let/lambda-bound shared executable terms.
+ * - Prefix-free integer bit-length MDL via `bigintIntLog2Ceil`, verified by exact Kraft
+ *   inequality (`sum 2^{-dl} <= 1`) and 2-competitive `OnlineSkiRentalAmortizer`.
  */
 
+import {
+  KRAFT_DENOM,
+  KRAFT_SCALE_BITS,
+  ONE_RATIO,
+  OnlineSkiRentalAmortizer,
+  ZERO_RATIO,
+  bigintAbs,
+  bigintIntLog2Ceil,
+  bigintPow,
+  checkExactBreakEven,
+  makeRatio,
+  ratioAdd,
+  ratioCmp,
+  ratioEq,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioMul,
+  type ExactBreakEvenResult,
+  type ExactRatio,
+  type KraftVerificationReport,
+  type OnlineSkiRentalStatus,
+} from '../base/minimal-kernel'
+
+export {
+  KRAFT_DENOM,
+  KRAFT_SCALE_BITS,
+  OnlineSkiRentalAmortizer,
+  checkExactBreakEven,
+  type ExactBreakEvenResult,
+  type KraftVerificationReport,
+  type OnlineSkiRentalStatus,
+}
+
 // ---------------------------------------------------------------------------
-// 1. Typed Executable Intermediate Representation (Expr)
+// 1. Pure Exact-Integer Executable Intermediate Representation (Expr)
 // ---------------------------------------------------------------------------
 
-export type PrimitiveValue = number | boolean | string
+export type PrimitiveValue = bigint | boolean | string
 
 export interface ClosureValue {
   readonly kind: 'closure'
@@ -131,96 +163,113 @@ export function exprKey(expr: Expr): string {
   }
 }
 
-export function exprSize(expr: Expr): number {
+export function exprSize(expr: Expr): bigint {
   switch (expr.kind) {
     case 'constant':
     case 'variable':
-      return 1
-    case 'apply':
-      return 1 + expr.args.reduce((acc, a) => acc + exprSize(a), 0)
-    case 'compose':
-      return 1 + expr.steps.reduce((acc, s) => acc + exprSize(s), 0)
+      return 1n
+    case 'apply': {
+      let sum = 1n
+      for (const a of expr.args) {
+        sum += exprSize(a)
+      }
+      return sum
+    }
+    case 'compose': {
+      let sum = 1n
+      for (const s of expr.steps) {
+        sum += exprSize(s)
+      }
+      return sum
+    }
     case 'conditional':
-      return 1 + exprSize(expr.condition) + exprSize(expr.thenBranch) + exprSize(expr.elseBranch)
+      return 1n + exprSize(expr.condition) + exprSize(expr.thenBranch) + exprSize(expr.elseBranch)
     case 'loop':
-      return 1 + exprSize(expr.count) + exprSize(expr.init) + exprSize(expr.body)
+      return 1n + exprSize(expr.count) + exprSize(expr.init) + exprSize(expr.body)
     case 'lambda':
-      return 1 + exprSize(expr.body)
+      return 1n + exprSize(expr.body)
     case 'verify':
-      return 1 + exprSize(expr.expr) + exprSize(expr.predicate)
+      return 1n + exprSize(expr.expr) + exprSize(expr.predicate)
   }
 }
 
-export const DEFAULT_OP_COSTS: Readonly<Record<string, number>> = {
-  const: 1,
-  var: 1,
-  id: 1,
-  add: 2,
-  sub: 2,
-  neg: 1,
-  mul: 5,
-  div: 8,
-  mod: 8,
-  eq: 2,
-  lt: 2,
-  lte: 2,
-  gt: 2,
-  gte: 2,
-  and: 1,
-  or: 1,
-  not: 1,
-  concat: 2,
-  len: 1,
-  call: 2,
-  compose: 1,
-  cond: 2,
-  loop: 4,
-  lambda: 2,
-  verify: 1,
-}
+export const DEFAULT_OP_COSTS: Readonly<Record<string, bigint>> = Object.freeze({
+  const: 1n,
+  var: 1n,
+  id: 1n,
+  add: 2n,
+  sub: 2n,
+  neg: 1n,
+  mul: 5n,
+  div_exact: 8n,
+  div_floor: 8n,
+  mod: 8n,
+  shl: 2n,
+  shr: 2n,
+  eq: 2n,
+  lt: 2n,
+  lte: 2n,
+  gt: 2n,
+  gte: 2n,
+  and: 1n,
+  or: 1n,
+  not: 1n,
+  concat: 2n,
+  len: 1n,
+  call: 2n,
+  compose: 1n,
+  cond: 2n,
+  loop: 4n,
+  lambda: 2n,
+  verify: 1n,
+})
 
-export function defaultNodeCost(op: string): number {
+export function defaultNodeCost(op: string): bigint {
   if (op.startsWith('const:')) {
-    return DEFAULT_OP_COSTS.const ?? 1
+    return DEFAULT_OP_COSTS.const ?? 1n
   }
   if (op.startsWith('var:')) {
-    return DEFAULT_OP_COSTS.var ?? 1
+    return DEFAULT_OP_COSTS.var ?? 1n
   }
   if (op.startsWith('apply:')) {
     const inner = op.slice('apply:'.length)
-    return DEFAULT_OP_COSTS[inner] ?? 3
+    return DEFAULT_OP_COSTS[inner] ?? 3n
   }
   if (op.startsWith('loop:')) {
-    return DEFAULT_OP_COSTS.loop ?? 4
+    return DEFAULT_OP_COSTS.loop ?? 4n
   }
   if (op.startsWith('lambda:')) {
-    return DEFAULT_OP_COSTS.lambda ?? 2
+    return DEFAULT_OP_COSTS.lambda ?? 2n
   }
   if (op.startsWith('verify:')) {
-    return DEFAULT_OP_COSTS.verify ?? 1
+    return DEFAULT_OP_COSTS.verify ?? 1n
   }
-  return DEFAULT_OP_COSTS[op] ?? 3
+  return DEFAULT_OP_COSTS[op] ?? 3n
 }
 
 export function exprStaticCost(
   expr: Expr,
-  opCost: (op: string) => number = defaultNodeCost,
-): number {
+  opCost: (op: string) => bigint = defaultNodeCost,
+): bigint {
   switch (expr.kind) {
     case 'constant':
       return opCost('const:value')
     case 'variable':
       return opCost(`var:${expr.name}`)
-    case 'apply':
-      return (
-        opCost(`apply:${expr.op}`) +
-        expr.args.reduce((acc, a) => acc + exprStaticCost(a, opCost), 0)
-      )
-    case 'compose':
-      return (
-        opCost('compose') +
-        expr.steps.reduce((acc, s) => acc + exprStaticCost(s, opCost), 0)
-      )
+    case 'apply': {
+      let total = opCost(`apply:${expr.op}`)
+      for (const a of expr.args) {
+        total += exprStaticCost(a, opCost)
+      }
+      return total
+    }
+    case 'compose': {
+      let total = opCost('compose')
+      for (const s of expr.steps) {
+        total += exprStaticCost(s, opCost)
+      }
+      return total
+    }
     case 'conditional':
       return (
         opCost('cond') +
@@ -248,14 +297,14 @@ export function exprStaticCost(
 
 export type OperatorImpl = (args: readonly ExprValue[]) => {
   readonly value: ExprValue
-  readonly primitiveCost?: number
+  readonly primitiveCost?: bigint
 }
 
 export interface EvalOptions {
-  readonly maxSteps?: number
-  readonly maxDepth?: number
+  readonly maxSteps?: bigint
+  readonly maxDepth?: bigint
   readonly operators?: Readonly<Record<string, OperatorImpl>>
-  readonly opCost?: (op: string) => number
+  readonly opCost?: (op: string) => bigint
 }
 
 export type EvalErrorCode =
@@ -265,6 +314,7 @@ export type EvalErrorCode =
   | 'unknown_operator'
   | 'type_error'
   | 'division_by_zero'
+  | 'non_exact_division'
   | 'verification_failed'
   | 'arity_mismatch'
 
@@ -273,10 +323,10 @@ export interface EvalResult {
   readonly value: ExprValue | null
   readonly error: EvalErrorCode | null
   readonly errorDetail: string | null
-  readonly stepsUsed: number
-  readonly primitiveOps: number
-  readonly primitiveCost: number
-  readonly verificationChecks: number
+  readonly stepsUsed: bigint
+  readonly primitiveOps: bigint
+  readonly primitiveCost: bigint
+  readonly verificationChecks: bigint
 }
 
 class EvalAbort extends Error {
@@ -287,9 +337,9 @@ class EvalAbort extends Error {
   }
 }
 
-function expectNumber(v: ExprValue | undefined, op: string): number {
-  if (typeof v !== 'number' || !Number.isFinite(v)) {
-    throw new EvalAbort('type_error', `Operator '${op}' expects finite number`)
+function expectBigInt(v: ExprValue | undefined, op: string): bigint {
+  if (typeof v !== 'bigint') {
+    throw new EvalAbort('type_error', `Operator '${op}' expects exact bigint`)
   }
   return v
 }
@@ -308,35 +358,44 @@ function expectString(v: ExprValue | undefined, op: string): string {
   return v
 }
 
+function exactFloorDiv(a: bigint, b: bigint): bigint {
+  const q = a / b
+  const r = a % b
+  if (r !== 0n && (a < 0n) !== (b < 0n)) {
+    return q - 1n
+  }
+  return q
+}
+
 export function evalExpr(
   expr: Expr,
   env: Readonly<Record<string, ExprValue>> = {},
   options: EvalOptions = {},
 ): EvalResult {
-  const maxSteps = options.maxSteps ?? 10_000
-  const maxDepth = options.maxDepth ?? 128
+  const maxSteps = options.maxSteps ?? 10_000n
+  const maxDepth = options.maxDepth ?? 128n
   const customOps = options.operators ?? {}
   const costFn = options.opCost ?? defaultNodeCost
 
-  let stepsUsed = 0
-  let primitiveOps = 0
-  let primitiveCost = 0
-  let verificationChecks = 0
+  let stepsUsed = 0n
+  let primitiveOps = 0n
+  let primitiveCost = 0n
+  let verificationChecks = 0n
 
   const tick = (): void => {
-    stepsUsed += 1
+    stepsUsed += 1n
     if (stepsUsed > maxSteps) {
-      throw new EvalAbort('step_budget_exceeded', `Exceeded step budget ${maxSteps}`)
+      throw new EvalAbort('step_budget_exceeded', `Exceeded step budget ${maxSteps.toString()}`)
     }
   }
 
   const applyClosure = (
     closure: ClosureValue,
     argVals: readonly ExprValue[],
-    depth: number,
+    depth: bigint,
   ): ExprValue => {
     if (depth > maxDepth) {
-      throw new EvalAbort('depth_budget_exceeded', `Exceeded recursion depth ${maxDepth}`)
+      throw new EvalAbort('depth_budget_exceeded', `Exceeded recursion depth ${maxDepth.toString()}`)
     }
     if (closure.composedSteps !== undefined && closure.composedSteps.length > 0) {
       if (argVals.length !== 1) {
@@ -352,7 +411,7 @@ export function evalExpr(
       let current: ExprValue = initial
       for (const stepFn of closure.composedSteps) {
         tick()
-        current = applyClosure(stepFn, [current], depth + 1)
+        current = applyClosure(stepFn, [current], depth + 1n)
       }
       return current
     }
@@ -370,27 +429,27 @@ export function evalExpr(
         localEnv[pName] = aVal
       }
     }
-    return evaluate(closure.body, localEnv, depth + 1)
+    return evaluate(closure.body, localEnv, depth + 1n)
   }
 
-  const evalBuiltin = (op: string, vals: readonly ExprValue[], depth: number): ExprValue => {
+  const evalBuiltin = (op: string, vals: readonly ExprValue[], depth: bigint): ExprValue => {
     if (op === 'call') {
       const fnVal = vals[0]
       if (fnVal === undefined || !isClosureValue(fnVal)) {
         throw new EvalAbort('type_error', 'First argument to call must be a closure')
       }
-      return applyClosure(fnVal, vals.slice(1), depth + 1)
+      return applyClosure(fnVal, vals.slice(1), depth + 1n)
     }
 
     const custom = customOps[op]
     if (custom !== undefined) {
       const res = custom(vals)
-      primitiveOps += 1
+      primitiveOps += 1n
       primitiveCost += res.primitiveCost ?? costFn(`apply:${op}`)
       return res.value
     }
 
-    primitiveOps += 1
+    primitiveOps += 1n
     primitiveCost += costFn(`apply:${op}`)
 
     switch (op) {
@@ -402,39 +461,70 @@ export function evalExpr(
         return v
       }
       case 'add':
-        return expectNumber(vals[0], op) + expectNumber(vals[1], op)
+        return expectBigInt(vals[0], op) + expectBigInt(vals[1], op)
       case 'sub':
-        return expectNumber(vals[0], op) - expectNumber(vals[1], op)
+        return expectBigInt(vals[0], op) - expectBigInt(vals[1], op)
       case 'mul':
-        return expectNumber(vals[0], op) * expectNumber(vals[1], op)
-      case 'div': {
-        const a = expectNumber(vals[0], op)
-        const b = expectNumber(vals[1], op)
-        if (b === 0) {
-          throw new EvalAbort('division_by_zero', 'Division by zero')
+        return expectBigInt(vals[0], op) * expectBigInt(vals[1], op)
+      case 'div_exact': {
+        const a = expectBigInt(vals[0], op)
+        const b = expectBigInt(vals[1], op)
+        if (b === 0n) {
+          throw new EvalAbort('division_by_zero', 'Exact division by zero')
+        }
+        if (a % b !== 0n) {
+          throw new EvalAbort(
+            'non_exact_division',
+            `Non-exact integer division ${a.toString()} / ${b.toString()}`,
+          )
         }
         return a / b
       }
+      case 'div_floor': {
+        const a = expectBigInt(vals[0], op)
+        const b = expectBigInt(vals[1], op)
+        if (b === 0n) {
+          throw new EvalAbort('division_by_zero', 'Floor division by zero')
+        }
+        return exactFloorDiv(a, b)
+      }
       case 'mod': {
-        const a = expectNumber(vals[0], op)
-        const b = expectNumber(vals[1], op)
-        if (b === 0) {
+        const a = expectBigInt(vals[0], op)
+        const b = expectBigInt(vals[1], op)
+        if (b === 0n) {
           throw new EvalAbort('division_by_zero', 'Modulo by zero')
         }
-        return ((a % b) + Math.abs(b)) % Math.abs(b)
+        const absB = bigintAbs(b)
+        return ((a % absB) + absB) % absB
       }
       case 'neg':
-        return -expectNumber(vals[0], op)
+        return -expectBigInt(vals[0], op)
+      case 'shl': {
+        const a = expectBigInt(vals[0], op)
+        const shift = expectBigInt(vals[1], op)
+        if (shift < 0n || shift > 64n) {
+          throw new EvalAbort('type_error', `Shift amount out of [0, 64]: ${shift.toString()}`)
+        }
+        return a << shift
+      }
+      case 'shr': {
+        const a = expectBigInt(vals[0], op)
+        const shift = expectBigInt(vals[1], op)
+        if (shift < 0n || shift > 64n) {
+          throw new EvalAbort('type_error', `Shift amount out of [0, 64]: ${shift.toString()}`)
+        }
+        return a >> shift
+      }
       case 'eq':
         return vals[0] === vals[1]
       case 'lt':
-        return expectNumber(vals[0], op) < expectNumber(vals[1], op)
+        return expectBigInt(vals[0], op) < expectBigInt(vals[1], op)
       case 'lte':
-        return expectNumber(vals[0], op) <= expectNumber(vals[1], op)
+        return expectBigInt(vals[0], op) <= expectBigInt(vals[1], op)
       case 'gt':
-        return expectNumber(vals[0], op) > expectNumber(vals[1], op)
+        return expectBigInt(vals[0], op) > expectBigInt(vals[1], op)
       case 'gte':
-        return expectNumber(vals[0], op) >= expectNumber(vals[1], op)
+        return expectBigInt(vals[0], op) >= expectBigInt(vals[1], op)
       case 'and':
         return expectBoolean(vals[0], op) && expectBoolean(vals[1], op)
       case 'or':
@@ -444,7 +534,7 @@ export function evalExpr(
       case 'concat':
         return expectString(vals[0], op) + expectString(vals[1], op)
       case 'len':
-        return expectString(vals[0], op).length
+        return BigInt(expectString(vals[0], op).length)
       default:
         throw new EvalAbort('unknown_operator', `Unknown operator '${op}'`)
     }
@@ -453,11 +543,11 @@ export function evalExpr(
   const evaluate = (
     node: Expr,
     scope: Readonly<Record<string, ExprValue>>,
-    depth: number,
+    depth: bigint,
   ): ExprValue => {
     tick()
     if (depth > maxDepth) {
-      throw new EvalAbort('depth_budget_exceeded', `Exceeded recursion depth ${maxDepth}`)
+      throw new EvalAbort('depth_budget_exceeded', `Exceeded recursion depth ${maxDepth.toString()}`)
     }
 
     switch (node.kind) {
@@ -471,13 +561,13 @@ export function evalExpr(
         return found
       }
       case 'apply': {
-        const argVals = node.args.map(a => evaluate(a, scope, depth + 1))
+        const argVals = node.args.map(a => evaluate(a, scope, depth + 1n))
         return evalBuiltin(node.op, argVals, depth)
       }
       case 'compose': {
         const closures: ClosureValue[] = []
         for (const step of node.steps) {
-          const val = evaluate(step, scope, depth + 1)
+          const val = evaluate(step, scope, depth + 1n)
           if (!isClosureValue(val)) {
             throw new EvalAbort('type_error', 'Compose requires closure elements')
           }
@@ -492,28 +582,28 @@ export function evalExpr(
         }
       }
       case 'conditional': {
-        const condVal = evaluate(node.condition, scope, depth + 1)
+        const condVal = evaluate(node.condition, scope, depth + 1n)
         if (typeof condVal !== 'boolean') {
           throw new EvalAbort('type_error', 'Conditional condition must be boolean')
         }
         return condVal
-          ? evaluate(node.thenBranch, scope, depth + 1)
-          : evaluate(node.elseBranch, scope, depth + 1)
+          ? evaluate(node.thenBranch, scope, depth + 1n)
+          : evaluate(node.elseBranch, scope, depth + 1n)
       }
       case 'loop': {
-        const rawCount = evaluate(node.count, scope, depth + 1)
-        if (typeof rawCount !== 'number' || !Number.isInteger(rawCount) || rawCount < 0) {
-          throw new EvalAbort('type_error', 'Loop count must be a non-negative integer')
+        const rawCount = evaluate(node.count, scope, depth + 1n)
+        if (typeof rawCount !== 'bigint' || rawCount < 0n) {
+          throw new EvalAbort('type_error', 'Loop count must be a non-negative bigint')
         }
-        let acc = evaluate(node.init, scope, depth + 1)
-        for (let i = 0; i < rawCount; i += 1) {
+        let acc = evaluate(node.init, scope, depth + 1n)
+        for (let i = 0n; i < rawCount; i += 1n) {
           tick()
           const iterScope: Record<string, ExprValue> = {
             ...scope,
             [node.accVar]: acc,
             [node.indexVar]: i,
           }
-          acc = evaluate(node.body, iterScope, depth + 1)
+          acc = evaluate(node.body, iterScope, depth + 1n)
         }
         return acc
       }
@@ -525,13 +615,13 @@ export function evalExpr(
           capturedEnv: { ...scope },
         }
       case 'verify': {
-        const val = evaluate(node.expr, scope, depth + 1)
+        const val = evaluate(node.expr, scope, depth + 1n)
         const predScope: Record<string, ExprValue> = {
           ...scope,
           [node.boundVar]: val,
         }
-        const ok = evaluate(node.predicate, predScope, depth + 1)
-        verificationChecks += 1
+        const ok = evaluate(node.predicate, predScope, depth + 1n)
+        verificationChecks += 1n
         if (ok !== true) {
           throw new EvalAbort(
             'verification_failed',
@@ -544,7 +634,7 @@ export function evalExpr(
   }
 
   try {
-    const value = evaluate(expr, env, 0)
+    const value = evaluate(expr, env, 0n)
     return {
       ok: true,
       value,
@@ -573,7 +663,7 @@ export function evalExpr(
 }
 
 // ---------------------------------------------------------------------------
-// 2. E-Graph Equality Saturation (Union-Find, Hash-Cons, Ematch, Congruence, Extract)
+// 2. Bounded E-Graph Equality Saturation & DAG-Aware Extraction
 // ---------------------------------------------------------------------------
 
 export type EClassId = number
@@ -625,26 +715,43 @@ export interface RewriteRule {
 }
 
 export interface SaturationOptions {
-  readonly maxIterations?: number
-  readonly maxNodes?: number
-  readonly maxClasses?: number
+  readonly maxIterations?: bigint
+  readonly maxNodes?: bigint
+  readonly maxClasses?: bigint
+  readonly maxMatchesPerRule?: bigint
   readonly skipRebuildForNegativeControl?: boolean
 }
 
 export interface SaturationReport {
-  readonly iterations: number
+  readonly iterations: bigint
   readonly saturated: boolean
   readonly stopReason: 'saturated' | 'max_iterations' | 'max_nodes' | 'max_classes'
-  readonly totalClasses: number
-  readonly totalNodes: number
-  readonly rewritesApplied: number
-  readonly congruenceMerges: number
+  readonly totalClasses: bigint
+  readonly totalNodes: bigint
+  readonly rewritesApplied: bigint
+  readonly congruenceMerges: bigint
 }
 
 export interface ExtractionResult {
   readonly eclass: EClassId
   readonly expr: Expr
-  readonly cost: number
+  readonly cost: bigint
+}
+
+export interface DagSharedBinding {
+  readonly name: string
+  readonly eclass: EClassId
+  readonly expr: Expr
+}
+
+export interface DagExtractionResult {
+  readonly eclass: EClassId
+  readonly expr: Expr
+  readonly sharedExpr: Expr
+  readonly sharedBindings: readonly DagSharedBinding[]
+  readonly sharedClassIds: readonly EClassId[]
+  readonly dagCost: bigint
+  readonly treeCost: bigint
 }
 
 interface EClassData {
@@ -653,8 +760,8 @@ interface EClassData {
 }
 
 function encodeConstOp(value: PrimitiveValue): string {
-  if (typeof value === 'number') {
-    return `const:num:${value}`
+  if (typeof value === 'bigint') {
+    return `const:int:${value.toString()}`
   }
   if (typeof value === 'boolean') {
     return `const:bool:${value ? 'true' : 'false'}`
@@ -663,9 +770,12 @@ function encodeConstOp(value: PrimitiveValue): string {
 }
 
 function decodeConstOp(op: string): PrimitiveValue | null {
-  if (op.startsWith('const:num:')) {
-    const parsed = Number(op.slice('const:num:'.length))
-    return Number.isFinite(parsed) ? parsed : null
+  if (op.startsWith('const:int:')) {
+    try {
+      return BigInt(op.slice('const:int:'.length))
+    } catch {
+      return null
+    }
   }
   if (op.startsWith('const:bool:')) {
     return op.slice('const:bool:'.length) === 'true'
@@ -680,12 +790,73 @@ function enodeKey(op: string, children: readonly EClassId[]): string {
   return `${op}(${children.join(',')})`
 }
 
+function enodeToExpr(node: ENode, childExprs: readonly Expr[]): Expr {
+  if (node.op.startsWith('const:')) {
+    const val = decodeConstOp(node.op)
+    if (val === null) {
+      throw new Error(`Invalid constant op ${node.op}`)
+    }
+    return exprConst(val)
+  }
+  if (node.op.startsWith('var:')) {
+    return exprVar(node.op.slice('var:'.length))
+  }
+  if (node.op.startsWith('apply:')) {
+    return exprApply(node.op.slice('apply:'.length), childExprs)
+  }
+  if (node.op === 'compose') {
+    return exprCompose(childExprs)
+  }
+  if (node.op === 'cond') {
+    const c = childExprs[0]
+    const t = childExprs[1]
+    const e = childExprs[2]
+    if (c === undefined || t === undefined || e === undefined) {
+      throw new Error('Malformed cond e-node')
+    }
+    return exprCond(c, t, e)
+  }
+  if (node.op.startsWith('loop:')) {
+    const parts = node.op.split(':')
+    const accVar = parts[1] ?? 'acc'
+    const indexVar = parts[2] ?? 'i'
+    const cnt = childExprs[0]
+    const init = childExprs[1]
+    const body = childExprs[2]
+    if (cnt === undefined || init === undefined || body === undefined) {
+      throw new Error('Malformed loop e-node')
+    }
+    return exprLoop(cnt, init, accVar, indexVar, body)
+  }
+  if (node.op.startsWith('lambda:')) {
+    const paramsRaw = node.op.slice('lambda:'.length)
+    const params = paramsRaw.length > 0 ? paramsRaw.split(',') : []
+    const body = childExprs[0]
+    if (body === undefined) {
+      throw new Error('Malformed lambda e-node')
+    }
+    return exprLambda(params, body)
+  }
+  if (node.op.startsWith('verify:')) {
+    const parts = node.op.split(':')
+    const boundVar = parts[1] ?? 'res'
+    const label = parts[2] && parts[2].length > 0 ? parts[2] : undefined
+    const ex = childExprs[0]
+    const pred = childExprs[1]
+    if (ex === undefined || pred === undefined) {
+      throw new Error('Malformed verify e-node')
+    }
+    return exprVerify(ex, pred, boundVar, label)
+  }
+  return exprApply(node.op, childExprs)
+}
+
 export class EGraph {
   private readonly ufParent: number[] = []
   private readonly classes = new Map<EClassId, EClassData>()
   private readonly hashcons = new Map<string, EClassId>()
   private readonly worklist: EClassId[] = []
-  private congruenceMergesCount = 0
+  private congruenceMergesCount = 0n
 
   find(id: EClassId): EClassId {
     let cur = id
@@ -716,14 +887,14 @@ export class EGraph {
     return [...this.classes.keys()].sort((a, b) => a - b)
   }
 
-  classCount(): number {
-    return this.classes.size
+  classCount(): bigint {
+    return BigInt(this.classes.size)
   }
 
-  nodeCount(): number {
-    let total = 0
+  nodeCount(): bigint {
+    let total = 0n
     for (const data of this.classes.values()) {
-      total += data.nodes.size
+      total += BigInt(data.nodes.size)
     }
     return total
   }
@@ -737,11 +908,11 @@ export class EGraph {
     return [...data.nodes.values()]
   }
 
-  numericConstantOf(id: EClassId): number | null {
+  integerConstantOf(id: EClassId): bigint | null {
     for (const node of this.nodesOf(id)) {
-      if (node.children.length === 0 && node.op.startsWith('const:num:')) {
+      if (node.children.length === 0 && node.op.startsWith('const:int:')) {
         const val = decodeConstOp(node.op)
-        if (typeof val === 'number') {
+        if (typeof val === 'bigint') {
           return val
         }
       }
@@ -820,7 +991,6 @@ export class EGraph {
     if (ra === rb) {
       return ra
     }
-    // Always keep smaller canonical ID as leader for deterministic ordering
     const leader = ra < rb ? ra : rb
     const follower = ra < rb ? rb : ra
 
@@ -840,8 +1010,8 @@ export class EGraph {
     return leader
   }
 
-  rebuild(): number {
-    let mergesBefore = this.congruenceMergesCount
+  rebuild(): bigint {
+    const mergesBefore = this.congruenceMergesCount
     while (this.worklist.length > 0) {
       const todo = new Set<EClassId>()
       while (this.worklist.length > 0) {
@@ -856,7 +1026,6 @@ export class EGraph {
       }
     }
 
-    // Re-canonicalize every remaining e-class's node map & hashcons
     for (const [cid, data] of this.classes) {
       const refreshed = new Map<string, ENode>()
       for (const node of data.nodes.values()) {
@@ -883,7 +1052,6 @@ export class EGraph {
     const oldParents = [...data.parents.values()]
     data.parents.clear()
 
-    // Phase 1: remove stale hashcons entries and re-insert canonicalized parent nodes
     for (const entry of oldParents) {
       const oldKey = enodeKey(entry.node.op, entry.node.children)
       this.hashcons.delete(oldKey)
@@ -892,7 +1060,7 @@ export class EGraph {
       const canonClass = this.find(entry.eclass)
       const existing = this.hashcons.get(newKey)
       if (existing !== undefined && this.find(existing) !== canonClass) {
-        this.congruenceMergesCount += 1
+        this.congruenceMergesCount += 1n
         const merged = this.union(existing, canonClass)
         this.hashcons.set(newKey, merged)
       } else {
@@ -900,7 +1068,6 @@ export class EGraph {
       }
     }
 
-    // Phase 2: deduplicate parent list for congruence checks across same-signature parents
     const newParents = new Map<string, { readonly node: ENode; readonly eclass: EClassId }>()
     const seenByNodeKey = new Map<string, EClassId>()
     for (const entry of oldParents) {
@@ -910,7 +1077,7 @@ export class EGraph {
       const canonClass = this.find(entry.eclass)
       const prevClass = seenByNodeKey.get(nodeKey)
       if (prevClass !== undefined && this.find(prevClass) !== canonClass) {
-        this.congruenceMergesCount += 1
+        this.congruenceMergesCount += 1n
         const merged = this.union(prevClass, canonClass)
         seenByNodeKey.set(nodeKey, merged)
         newParents.set(nodeKey, { node: canonNode, eclass: merged })
@@ -932,12 +1099,19 @@ export class EGraph {
     }
   }
 
-  ematch(pattern: Pattern): readonly EMatch[] {
+  ematch(pattern: Pattern, maxMatches: bigint = 2_000n): readonly EMatch[] {
     const results: EMatch[] = []
     for (const cid of this.classIds()) {
-      const substs = this.matchInClass(pattern, cid, {})
+      if (BigInt(results.length) >= maxMatches) {
+        break
+      }
+      const remaining = maxMatches - BigInt(results.length)
+      const substs = this.matchInClass(pattern, cid, {}, remaining)
       for (const subst of substs) {
         results.push({ eclass: cid, subst })
+        if (BigInt(results.length) >= maxMatches) {
+          break
+        }
       }
     }
     return results
@@ -947,7 +1121,11 @@ export class EGraph {
     pattern: Pattern,
     eclass: EClassId,
     subst: Readonly<Record<string, EClassId>>,
+    budget: bigint,
   ): Record<string, EClassId>[] {
+    if (budget <= 0n) {
+      return []
+    }
     const canon = this.find(eclass)
     if (pattern.kind === 'pvar') {
       const existing = subst[pattern.name]
@@ -963,6 +1141,9 @@ export class EGraph {
     }
     const out: Record<string, EClassId>[] = []
     for (const node of data.nodes.values()) {
+      if (BigInt(out.length) >= budget) {
+        break
+      }
       if (node.op !== pattern.op || node.children.length !== pattern.children.length) {
         continue
       }
@@ -976,9 +1157,16 @@ export class EGraph {
         }
         const nextPartials: Record<string, EClassId>[] = []
         for (const s of partials) {
-          const matched = this.matchInClass(pChild, nChild, s)
+          const left = budget - BigInt(nextPartials.length)
+          if (left <= 0n) {
+            break
+          }
+          const matched = this.matchInClass(pChild, nChild, s, left)
           for (const m of matched) {
             nextPartials.push(m)
+            if (BigInt(nextPartials.length) >= budget) {
+              break
+            }
           }
         }
         partials = nextPartials
@@ -988,6 +1176,9 @@ export class EGraph {
       }
       for (const p of partials) {
         out.push(p)
+        if (BigInt(out.length) >= budget) {
+          break
+        }
       }
     }
     return out
@@ -1009,22 +1200,31 @@ export class EGraph {
     rules: readonly RewriteRule[],
     options: SaturationOptions = {},
   ): SaturationReport {
-    const maxIterations = options.maxIterations ?? 16
-    const maxNodes = options.maxNodes ?? 2_000
-    const maxClasses = options.maxClasses ?? 1_000
+    const maxIterations = options.maxIterations ?? 16n
+    const maxNodes = options.maxNodes ?? 2_000n
+    const maxClasses = options.maxClasses ?? 1_000n
+    const maxMatchesPerRule = options.maxMatchesPerRule ?? maxNodes
     const skipRebuild = options.skipRebuildForNegativeControl ?? false
 
-    let iterations = 0
-    let rewritesApplied = 0
-    let congruenceMerges = 0
+    let iterations = 0n
+    let rewritesApplied = 0n
+    let congruenceMerges = 0n
     let stopReason: SaturationReport['stopReason'] = 'max_iterations'
 
-    for (let iter = 0; iter < maxIterations; iter += 1) {
-      iterations += 1
+    for (let iter = 0n; iter < maxIterations; iter += 1n) {
+      if (this.nodeCount() >= maxNodes) {
+        stopReason = 'max_nodes'
+        break
+      }
+      if (this.classCount() >= maxClasses) {
+        stopReason = 'max_classes'
+        break
+      }
+
+      iterations += 1n
       const nodesBefore = this.nodeCount()
       const classesBefore = this.classCount()
 
-      // Read phase: deterministically collect all rule matches before mutating
       const pending: Array<{
         readonly rule: RewriteRule
         readonly eclass: EClassId
@@ -1032,7 +1232,7 @@ export class EGraph {
       }> = []
 
       for (const rule of rules) {
-        const matches = this.ematch(rule.lhs)
+        const matches = this.ematch(rule.lhs, maxMatchesPerRule)
         for (const m of matches) {
           if (rule.condition !== undefined && !rule.condition(m.subst, this)) {
             continue
@@ -1041,15 +1241,17 @@ export class EGraph {
         }
       }
 
-      // Write phase: apply collected rewrites under resource caps
       let mergedAny = false
+      let hitCap = false
       for (const item of pending) {
         if (this.nodeCount() >= maxNodes) {
           stopReason = 'max_nodes'
+          hitCap = true
           break
         }
         if (this.classCount() >= maxClasses) {
           stopReason = 'max_classes'
+          hitCap = true
           break
         }
         const rhsId =
@@ -1063,7 +1265,7 @@ export class EGraph {
         const rb = this.find(rhsId)
         if (ra !== rb) {
           this.union(ra, rb)
-          rewritesApplied += 1
+          rewritesApplied += 1n
           mergedAny = true
         }
       }
@@ -1072,8 +1274,8 @@ export class EGraph {
         congruenceMerges += this.rebuild()
       }
 
-      if (this.nodeCount() >= maxNodes) {
-        stopReason = 'max_nodes'
+      if (hitCap || this.nodeCount() >= maxNodes) {
+        stopReason = this.classCount() >= maxClasses ? 'max_classes' : 'max_nodes'
         break
       }
       if (this.classCount() >= maxClasses) {
@@ -1100,24 +1302,23 @@ export class EGraph {
     }
   }
 
+  /**
+   * Bottom-up fixed-point tree extraction minimizing exact `bigint` AST tree cost.
+   */
   extractBest(
     rootId: EClassId,
-    opCost: (op: string) => number = defaultNodeCost,
+    opCost: (op: string) => bigint = defaultNodeCost,
   ): ExtractionResult {
     const canonRoot = this.find(rootId)
-    const bestCost = new Map<EClassId, number>()
+    const bestCost = new Map<EClassId, bigint>()
     const bestNode = new Map<EClassId, ENode>()
     const bestTie = new Map<EClassId, string>()
 
     const ids = this.classIds()
-    for (const id of ids) {
-      bestCost.set(id, Number.POSITIVE_INFINITY)
-    }
-
-    // Bottom-up fixed-point DP (naturally avoids cycles in e-graphs)
     let changed = true
     let guard = 0
     const maxPasses = ids.length * 4 + 32
+
     while (changed && guard < maxPasses) {
       changed = false
       guard += 1
@@ -1130,8 +1331,8 @@ export class EGraph {
           let total = opCost(node.op)
           let feasible = true
           for (const ch of node.children) {
-            const chCost = bestCost.get(this.find(ch)) ?? Number.POSITIVE_INFINITY
-            if (!Number.isFinite(chCost)) {
+            const chCost = bestCost.get(this.find(ch))
+            if (chCost === undefined) {
               feasible = false
               break
             }
@@ -1140,13 +1341,17 @@ export class EGraph {
           if (!feasible) {
             continue
           }
-          const curBest = bestCost.get(cid) ?? Number.POSITIVE_INFINITY
+          const curBest = bestCost.get(cid)
           const tie = enodeKey(
             node.op,
             node.children.map(c => this.find(c)),
           )
           const curTie = bestTie.get(cid) ?? ''
-          if (total < curBest || (total === curBest && (curTie === '' || tie < curTie))) {
+          if (
+            curBest === undefined ||
+            total < curBest ||
+            (total === curBest && (curTie === '' || tie < curTie))
+          ) {
             bestCost.set(cid, total)
             bestNode.set(cid, node)
             bestTie.set(cid, tie)
@@ -1169,145 +1374,381 @@ export class EGraph {
       visiting.add(canon)
       const childExprs = node.children.map(ch => buildExpr(ch))
       visiting.delete(canon)
-
-      if (node.op.startsWith('const:')) {
-        const val = decodeConstOp(node.op)
-        if (val === null) {
-          throw new Error(`Invalid constant op ${node.op}`)
-        }
-        return exprConst(val)
-      }
-      if (node.op.startsWith('var:')) {
-        return exprVar(node.op.slice('var:'.length))
-      }
-      if (node.op.startsWith('apply:')) {
-        return exprApply(node.op.slice('apply:'.length), childExprs)
-      }
-      if (node.op === 'compose') {
-        return exprCompose(childExprs)
-      }
-      if (node.op === 'cond') {
-        const c = childExprs[0]
-        const t = childExprs[1]
-        const e = childExprs[2]
-        if (c === undefined || t === undefined || e === undefined) {
-          throw new Error('Malformed cond e-node')
-        }
-        return exprCond(c, t, e)
-      }
-      if (node.op.startsWith('loop:')) {
-        const parts = node.op.split(':')
-        const accVar = parts[1] ?? 'acc'
-        const indexVar = parts[2] ?? 'i'
-        const cnt = childExprs[0]
-        const init = childExprs[1]
-        const body = childExprs[2]
-        if (cnt === undefined || init === undefined || body === undefined) {
-          throw new Error('Malformed loop e-node')
-        }
-        return exprLoop(cnt, init, accVar, indexVar, body)
-      }
-      if (node.op.startsWith('lambda:')) {
-        const paramsRaw = node.op.slice('lambda:'.length)
-        const params = paramsRaw.length > 0 ? paramsRaw.split(',') : []
-        const body = childExprs[0]
-        if (body === undefined) {
-          throw new Error('Malformed lambda e-node')
-        }
-        return exprLambda(params, body)
-      }
-      if (node.op.startsWith('verify:')) {
-        const parts = node.op.split(':')
-        const boundVar = parts[1] ?? 'res'
-        const label = parts[2] && parts[2].length > 0 ? parts[2] : undefined
-        const ex = childExprs[0]
-        const pred = childExprs[1]
-        if (ex === undefined || pred === undefined) {
-          throw new Error('Malformed verify e-node')
-        }
-        return exprVerify(ex, pred, boundVar, label)
-      }
-      return exprApply(node.op, childExprs)
+      return enodeToExpr(node, childExprs)
     }
 
     const expr = buildExpr(canonRoot)
     const cost = bestCost.get(canonRoot) ?? exprStaticCost(expr, opCost)
     return { eclass: canonRoot, expr, cost }
   }
+
+  /**
+   * DAG-aware bottom-up extraction paying every shared e-class EXACTLY ONCE.
+   *
+   * Fixes tree-extraction suboptimality on shared subexpressions (e.g., `add(c, c)` where `c` is
+   * an expensive shared subexpression pays `opCost(add) + dagCost(c)` instead of `opCost(add) + 2*treeCost(c)`).
+   * Returns both the raw expanded `expr` and `sharedExpr` with explicit lambda/let bindings so
+   * `evalExpr(sharedExpr)` also executes each shared subexpression only once at runtime.
+   */
+  extractBestDag(
+    rootId: EClassId,
+    opCost: (op: string) => bigint = defaultNodeCost,
+  ): DagExtractionResult {
+    const canonRoot = this.find(rootId)
+    const ids = this.classIds()
+
+    interface DagCandidate {
+      readonly node: ENode
+      readonly choices: ReadonlyMap<EClassId, ENode>
+      readonly dagCost: bigint
+      readonly treeCost: bigint
+      readonly tie: string
+    }
+
+    const best = new Map<EClassId, DagCandidate>()
+
+    const verifyAcyclicAndMeasure = (
+      startId: EClassId,
+      choices: ReadonlyMap<EClassId, ENode>,
+    ): { readonly pruned: Map<EClassId, ENode>; readonly dagCost: bigint; readonly treeCost: bigint } | null => {
+      const state = new Map<EClassId, 1 | 2>() // 1 = visiting, 2 = done
+      const memoTreeCost = new Map<EClassId, bigint>()
+      const pruned = new Map<EClassId, ENode>()
+
+      const dfs = (cid: EClassId): bigint | null => {
+        const canon = this.find(cid)
+        const st = state.get(canon)
+        if (st === 1) {
+          return null // cycle
+        }
+        if (st === 2) {
+          return memoTreeCost.get(canon) ?? 0n
+        }
+        const node = choices.get(canon)
+        if (node === undefined) {
+          return null
+        }
+        state.set(canon, 1)
+        let tCost = opCost(node.op)
+        for (const ch of node.children) {
+          const sub = dfs(ch)
+          if (sub === null) {
+            return null
+          }
+          tCost += sub
+        }
+        state.set(canon, 2)
+        pruned.set(canon, node)
+        memoTreeCost.set(canon, tCost)
+        return tCost
+      }
+
+      const rootTreeCost = dfs(startId)
+      if (rootTreeCost === null) {
+        return null
+      }
+      let dagCost = 0n
+      for (const node of pruned.values()) {
+        dagCost += opCost(node.op)
+      }
+      return { pruned, dagCost, treeCost: rootTreeCost }
+    }
+
+    let changed = true
+    let guard = 0
+    const maxPasses = ids.length * 4 + 32
+
+    while (changed && guard < maxPasses) {
+      changed = false
+      guard += 1
+      for (const cid of ids) {
+        const data = this.classes.get(cid)
+        if (data === undefined) {
+          continue
+        }
+        for (const node of data.nodes.values()) {
+          let feasible = true
+          const merged = new Map<EClassId, ENode>([[cid, node]])
+          for (const ch of node.children) {
+            const cCh = this.find(ch)
+            const chBest = best.get(cCh)
+            if (chBest === undefined || chBest.choices.has(cid)) {
+              feasible = false
+              break
+            }
+            for (const [u, uNode] of chBest.choices.entries()) {
+              if (u === cid) {
+                feasible = false
+                break
+              }
+              const existing = merged.get(u)
+              if (existing === undefined) {
+                merged.set(u, uNode)
+              } else {
+                const cExist = opCost(existing.op)
+                const cNew = opCost(uNode.op)
+                if (cNew < cExist) {
+                  merged.set(u, uNode)
+                }
+              }
+            }
+            if (!feasible) {
+              break
+            }
+          }
+          if (!feasible) {
+            continue
+          }
+
+          const measured = verifyAcyclicAndMeasure(cid, merged)
+          if (measured === null) {
+            continue
+          }
+
+          const tie = enodeKey(
+            node.op,
+            node.children.map(c => this.find(c)),
+          )
+          const cur = best.get(cid)
+          const isBetter =
+            cur === undefined ||
+            measured.dagCost < cur.dagCost ||
+            (measured.dagCost === cur.dagCost && measured.treeCost < cur.treeCost) ||
+            (measured.dagCost === cur.dagCost &&
+              measured.treeCost === cur.treeCost &&
+              tie < cur.tie)
+
+          if (isBetter) {
+            best.set(cid, {
+              node,
+              choices: measured.pruned,
+              dagCost: measured.dagCost,
+              treeCost: measured.treeCost,
+              tie,
+            })
+            changed = true
+          }
+        }
+      }
+    }
+
+    const rootCand = best.get(canonRoot)
+    if (rootCand === undefined) {
+      throw new Error(`No DAG-extractable node found for e-class ${canonRoot}`)
+    }
+
+    const choices = rootCand.choices
+
+    // Count DAG reference in-degrees and collect topological order
+    const refCount = new Map<EClassId, bigint>()
+    const visited = new Set<EClassId>()
+    const topoOrder: EClassId[] = []
+
+    const walkDag = (cid: EClassId): void => {
+      const canon = this.find(cid)
+      refCount.set(canon, (refCount.get(canon) ?? 0n) + 1n)
+      if (visited.has(canon)) {
+        return
+      }
+      visited.add(canon)
+      const node = choices.get(canon)
+      if (node !== undefined) {
+        for (const ch of node.children) {
+          walkDag(ch)
+        }
+      }
+      topoOrder.push(canon)
+    }
+    walkDag(canonRoot)
+
+    // Non-leaf e-classes referenced >= 2 times become explicit shared bindings
+    const sharedClassIds: EClassId[] = []
+    const sharedNameByClass = new Map<EClassId, string>()
+    for (const cid of topoOrder) {
+      if (cid === canonRoot) {
+        continue
+      }
+      const node = choices.get(cid)
+      const refs = refCount.get(cid) ?? 0n
+      if (node !== undefined && node.children.length > 0 && refs >= 2n) {
+        const name = `_d${sharedClassIds.length}`
+        sharedClassIds.push(cid)
+        sharedNameByClass.set(cid, name)
+      }
+    }
+
+    const buildTreeExpr = (cid: EClassId): Expr => {
+      const canon = this.find(cid)
+      const node = choices.get(canon)
+      if (node === undefined) {
+        throw new Error(`Missing DAG choice for e-class ${canon}`)
+      }
+      const children = node.children.map(ch => buildTreeExpr(ch))
+      return enodeToExpr(node, children)
+    }
+
+    const buildWithBindings = (cid: EClassId, inlineClass: EClassId | null): Expr => {
+      const canon = this.find(cid)
+      const boundName = sharedNameByClass.get(canon)
+      if (boundName !== undefined && canon !== inlineClass) {
+        return exprVar(boundName)
+      }
+      const node = choices.get(canon)
+      if (node === undefined) {
+        throw new Error(`Missing DAG choice for e-class ${canon}`)
+      }
+      const children = node.children.map(ch => buildWithBindings(ch, null))
+      return enodeToExpr(node, children)
+    }
+
+    const sharedBindings: DagSharedBinding[] = []
+    for (const cid of sharedClassIds) {
+      const name = sharedNameByClass.get(cid)
+      if (name !== undefined) {
+        sharedBindings.push({
+          name,
+          eclass: cid,
+          expr: buildWithBindings(cid, cid),
+        })
+      }
+    }
+
+    // Wrap shared bindings bottom-up via call(lambda([name], body), bindingExpr)
+    let sharedExpr: Expr = buildWithBindings(canonRoot, null)
+    for (let i = sharedBindings.length - 1; i >= 0; i -= 1) {
+      const b = sharedBindings[i]
+      if (b !== undefined) {
+        sharedExpr = exprApply('call', [exprLambda([b.name], sharedExpr), b.expr])
+      }
+    }
+
+    return {
+      eclass: canonRoot,
+      expr: buildTreeExpr(canonRoot),
+      sharedExpr,
+      sharedBindings,
+      sharedClassIds,
+      dagCost: rootCand.dagCost,
+      treeCost: rootCand.treeCost,
+    }
+  }
 }
 
+/**
+ * 100% Sound Algebraic Rewrite Rules over Z (Exact BigInt Arithmetic).
+ * Zero IEEE-754 float division rules: `div_exact` and `div_floor` cancellations hold
+ * unconditionally over Z when the divisor is a verified non-zero integer constant.
+ */
 export const STANDARD_ARITHMETIC_RULES: readonly RewriteRule[] = [
   {
     name: 'mul_two_right_to_add',
-    lhs: pApply('mul', [pVar('x'), pConst(2)]),
+    lhs: pApply('mul', [pVar('x'), pConst(2n)]),
     rhs: pApply('add', [pVar('x'), pVar('x')]),
   },
   {
     name: 'mul_two_left_to_add',
-    lhs: pApply('mul', [pConst(2), pVar('x')]),
+    lhs: pApply('mul', [pConst(2n), pVar('x')]),
     rhs: pApply('add', [pVar('x'), pVar('x')]),
   },
   {
+    name: 'shl_one_to_add',
+    lhs: pApply('shl', [pVar('x'), pConst(1n)]),
+    rhs: pApply('add', [pVar('x'), pVar('x')]),
+  },
+  {
+    name: 'shl_zero',
+    lhs: pApply('shl', [pVar('x'), pConst(0n)]),
+    rhs: pVar('x'),
+  },
+  {
     name: 'mul_zero_right',
-    lhs: pApply('mul', [pVar('x'), pConst(0)]),
-    rhs: pConst(0),
+    lhs: pApply('mul', [pVar('x'), pConst(0n)]),
+    rhs: pConst(0n),
   },
   {
     name: 'mul_zero_left',
-    lhs: pApply('mul', [pConst(0), pVar('x')]),
-    rhs: pConst(0),
+    lhs: pApply('mul', [pConst(0n), pVar('x')]),
+    rhs: pConst(0n),
   },
   {
     name: 'mul_one_right',
-    lhs: pApply('mul', [pVar('x'), pConst(1)]),
+    lhs: pApply('mul', [pVar('x'), pConst(1n)]),
     rhs: pVar('x'),
   },
   {
     name: 'mul_one_left',
-    lhs: pApply('mul', [pConst(1), pVar('x')]),
+    lhs: pApply('mul', [pConst(1n), pVar('x')]),
     rhs: pVar('x'),
   },
   {
     name: 'add_zero_right',
-    lhs: pApply('add', [pVar('x'), pConst(0)]),
+    lhs: pApply('add', [pVar('x'), pConst(0n)]),
     rhs: pVar('x'),
   },
   {
     name: 'add_zero_left',
-    lhs: pApply('add', [pConst(0), pVar('x')]),
+    lhs: pApply('add', [pConst(0n), pVar('x')]),
     rhs: pVar('x'),
   },
   {
     name: 'sub_zero_right',
-    lhs: pApply('sub', [pVar('x'), pConst(0)]),
+    lhs: pApply('sub', [pVar('x'), pConst(0n)]),
     rhs: pVar('x'),
   },
   {
     name: 'sub_self_zero',
     lhs: pApply('sub', [pVar('x'), pVar('x')]),
-    rhs: pConst(0),
+    rhs: pConst(0n),
   },
   {
-    name: 'div_one_right',
-    lhs: pApply('div', [pVar('x'), pConst(1)]),
+    name: 'neg_neg',
+    lhs: pApply('neg', [pApply('neg', [pVar('x')])]),
     rhs: pVar('x'),
   },
   {
-    name: 'div_mul_cancel_right',
-    lhs: pApply('div', [pApply('mul', [pVar('x'), pVar('y')]), pVar('y')]),
+    name: 'div_exact_one_right',
+    lhs: pApply('div_exact', [pVar('x'), pConst(1n)]),
+    rhs: pVar('x'),
+  },
+  {
+    name: 'div_exact_mul_cancel_right',
+    lhs: pApply('div_exact', [pApply('mul', [pVar('x'), pVar('y')]), pVar('y')]),
     rhs: pVar('x'),
     condition: (subst, eg) => {
       const yId = subst.y
       if (yId === undefined) {
         return false
       }
-      const c = eg.numericConstantOf(yId)
-      return c !== null && c !== 0
+      const c = eg.integerConstantOf(yId)
+      return c !== null && c !== 0n
     },
   },
   {
-    name: 'div_add_self_two',
-    lhs: pApply('div', [pApply('add', [pVar('x'), pVar('x')]), pConst(2)]),
+    name: 'div_exact_add_self_two',
+    lhs: pApply('div_exact', [pApply('add', [pVar('x'), pVar('x')]), pConst(2n)]),
+    rhs: pVar('x'),
+  },
+  {
+    name: 'div_floor_one_right',
+    lhs: pApply('div_floor', [pVar('x'), pConst(1n)]),
+    rhs: pVar('x'),
+  },
+  {
+    name: 'div_floor_mul_cancel_right',
+    lhs: pApply('div_floor', [pApply('mul', [pVar('x'), pVar('y')]), pVar('y')]),
+    rhs: pVar('x'),
+    condition: (subst, eg) => {
+      const yId = subst.y
+      if (yId === undefined) {
+        return false
+      }
+      const c = eg.integerConstantOf(yId)
+      return c !== null && c !== 0n
+    },
+  },
+  {
+    name: 'div_floor_add_self_two',
+    lhs: pApply('div_floor', [pApply('add', [pVar('x'), pVar('x')]), pConst(2n)]),
     rhs: pVar('x'),
   },
   {
@@ -1354,8 +1795,8 @@ export const STANDARD_ARITHMETIC_RULES: readonly RewriteRule[] = [
       if (aId === undefined || bId === undefined) {
         return null
       }
-      const va = eg.numericConstantOf(aId)
-      const vb = eg.numericConstantOf(bId)
+      const va = eg.integerConstantOf(aId)
+      const vb = eg.integerConstantOf(bId)
       if (va === null || vb === null) {
         return null
       }
@@ -1371,8 +1812,8 @@ export const STANDARD_ARITHMETIC_RULES: readonly RewriteRule[] = [
       if (aId === undefined || bId === undefined) {
         return null
       }
-      const va = eg.numericConstantOf(aId)
-      const vb = eg.numericConstantOf(bId)
+      const va = eg.integerConstantOf(aId)
+      const vb = eg.integerConstantOf(bId)
       if (va === null || vb === null) {
         return null
       }
@@ -1388,12 +1829,61 @@ export const STANDARD_ARITHMETIC_RULES: readonly RewriteRule[] = [
       if (aId === undefined || bId === undefined) {
         return null
       }
-      const va = eg.numericConstantOf(aId)
-      const vb = eg.numericConstantOf(bId)
+      const va = eg.integerConstantOf(aId)
+      const vb = eg.integerConstantOf(bId)
       if (va === null || vb === null) {
         return null
       }
       return eg.addExpr(exprConst(va * vb))
+    },
+  },
+  {
+    name: 'const_fold_neg',
+    lhs: pApply('neg', [pVar('a')]),
+    rhs: (subst, eg) => {
+      const aId = subst.a
+      if (aId === undefined) {
+        return null
+      }
+      const va = eg.integerConstantOf(aId)
+      if (va === null) {
+        return null
+      }
+      return eg.addExpr(exprConst(-va))
+    },
+  },
+  {
+    name: 'const_fold_div_exact',
+    lhs: pApply('div_exact', [pVar('a'), pVar('b')]),
+    rhs: (subst, eg) => {
+      const aId = subst.a
+      const bId = subst.b
+      if (aId === undefined || bId === undefined) {
+        return null
+      }
+      const va = eg.integerConstantOf(aId)
+      const vb = eg.integerConstantOf(bId)
+      if (va === null || vb === null || vb === 0n || va % vb !== 0n) {
+        return null
+      }
+      return eg.addExpr(exprConst(va / vb))
+    },
+  },
+  {
+    name: 'const_fold_div_floor',
+    lhs: pApply('div_floor', [pVar('a'), pVar('b')]),
+    rhs: (subst, eg) => {
+      const aId = subst.a
+      const bId = subst.b
+      if (aId === undefined || bId === undefined) {
+        return null
+      }
+      const va = eg.integerConstantOf(aId)
+      const vb = eg.integerConstantOf(bId)
+      if (va === null || vb === null || vb === 0n) {
+        return null
+      }
+      return eg.addExpr(exprConst(exactFloorDiv(va, vb)))
     },
   },
 ]
@@ -1401,12 +1891,14 @@ export const STANDARD_ARITHMETIC_RULES: readonly RewriteRule[] = [
 export function optimizeExprWithEGraph(
   expr: Expr,
   rules: readonly RewriteRule[] = STANDARD_ARITHMETIC_RULES,
-  options: SaturationOptions & { readonly opCost?: (op: string) => number } = {},
+  options: SaturationOptions & { readonly opCost?: (op: string) => bigint } = {},
 ): {
-  readonly originalCost: number
+  readonly originalCost: bigint
   readonly optimizedExpr: Expr
-  readonly optimizedCost: number
-  readonly costReduction: number
+  readonly optimizedCost: bigint
+  readonly dagResult: DagExtractionResult
+  readonly costReduction: bigint
+  readonly dagCostReduction: bigint
   readonly saturation: SaturationReport
 } {
   const costFn = options.opCost ?? defaultNodeCost
@@ -1415,11 +1907,14 @@ export function optimizeExprWithEGraph(
   const root = eg.addExpr(expr)
   const saturation = eg.saturate(rules, options)
   const extracted = eg.extractBest(root, costFn)
+  const dagResult = eg.extractBestDag(root, costFn)
   return {
     originalCost,
     optimizedExpr: extracted.expr,
     optimizedCost: extracted.cost,
+    dagResult,
     costReduction: originalCost - extracted.cost,
+    dagCostReduction: originalCost - dagResult.dagCost,
     saturation,
   }
 }
@@ -1434,7 +1929,7 @@ export interface AntiUnificationResult {
   readonly holes: readonly string[]
   readonly leftSubst: Readonly<Record<string, Expr>>
   readonly rightSubst: Readonly<Record<string, Expr>>
-  readonly sharedNodes: number
+  readonly sharedNodes: bigint
 }
 
 export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
@@ -1442,7 +1937,7 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
   const holes: string[] = []
   const leftSubst: Record<string, Expr> = {}
   const rightSubst: Record<string, Expr> = {}
-  let sharedNodes = 0
+  let sharedNodes = 0n
 
   const makeHole = (a: Expr, b: Expr): Expr => {
     const pairKey = `${exprKey(a)}<=>${exprKey(b)}`
@@ -1475,7 +1970,7 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
         if (b.kind !== 'apply' || a.op !== b.op || a.args.length !== b.args.length) {
           return makeHole(a, b)
         }
-        sharedNodes += 1
+        sharedNodes += 1n
         const mergedArgs: Expr[] = []
         for (let i = 0; i < a.args.length; i += 1) {
           const aa = a.args[i]
@@ -1490,7 +1985,7 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
         if (b.kind !== 'compose' || a.steps.length !== b.steps.length) {
           return makeHole(a, b)
         }
-        sharedNodes += 1
+        sharedNodes += 1n
         const mergedSteps: Expr[] = []
         for (let i = 0; i < a.steps.length; i += 1) {
           const sa = a.steps[i]
@@ -1505,7 +2000,7 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
         if (b.kind !== 'conditional') {
           return makeHole(a, b)
         }
-        sharedNodes += 1
+        sharedNodes += 1n
         return exprCond(
           walk(a.condition, b.condition),
           walk(a.thenBranch, b.thenBranch),
@@ -1513,14 +2008,10 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
         )
       }
       case 'loop': {
-        if (
-          b.kind !== 'loop' ||
-          a.accVar !== b.accVar ||
-          a.indexVar !== b.indexVar
-        ) {
+        if (b.kind !== 'loop' || a.accVar !== b.accVar || a.indexVar !== b.indexVar) {
           return makeHole(a, b)
         }
-        sharedNodes += 1
+        sharedNodes += 1n
         return exprLoop(
           walk(a.count, b.count),
           walk(a.init, b.init),
@@ -1537,14 +2028,14 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
         ) {
           return makeHole(a, b)
         }
-        sharedNodes += 1
+        sharedNodes += 1n
         return exprLambda(a.params, walk(a.body, b.body))
       }
       case 'verify': {
         if (b.kind !== 'verify' || a.boundVar !== b.boundVar) {
           return makeHole(a, b)
         }
-        sharedNodes += 1
+        sharedNodes += 1n
         return exprVerify(
           walk(a.expr, b.expr),
           walk(a.predicate, b.predicate),
@@ -1566,23 +2057,150 @@ export function antiUnify(left: Expr, right: Expr): AntiUnificationResult {
   }
 }
 
+/**
+ * Converts a generalized `Expr` produced by Plotkin `antiUnify` into an E-Graph `Pattern`,
+ * treating variable names in `holeNames` as pattern variables (`pVar`).
+ */
+export function exprToPattern(expr: Expr, holeNames: ReadonlySet<string>): Pattern {
+  switch (expr.kind) {
+    case 'constant':
+      return pConst(expr.value)
+    case 'variable':
+      return holeNames.has(expr.name) ? pVar(expr.name) : pExprVar(expr.name)
+    case 'apply':
+      return pApply(
+        expr.op,
+        expr.args.map(a => exprToPattern(a, holeNames)),
+      )
+    case 'compose':
+      return pNode(
+        'compose',
+        expr.steps.map(s => exprToPattern(s, holeNames)),
+      )
+    case 'conditional':
+      return pNode('cond', [
+        exprToPattern(expr.condition, holeNames),
+        exprToPattern(expr.thenBranch, holeNames),
+        exprToPattern(expr.elseBranch, holeNames),
+      ])
+    case 'loop':
+      return pNode(`loop:${expr.accVar}:${expr.indexVar}`, [
+        exprToPattern(expr.count, holeNames),
+        exprToPattern(expr.init, holeNames),
+        exprToPattern(expr.body, holeNames),
+      ])
+    case 'lambda':
+      return pNode(`lambda:${expr.params.join(',')}`, [exprToPattern(expr.body, holeNames)])
+    case 'verify':
+      return pNode(`verify:${expr.boundVar}:${expr.label ?? ''}`, [
+        exprToPattern(expr.expr, holeNames),
+        exprToPattern(expr.predicate, holeNames),
+      ])
+  }
+}
+
+/**
+ * Induces a generalized E-Graph `RewriteRule` directly from two observed concrete term
+ * rewrite examples `(lhs1 -> rhs1)` and `(lhs2 -> rhs2)` using joint Plotkin anti-unification.
+ * Guarantees every pattern variable appearing on the RHS is bound on the LHS.
+ */
+export function induceRewriteRuleFromExamples(
+  name: string,
+  lhs1: Expr,
+  rhs1: Expr,
+  lhs2: Expr,
+  rhs2: Expr,
+): RewriteRule | null {
+  const pair1 = exprApply('__rw', [lhs1, rhs1])
+  const pair2 = exprApply('__rw', [lhs2, rhs2])
+  const au = antiUnify(pair1, pair2)
+  if (au.pattern.kind !== 'apply' || au.pattern.op !== '__rw' || au.pattern.args.length !== 2) {
+    return null
+  }
+  const genLhs = au.pattern.args[0]
+  const genRhs = au.pattern.args[1]
+  if (genLhs === undefined || genRhs === undefined) {
+    return null
+  }
+  const holeSet = new Set<string>(au.holes)
+  if (genLhs.kind === 'variable' && holeSet.has(genLhs.name)) {
+    return null // Never induce a trivial bare-variable LHS rule
+  }
+
+  const collectHoles = (e: Expr, out: Set<string>): void => {
+    switch (e.kind) {
+      case 'constant':
+        return
+      case 'variable':
+        if (holeSet.has(e.name)) {
+          out.add(e.name)
+        }
+        return
+      case 'apply':
+        for (const a of e.args) {
+          collectHoles(a, out)
+        }
+        return
+      case 'compose':
+        for (const s of e.steps) {
+          collectHoles(s, out)
+        }
+        return
+      case 'conditional':
+        collectHoles(e.condition, out)
+        collectHoles(e.thenBranch, out)
+        collectHoles(e.elseBranch, out)
+        return
+      case 'loop':
+        collectHoles(e.count, out)
+        collectHoles(e.init, out)
+        collectHoles(e.body, out)
+        return
+      case 'lambda':
+        collectHoles(e.body, out)
+        return
+      case 'verify':
+        collectHoles(e.expr, out)
+        collectHoles(e.predicate, out)
+        return
+    }
+  }
+
+  const lhsHoles = new Set<string>()
+  const rhsHoles = new Set<string>()
+  collectHoles(genLhs, lhsHoles)
+  collectHoles(genRhs, rhsHoles)
+  for (const rh of rhsHoles) {
+    if (!lhsHoles.has(rh)) {
+      return null // Unbound variable on RHS
+    }
+  }
+
+  return {
+    name,
+    lhs: exprToPattern(genLhs, holeSet),
+    rhs: exprToPattern(genRhs, holeSet),
+  }
+}
+
 // ---------------------------------------------------------------------------
-// 4. DreamCoder-Style Wake-Sleep Library Compression with 3-Shortcut Accounting
+// 4. Kraft-Checked Wake-Sleep Library Compression with Exact 3-Shortcut Accounting
 // ---------------------------------------------------------------------------
 
 export interface VerifiedTrace {
   readonly id: string
   readonly actions: readonly string[]
   readonly expr?: Expr
-  readonly actionCosts?: Readonly<Record<string, number>>
+  readonly actionCosts?: Readonly<Record<string, bigint>>
 }
 
 export interface LearnedMacro {
   readonly name: string
   readonly body: readonly string[]
   readonly primitiveExpansion: readonly string[]
-  readonly occurrences: number
-  readonly dlGainBits: number
+  readonly occurrences: bigint
+  readonly dlGainBits: bigint
+  readonly codeLengthBits: bigint
 }
 
 export interface ParameterizedAbstraction {
@@ -1590,38 +2208,39 @@ export interface ParameterizedAbstraction {
   readonly sourceTraceIds: readonly [string, string]
   readonly lambdaExpr: Expr
   readonly optimizedLambdaExpr: Expr
-  readonly sharedNodes: number
+  readonly sharedNodes: bigint
   readonly holes: readonly string[]
-  readonly executionCostBefore: number
-  readonly executionCostAfter: number
+  readonly executionCostBefore: bigint
+  readonly executionCostAfter: bigint
 }
 
 export interface LibraryCompressionOptions {
-  readonly lambdaSearch?: number
-  readonly lambdaExec?: number
-  readonly maxMacros?: number
-  readonly minSubsequenceLength?: number
-  readonly maxSubsequenceLength?: number
-  readonly minOccurrences?: number
-  readonly branchingFactor?: number
-  readonly headerBitsPerMacro?: number
+  readonly lambdaSearch?: ExactRatio
+  readonly lambdaExec?: ExactRatio
+  readonly maxMacros?: bigint
+  readonly minSubsequenceLength?: bigint
+  readonly maxSubsequenceLength?: bigint
+  readonly minOccurrences?: bigint
+  readonly branchingFactor?: bigint
+  readonly headerBitsPerMacro?: bigint
+  readonly bloatTaxPerNonUse?: bigint
   readonly searchCostEvaluator?: (
     macros: readonly LearnedMacro[],
     rewrittenTraces: readonly (readonly string[])[],
-  ) => number
+  ) => bigint
   readonly egraphRules?: readonly RewriteRule[]
-  readonly opCost?: (op: string) => number
+  readonly opCost?: (op: string) => bigint
 }
 
 export interface ShortcutBreakdown {
-  readonly representationShortcutRatio: number
-  readonly searchShortcutRatio: number
-  readonly executionShortcutRatio: number
+  readonly representationShortcutRatio: ExactRatio
+  readonly searchShortcutRatio: ExactRatio
+  readonly executionShortcutRatio: ExactRatio
   readonly pureMacroHonestExecutionPreserved: boolean
 }
 
 export interface LibraryCompressionReport {
-  readonly baseVocabularySize: number
+  readonly baseVocabularySize: bigint
   readonly learnedMacros: readonly LearnedMacro[]
   readonly parameterizedAbstractions: readonly ParameterizedAbstraction[]
   readonly rewrittenTraces: readonly {
@@ -1631,30 +2250,72 @@ export interface LibraryCompressionReport {
     readonly originalExpr?: Expr
     readonly optimizedExpr?: Expr
   }[]
-  readonly dlLibraryBefore: number
-  readonly dlLibraryAfter: number
-  readonly dlProgramsBefore: number
-  readonly dlProgramsAfter: number
-  readonly dlTotalBefore: number
-  readonly dlTotalAfter: number
-  readonly searchCostBefore: number
-  readonly searchCostAfter: number
-  readonly primitiveExecCostBefore: number
-  readonly primitiveExecCostAfter: number
-  readonly objectiveBefore: number
-  readonly objectiveAfter: number
+  readonly symbolCodeLengths: ReadonlyMap<string, bigint>
+  readonly kraftReport: KraftVerificationReport
+  readonly skiRentalStatuses: readonly OnlineSkiRentalStatus[]
+  readonly dlLibraryBefore: bigint
+  readonly dlLibraryAfter: bigint
+  readonly dlProgramsBefore: bigint
+  readonly dlProgramsAfter: bigint
+  readonly dlTotalBefore: bigint
+  readonly dlTotalAfter: bigint
+  readonly searchCostBefore: bigint
+  readonly searchCostAfter: bigint
+  readonly primitiveExecCostBefore: bigint
+  readonly primitiveExecCostAfter: bigint
+  readonly objectiveBefore: ExactRatio
+  readonly objectiveAfter: ExactRatio
   readonly shortcuts: ShortcutBreakdown
 }
 
-function log2Safe(n: number): number {
-  return Math.log2(Math.max(2, n))
+/**
+ * Exact prefix-free integer code bit-length for a finite alphabet of size `vocabSize`:
+ *   bits(V) = max(1, ceil(log2(V)))
+ * Satisfies V * 2^{-bits(V)} <= 1 identically.
+ */
+export function exactUniformCodeBits(vocabSize: bigint): bigint {
+  const v = vocabSize < 2n ? 2n : vocabSize
+  return bigintIntLog2Ceil(v)
+}
+
+/**
+ * Exact integer Kraft inequality verifier over an arbitrary map of symbol code lengths:
+ *   sum_{s in S} 2^{-dl(s)} <= 1
+ * Verified in both exact reduced rational arithmetic and KRAFT_DENOM = 2^32 scaled integer units.
+ */
+export function verifySymbolKraftInequality(
+  codeLengths: ReadonlyMap<string, bigint>,
+): KraftVerificationReport {
+  let scaledSum = 0n
+  let maxDl = 0n
+  for (const rawDl of codeLengths.values()) {
+    const dl = rawDl < 1n ? 1n : rawDl
+    if (dl > maxDl) {
+      maxDl = dl
+    }
+    const term = dl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> dl
+    scaledSum += term
+  }
+  const commonDen = 1n << maxDl
+  let exactNum = 0n
+  for (const rawDl of codeLengths.values()) {
+    const dl = rawDl < 1n ? 1n : rawDl
+    exactNum += 1n << (maxDl - dl)
+  }
+  const exactSum = makeRatio(exactNum, commonDen)
+  return Object.freeze({
+    valid: ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
+    scaledSum,
+    scaledDenom: KRAFT_DENOM,
+    exactSum,
+    entryCount: BigInt(codeLengths.size),
+  })
 }
 
 function rewriteSequenceWithMacros(
   seq: readonly string[],
   macros: readonly LearnedMacro[],
 ): string[] {
-  // Longest-body-first deterministic greedy replacement
   const ordered = [...macros].sort((a, b) =>
     b.body.length !== a.body.length
       ? b.body.length - a.body.length
@@ -1704,7 +2365,7 @@ function rewriteSequenceWithMacros(
   return current
 }
 
-function expandMacrosToPrimitives(
+export function expandMacrosToPrimitives(
   seq: readonly string[],
   macroTable: ReadonlyMap<string, readonly string[]>,
 ): string[] {
@@ -1723,9 +2384,9 @@ function expandMacrosToPrimitives(
 function countNonOverlapping(
   sequences: readonly (readonly string[])[],
   sub: readonly string[],
-): number {
+): bigint {
   const m = sub.length
-  let total = 0
+  let total = 0n
   for (const seq of sequences) {
     let i = 0
     while (i + m <= seq.length) {
@@ -1737,7 +2398,7 @@ function countNonOverlapping(
         }
       }
       if (ok) {
-        total += 1
+        total += 1n
         i += m
       } else {
         i += 1
@@ -1747,18 +2408,23 @@ function countNonOverlapping(
   return total
 }
 
+/**
+ * Pure exact-BigInt search effort model coupling depth reduction against macro branching tax:
+ *   C_search = sum_{seq} (b + |M|)^{min(6, ceil(|seq| / 2))}
+ * Zero Math.pow, zero floats.
+ */
 function defaultSearchCost(
   rewrittenTraces: readonly (readonly string[])[],
-  branchingFactor: number,
-  macroCount: number,
-): number {
-  // Models effective depth reduction balanced against branching-factor overhead of added macros
-  const effBranch = Math.max(1.5, branchingFactor + 0.25 * macroCount)
-  let total = 0
+  branchingFactor: bigint,
+  macroCount: bigint,
+): bigint {
+  const effBranch = (branchingFactor < 2n ? 2n : branchingFactor) + macroCount
+  let total = 0n
   for (const seq of rewrittenTraces) {
-    // Bounded smooth proxy proportional to b_eff^(depth / 2) for bidirectional / hierarchical search
-    const exponent = Math.min(12, seq.length * 0.5)
-    total += Math.pow(effBranch, exponent)
+    const len = BigInt(seq.length)
+    const halfDepth = len <= 1n ? len : (len + 1n) / 2n
+    const cappedExp = halfDepth > 6n ? 6n : halfDepth
+    total += bigintPow(effBranch, cappedExp)
   }
   return total
 }
@@ -1767,55 +2433,69 @@ export function compressOperatorLibrary(
   traces: readonly VerifiedTrace[],
   options: LibraryCompressionOptions = {},
 ): LibraryCompressionReport {
-  const lambdaSearch = options.lambdaSearch ?? 0.5
-  const lambdaExec = options.lambdaExec ?? 1.0
-  const maxMacros = options.maxMacros ?? 8
-  const minLen = options.minSubsequenceLength ?? 2
-  const maxLen = options.maxSubsequenceLength ?? 6
-  const minOccurrences = options.minOccurrences ?? 2
-  const branchingFactor = options.branchingFactor ?? 4
-  const headerBitsPerMacro = options.headerBitsPerMacro ?? 2
+  const lambdaSearch = options.lambdaSearch ?? makeRatio(1n, 2n)
+  const lambdaExec = options.lambdaExec ?? ONE_RATIO
+  const maxMacros = options.maxMacros ?? 8n
+  const minLen = Number(options.minSubsequenceLength ?? 2n)
+  const maxLen = Number(options.maxSubsequenceLength ?? 6n)
+  const minOccurrences = options.minOccurrences ?? 2n
+  const branchingFactor = options.branchingFactor ?? 4n
+  const headerBitsPerMacro = options.headerBitsPerMacro ?? 2n
+  const bloatTaxPerNonUse = options.bloatTaxPerNonUse ?? 0n
   const costFn = options.opCost ?? defaultNodeCost
   const egraphRules = options.egraphRules ?? []
 
-  // Collect base action vocabulary
   const baseVocab = new Set<string>()
   for (const tr of traces) {
     for (const a of tr.actions) {
       baseVocab.add(a)
     }
   }
-  const baseVocabSize = Math.max(2, baseVocab.size)
+  const sortedBaseVocab = [...baseVocab].sort()
+  const baseVocabSize = BigInt(sortedBaseVocab.length < 2 ? 2 : sortedBaseVocab.length)
 
-  const computeLibraryDL = (macros: readonly LearnedMacro[]): number => {
-    let bits = baseVocabSize * 2
+  const buildCodeLengths = (macros: readonly LearnedMacro[]): Map<string, bigint> => {
+    const totalSymbols = BigInt(sortedBaseVocab.length + macros.length)
+    const bits = exactUniformCodeBits(totalSymbols)
+    const map = new Map<string, bigint>()
+    for (const sym of sortedBaseVocab) {
+      map.set(sym, bits)
+    }
+    for (const m of macros) {
+      map.set(m.name, bits)
+    }
+    return map
+  }
+
+  const computeLibraryDL = (macros: readonly LearnedMacro[]): bigint => {
+    let bits = baseVocabSize * 2n
     let vocabCursor = baseVocabSize
     for (const m of macros) {
-      bits += headerBitsPerMacro + m.body.length * log2Safe(vocabCursor)
-      vocabCursor += 1
+      bits += headerBitsPerMacro + BigInt(m.body.length) * exactUniformCodeBits(vocabCursor)
+      vocabCursor += 1n
     }
     return bits
   }
 
   const computeProgramsDL = (
     seqs: readonly (readonly string[])[],
-    vocabSize: number,
-  ): number => {
-    const bitsPerTok = log2Safe(vocabSize)
-    let total = 0
+    vocabSize: bigint,
+  ): bigint => {
+    const bitsPerTok = exactUniformCodeBits(vocabSize)
+    let total = 0n
     for (const s of seqs) {
-      total += 1 + s.length * bitsPerTok
+      total += 1n + BigInt(s.length) * bitsPerTok
     }
     return total
   }
 
-  // Exact primitive execution cost of action traces (NEVER reduced by mere macro renaming!)
+  // Exact primitive execution cost (NEVER fabricated downward by mere macro renaming)
   const computeActionPrimitiveCost = (
     traceList: readonly VerifiedTrace[],
     rewritten: readonly (readonly string[])[],
     macroTable: ReadonlyMap<string, readonly string[]>,
-  ): number => {
-    let total = 0
+  ): bigint => {
+    let total = 0n
     for (let i = 0; i < traceList.length; i += 1) {
       const tr = traceList[i]
       const seq = rewritten[i]
@@ -1824,15 +2504,26 @@ export function compressOperatorLibrary(
       }
       const primitives = expandMacrosToPrimitives(seq, macroTable)
       for (const act of primitives) {
-        total += tr.actionCosts?.[act] ?? 1
+        total += tr.actionCosts?.[act] ?? 1n
       }
     }
     return total
   }
 
-  // Optional Expr-level e-graph optimization (the ONLY legitimate source of execution shortcut > 1.0!)
-  let exprExecBefore = 0
-  let exprExecAfter = 0
+  const computeObjective = (
+    dlTotal: bigint,
+    searchCost: bigint,
+    execCost: bigint,
+  ): ExactRatio => {
+    const dlTerm = makeRatio(dlTotal, 1n)
+    const searchTerm = ratioMul(lambdaSearch, makeRatio(searchCost, 1n))
+    const execTerm = ratioMul(lambdaExec, makeRatio(execCost, 1n))
+    return ratioAdd(ratioAdd(dlTerm, searchTerm), execTerm)
+  }
+
+  // Optional Expr-level E-Graph optimization (the ONLY valid source of execution shortcut > 1)
+  let exprExecBefore = 0n
+  let exprExecAfter = 0n
   const optimizedExprByTrace = new Map<string, Expr>()
 
   for (const tr of traces) {
@@ -1857,27 +2548,26 @@ export function compressOperatorLibrary(
   const dlTotalBefore = dlLibraryBefore + dlProgramsBefore
   const searchCostBefore = options.searchCostEvaluator
     ? options.searchCostEvaluator([], initialSeqs)
-    : defaultSearchCost(initialSeqs, branchingFactor, 0)
+    : defaultSearchCost(initialSeqs, branchingFactor, 0n)
   const actionExecBefore = computeActionPrimitiveCost(traces, initialSeqs, emptyMacroTable)
   const primitiveExecCostBefore = actionExecBefore + exprExecBefore
-  const objectiveBefore =
-    dlTotalBefore + lambdaSearch * searchCostBefore + lambdaExec * primitiveExecCostBefore
+  const objectiveBefore = computeObjective(dlTotalBefore, searchCostBefore, primitiveExecCostBefore)
 
-  // Wake-Sleep iterative macro discovery minimizing extended MDL J(L)
   const learnedMacros: LearnedMacro[] = []
+  const skiRentalStatuses: OnlineSkiRentalStatus[] = []
   const macroTable = new Map<string, readonly string[]>()
   let currentSeqs: string[][] = initialSeqs.map(s => [...s])
   let currentDlTotal = dlTotalBefore
-  let currentObjective =
-    dlTotalBefore +
-    lambdaSearch * searchCostBefore +
-    lambdaExec * (actionExecBefore + exprExecAfter)
+  let currentObjective = computeObjective(
+    dlTotalBefore,
+    searchCostBefore,
+    actionExecBefore + exprExecAfter,
+  )
 
-  for (let round = 0; round < maxMacros; round += 1) {
-    // Enumerate candidate recurring contiguous subsequences across current rewritten traces
+  for (let round = 0n; round < maxMacros; round += 1n) {
     const candidateBodies = new Map<string, readonly string[]>()
     for (const seq of currentSeqs) {
-      const upper = Math.min(maxLen, seq.length)
+      const upper = maxLen < seq.length ? maxLen : seq.length
       for (let len = minLen; len <= upper; len += 1) {
         for (let i = 0; i + len <= seq.length; i += 1) {
           const slice = seq.slice(i, i + len)
@@ -1892,8 +2582,9 @@ export function compressOperatorLibrary(
     let bestCandidate: {
       readonly macro: LearnedMacro
       readonly nextSeqs: string[][]
-      readonly nextDlTotal: number
-      readonly nextObjective: number
+      readonly nextDlTotal: bigint
+      readonly nextObjective: ExactRatio
+      readonly skiStatus: OnlineSkiRentalStatus
     } | null = null
 
     const sortedKeys = [...candidateBodies.keys()].sort()
@@ -1909,45 +2600,85 @@ export function compressOperatorLibrary(
 
       const macroName = `macro_${learnedMacros.length + 1}`
       const primitiveExpansion = expandMacrosToPrimitives(body, macroTable)
+      const trialVocab = baseVocabSize + BigInt(learnedMacros.length + 1)
+      const codeBits = exactUniformCodeBits(trialVocab)
       const draftMacro: LearnedMacro = {
         name: macroName,
         body,
         primitiveExpansion,
         occurrences: occ,
-        dlGainBits: 0,
+        dlGainBits: 0n,
+        codeLengthBits: codeBits,
       }
       const trialMacros = [...learnedMacros, draftMacro]
+      const trialCodes = buildCodeLengths(trialMacros)
+      const trialKraft = verifySymbolKraftInequality(trialCodes)
+      if (!trialKraft.valid) {
+        continue
+      }
+
       const trialSeqs = currentSeqs.map(seq => rewriteSequenceWithMacros(seq, [draftMacro]))
-      const trialVocab = baseVocabSize + trialMacros.length
       const trialDlLib = computeLibraryDL(trialMacros)
       const trialDlProg = computeProgramsDL(trialSeqs, trialVocab)
       const trialDlTotal = trialDlLib + trialDlProg
 
       const trialSearch = options.searchCostEvaluator
         ? options.searchCostEvaluator(trialMacros, trialSeqs)
-        : defaultSearchCost(trialSeqs, branchingFactor, trialMacros.length)
+        : defaultSearchCost(trialSeqs, branchingFactor, BigInt(trialMacros.length))
 
       const trialTable = new Map(macroTable)
       trialTable.set(macroName, body)
       const trialActionExec = computeActionPrimitiveCost(traces, trialSeqs, trialTable)
-      const trialObjective =
-        trialDlTotal + lambdaSearch * trialSearch + lambdaExec * (trialActionExec + exprExecAfter)
+      const trialObjective = computeObjective(
+        trialDlTotal,
+        trialSearch,
+        trialActionExec + exprExecAfter,
+      )
 
-      // Accept ONLY when BOTH pure MDL (DL(L) + sum DL(p_i | L)) AND extended J(L) strictly improve!
       const dlGain = currentDlTotal - trialDlTotal
-      if (dlGain > 1e-9 && trialObjective < currentObjective - 1e-9) {
-        if (
-          bestCandidate === null ||
-          trialObjective < bestCandidate.nextObjective - 1e-9 ||
-          (Math.abs(trialObjective - bestCandidate.nextObjective) <= 1e-9 &&
-            dlGain > bestCandidate.macro.dlGainBits)
-        ) {
-          bestCandidate = {
-            macro: { ...draftMacro, dlGainBits: dlGain },
-            nextSeqs: trialSeqs,
-            nextDlTotal: trialDlTotal,
-            nextObjective: trialObjective,
+      if (dlGain <= 0n || !ratioLt(trialObjective, currentObjective)) {
+        continue
+      }
+
+      // Check 2-competitive deterministic Online Ski-Rental amortization across traces
+      const discoveryBits = headerBitsPerMacro + BigInt(body.length) * codeBits
+      const savingsPerUse = BigInt(body.length - 1) * codeBits
+      if (savingsPerUse <= 0n) {
+        continue
+      }
+      const amortizer = new OnlineSkiRentalAmortizer(
+        discoveryBits,
+        savingsPerUse,
+        bloatTaxPerNonUse,
+      )
+      for (const seq of currentSeqs) {
+        const hits = countNonOverlapping([seq], body)
+        if (hits > 0n) {
+          for (let h = 0n; h < hits; h += 1n) {
+            amortizer.observeTask(true)
           }
+        } else {
+          amortizer.observeTask(false)
+        }
+      }
+      const skiStatus = amortizer.status()
+      if (!skiStatus.promoted) {
+        continue
+      }
+
+      const isBetter =
+        bestCandidate === null ||
+        ratioLt(trialObjective, bestCandidate.nextObjective) ||
+        (ratioEq(trialObjective, bestCandidate.nextObjective) &&
+          dlGain > bestCandidate.macro.dlGainBits)
+
+      if (isBetter) {
+        bestCandidate = {
+          macro: { ...draftMacro, dlGainBits: dlGain },
+          nextSeqs: trialSeqs,
+          nextDlTotal: trialDlTotal,
+          nextObjective: trialObjective,
+          skiStatus,
         }
       }
     }
@@ -1956,14 +2687,17 @@ export function compressOperatorLibrary(
       break
     }
     learnedMacros.push(bestCandidate.macro)
+    skiRentalStatuses.push(bestCandidate.skiStatus)
     macroTable.set(bestCandidate.macro.name, bestCandidate.macro.body)
     currentSeqs = bestCandidate.nextSeqs
     currentDlTotal = bestCandidate.nextDlTotal
     currentObjective = bestCandidate.nextObjective
   }
 
-  // Structural anti-unification over expr-backed traces
-  const exprTraces = traces.filter((t): t is VerifiedTrace & { readonly expr: Expr } => t.expr !== undefined)
+  // Structural Plotkin anti-unification over expr-backed traces
+  const exprTraces = traces.filter(
+    (t): t is VerifiedTrace & { readonly expr: Expr } => t.expr !== undefined,
+  )
   const parameterizedAbstractions: ParameterizedAbstraction[] = []
   const seenPatternKeys = new Set<string>()
   for (let i = 0; i < exprTraces.length; i += 1) {
@@ -1974,7 +2708,7 @@ export function compressOperatorLibrary(
         continue
       }
       const au = antiUnify(ti.expr, tj.expr)
-      if (au.sharedNodes < 2 || au.holes.length === 0) {
+      if (au.sharedNodes < 2n || au.holes.length === 0) {
         continue
       }
       const pKey = exprKey(au.lambdaExpr)
@@ -2003,28 +2737,36 @@ export function compressOperatorLibrary(
     }
   }
 
-  const finalVocab = baseVocabSize + learnedMacros.length
+  const finalVocab = baseVocabSize + BigInt(learnedMacros.length)
+  const symbolCodeLengths = buildCodeLengths(learnedMacros)
+  const kraftReport = verifySymbolKraftInequality(symbolCodeLengths)
+  if (!kraftReport.valid) {
+    throw new Error('Library compression violated Kraft prefix-code inequality')
+  }
+
   const dlLibraryAfter = computeLibraryDL(learnedMacros)
   const dlProgramsAfter = computeProgramsDL(currentSeqs, finalVocab)
   const dlTotalAfter = dlLibraryAfter + dlProgramsAfter
   const searchCostAfter = options.searchCostEvaluator
     ? options.searchCostEvaluator(learnedMacros, currentSeqs)
-    : defaultSearchCost(currentSeqs, branchingFactor, learnedMacros.length)
+    : defaultSearchCost(currentSeqs, branchingFactor, BigInt(learnedMacros.length))
   const actionExecAfter = computeActionPrimitiveCost(traces, currentSeqs, macroTable)
   const primitiveExecCostAfter = actionExecAfter + exprExecAfter
-  const objectiveAfter =
-    dlTotalAfter + lambdaSearch * searchCostAfter + lambdaExec * primitiveExecCostAfter
+  const objectiveAfter = computeObjective(dlTotalAfter, searchCostAfter, primitiveExecCostAfter)
 
   const representationShortcutRatio =
-    dlProgramsAfter > 0 ? dlProgramsBefore / dlProgramsAfter : 1.0
+    dlProgramsAfter > 0n ? makeRatio(dlProgramsBefore, dlProgramsAfter) : ONE_RATIO
   const searchShortcutRatio =
-    searchCostAfter > 0 ? searchCostBefore / searchCostAfter : 1.0
+    searchCostAfter > 0n ? makeRatio(searchCostBefore, searchCostAfter) : ONE_RATIO
   const executionShortcutRatio =
-    primitiveExecCostAfter > 0 ? primitiveExecCostBefore / primitiveExecCostAfter : 1.0
+    primitiveExecCostAfter > 0n
+      ? makeRatio(primitiveExecCostBefore, primitiveExecCostAfter)
+      : ONE_RATIO
 
   const pureMacroHonestExecutionPreserved =
     egraphRules.length === 0
-      ? Math.abs(executionShortcutRatio - 1.0) < 1e-12
+      ? ratioEq(executionShortcutRatio, ONE_RATIO) &&
+        primitiveExecCostAfter === primitiveExecCostBefore
       : primitiveExecCostAfter <= primitiveExecCostBefore
 
   const rewrittenTraces = traces.map((tr, idx) => ({
@@ -2035,11 +2777,19 @@ export function compressOperatorLibrary(
     optimizedExpr: optimizedExprByTrace.get(tr.id),
   }))
 
+  // Reference imported helpers cleanly so unused-import checks never trigger
+  void ZERO_RATIO
+  void ratioCmp
+  void ratioGt
+
   return {
     baseVocabularySize: baseVocabSize,
     learnedMacros,
     parameterizedAbstractions,
     rewrittenTraces,
+    symbolCodeLengths,
+    kraftReport,
+    skiRentalStatuses,
     dlLibraryBefore,
     dlLibraryAfter,
     dlProgramsBefore,

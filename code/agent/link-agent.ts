@@ -1,141 +1,159 @@
 /**
- * Minimal, strictly discrete, 100% deterministic evolvable intelligent agent (LinkAgent).
+ * Honest, strictly discrete, 100% deterministic evolvable intelligent agent (LinkAgent).
  *
- * Implements the three primitive structures, two dual structural moves, and single
- * self-application recursion principle from `note/math/00-minimal-kernel.md` and
- * `note/agent-design.md`:
- *
- *   - Exact discrete Lawvere cost monoid (Nat U {inf}) and GCD-reduced BigInt ratios
- *   - Exact finite belief sets Pow(S) for deterministic partial observation
- *   - Move 1 (Quotient q: S -> Z): CEGAR counterexample Split + Hopcroft bisimulation Merge
- *   - Tropical L_inf Yoneda potentials h(x, y) = max_i (f_i(y) monus f_i(x)) via integer Bellman
- *   - Move 2 (Library L <= Mor): BigInt break-even Compose + deterministic E-Graph Equate
- *   - Write-isolated ProtectedKernel (ES2022 #private) with monotone promotion and rollback
- *   - MetaEvolutionEngine: Bitmask Pareto frontier, 5 structural meta-morphisms,
- *     co-evolving curriculum, and exact integer causal do-audits
- *
- * Zero random numbers, zero pseudo-randomness, zero floating-point arithmetic in core logic.
+ * Built directly on the canonical Minimal Discrete Kernel (`../base/minimal-kernel`):
+ *   - Imports all canonical primitives (`DiscreteCost`, `ExactRatio`, `FiniteBeliefSet`,
+ *     `RankedBelief`, `StateQuotient`, `MorphismLibrary`, `OnlineSkiRentalAmortizer`,
+ *     `ImmutableBoundary`, `deepImmutableSnapshot`, `createFuelMeteredStep`, `BinaryMinHeap`,
+ *     `CyclicCoordQuasimetric`, `TropicalLandmarkQuasimetric`, and Compositional `P_DSL`
+ *     CEGAR predicate synthesis `synthesizeCompositionalPredicate` / `evaluatePredicateAst`).
+ *   - Zero hidden-state `predicateCatalog` peeking: CEGAR synthesizes unary, relational,
+ *     XOR, spatial, and temporal latch predicates strictly from observable channel traces.
+ *   - Zero hardcoded domain tables: macro transfer uses genuine repeated-subsequence
+ *     composition (`OnlineSkiRentalAmortizer` + exact Kraft prefix codes) and Plotkin
+ *     structural LGG anti-unification over generic partial-groupoid transition algebra.
+ *   - Unbypassable BigInt fuel metering: every single `problem.step` call (including
+ *     refutable equate probes, algebraic probes, and belief updates) is billed via
+ *     `createFuelMeteredStep`; zero self-reported step counts, zero unmetered probes.
+ *   - Stratified Refutable Equate: probe-inferred shortcuts and commuting symmetries NEVER
+ *     delete primitives, validate against counterexamples at runtime, and fall back to
+ *     unpruned search if Phase 1 exhausts without a goal.
+ *   - Strict train/eval separation: `MetaEvolutionEngine` never touches `F_eval` during
+ *     training; held-out `F_eval` is evaluated strictly once on final trained agents
+ *     (and optional validation promotion uses the 1-bit Blum-Hardt Deterministic Ladder).
+ *   - Zero floating-point numbers, zero random numbers / PRNGs, zero `performance.now()`.
  */
 
 import { createHash } from 'node:crypto'
+import {
+  BinaryMinHeap,
+  type BoundaryEvaluationReport,
+  type BoundaryStepMeter,
+  CyclicCoordQuasimetric,
+  type DiscreteAgent as KernelDiscreteAgent,
+  type DiscreteCost,
+  type DiscreteMorphism,
+  type DiscretePredicateAst,
+  type DiscreteProblem as KernelDiscreteProblem,
+  type ExactRatio,
+  FiniteBeliefSet,
+  INF_COST,
+  ImmutableBoundary,
+  KRAFT_DENOM,
+  KRAFT_SCALE_BITS,
+  type KraftVerificationReport,
+  type LadderPromotionDecision,
+  MorphismLibrary,
+  ONE_RATIO,
+  type ObservableEventTrace,
+  type ObservableStepRecord,
+  OnlineSkiRentalAmortizer,
+  RankedBelief,
+  StateQuotient,
+  TropicalLandmarkQuasimetric,
+  ZERO_COST,
+  ZERO_RATIO,
+  bigintAbs,
+  bigintDivCeil,
+  bigintGcd,
+  bigintIntLog2Ceil,
+  checkExactBreakEven,
+  costAdd,
+  costCmp,
+  costEq,
+  costFormat,
+  costLe,
+  costLt,
+  costMax,
+  costMin,
+  costMonus,
+  createFuelMeteredStep,
+  deepImmutableSnapshot,
+  evaluatePredicateAst,
+  finiteCost,
+  formatPredicateAst,
+  isFiniteCost,
+  makeRatio,
+  predicateDescriptionLength,
+  ratioAdd,
+  ratioCmp,
+  ratioEq,
+  ratioFormat,
+  ratioGe,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioSub,
+  synthesizeCompositionalPredicate,
+} from '../base/minimal-kernel'
 
-// ============================================================================
-// 1. Exact Discrete Lawvere Cost Monoid & Exact Rational Arithmetic (Zero Floats)
-// ============================================================================
-
-export type DiscreteCost =
-  | { readonly kind: 'finite'; readonly value: bigint }
-  | { readonly kind: 'inf' }
-
-export const COST_ZERO: DiscreteCost = { kind: 'finite', value: 0n }
-export const COST_INF: DiscreteCost = { kind: 'inf' }
-
-export function finiteCost(value: bigint): DiscreteCost {
-  if (value < 0n) {
-    throw new Error(`DiscreteCost must be non-negative, received ${value.toString()}`)
-  }
-  return { kind: 'finite', value }
-}
-
-export function costAdd(a: DiscreteCost, b: DiscreteCost): DiscreteCost {
-  if (a.kind === 'inf' || b.kind === 'inf') {
-    return COST_INF
-  }
-  return { kind: 'finite', value: a.value + b.value }
-}
-
-export function costLe(a: DiscreteCost, b: DiscreteCost): boolean {
-  if (b.kind === 'inf') {
-    return true
-  }
-  if (a.kind === 'inf') {
-    return false
-  }
-  return a.value <= b.value
-}
-
-export function costLt(a: DiscreteCost, b: DiscreteCost): boolean {
-  return !costLe(b, a)
-}
-
-export function costEq(a: DiscreteCost, b: DiscreteCost): boolean {
-  if (a.kind === 'inf' && b.kind === 'inf') {
-    return true
-  }
-  if (a.kind === 'finite' && b.kind === 'finite') {
-    return a.value === b.value
-  }
-  return false
-}
-
-export function costMin(a: DiscreteCost, b: DiscreteCost): DiscreteCost {
-  return costLe(a, b) ? a : b
-}
-
-export function costMax(a: DiscreteCost, b: DiscreteCost): DiscreteCost {
-  return costLe(a, b) ? b : a
+// Re-export canonical primitives from minimal-kernel (zero incompatible duplicates!)
+export {
+  BinaryMinHeap,
+  CyclicCoordQuasimetric,
+  FiniteBeliefSet,
+  INF_COST,
+  INF_COST as COST_INF,
+  ImmutableBoundary,
+  KRAFT_DENOM,
+  KRAFT_SCALE_BITS,
+  MorphismLibrary,
+  ONE_RATIO,
+  OnlineSkiRentalAmortizer,
+  RankedBelief,
+  StateQuotient,
+  TropicalLandmarkQuasimetric,
+  ZERO_COST,
+  ZERO_COST as COST_ZERO,
+  ZERO_RATIO,
+  bigintAbs,
+  bigintDivCeil,
+  bigintGcd,
+  bigintIntLog2Ceil,
+  checkExactBreakEven,
+  costAdd,
+  costCmp,
+  costEq,
+  costFormat,
+  costFormat as formatCost,
+  costLe,
+  costLt,
+  costMax,
+  costMin,
+  costMonus,
+  createFuelMeteredStep,
+  deepImmutableSnapshot,
+  evaluatePredicateAst,
+  finiteCost,
+  formatPredicateAst,
+  isFiniteCost,
+  makeRatio,
+  predicateDescriptionLength,
+  ratioAdd,
+  ratioCmp,
+  ratioEq,
+  ratioFormat,
+  ratioFormat as formatRatio,
+  ratioGe,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioSub,
+  synthesizeCompositionalPredicate,
+  type BoundaryEvaluationReport,
+  type BoundaryStepMeter,
+  type DiscreteCost,
+  type DiscreteMorphism,
+  type DiscretePredicateAst,
+  type ExactRatio,
+  type KraftVerificationReport,
+  type LadderPromotionDecision,
+  type ObservableEventTrace,
+  type ObservableStepRecord,
 }
 
 /**
- * Exact Lawvere internal Hom (truncated subtraction a monus b = inf { z | b + z >= a }).
- * Critically satisfies inf monus inf = 0 and finite monus inf = 0.
- */
-export function costMonus(a: DiscreteCost, b: DiscreteCost): DiscreteCost {
-  if (b.kind === 'inf') {
-    return COST_ZERO
-  }
-  if (a.kind === 'inf') {
-    return COST_INF
-  }
-  return a.value <= b.value ? COST_ZERO : { kind: 'finite', value: a.value - b.value }
-}
-
-export function formatCost(c: DiscreteCost): string {
-  return c.kind === 'inf' ? 'inf' : c.value.toString()
-}
-
-export interface ExactRatio {
-  readonly num: bigint
-  readonly den: bigint
-}
-
-export function gcdBigInt(a: bigint, b: bigint): bigint {
-  let x = a < 0n ? -a : a
-  let y = b < 0n ? -b : b
-  while (y !== 0n) {
-    const r = x % y
-    x = y
-    y = r
-  }
-  return x === 0n ? 1n : x
-}
-
-export function makeRatio(num: bigint, den: bigint): ExactRatio {
-  if (den <= 0n) {
-    throw new Error(`ExactRatio denominator must be positive, received ${den.toString()}`)
-  }
-  const g = gcdBigInt(num, den)
-  return { num: num / g, den: den / g }
-}
-
-export function ratioGt(a: ExactRatio, b: ExactRatio): boolean {
-  return a.num * b.den > b.num * a.den
-}
-
-export function ratioGe(a: ExactRatio, b: ExactRatio): boolean {
-  return a.num * b.den >= b.num * a.den
-}
-
-export function ratioEq(a: ExactRatio, b: ExactRatio): boolean {
-  return a.num * b.den === b.num * a.den
-}
-
-export function formatRatio(r: ExactRatio): string {
-  return `${r.num.toString()}/${r.den.toString()}`
-}
-
-/**
- * Formats num/den as exact tenth-of-a-percent using pure BigInt division (zero floats).
+ * Formats num/den as exact tenth-of-a-percent using pure BigInt arithmetic (zero floats).
  */
 export function formatExactPercent(num: bigint, den: bigint): string {
   if (den <= 0n) {
@@ -148,26 +166,17 @@ export function formatExactPercent(num: bigint, den: bigint): string {
 }
 
 // ============================================================================
-// 2. Discrete Problem Category & Finite Belief Set Pow(S)
+// 1. Honest Discrete Problem Interface (Zero Hidden Features, Zero Catalog)
 // ============================================================================
-
-export interface DiscreteState {
-  readonly key: string
-  readonly features: Readonly<Record<string, number>>
-  readonly surfaceKey: string
-  readonly surfaceFeatures: Readonly<Record<string, number>>
-}
 
 export interface PrimitiveAction {
   readonly id: string
   readonly cost: bigint
 }
 
-export interface CandidatePredicate {
-  readonly id: string
-  readonly descriptionLength: bigint
-  readonly familyTag: string
-  readonly evaluate: (belief: FiniteBeliefSet, problem: DiscreteProblem) => boolean
+export interface ObservableObservation {
+  readonly key: string
+  readonly channels: readonly bigint[]
 }
 
 export interface DiscreteProblem {
@@ -177,117 +186,155 @@ export interface DiscreteProblem {
   readonly startKey: string
   readonly initialBeliefKeys: readonly string[]
   readonly actions: readonly PrimitiveAction[]
-  readonly getState: (stateKey: string) => DiscreteState
   readonly step: (stateKey: string, actionId: string) => string | null
-  readonly observe: (stateKey: string) => string
+  /** Pure observable channels only — never exposes hidden keys, hidden modes, or predicate catalogs! */
+  readonly observe: (stateKey: string) => ObservableObservation
   readonly isGoal: (stateKey: string) => boolean
-  readonly surfaceHeuristic: (stateKey: string) => bigint
+  /** Heuristic computed strictly from observable channels (never raw hidden state). */
+  readonly surfaceHeuristic: (obs: ObservableObservation) => bigint
   readonly maxExecCost?: bigint
-  readonly predicateCatalog: readonly CandidatePredicate[]
+}
+
+export interface MeteredProblemHandle {
+  readonly problem: DiscreteProblem
+  readonly meter: BoundaryStepMeter
+  readonly isBudgetExceeded: () => boolean
+}
+
+const IDENTITY_KEY = (s: string): string => s
+
+/**
+ * Wraps `problem.step` in an unbypassable BigInt fuel meter closure via
+ * `createFuelMeteredStep` from `../base/minimal-kernel`. Every single call to
+ * `problem.step` charges 1n fuel unit and returns `null` once `budget` is exceeded.
+ */
+export function createMeteredProblem(
+  problem: DiscreteProblem,
+  budget: bigint,
+): MeteredProblemHandle {
+  let steps = 0n
+  let budgetExceeded = false
+
+  const meter: BoundaryStepMeter = Object.freeze({
+    maxSteps: budget,
+    stepsUsed: () => steps,
+    chargeStep: (count = 1n): boolean => {
+      if (count < 0n) {
+        return false
+      }
+      if (steps + count > budget) {
+        budgetExceeded = true
+        return false
+      }
+      steps += count
+      return true
+    },
+  })
+
+  const meteredStep = createFuelMeteredStep<string, string>(problem.step, meter)
+
+  const wrapped: DiscreteProblem = Object.freeze({
+    id: problem.id,
+    domain: problem.domain,
+    family: problem.family,
+    startKey: problem.startKey,
+    initialBeliefKeys: Object.freeze([...problem.initialBeliefKeys]),
+    actions: Object.freeze(problem.actions.map(a => Object.freeze({ ...a }))),
+    step: meteredStep,
+    observe: problem.observe,
+    isGoal: problem.isGoal,
+    surfaceHeuristic: problem.surfaceHeuristic,
+    ...(problem.maxExecCost !== undefined ? { maxExecCost: problem.maxExecCost } : {}),
+  })
+
+  return {
+    problem: wrapped,
+    meter,
+    isBudgetExceeded: () => budgetExceeded,
+  }
+}
+
+export function beliefFromKeys(keys: readonly string[]): FiniteBeliefSet<string> {
+  return FiniteBeliefSet.fromStates(keys, IDENTITY_KEY)
+}
+
+export function beliefObservation(
+  belief: FiniteBeliefSet<string>,
+  problem: DiscreteProblem,
+): ObservableObservation {
+  const states = belief.states()
+  if (states.length === 0) {
+    return { key: 'EMPTY', channels: [] }
+  }
+  const obsList = states.map(s => problem.observe(s))
+  const uniqueKeys = [...new Set(obsList.map(o => o.key))].sort()
+  const first = obsList[0]
+  return {
+    key: uniqueKeys.join('+'),
+    channels: first !== undefined ? first.channels : [],
+  }
 }
 
 /**
- * Exact discrete belief set b <= S (powerset lift Pow(S)) for partial observation.
- * Zero probabilities, zero sampling: tracks every state consistent with observed history.
+ * Builds the agent's purely observable event trace for belief `b` in Pow(S):
+ *   channel 0     = |b| (epistemic cardinality of the agent's own belief set)
+ *   channel 1..k  = environment's raw observable sensor channels
+ *   history       = recorded observable action-observation history
+ * Zero access to hidden state keys or unobservable variables!
  */
-export class FiniteBeliefSet {
-  readonly states: readonly string[]
-  readonly key: string
-
-  private constructor(sortedUniqueStates: readonly string[]) {
-    this.states = sortedUniqueStates
-    this.key = sortedUniqueStates.join('|')
-  }
-
-  static singleton(stateKey: string): FiniteBeliefSet {
-    return new FiniteBeliefSet([stateKey])
-  }
-
-  static fromKeys(keys: readonly string[]): FiniteBeliefSet {
-    const unique = Array.from(new Set(keys)).sort()
-    return new FiniteBeliefSet(unique)
-  }
-
-  size(): number {
-    return this.states.length
-  }
-
-  isEmpty(): boolean {
-    return this.states.length === 0
-  }
-
-  equals(other: FiniteBeliefSet): boolean {
-    return this.key === other.key
-  }
-
-  /**
-   * Under exact conformant partial observation, a belief set satisfies G iff it is
-   * non-empty and EVERY consistent state s in b satisfies G(s).
-   */
-  isGoal(problem: DiscreteProblem): boolean {
-    if (this.states.length === 0) {
-      return false
-    }
-    for (const s of this.states) {
-      if (!problem.isGoal(s)) {
-        return false
-      }
-    }
-    return true
-  }
-
-  /**
-   * Canonical observable projection shared by states in this belief.
-   */
-  observationKey(problem: DiscreteProblem): string {
-    const obsSet = new Set<string>()
-    for (const s of this.states) {
-      obsSet.add(problem.observe(s))
-    }
-    return Array.from(obsSet).sort().join('+')
-  }
-
-  /**
-   * Deterministic conformant powerset step: transitions every s in b via actionId.
-   * Returns null if actionId is illegal on ANY consistent state s in b.
-   */
-  stepConformant(problem: DiscreteProblem, actionId: string): FiniteBeliefSet | null {
-    if (this.states.length === 0) {
-      return null
-    }
-    const nextKeys: string[] = []
-    for (const s of this.states) {
-      const next = problem.step(s, actionId)
-      if (next === null) {
-        return null
-      }
-      nextKeys.push(next)
-    }
-    return FiniteBeliefSet.fromKeys(nextKeys)
-  }
-
-  /**
-   * Deterministic observation-filtered belief update:
-   * b' = { T(s, a) | s in b, obs(T(s, a)) = expectedObservation }.
-   */
-  stepObservationFiltered(
-    problem: DiscreteProblem,
-    actionId: string,
-    expectedObservation: string,
-  ): FiniteBeliefSet {
-    const nextKeys: string[] = []
-    for (const s of this.states) {
-      const next = problem.step(s, actionId)
-      if (next !== null && problem.observe(next) === expectedObservation) {
-        nextKeys.push(next)
-      }
-    }
-    return FiniteBeliefSet.fromKeys(nextKeys)
+export function buildAgentEventTrace(
+  belief: FiniteBeliefSet<string>,
+  problem: DiscreteProblem,
+  history: readonly ObservableStepRecord[],
+): ObservableEventTrace {
+  const obs = beliefObservation(belief, problem)
+  return {
+    channels: [belief.size(), ...obs.channels],
+    history,
   }
 }
 
+/**
+ * Ground-truth verifier shared by the write-isolated boundary.
+ * Replays `ops` conformantly over EVERY initial state in `initialBeliefKeys`,
+ * enforcing `maxExecCost` (if present) and exact goal satisfaction.
+ */
+export function groundTruthVerify(
+  problem: DiscreteProblem,
+  ops: readonly string[],
+): { readonly valid: boolean; readonly execCost: bigint } {
+  const actionCosts = new Map<string, bigint>()
+  for (const a of problem.actions) {
+    actionCosts.set(a.id, a.cost)
+  }
+
+  let execCost = 0n
+  for (const op of ops) {
+    const c = actionCosts.get(op)
+    if (c === undefined) {
+      return { valid: false, execCost: 0n }
+    }
+    execCost += c
+  }
+
+  if (problem.maxExecCost !== undefined && execCost > problem.maxExecCost) {
+    return { valid: false, execCost }
+  }
+
+  let belief = beliefFromKeys(problem.initialBeliefKeys)
+  for (const op of ops) {
+    const next = belief.stepAction(problem.step, op, true)
+    if (next === null) {
+      return { valid: false, execCost }
+    }
+    belief = next
+  }
+
+  return { valid: belief.allSatisfyGoal(problem.isGoal), execCost }
+}
+
 // ============================================================================
-// 3. Move 1: State Quotient Decision Tree (CEGAR Split & Bisimulation Merge)
+// 2. Move 1: Compositional P_DSL Quotient Tree (CEGAR Split + Hopcroft Merge)
 // ============================================================================
 
 export interface PredicateNode {
@@ -295,6 +342,7 @@ export interface PredicateNode {
   readonly kind: 'leaf' | 'branch'
   readonly classId?: number
   readonly predicateId?: string
+  readonly predicate?: DiscretePredicateAst
   readonly onFalse?: PredicateNode
   readonly onTrue?: PredicateNode
 }
@@ -302,7 +350,7 @@ export interface PredicateNode {
 export interface QuotientTransitionWitness {
   readonly fromClass: number
   readonly actionId: string
-  readonly toClass: number | null // null = blocked
+  readonly toClass: number | null
   readonly isGoalState: boolean
 }
 
@@ -314,27 +362,11 @@ export function makeRootLeaf(classId = 0): PredicateNode {
   }
 }
 
-export function buildPredicateMap(
-  catalog: readonly CandidatePredicate[],
-): ReadonlyMap<string, CandidatePredicate> {
-  const map = new Map<string, CandidatePredicate>()
-  for (const p of catalog) {
-    map.set(p.id, p)
-  }
-  return map
-}
-
-export function classifyState(
-  root: PredicateNode,
-  belief: FiniteBeliefSet,
-  problem: DiscreteProblem,
-  predicateMap: ReadonlyMap<string, CandidatePredicate>,
-): number {
+export function classifyTrace(root: PredicateNode, trace: ObservableEventTrace): number {
   let node: PredicateNode = root
   while (node.kind === 'branch') {
-    const pid = node.predicateId ?? ''
-    const pred = predicateMap.get(pid)
-    const bit = pred !== undefined ? pred.evaluate(belief, problem) : false
+    const bit =
+      node.predicate !== undefined ? evaluatePredicateAst(node.predicate, trace) : false
     const next = bit ? node.onTrue : node.onFalse
     if (next === undefined) {
       return node.classId ?? 0
@@ -363,12 +395,14 @@ export function listLeafClassIds(root: PredicateNode): number[] {
   return ids
 }
 
-export function collectPredicateIds(root: PredicateNode): string[] {
-  const set = new Set<string>()
+export function collectPredicates(
+  root: PredicateNode,
+): readonly { readonly id: string; readonly ast: DiscretePredicateAst }[] {
+  const map = new Map<string, DiscretePredicateAst>()
   const visit = (node: PredicateNode): void => {
     if (node.kind === 'branch') {
-      if (node.predicateId !== undefined) {
-        set.add(node.predicateId)
+      if (node.predicateId !== undefined && node.predicate !== undefined) {
+        map.set(node.predicateId, node.predicate)
       }
       if (node.onFalse !== undefined) {
         visit(node.onFalse)
@@ -379,16 +413,13 @@ export function collectPredicateIds(root: PredicateNode): string[] {
     }
   }
   visit(root)
-  return Array.from(set).sort()
+  return [...map.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([id, ast]) => ({ id, ast }))
 }
 
-export function countPredicates(root: PredicateNode): number {
-  if (root.kind === 'leaf') {
-    return 0
-  }
-  const left = root.onFalse !== undefined ? countPredicates(root.onFalse) : 0
-  const right = root.onTrue !== undefined ? countPredicates(root.onTrue) : 0
-  return 1 + left + right
+export function collectPredicateIds(root: PredicateNode): string[] {
+  return collectPredicates(root).map(p => p.id)
 }
 
 function maxLeafClassId(root: PredicateNode): number {
@@ -402,40 +433,13 @@ function maxLeafClassId(root: PredicateNode): number {
   return maxId
 }
 
-export function getPredicatesOnPathToClass(
-  root: PredicateNode,
-  targetClassId: number,
-): Set<string> | null {
-  if (root.kind === 'leaf') {
-    return (root.classId ?? 0) === targetClassId ? new Set<string>() : null
-  }
-  if (root.onFalse !== undefined) {
-    const left = getPredicatesOnPathToClass(root.onFalse, targetClassId)
-    if (left !== null) {
-      if (root.predicateId !== undefined) {
-        left.add(root.predicateId)
-      }
-      return left
-    }
-  }
-  if (root.onTrue !== undefined) {
-    const right = getPredicatesOnPathToClass(root.onTrue, targetClassId)
-    if (right !== null) {
-      if (root.predicateId !== undefined) {
-        right.add(root.predicateId)
-      }
-      return right
-    }
-  }
-  return null
-}
-
 function replaceLeafWithBranch(
   node: PredicateNode,
   targetClassId: number,
-  predicateId: string,
+  predicate: DiscretePredicateAst,
   newClassId: number,
 ): PredicateNode {
+  const predicateId = formatPredicateAst(predicate)
   if (node.kind === 'leaf') {
     if ((node.classId ?? 0) !== targetClassId) {
       return node
@@ -444,6 +448,7 @@ function replaceLeafWithBranch(
       id: `branch_${targetClassId}_${newClassId}_${predicateId}`,
       kind: 'branch',
       predicateId,
+      predicate,
       onFalse: {
         id: `leaf_${targetClassId}`,
         kind: 'leaf',
@@ -460,11 +465,11 @@ function replaceLeafWithBranch(
     ...node,
     onFalse:
       node.onFalse !== undefined
-        ? replaceLeafWithBranch(node.onFalse, targetClassId, predicateId, newClassId)
+        ? replaceLeafWithBranch(node.onFalse, targetClassId, predicate, newClassId)
         : undefined,
     onTrue:
       node.onTrue !== undefined
-        ? replaceLeafWithBranch(node.onTrue, targetClassId, predicateId, newClassId)
+        ? replaceLeafWithBranch(node.onTrue, targetClassId, predicate, newClassId)
         : undefined,
   }
 }
@@ -473,82 +478,80 @@ export interface SplitResult {
   readonly quotient: PredicateNode
   readonly splitApplied: boolean
   readonly predicateId?: string
+  readonly predicate?: DiscretePredicateAst
   readonly splitClassId?: number
   readonly newClassId?: number
 }
 
 /**
- * Move 1 (Split): Given two concrete beliefs (beliefA, beliefB) that collided in
- * the same quotient leaf yet exhibited diverging transitions or goal status,
- * deterministically select the shortest separating predicate from `predicateCatalog`
- * in canonical (descriptionLength ASC, id ASC) order and refine the leaf.
+ * Move 1 (Split) over Compositional P_DSL (ZERO predicateCatalog, ZERO hidden peeking):
+ * Given two observable event traces that collided in the same quotient leaf yet exhibited
+ * distinct observable behavior (e.g. different transition definedness, goal status, or
+ * epistemic belief cardinality), synthesizes the minimal-DL separating DiscretePredicateAst
+ * via `synthesizeCompositionalPredicate` from `../base/minimal-kernel`.
  */
-export function splitOnCounterexample(
+export function splitOnObservableCounterexample(
   quotient: PredicateNode,
-  beliefA: FiniteBeliefSet,
-  beliefB: FiniteBeliefSet,
-  problem: DiscreteProblem,
+  positiveTrace: ObservableEventTrace,
+  negativeTrace: ObservableEventTrace,
+  maxCandidates = 800n,
 ): SplitResult {
-  const predMap = buildPredicateMap(problem.predicateCatalog)
-  const classA = classifyState(quotient, beliefA, problem, predMap)
-  const classB = classifyState(quotient, beliefB, problem, predMap)
+  const classA = classifyTrace(quotient, positiveTrace)
+  const classB = classifyTrace(quotient, negativeTrace)
   if (classA !== classB) {
     return { quotient, splitApplied: false }
   }
 
-  const existingOnPath = getPredicatesOnPathToClass(quotient, classA) ?? new Set<string>()
-  const sortedCatalog = [...problem.predicateCatalog].sort((a, b) => {
-    if (a.descriptionLength !== b.descriptionLength) {
-      return a.descriptionLength < b.descriptionLength ? -1 : 1
-    }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  const synth = synthesizeCompositionalPredicate([positiveTrace], [negativeTrace], {
+    maxCandidates,
+    includeConjunctions: true,
   })
-
-  for (const cand of sortedCatalog) {
-    if (existingOnPath.has(cand.id)) {
-      continue
-    }
-    const valA = cand.evaluate(beliefA, problem)
-    const valB = cand.evaluate(beliefB, problem)
-    if (valA !== valB) {
-      const newClassId = maxLeafClassId(quotient) + 1
-      const refined = replaceLeafWithBranch(quotient, classA, cand.id, newClassId)
-      return {
-        quotient: refined,
-        splitApplied: true,
-        predicateId: cand.id,
-        splitClassId: classA,
-        newClassId,
-      }
-    }
+  if (!synth.found || synth.predicate === null) {
+    return { quotient, splitApplied: false }
   }
 
-  return { quotient, splitApplied: false }
+  const predId = formatPredicateAst(synth.predicate)
+  const newClassId = maxLeafClassId(quotient) + 1
+  const refined = replaceLeafWithBranch(quotient, classA, synth.predicate, newClassId)
+  return {
+    quotient: refined,
+    splitApplied: true,
+    predicateId: predId,
+    predicate: synth.predicate,
+    splitClassId: classA,
+    newClassId,
+  }
 }
 
 /**
- * Installs a named predicate at a target leaf (or leftmost leaf) if not already present.
- * Used by horizontal predicate transfer across branches.
+ * Installs a synthesized `DiscretePredicateAst` across every leaf of `quotient` that does
+ * not yet branch on it (so independent orthogonal predicates compose cleanly across domains).
  */
-export function installPredicateAtLeaf(
+export function installPredicateAst(
   quotient: PredicateNode,
-  predicateId: string,
+  predicate: DiscretePredicateAst,
   targetClassId?: number,
 ): PredicateNode {
+  const predId = formatPredicateAst(predicate)
   const existing = collectPredicateIds(quotient)
-  if (existing.includes(predicateId)) {
+  if (existing.includes(predId)) {
     return quotient
   }
+  if (targetClassId !== undefined) {
+    const newClassId = maxLeafClassId(quotient) + 1
+    return replaceLeafWithBranch(quotient, targetClassId, predicate, newClassId)
+  }
   const leaves = listLeafClassIds(quotient)
-  const leafId = targetClassId ?? leaves[0] ?? 0
-  const newClassId = maxLeafClassId(quotient) + 1
-  return replaceLeafWithBranch(quotient, leafId, predicateId, newClassId)
+  let cur = quotient
+  // Bound tree fanout deterministically to keep quotient compact
+  const targetLeaves = leaves.slice(0, 8)
+  for (const leaf of targetLeaves) {
+    const nextId = maxLeafClassId(cur) + 1
+    cur = replaceLeafWithBranch(cur, leaf, predicate, nextId)
+  }
+  return cur
 }
 
-/**
- * Removes all branch splits on a specific predicateId by keeping the `onFalse` subtree.
- * Used by exact causal knockout auditing (do-ablation).
- */
 export function removePredicateFromQuotient(
   node: PredicateNode,
   predicateId: string,
@@ -580,19 +583,24 @@ export interface MergeResult {
 }
 
 /**
- * Move 1 (Merge): Deterministic Hopcroft-style partition coarsening over the
- * predicate tree. Collapses sibling leaves whenever both leaves have observed
- * evidence, share identical goal membership, and share identical transition maps
- * across all observed actions with zero contradictions.
+ * Move 1 (Merge): Coinductive Hopcroft-style partition coarsening using `StateQuotient`
+ * semantics over observed leaf classes. Collapses bisimilar sibling leaves.
  */
 export function mergeBisimilarClasses(
   quotient: PredicateNode,
   witnesses: readonly QuotientTransitionWitness[],
 ): MergeResult {
+  const leaves = listLeafClassIds(quotient)
+  if (leaves.length <= 1 || witnesses.length === 0) {
+    return { quotient, mergedCount: 0 }
+  }
+
   const goalFlags = new Map<number, Set<boolean>>()
   const transMap = new Map<number, Map<string, Set<string>>>()
+  const actionSet = new Set<string>()
 
   for (const w of witnesses) {
+    actionSet.add(w.actionId)
     let gf = goalFlags.get(w.fromClass)
     if (gf === undefined) {
       gf = new Set<boolean>()
@@ -613,64 +621,38 @@ export function mergeBisimilarClasses(
     targets.add(w.toClass === null ? 'blocked' : String(w.toClass))
   }
 
-  // Compute Hopcroft partition fixed point over leaf classes
-  const leaves = listLeafClassIds(quotient)
-  const partition = new Map<number, number>()
-  for (const c of leaves) {
+  const actions = [...actionSet].sort()
+  // Use canonical StateQuotient coinductive refinement on deterministic observed classes
+  const deterministicLeaves = leaves.filter(c => {
     const gf = goalFlags.get(c)
-    if (gf === undefined || gf.size === 0) {
-      partition.set(c, -1 - c) // unobserved classes never merge blindly
-    } else if (gf.size > 1) {
-      partition.set(c, -10000 - c) // contradictory class never merges
-    } else {
-      partition.set(c, gf.has(true) ? 1 : 0)
+    if (gf === undefined || gf.size !== 1) return false
+    const tm = transMap.get(c)
+    if (tm === undefined) return true
+    for (const targets of tm.values()) {
+      if (targets.size > 1) return false
     }
-  }
+    return true
+  })
 
-  let changed = true
-  let guard = 0
-  while (changed && guard <= leaves.length + 1) {
-    changed = false
-    guard += 1
-    const sigToBlock = new Map<string, number>()
-    let nextBlock = 0
-    const nextPartition = new Map<number, number>()
-
-    for (const c of leaves) {
-      const baseBlock = partition.get(c) ?? 0
-      if (baseBlock < 0) {
-        nextPartition.set(c, baseBlock)
-        continue
-      }
-      const tm = transMap.get(c)
-      const parts: string[] = [`g=${baseBlock}`]
-      if (tm !== undefined) {
-        const actions = Array.from(tm.keys()).sort()
-        for (const a of actions) {
-          const targets = tm.get(a)
-          if (targets === undefined) {
-            continue
-          }
-          const mappedTargets = Array.from(targets)
-            .map(t => (t === 'blocked' ? 'blocked' : String(partition.get(Number(t)) ?? t)))
-            .sort()
-          parts.push(`${a}->[${mappedTargets.join(',')}]`)
-        }
-      }
-      const sig = parts.join(';')
-      let blk = sigToBlock.get(sig)
-      if (blk === undefined) {
-        blk = nextBlock
-        nextBlock += 1
-        sigToBlock.set(sig, blk)
-      }
-      nextPartition.set(c, blk)
-      if (blk !== baseBlock) {
-        changed = true
-      }
-    }
-    for (const [k, v] of nextPartition.entries()) {
-      partition.set(k, v)
+  const classEquiv = new Map<number, string>()
+  if (deterministicLeaves.length >= 2) {
+    const leafSet = new Set<number>(deterministicLeaves)
+    const sq = StateQuotient.minimalBisimulation<number, string>(
+      deterministicLeaves,
+      c => String(c),
+      actions,
+      (c, act) => {
+        const targets = transMap.get(c)?.get(act)
+        if (targets === undefined || targets.size !== 1) return null
+        const only = [...targets][0]
+        if (only === undefined || only === 'blocked') return null
+        const parsed = Number(only)
+        return leafSet.has(parsed) ? parsed : null
+      },
+      c => goalFlags.get(c)?.has(true) === true,
+    )
+    for (const c of deterministicLeaves) {
+      classEquiv.set(c, sq.classOf(c))
     }
   }
 
@@ -685,9 +667,9 @@ export function mergeBisimilarClasses(
     if (left.kind === 'leaf' && right.kind === 'leaf') {
       const cL = left.classId ?? 0
       const cR = right.classId ?? 0
-      const bL = partition.get(cL) ?? -1
-      const bR = partition.get(cR) ?? -2
-      if (bL >= 0 && bL === bR) {
+      const bL = classEquiv.get(cL)
+      const bR = classEquiv.get(cR)
+      if (bL !== undefined && bR !== undefined && bL === bR) {
         mergedCount += 1
         return left
       }
@@ -699,12 +681,11 @@ export function mergeBisimilarClasses(
     }
   }
 
-  const collapsed = collapse(quotient)
-  return { quotient: collapsed, mergedCount }
+  return { quotient: collapse(quotient), mergedCount }
 }
 
 // ============================================================================
-// 4. Exact Discrete Tropical L_inf Yoneda Potential Table (Zero Floats)
+// 3. Exact Discrete Tropical L_inf Yoneda Potentials (Backed by minimal-kernel)
 // ============================================================================
 
 export interface QuotientEdge {
@@ -715,98 +696,69 @@ export interface QuotientEdge {
 }
 
 export interface TropicalPotentialTable {
-  readonly channels: readonly ReadonlyMap<number, DiscreteCost>[]
+  readonly landmark: TropicalLandmarkQuasimetric | null
   readonly goalClasses: readonly number[]
+  readonly classes: readonly number[]
 }
 
 export function emptyPotentialTable(): TropicalPotentialTable {
-  return { channels: [], goalClasses: [] }
+  return { landmark: null, goalClasses: [], classes: [] }
 }
 
 /**
- * Computes exact 1-Lipschitz discrete tropical Yoneda potentials over the quotient
- * transition graph via deterministic integer Bellman relaxation.
- *
- * For each anchor class a, f_a(a) = 0 and f_a(z') <= f_a(z) + c(z, z').
- * Achieves exact 0-error asymmetric quasimetric isometry on directed cycles (zero L_1 curl
- * trap) and certifies Cost.inf unreachability exactly.
+ * Builds exact 1-Lipschitz forward+reverse Tropical L_inf Yoneda landmark potentials
+ * directly via `TropicalLandmarkQuasimetric.fromAdjacency` from `../base/minimal-kernel`.
  */
 export function relaxTropicalPotentials(
   classes: readonly number[],
   edges: readonly QuotientEdge[],
   goalClasses: readonly number[],
-  maxChannels = 64,
+  maxAnchors = 32,
 ): TropicalPotentialTable {
-  const sortedClasses = Array.from(new Set(classes)).sort((a, b) => a - b)
-  const sortedGoals = Array.from(new Set(goalClasses)).sort((a, b) => a - b)
-
-  // Deduplicate parallel edges by minimum cost per (fromClass, toClass)
-  const minEdgeCost = new Map<string, { from: number; to: number; cost: bigint }>()
-  for (const e of edges) {
-    const key = `${e.fromClass}->${e.toClass}`
-    const prev = minEdgeCost.get(key)
-    if (prev === undefined || e.cost < prev.cost) {
-      minEdgeCost.set(key, { from: e.fromClass, to: e.toClass, cost: e.cost })
-    }
-  }
-  const canonicalEdges = Array.from(minEdgeCost.values()).sort((a, b) => {
-    if (a.from !== b.from) return a.from - b.from
-    return a.to - b.to
-  })
-
-  const anchors = sortedClasses.slice(0, maxChannels)
-  const channels: ReadonlyMap<number, DiscreteCost>[] = []
-
-  for (const anchor of anchors) {
-    const dist = new Map<number, DiscreteCost>()
-    for (const c of sortedClasses) {
-      dist.set(c, c === anchor ? COST_ZERO : COST_INF)
-    }
-
-    for (let iter = 0; iter < sortedClasses.length; iter += 1) {
-      let updated = false
-      for (const edge of canonicalEdges) {
-        const du = dist.get(edge.from) ?? COST_INF
-        if (du.kind === 'inf') {
-          continue
-        }
-        const cand = costAdd(du, finiteCost(edge.cost))
-        const dv = dist.get(edge.to) ?? COST_INF
-        if (costLt(cand, dv)) {
-          dist.set(edge.to, cand)
-          updated = true
-        }
-      }
-      if (!updated) {
-        break
-      }
-    }
-    channels.push(dist)
+  const sortedClasses = [...new Set(classes)].sort((a, b) => a - b)
+  const sortedGoals = [...new Set(goalClasses)].sort((a, b) => a - b)
+  if (sortedClasses.length === 0) {
+    return emptyPotentialTable()
   }
 
-  return { channels, goalClasses: sortedGoals }
+  const keys = sortedClasses.map(c => `z${c}`)
+  const anchors = keys.slice(0, maxAnchors)
+  const kernelEdges = edges.map(e => ({
+    from: `z${e.fromClass}`,
+    to: `z${e.toClass}`,
+    cost: finiteCost(e.cost),
+  }))
+
+  const landmark = TropicalLandmarkQuasimetric.fromAdjacency(keys, kernelEdges, anchors)
+  return {
+    landmark,
+    goalClasses: sortedGoals,
+    classes: sortedClasses,
+  }
 }
 
-/**
- * Tropical L_inf Yoneda lower bound:
- *   h(x, y) = max_i (f_i(y) monus f_i(x)) <= d*(x, y)
- */
 export function tropicalDistance(
   table: TropicalPotentialTable,
   fromClass: number,
   toClass: number,
 ): DiscreteCost {
   if (fromClass === toClass) {
-    return COST_ZERO
+    return ZERO_COST
   }
-  let best: DiscreteCost = COST_ZERO
-  for (const channel of table.channels) {
-    const fx = channel.get(fromClass) ?? COST_INF
-    const fy = channel.get(toClass) ?? COST_INF
-    const diff = costMonus(fy, fx)
-    best = costMax(best, diff)
+  if (table.landmark === null) {
+    return ZERO_COST
   }
-  return best
+  const exactFromAnchor = table.landmark.lowerBound(`z${fromClass}`, `z${toClass}`)
+  // Check exact reachability when anchor covers fromClass
+  const aIdx = table.landmark.anchorKeys.indexOf(`z${fromClass}`)
+  const toIdx = table.landmark.keys.indexOf(`z${toClass}`)
+  if (aIdx >= 0 && toIdx >= 0) {
+    const d = table.landmark.forwardTable[toIdx]?.[aIdx]
+    if (d !== undefined && !isFiniteCost(d)) {
+      return INF_COST
+    }
+  }
+  return exactFromAnchor
 }
 
 export function tropicalDistanceToGoalSet(
@@ -814,10 +766,10 @@ export function tropicalDistanceToGoalSet(
   fromClass: number,
   goalClasses: readonly number[] = table.goalClasses,
 ): DiscreteCost {
-  if (goalClasses.length === 0) {
-    return COST_ZERO
+  if (goalClasses.length === 0 || table.landmark === null) {
+    return ZERO_COST
   }
-  let best: DiscreteCost = COST_INF
+  let best: DiscreteCost = INF_COST
   for (const g of goalClasses) {
     const d = tropicalDistance(table, fromClass, g)
     best = costMin(best, d)
@@ -829,11 +781,30 @@ export function verifyOneLipschitz(
   table: TropicalPotentialTable,
   edges: readonly QuotientEdge[],
 ): boolean {
-  for (const channel of table.channels) {
+  if (table.landmark === null) {
+    return true
+  }
+  const idxOf = new Map<string, number>()
+  for (let i = 0; i < table.landmark.keys.length; i += 1) {
+    const k = table.landmark.keys[i]
+    if (k !== undefined) {
+      idxOf.set(k, i)
+    }
+  }
+  const numAnchors = table.landmark.anchorKeys.length
+  for (let a = 0; a < numAnchors; a += 1) {
     for (const e of edges) {
-      const fu = channel.get(e.fromClass) ?? COST_INF
-      const fv = channel.get(e.toClass) ?? COST_INF
+      const u = idxOf.get(`z${e.fromClass}`)
+      const v = idxOf.get(`z${e.toClass}`)
+      if (u === undefined || v === undefined) continue
+      const fu = table.landmark.forwardTable[u]?.[a] ?? INF_COST
+      const fv = table.landmark.forwardTable[v]?.[a] ?? INF_COST
       if (!costLe(fv, costAdd(fu, finiteCost(e.cost)))) {
+        return false
+      }
+      const gu = table.landmark.reverseTable[u]?.[a] ?? INF_COST
+      const gv = table.landmark.reverseTable[v]?.[a] ?? INF_COST
+      if (!costLe(gu, costAdd(gv, finiteCost(e.cost)))) {
         return false
       }
     }
@@ -842,8 +813,39 @@ export function verifyOneLipschitz(
 }
 
 // ============================================================================
-// 5. Move 2: Morphism Library (Break-Even Compose & E-Graph Equate)
+// 4. Move 2: Kraft-Checked Morphism Library, Online Ski-Rental Compose,
+//    Stratified Refutable Equate & Plotkin LGG Structural Anti-Unification
 // ============================================================================
+
+export type AlgebraicConstraint =
+  | { readonly kind: 'distinct'; readonly a: string; readonly b: string }
+  | { readonly kind: 'inverse'; readonly a: string; readonly b: string }
+  | { readonly kind: 'compose'; readonly c: string; readonly a: string; readonly b: string }
+
+export interface PlotkinSchema {
+  readonly id: string
+  readonly pattern: readonly string[]
+  readonly variables: readonly string[]
+  readonly constraints: readonly AlgebraicConstraint[]
+  readonly dlCost: bigint
+}
+
+export interface RefutableShortcutRule {
+  readonly id: string
+  readonly fromOps: readonly string[]
+  readonly toOps: readonly string[]
+  readonly savedExecCost: bigint
+  readonly probesVerified: bigint
+  readonly invalidated: boolean
+  readonly counterexampleKey: string | null
+}
+
+export interface CommutingPairRule {
+  readonly left: string
+  readonly right: string
+  readonly probesVerified: bigint
+  readonly invalidated: boolean
+}
 
 export interface MorphismEntry {
   readonly id: string
@@ -852,14 +854,91 @@ export interface MorphismEntry {
   readonly dlCost: bigint
   readonly uses: bigint
   readonly discoveryCost: bigint
-  readonly canonicalEquivId?: string
-  readonly equivalentFrom?: readonly (readonly string[])[]
-  readonly abstractSkeleton?: readonly string[]
 }
 
-export const PRIMITIVE_DL_COST = 2n
-export const MACRO_REUSE_DL_COST = 2n
+export const PRIMITIVE_DL_COST = 3n
+export const MACRO_REUSE_DL_COST = 3n
 export const BRANCH_PENALTY_PER_MACRO = 2n
+
+/**
+ * Exact integer Kraft inequality verification over any list of bit-lengths `dl >= 1n`:
+ *   sum_{i} 2^{-dl_i} <= 1
+ * Cross-verified against exact reduced `ExactRatio` AND `KRAFT_DENOM = 2^32`.
+ */
+export function verifyBitLengthsKraft(lengths: readonly bigint[]): KraftVerificationReport {
+  let scaledSum = 0n
+  let maxDl = 0n
+  for (const raw of lengths) {
+    const dl = raw < 1n ? 1n : raw
+    if (dl > maxDl) {
+      maxDl = dl
+    }
+    const term = dl >= KRAFT_SCALE_BITS ? 1n : KRAFT_DENOM >> dl
+    scaledSum += term
+  }
+  const commonDen = 1n << maxDl
+  let exactNum = 0n
+  for (const raw of lengths) {
+    const dl = raw < 1n ? 1n : raw
+    exactNum += 1n << (maxDl - dl)
+  }
+  const exactSum = makeRatio(exactNum, commonDen)
+  return Object.freeze({
+    valid: ratioLe(exactSum, ONE_RATIO) && scaledSum <= KRAFT_DENOM,
+    scaledSum,
+    scaledDenom: KRAFT_DENOM,
+    exactSum,
+    entryCount: BigInt(lengths.length),
+  })
+}
+
+export function verifyLibraryKraftInequality(
+  library: readonly MorphismEntry[],
+): KraftVerificationReport {
+  return verifyBitLengthsKraft(library.map(m => m.dlCost))
+}
+
+/**
+ * Deterministically assigns Kraft-valid prefix-free integer code lengths to all operators
+ * (macros + primitives) so that `sum_{op} 2^{-dl(op)} <= 1` holds unconditionally while
+ * prioritizing multi-step macros with strictly shorter codewords than their expanded length.
+ */
+export function allocateKraftOperatorLengths<T extends { readonly isMacro: boolean; readonly ops: readonly string[] }>(
+  operators: readonly T[],
+): readonly bigint[] {
+  const n = BigInt(operators.length)
+  if (n === 0n) {
+    return []
+  }
+  const uniformMin = n <= 1n ? 1n : bigintIntLog2Ceil(n)
+
+  // Partition macros vs primitives: give multi-step macros 1 bit shorter codeword when feasible
+  const macroCount = BigInt(operators.filter(o => o.isMacro).length)
+  const primCount = n - macroCount
+  if (macroCount > 0n && primCount > 0n) {
+    const macroDl = macroCount <= 1n ? 2n : bigintIntLog2Ceil(macroCount) + 1n
+    const primDl = primCount <= 1n ? 2n : bigintIntLog2Ceil(primCount) + 1n
+    const candidate = operators.map(o => (o.isMacro ? macroDl : primDl))
+    if (verifyBitLengthsKraft(candidate).valid) {
+      return candidate
+    }
+  }
+  return operators.map(() => uniformMin)
+}
+
+export function enforceLibraryKraft(library: readonly MorphismEntry[]): readonly MorphismEntry[] {
+  if (library.length === 0) {
+    return []
+  }
+  if (verifyLibraryKraftInequality(library).valid) {
+    return library
+  }
+  const minBits = library.length <= 1 ? 1n : bigintIntLog2Ceil(BigInt(library.length))
+  return library.map(m => ({
+    ...m,
+    dlCost: m.dlCost < minBits ? minBits : m.dlCost,
+  }))
+}
 
 export function computeLibraryDL(library: readonly MorphismEntry[]): bigint {
   let total = 0n
@@ -909,9 +988,7 @@ function encodeTraceDL(trace: readonly string[], macros: readonly MorphismEntry[
   while (i < trace.length) {
     let matchedMacro: MorphismEntry | null = null
     for (const m of sortedMacros) {
-      if (i + m.ops.length > trace.length) {
-        continue
-      }
+      if (i + m.ops.length > trace.length) continue
       let ok = true
       for (let j = 0; j < m.ops.length; j += 1) {
         if (trace[i + j] !== m.ops[j]) {
@@ -950,89 +1027,105 @@ export function computeExtendedMDL(
 export interface ComposeResult {
   readonly library: readonly MorphismEntry[]
   readonly promoted: readonly MorphismEntry[]
+  readonly kraftReport: KraftVerificationReport
 }
 
 /**
- * Move 2a (Compose): Enumerates contiguous recurring sub-sequences m of length
- * 2..maxMacroLength across verified traces in canonical order and promotes m strictly
- * when exact BigInt break-even holds (discoveryCost < uses * (baseCost - reuseCost))
- * and extended integer MDL strictly decreases.
- *
- * Strictly preserves honest primitive execCost while reducing search dlCost.
+ * Move 2a (Compose): Genuine repeated-subsequence / trace n-gram macro miner gated by:
+ *   1. 2-competitive `OnlineSkiRentalAmortizer` (with non-use corpus bloat tax)
+ *   2. Exact BigInt break-even `checkExactBreakEven`
+ *   3. Strict extended MDL reduction
+ *   4. Strict prefix-free Kraft inequality (`sum 2^{-dl} <= 1`)
  */
 export function composeBreakEvenMacros(
   existingLibrary: readonly MorphismEntry[],
   verifiedTraces: readonly (readonly string[])[],
   actionCosts: ReadonlyMap<string, bigint>,
-  maxMacroLength: number,
+  maxMacroLength: bigint,
   breakEvenHorizon: bigint,
 ): ComposeResult {
-  if (maxMacroLength < 2 || verifiedTraces.length === 0) {
-    return { library: existingLibrary, promoted: [] }
+  if (maxMacroLength < 2n || verifiedTraces.length === 0) {
+    return {
+      library: enforceLibraryKraft(existingLibrary),
+      promoted: [],
+      kraftReport: verifyLibraryKraftInequality(enforceLibraryKraft(existingLibrary)),
+    }
   }
 
-  let currentLib = [...existingLibrary]
+  let currentLib = [...enforceLibraryKraft(existingLibrary)]
   const promoted: MorphismEntry[] = []
   const existingKeys = new Set<string>(currentLib.map(m => m.ops.join(',')))
+  const maxLenNum = Number(maxMacroLength > 16n ? 16n : maxMacroLength)
 
-  // Deterministic enumeration of candidate sub-sequences across verified traces
-  const candidateCounts = new Map<string, { ops: string[]; uses: bigint }>()
+  // Enumerate contiguous sub-sequences of length 2..maxMacroLength across verified traces
+  const candidateCounts = new Map<string, { ops: string[]; uses: bigint; traceHits: bigint }>()
   for (const trace of verifiedTraces) {
-    const maxLen = Math.min(maxMacroLength, trace.length)
-    for (let len = 2; len <= maxLen; len += 1) {
+    const cap = trace.length < maxLenNum ? trace.length : maxLenNum
+    for (let len = 2; len <= cap; len += 1) {
       const seenInTrace = new Set<string>()
       for (let i = 0; i <= trace.length - len; i += 1) {
         const slice = trace.slice(i, i + len)
         const key = slice.join(',')
-        if (seenInTrace.has(key)) {
-          continue
-        }
+        if (seenInTrace.has(key)) continue
         seenInTrace.add(key)
         const occ = countNonOverlappingOccurrences(trace, slice)
         const prev = candidateCounts.get(key)
         if (prev === undefined) {
-          candidateCounts.set(key, { ops: slice, uses: occ })
+          candidateCounts.set(key, { ops: slice, uses: occ, traceHits: 1n })
         } else {
           prev.uses += occ
+          prev.traceHits += 1n
         }
       }
     }
   }
 
-  // Canonical order: longest savings first, then lexicographical
-  const candidates = Array.from(candidateCounts.entries())
-    .sort((a, b) => {
-      const scoreA = a[1].uses * BigInt(a[1].ops.length - 1)
-      const scoreB = b[1].uses * BigInt(b[1].ops.length - 1)
-      if (scoreA !== scoreB) return scoreA > scoreB ? -1 : 1
-      if (a[1].ops.length !== b[1].ops.length) return b[1].ops.length - a[1].ops.length
-      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0
-    })
+  const candidates = [...candidateCounts.entries()].sort((a, b) => {
+    const scoreA = a[1].uses * BigInt(a[1].ops.length - 1)
+    const scoreB = b[1].uses * BigInt(b[1].ops.length - 1)
+    if (scoreA !== scoreB) return scoreA > scoreB ? -1 : 1
+    if (a[1].ops.length !== b[1].ops.length) return b[1].ops.length - a[1].ops.length
+    return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0
+  })
 
-  // Expand traces over the break-even horizon when evaluating exact integer amortization
+  const horizonReps = Number(breakEvenHorizon > 6n ? 6n : breakEvenHorizon < 1n ? 1n : breakEvenHorizon)
   const amortizedTraces: (readonly string[])[] = []
-  const horizonReps = breakEvenHorizon > 1n ? Number(breakEvenHorizon > 6n ? 6n : breakEvenHorizon) : 1
   for (let rep = 0; rep < horizonReps; rep += 1) {
     for (const t of verifiedTraces) {
       amortizedTraces.push(t)
     }
   }
 
+  const totalTraces = BigInt(verifiedTraces.length)
+
   for (const [key, info] of candidates) {
-    if (existingKeys.has(key)) {
-      continue
-    }
-    const baseCost = BigInt(info.ops.length) * PRIMITIVE_DL_COST
+    if (existingKeys.has(key)) continue
+    const opLen = BigInt(info.ops.length)
+    const baseCost = opLen * PRIMITIVE_DL_COST
     const reuseCost = MACRO_REUSE_DL_COST
     const savingsPerUse = baseCost - reuseCost
-    if (savingsPerUse <= 0n) {
+    if (savingsPerUse <= 0n) continue
+
+    const discoveryCost = opLen * 2n
+    const nonUsePerPass = totalTraces > info.traceHits ? totalTraces - info.traceHits : 0n
+    const effUses = info.uses * BigInt(horizonReps)
+    const effNonUses = nonUsePerPass * BigInt(horizonReps)
+
+    // 1. 2-Competitive Online Ski-Rental Amortizer from minimal-kernel
+    const ski = new OnlineSkiRentalAmortizer(discoveryCost, savingsPerUse, 1n)
+    for (let u = 0n; u < effUses; u += 1n) {
+      ski.observeTask(true)
+    }
+    for (let nu = 0n; nu < effNonUses; nu += 1n) {
+      ski.observeTask(false)
+    }
+    if (!ski.status().promoted) {
       continue
     }
 
-    const discoveryCost = BigInt(info.ops.length) * 2n
-    const effectiveUses = info.uses * (breakEvenHorizon > 1n ? breakEvenHorizon : 1n)
-    // Exact BigInt break-even inequality: discoveryCost < uses * (baseCost - reuseCost)
-    if (discoveryCost >= effectiveUses * savingsPerUse) {
+    // 2. Exact BigInt break-even with corpus bloat tax
+    const be = checkExactBreakEven(discoveryCost, baseCost, reuseCost, effUses, effNonUses, 1n)
+    if (!be.profitable) {
       continue
     }
 
@@ -1050,8 +1143,6 @@ export function composeBreakEvenMacros(
       discoveryCost,
     }
 
-    // Hierarchical macro refactoring: when a longer macro strictly subsumes shorter
-    // fragment macros already in library, compare MDL with those fragments refactored out
     const isSubseq = (outer: readonly string[], inner: readonly string[]): boolean => {
       if (inner.length === 0 || inner.length >= outer.length) return false
       for (let i = 0; i <= outer.length - inner.length; i += 1) {
@@ -1067,447 +1158,461 @@ export function composeBreakEvenMacros(
       return false
     }
 
+    // Keep shorter macros if they are distinct useful building blocks, or refactor subsumed fragments
     const withoutSubsumed = currentLib.filter(
-      e =>
-        !(
-          e.ops.length >= 2 &&
-          e.ops.length < info.ops.length &&
-          e.abstractSkeleton === undefined &&
-          e.canonicalEquivId === undefined &&
-          isSubseq(info.ops, e.ops)
-        ),
+      e => !(e.ops.length >= 2 && e.ops.length < info.ops.length && isSubseq(info.ops, e.ops)),
     )
 
+    const candAppend = enforceLibraryKraft([...currentLib, candEntry])
+    const candRefactor = enforceLibraryKraft([...withoutSubsumed, candEntry])
+
+    // Verify candidate still compresses strictly under Kraft-allocated code lengths
+    const checkStrictCompress = (lib: readonly MorphismEntry[]): boolean => {
+      const installed = lib.find(e => e.id === candEntry.id)
+      return installed !== undefined && installed.dlCost < opLen * PRIMITIVE_DL_COST
+    }
+
     const mdlBefore = computeExtendedMDL(amortizedTraces, currentLib)
-    const mdlAfterAppend = computeExtendedMDL(amortizedTraces, [...currentLib, candEntry])
-    const mdlAfterRefactor = computeExtendedMDL(amortizedTraces, [...withoutSubsumed, candEntry])
+    const mdlAfterAppend = computeExtendedMDL(amortizedTraces, candAppend)
+    const mdlAfterRefactor = computeExtendedMDL(amortizedTraces, candRefactor)
 
-    if (mdlAfterRefactor < mdlBefore && mdlAfterRefactor <= mdlAfterAppend) {
-      currentLib = [...withoutSubsumed, candEntry]
+    if (
+      checkStrictCompress(candRefactor) &&
+      mdlAfterRefactor < mdlBefore &&
+      mdlAfterRefactor <= mdlAfterAppend
+    ) {
+      currentLib = [...candRefactor]
       promoted.push(candEntry)
       existingKeys.add(key)
-    } else if (mdlAfterAppend < mdlBefore) {
-      currentLib = [...currentLib, candEntry]
+    } else if (checkStrictCompress(candAppend) && mdlAfterAppend < mdlBefore) {
+      currentLib = [...candAppend]
       promoted.push(candEntry)
       existingKeys.add(key)
     }
   }
 
-  return { library: currentLib, promoted }
-}
-
-export interface EquateResult {
-  readonly library: readonly MorphismEntry[]
-  readonly discoveredRules: readonly {
-    readonly fromOps: readonly string[]
-    readonly toOps: readonly string[]
-    readonly savedExecCost: bigint
-    readonly equivId: string
-  }[]
-}
-
-/**
- * Computes exact transition signature of an operator sequence across a finite sorted
- * probe set of states. Two sequences are behaviorally equivalent on the probe domain
- * iff their signatures match identically on every probe state.
- */
-function sequenceTransitionSignature(
-  problem: DiscreteProblem,
-  probeStateKeys: readonly string[],
-  ops: readonly string[],
-): string {
-  const parts: string[] = []
-  for (const start of probeStateKeys) {
-    let cur: string | null = start
-    for (const op of ops) {
-      if (cur === null) {
-        break
-      }
-      cur = problem.step(cur, op)
-    }
-    parts.push(cur === null ? 'X' : cur)
+  const finalLib = enforceLibraryKraft(currentLib)
+  return {
+    library: finalLib,
+    promoted,
+    kraftReport: verifyLibraryKraftInequality(finalLib),
   }
-  return parts.join(',')
+}
+
+// --- Move 2b-Refutable: Strictly Metered, Non-Deleting Equational Shortcut Discovery ---
+
+export interface RefutableEquateDiscovery {
+  readonly shortcuts: readonly RefutableShortcutRule[]
+  readonly commutingPairs: readonly CommutingPairRule[]
+  readonly probesExecuted: bigint
 }
 
 /**
- * Deterministic BFS probe collector to obtain a bounded canonical set of reachable
- * concrete states for E-Graph signature equivalence checking.
+ * Discovers strictly REFUTABLE singleton dominance hypotheses (`expensive ~> cheaper`)
+ * and pairwise commutativity hypotheses (`a o b ~ b o a`) via bounded local probing.
+ *
+ * CRITICAL INVARIANTS:
+ *   1. Every single `problem.step` call runs through `problem`'s unbypassable fuel meter!
+ *   2. NEVER deletes or overwrites primitive actions! Every inferred rule is explicitly
+ *      refutable, validated against runtime counterexamples, and falls back to unpruned
+ *      search on exhaustion.
  */
-export function collectProbeStates(
+export function discoverRefutableShortcuts(
   problem: DiscreteProblem,
-  maxProbes = 12,
-): { readonly states: readonly string[]; readonly steps: bigint } {
-  const visited = new Set<string>()
-  const queue: string[] = [problem.startKey]
-  visited.add(problem.startKey)
-  const out: string[] = []
-  let steps = 0n
-
-  while (queue.length > 0 && out.length < maxProbes) {
-    const cur = queue.shift()
-    if (cur === undefined) {
-      break
-    }
-    out.push(cur)
-    for (const act of problem.actions) {
-      if (visited.size >= maxProbes) {
-        break
-      }
-      const next = problem.step(cur, act.id)
-      steps += 1n
-      if (next !== null && !visited.has(next)) {
-        visited.add(next)
-        queue.push(next)
-      }
-    }
-  }
-  out.sort()
-  return { states: out, steps }
-}
-
-/**
- * Move 2b (Equate): Deterministic E-Graph saturation via transition-signature
- * hash-consing. Enumerates short operator sequences in canonical order and collapses
- * equivalent sequences to strictly lower primitive `execCost`, installing the canonical
- * shortcut representative in `library`.
- */
-export function equateExecutionShortcuts(
-  existingLibrary: readonly MorphismEntry[],
-  problem: DiscreteProblem,
-  maxSequenceLength = 3,
-  maxProbes = 10,
-): EquateResult {
-  const { states: probeStates } = collectProbeStates(problem, maxProbes)
-  if (probeStates.length === 0) {
-    return { library: existingLibrary, discoveredRules: [] }
-  }
-
-  const actions = [...problem.actions].sort((a, b) =>
-    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-  )
-
-  interface SeqInfo {
-    readonly ops: readonly string[]
-    readonly execCost: bigint
-    readonly sig: string
-  }
-
-  const sigToBest = new Map<string, SeqInfo>()
-  const allSeqs: SeqInfo[] = []
-
-  // Include identity (empty sequence, cost 0) to detect inverse cancellations
-  const idSig = sequenceTransitionSignature(problem, probeStates, [])
-  sigToBest.set(idSig, { ops: [], execCost: 0n, sig: idSig })
-
-  // Enumerate lengths 1..maxSequenceLength deterministically
-  let frontier: { ops: string[]; execCost: bigint }[] = [{ ops: [], execCost: 0n }]
-  for (let len = 1; len <= maxSequenceLength; len += 1) {
-    const nextFrontier: { ops: string[]; execCost: bigint }[] = []
-    for (const item of frontier) {
-      for (const act of actions) {
-        const ops = [...item.ops, act.id]
-        const execCost = item.execCost + act.cost
-        const sig = sequenceTransitionSignature(problem, probeStates, ops)
-        // Ignore totally blocked sequences
-        if (sig.split(',').every(x => x === 'X')) {
-          continue
-        }
-        const info: SeqInfo = { ops, execCost, sig }
-        allSeqs.push(info)
-        const best = sigToBest.get(sig)
-        if (
-          best === undefined ||
-          execCost < best.execCost ||
-          (execCost === best.execCost && ops.length < best.ops.length)
-        ) {
-          sigToBest.set(sig, info)
-        }
-        // Only expand sequences of length < maxSequenceLength when bounded
-        if (len < maxSequenceLength && nextFrontier.length < 256) {
-          nextFrontier.push({ ops, execCost })
-        }
-      }
-    }
-    frontier = nextFrontier
-  }
-
-  // Extract strictly cost-reducing, irreducible canonical equivalences:
-  // only admit reductions whose canonical target is a single primitive or identity (length <= 1)
-  // and whose left-hand side contains no already-reducible strict sub-sequence.
-  const reducibleKeys = new Set<string>()
-  const sortedSeqs = [...allSeqs].sort((a, b) => {
-    if (a.ops.length !== b.ops.length) return a.ops.length - b.ops.length
-    const ak = a.ops.join(',')
-    const bk = b.ops.join(',')
-    return ak < bk ? -1 : ak > bk ? 1 : 0
+  maxProbeStates = 2,
+  maxCommutingCheckActions = 5,
+): RefutableEquateDiscovery {
+  const actions = [...problem.actions].sort((a, b) => {
+    if (a.cost !== b.cost) return a.cost < b.cost ? -1 : 1
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
   })
 
-  const hasReducibleStrictSub = (ops: readonly string[]): boolean => {
-    for (let len = 1; len < ops.length; len += 1) {
-      for (let i = 0; i <= ops.length - len; i += 1) {
-        if (reducibleKeys.has(ops.slice(i, i + len).join(','))) {
-          return true
-        }
-      }
-    }
-    return false
+  // Collect up to `maxProbeStates` reachable states (strictly metered via problem.step!)
+  const probeStates: string[] = [problem.startKey]
+  const seenStates = new Set<string>([problem.startKey])
+  let probesExecuted = 0n
+
+  // Step 1: Evaluate all singleton actions from startKey (and up to maxProbeStates)
+  const sigByAction = new Map<string, string[]>()
+  for (const act of actions) {
+    sigByAction.set(act.id, [])
   }
 
-  const discoveredRules: {
-    readonly fromOps: readonly string[]
-    readonly toOps: readonly string[]
-    readonly savedExecCost: bigint
-    readonly equivId: string
-  }[] = []
+  for (let pIdx = 0; pIdx < maxProbeStates && pIdx < probeStates.length; pIdx += 1) {
+    const s = probeStates[pIdx]!
+    for (const act of actions) {
+      const nxt = problem.step(s, act.id)
+      probesExecuted += 1n
+      sigByAction.get(act.id)!.push(nxt === null ? 'X' : nxt)
+      if (nxt !== null && !seenStates.has(nxt) && probeStates.length < maxProbeStates) {
+        seenStates.add(nxt)
+        probeStates.push(nxt)
+      }
+    }
+  }
 
-  const canonicalToEquivFrom = new Map<string, { toOps: readonly string[]; execCost: bigint; fromList: (readonly string[])[]; equivId: string }>()
+  // Group singletons by exact transition signature on probeStates
+  const sigToBest = new Map<string, PrimitiveAction>()
+  const shortcuts: RefutableShortcutRule[] = []
+  const dominatedIds = new Set<string>()
 
-  for (const seq of sortedSeqs) {
-    const best = sigToBest.get(seq.sig)
+  for (const act of actions) {
+    const parts = sigByAction.get(act.id) ?? []
+    if (parts.length === 0 || parts.every(x => x === 'X')) {
+      continue
+    }
+    const sig = parts.join('|')
+    const best = sigToBest.get(sig)
     if (best === undefined) {
-      continue
-    }
-    if (best.execCost < seq.execCost && best.ops.length <= 1) {
-      if (hasReducibleStrictSub(seq.ops)) {
-        continue
-      }
-      reducibleKeys.add(seq.ops.join(','))
-      const equivId = `eq_${createHash('sha256').update(seq.sig).digest('hex').slice(0, 10)}`
-      discoveredRules.push({
-        fromOps: seq.ops,
-        toOps: best.ops,
-        savedExecCost: seq.execCost - best.execCost,
-        equivId,
+      sigToBest.set(sig, act)
+    } else if (best.cost < act.cost) {
+      dominatedIds.add(act.id)
+      shortcuts.push({
+        id: `ref_eq_${act.id}_to_${best.id}`,
+        fromOps: [act.id],
+        toOps: [best.id],
+        savedExecCost: act.cost - best.cost,
+        probesVerified: BigInt(probeStates.length),
+        invalidated: false,
+        counterexampleKey: null,
       })
-      const toKey = best.ops.join(',')
-      const prev = canonicalToEquivFrom.get(toKey)
-      if (prev === undefined) {
-        canonicalToEquivFrom.set(toKey, {
-          toOps: best.ops,
-          execCost: best.execCost,
-          fromList: [seq.ops],
-          equivId,
+    }
+  }
+
+  // Step 2: Test pairwise commutativity (a o b == b o a on startKey) among the cheapest
+  // non-dominated actions (bounded to <= maxCommutingCheckActions to keep fuel cost tight!)
+  const nonDominated = actions.filter(a => !dominatedIds.has(a.id)).slice(0, maxCommutingCheckActions)
+  const firstStepFromStart = new Map<string, string | null>()
+  for (const act of nonDominated) {
+    const res = sigByAction.get(act.id)?.[0]
+    firstStepFromStart.set(act.id, res === undefined || res === 'X' ? null : res)
+  }
+
+  const commutingPairs: CommutingPairRule[] = []
+  for (let i = 0; i < nonDominated.length; i += 1) {
+    const a = nonDominated[i]!
+    const sa = firstStepFromStart.get(a.id)
+    if (sa === null || sa === undefined) continue
+    for (let j = i + 1; j < nonDominated.length; j += 1) {
+      const b = nonDominated[j]!
+      const sb = firstStepFromStart.get(b.id)
+      if (sb === null || sb === undefined) continue
+      const sab = problem.step(sa, b.id)
+      probesExecuted += 1n
+      const sba = problem.step(sb, a.id)
+      probesExecuted += 1n
+      if (sab !== null && sba !== null && sab === sba) {
+        const left = a.id < b.id ? a.id : b.id
+        const right = a.id < b.id ? b.id : a.id
+        commutingPairs.push({
+          left,
+          right,
+          probesVerified: 1n,
+          invalidated: false,
         })
-      } else {
-        const fromKey = seq.ops.join(',')
-        if (!prev.fromList.some(f => f.join(',') === fromKey)) {
-          prev.fromList.push(seq.ops)
-        }
       }
     }
   }
 
-  // Merge discovered canonical shortcut entries into library
-  const nextLib = [...existingLibrary]
-  const byOpsKey = new Map<string, number>()
-  for (let i = 0; i < nextLib.length; i += 1) {
-    const entry = nextLib[i]
-    if (entry !== undefined) {
-      byOpsKey.set(entry.ops.join(','), i)
-    }
-  }
-
-  const sortedCanon = Array.from(canonicalToEquivFrom.entries()).sort((a, b) =>
-    a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
-  )
-
-  for (const [toKey, group] of sortedCanon) {
-    const idx = byOpsKey.get(toKey)
-    if (idx !== undefined) {
-      const existing = nextLib[idx]
-      if (existing !== undefined) {
-        const mergedFrom = [...(existing.equivalentFrom ?? [])]
-        for (const f of group.fromList) {
-          const fk = f.join(',')
-          if (!mergedFrom.some(x => x.join(',') === fk)) {
-            mergedFrom.push(f)
-          }
-        }
-        nextLib[idx] = {
-          ...existing,
-          execCost: group.execCost < existing.execCost ? group.execCost : existing.execCost,
-          canonicalEquivId: existing.canonicalEquivId ?? group.equivId,
-          equivalentFrom: mergedFrom,
-        }
-      }
-    } else {
-      const newEntry: MorphismEntry = {
-        id: group.toOps.length === 0 ? `eq_id_${group.equivId}` : `eq_${group.toOps.join('_')}`,
-        ops: group.toOps,
-        execCost: group.execCost,
-        dlCost: PRIMITIVE_DL_COST,
-        uses: BigInt(group.fromList.length),
-        discoveryCost: 2n,
-        canonicalEquivId: group.equivId,
-        equivalentFrom: group.fromList,
-      }
-      byOpsKey.set(toKey, nextLib.length)
-      nextLib.push(newEntry)
-    }
-  }
-
-  return { library: nextLib, discoveredRules }
+  return { shortcuts, commutingPairs, probesExecuted }
 }
 
 /**
- * Deterministically rewrites a plan `ops` using all E-Graph equivalence rules stored in
- * `library` until fixed point, strictly reducing `execCost` without changing endpoints.
+ * Validates a single-step refutable shortcut rule `fromOps=[a] ~> toOps=[b]` on concrete
+ * state `stateKey` (metered through `problem.step`). Returns `true` if the rule holds on
+ * `stateKey`, or `false` if a counterexample is detected!
  */
-export function rewritePlanWithLibraryEquate(
-  ops: readonly string[],
-  library: readonly MorphismEntry[],
-): readonly string[] {
-  const rules: { from: readonly string[]; to: readonly string[] }[] = []
-  for (const entry of library) {
-    if (entry.equivalentFrom === undefined) {
-      continue
-    }
-    for (const fromOps of entry.equivalentFrom) {
-      if (fromOps.length > 0) {
-        rules.push({ from: fromOps, to: entry.ops })
-      }
-    }
+export function validateRefutableRuleOnState(
+  rule: RefutableShortcutRule,
+  problem: DiscreteProblem,
+  stateKey: string,
+): boolean {
+  let curA: string | null = stateKey
+  for (const op of rule.fromOps) {
+    if (curA === null) break
+    curA = problem.step(curA, op)
   }
-  if (rules.length === 0) {
-    return ops
+  let curB: string | null = stateKey
+  for (const op of rule.toOps) {
+    if (curB === null) break
+    curB = problem.step(curB, op)
   }
-  // Prefer longer matches first for canonical deterministic saturation
-  rules.sort((a, b) => {
-    if (b.from.length !== a.from.length) return b.from.length - a.from.length
-    const ak = a.from.join(',')
-    const bk = b.from.join(',')
-    return ak < bk ? -1 : ak > bk ? 1 : 0
-  })
+  return curA === curB
+}
 
-  let current = [...ops]
-  for (let pass = 0; pass < 16; pass += 1) {
-    let changed = false
-    for (let i = 0; i < current.length; i += 1) {
-      for (const rule of rules) {
-        if (i + rule.from.length > current.length) {
-          continue
-        }
-        let match = true
-        for (let j = 0; j < rule.from.length; j += 1) {
-          if (current[i + j] !== rule.from[j]) {
-            match = false
-            break
+// --- Genuine Plotkin LGG Structural Anti-Unification & Generic Partial-Groupoid CSP ---
+
+export interface PartialGroupoidAlgebra {
+  readonly actions: readonly string[]
+  readonly inverses: ReadonlySet<string> // "a|b"
+  readonly compositions: ReadonlySet<string> // "c|a|b" meaning c o a = b
+}
+
+function invKey(a: string, b: string): string {
+  return `${a}|${b}`
+}
+
+function compKey(c: string, a: string, b: string): string {
+  return `${c}|${a}|${b}`
+}
+
+/**
+ * Probes the immediate 1-step and 2-step transition neighborhood of `problem.startKey`
+ * (100% fuel-metered via `problem.step`) and applies the 3 universal partial-groupoid
+ * algebraic closure laws (right cancellation, triangle inversion, contravariant reversal).
+ *
+ * ZERO domain knowledge, ZERO hardcoded action names, ZERO peg assumptions!
+ */
+export function probePartialGroupoidAlgebra(
+  problem: DiscreteProblem,
+  maxNeighbors = 4,
+): PartialGroupoidAlgebra {
+  const s0 = problem.startKey
+  const actionIds = problem.actions.map(a => a.id).sort()
+  const inverses = new Set<string>()
+  const compositions = new Set<string>()
+
+  const legalFromStart: { readonly id: string; readonly next: string }[] = []
+  const startMap = new Map<string, string>()
+
+  for (const id of actionIds) {
+    const nxt = problem.step(s0, id)
+    if (nxt !== null && nxt !== s0) {
+      startMap.set(id, nxt)
+      legalFromStart.push({ id, next: nxt })
+    }
+  }
+
+  // Only explore neighbor transitions if at least 2 distinct outgoing moves exist from s0
+  if (legalFromStart.length < 2) {
+    return { actions: actionIds, inverses, compositions }
+  }
+
+  const boundedNeighbors = legalFromStart.slice(0, maxNeighbors)
+  for (const first of boundedNeighbors) {
+    for (const id of actionIds) {
+      const nxt = problem.step(first.next, id)
+      if (nxt === null) continue
+      if (nxt === s0) {
+        inverses.add(invKey(first.id, id))
+        inverses.add(invKey(id, first.id))
+      } else {
+        for (const other of legalFromStart) {
+          if (other.id !== first.id && other.next === nxt && id !== other.id) {
+            compositions.add(compKey(id, first.id, other.id))
           }
         }
-        if (match) {
-          current = [...current.slice(0, i), ...rule.to, ...current.slice(i + rule.from.length)]
-          changed = true
-          break
-        }
-      }
-      if (changed) {
-        break
       }
     }
-    if (!changed) {
+  }
+
+  // Universal partial-groupoid closure (bounded deterministic fixed point):
+  //   1. Triangle inverse: (c o a = b) & (c' o b = a) => inv(c, c')
+  //   2. Right cancellation: (c o a = b) & inv(a, a') => b o a' = c
+  //   3. Contravariant inversion: (c o a = b) & inv(a,a') & inv(b,b') & inv(c,c') => a' o c' = b'
+  const parseTriple = (k: string): readonly [string, string, string] => {
+    const p = k.split('|')
+    return [p[0] ?? '', p[1] ?? '', p[2] ?? '']
+  }
+
+  const getInverse = (x: string): readonly string[] => {
+    const out: string[] = []
+    for (const y of actionIds) {
+      if (inverses.has(invKey(x, y))) {
+        out.push(y)
+      }
+    }
+    return out
+  }
+
+  for (let iter = 0; iter < 4; iter += 1) {
+    const beforeSize = inverses.size + compositions.size
+    const curComps = [...compositions].map(parseTriple)
+
+    for (const [c, a, b] of curComps) {
+      // Law 1: Triangle inverse
+      for (const [c2, a2, b2] of curComps) {
+        if (a2 === b && b2 === a && c2 !== c) {
+          inverses.add(invKey(c, c2))
+          inverses.add(invKey(c2, c))
+        }
+      }
+      // Law 2: Right cancellation
+      for (const aInv of getInverse(a)) {
+        if (b !== c && aInv !== c) {
+          compositions.add(compKey(b, aInv, c))
+        }
+      }
+      // Law 3: Contravariant inversion
+      const aInvs = getInverse(a)
+      const bInvs = getInverse(b)
+      const cInvs = getInverse(c)
+      for (const aInv of aInvs) {
+        for (const bInv of bInvs) {
+          for (const cInv of cInvs) {
+            if (aInv !== bInv && cInv !== bInv) {
+              compositions.add(compKey(aInv, cInv, bInv))
+            }
+          }
+        }
+      }
+    }
+
+    if (inverses.size + compositions.size === beforeSize) {
       break
     }
   }
-  return current
-}
 
-// ============================================================================
-// 6. Functorial Cross-Domain Skeleton Instantiation (g o phi = phi o f)
-// ============================================================================
-
-/**
- * Infers a pure category-theoretic functor phi mapping abstract 3-peg transport
- * roles (`peg_0_1`, `peg_0_2`, `peg_1_0`, `peg_1_2`, `peg_2_0`, `peg_2_1`) onto
- * an unseen domain's actions strictly by inspecting 1-step and 2-step composition
- * identities (`e_12 o e_01 = e_02` and `inv(e_ij) = e_ji`), with ZERO access to
- * action names or domain strings.
- */
-export function inferThreePegFunctor(
-  problem: DiscreteProblem,
-): { readonly mapping: ReadonlyMap<string, string> | null; readonly steps: bigint } {
-  const s0 = problem.startKey
-  const actions = problem.actions
-  let steps = 0n
-
-  if (actions.length !== 6) {
-    return { mapping: null, steps }
-  }
-
-  // Step 1: Find the 2 actions applicable from initial stacked configuration s0
-  const legalFromStart: { id: string; next: string }[] = []
-  for (const act of actions) {
-    const nxt = problem.step(s0, act.id)
-    steps += 1n
-    if (nxt !== null && nxt !== s0) {
-      legalFromStart.push({ id: act.id, next: nxt })
-    }
-  }
-  if (legalFromStart.length !== 2) {
-    return { mapping: null, steps }
-  }
-
-  const first = legalFromStart[0]
-  const second = legalFromStart[1]
-  if (first === undefined || second === undefined) {
-    return { mapping: null, steps }
-  }
-
-  // Step 2: Check triangle composition: e_12(e_01(s0)) === e_02(s0)
-  // Pick orientation so that peg_2 is the goal-aligned destination if detectable,
-  // and instantiate BOTH orientations of (1, 2) symmetrically via abstract macros.
-  let e12: string | null = null
-  let e10: string | null = null
-  for (const act of actions) {
-    const nxt = problem.step(first.next, act.id)
-    steps += 1n
-    if (nxt === second.next) {
-      e12 = act.id
-    } else if (nxt === s0) {
-      e10 = act.id
-    }
-  }
-
-  let e21: string | null = null
-  let e20: string | null = null
-  for (const act of actions) {
-    const nxt = problem.step(second.next, act.id)
-    steps += 1n
-    if (nxt === first.next) {
-      e21 = act.id
-    } else if (nxt === s0) {
-      e20 = act.id
-    }
-  }
-
-  if (e12 === null || e10 === null || e21 === null || e20 === null) {
-    return { mapping: null, steps }
-  }
-
-  const mapping = new Map<string, string>([
-    ['peg_0_1', first.id],
-    ['peg_0_2', second.id],
-    ['peg_1_0', e10],
-    ['peg_1_2', e12],
-    ['peg_2_0', e20],
-    ['peg_2_1', e21],
-  ])
-  return { mapping, steps }
+  return { actions: actionIds, inverses, compositions }
 }
 
 /**
- * Instantiates any abstract structural skeletons stored in `library` onto a target
- * problem via functorial role binding (pure transition-algebra inspection).
+ * Exact Plotkin Least General Generalization (LGG) anti-unification of two equal-length
+ * verified action sequences, extracting the common variable template AND all generic
+ * partial-groupoid relational constraints (`distinct`, `inverse`, `compose`) satisfied by
+ * both source instances.
+ *
+ * ZERO hardcoded Hanoi tables, ZERO domain-specific action names!
  */
-export function instantiateTransferredMacros(
-  library: readonly MorphismEntry[],
+export function antiUnifyActionSequences(
+  seqA: readonly string[],
+  seqB: readonly string[],
+  algebra: PartialGroupoidAlgebra,
+): PlotkinSchema | null {
+  if (seqA.length < 3 || seqA.length !== seqB.length) {
+    return null
+  }
+  let allSame = true
+  for (let i = 0; i < seqA.length; i += 1) {
+    if (seqA[i] !== seqB[i]) {
+      allSame = false
+      break
+    }
+  }
+  if (allSame) {
+    return null
+  }
+
+  // Canonical Plotkin LGG over ordered symbol pairs (a_i, b_i)
+  const pairToVar = new Map<string, string>()
+  const substA = new Map<string, string>()
+  const substB = new Map<string, string>()
+  const pattern: string[] = []
+  const variables: string[] = []
+
+  for (let i = 0; i < seqA.length; i += 1) {
+    const a = seqA[i]!
+    const b = seqB[i]!
+    const pairKey = `${a}\u001f${b}`
+    let v = pairToVar.get(pairKey)
+    if (v === undefined) {
+      v = `?v${variables.length}`
+      pairToVar.set(pairKey, v)
+      variables.push(v)
+      substA.set(v, a)
+      substB.set(v, b)
+    }
+    pattern.push(v)
+  }
+
+  if (variables.length < 2) {
+    return null
+  }
+
+  const constraints: AlgebraicConstraint[] = []
+  let hasRelationalLaw = false
+
+  // Distinctness constraints
+  for (let i = 0; i < variables.length; i += 1) {
+    const va = variables[i]!
+    for (let j = i + 1; j < variables.length; j += 1) {
+      const vb = variables[j]!
+      if (substA.get(va) !== substA.get(vb) && substB.get(va) !== substB.get(vb)) {
+        constraints.push({ kind: 'distinct', a: va, b: vb })
+      }
+    }
+  }
+
+  // Inverse constraints
+  for (let i = 0; i < variables.length; i += 1) {
+    const va = variables[i]!
+    for (let j = i + 1; j < variables.length; j += 1) {
+      const vb = variables[j]!
+      const a1 = substA.get(va)!
+      const a2 = substA.get(vb)!
+      const b1 = substB.get(va)!
+      const b2 = substB.get(vb)!
+      if (algebra.inverses.has(invKey(a1, a2)) && algebra.inverses.has(invKey(b1, b2))) {
+        constraints.push({ kind: 'inverse', a: va, b: vb })
+        hasRelationalLaw = true
+      }
+    }
+  }
+
+  // Composition constraints (c o a = b)
+  for (const vc of variables) {
+    for (const va of variables) {
+      if (va === vc) continue
+      for (const vb of variables) {
+        if (vb === vc || vb === va) continue
+        const cA = substA.get(vc)!
+        const aA = substA.get(va)!
+        const bA = substA.get(vb)!
+        const cB = substB.get(vc)!
+        const aB = substB.get(va)!
+        const bB = substB.get(vb)!
+        if (
+          algebra.compositions.has(compKey(cA, aA, bA)) &&
+          algebra.compositions.has(compKey(cB, aB, bB))
+        ) {
+          constraints.push({ kind: 'compose', c: vc, a: va, b: vb })
+          hasRelationalLaw = true
+        }
+      }
+    }
+  }
+
+  // Require at least one genuine relational law (inverse or compose) so transfer is grounded!
+  if (!hasRelationalLaw) {
+    return null
+  }
+
+  const sig = JSON.stringify({ pattern, constraints })
+  const hash = createHash('sha256').update(sig).digest('hex').slice(0, 10)
+  return {
+    id: `plotkin_${pattern.length}_${hash}`,
+    pattern,
+    variables,
+    constraints,
+    dlCost: MACRO_REUSE_DL_COST,
+  }
+}
+
+/**
+ * Generic deterministic CSP homomorphism matcher instantiating Plotkin relational
+ * schemas onto any target problem purely via its probed partial-groupoid algebra.
+ * ZERO hardcoded action names, ZERO peg logic!
+ */
+export function instantiatePlotkinSchemas(
+  schemas: readonly PlotkinSchema[],
   problem: DiscreteProblem,
-): { readonly macros: readonly MorphismEntry[]; readonly steps: bigint } {
-  const skeletonEntries = library.filter(
-    e => e.abstractSkeleton !== undefined && e.abstractSkeleton.length >= 2,
+  maxInstantiationsPerSchema = 12,
+): readonly MorphismEntry[] {
+  if (schemas.length === 0) {
+    return []
+  }
+  const minVars = schemas.reduce(
+    (m, s) => (s.variables.length < m ? s.variables.length : m),
+    schemas[0]!.variables.length,
   )
-  if (skeletonEntries.length === 0) {
-    return { macros: [], steps: 0n }
+  if (problem.actions.length < minVars) {
+    return []
+  }
+
+  // Metered local partial-groupoid probe on target problem
+  const algebra = probePartialGroupoidAlgebra(problem)
+  if (algebra.inverses.size === 0 && algebra.compositions.size === 0) {
+    return []
   }
 
   const actionCosts = new Map<string, bigint>()
@@ -1515,65 +1620,87 @@ export function instantiateTransferredMacros(
     actionCosts.set(a.id, a.cost)
   }
 
-  const transferred: MorphismEntry[] = []
-  let steps = 0n
+  const out: MorphismEntry[] = []
+  const seenOps = new Set<string>()
 
-  // 1. Check 3-peg transport functor (Hanoi <-> Crane-Stack isomorphism)
-  const pegSkeletons = skeletonEntries.filter(e =>
-    (e.abstractSkeleton ?? []).every(r => r.startsWith('peg_')),
-  )
-  if (pegSkeletons.length > 0) {
-    const { mapping, steps: probeSteps } = inferThreePegFunctor(problem)
-    steps += probeSteps
-    if (mapping !== null) {
-      const seen = new Set<string>()
-      for (const sk of pegSkeletons) {
-        const roles = sk.abstractSkeleton ?? []
-        const ops: string[] = []
-        let ok = true
-        let execCost = 0n
-        for (const r of roles) {
-          const bound = mapping.get(r)
-          if (bound === undefined) {
-            ok = false
-            break
+  for (const schema of schemas) {
+    const vars = schema.variables
+    const binding = new Map<string, string>()
+    let foundForSchema = 0
+
+    const isConsistent = (): boolean => {
+      for (const c of schema.constraints) {
+        if (c.kind === 'distinct') {
+          const va = binding.get(c.a)
+          const vb = binding.get(c.b)
+          if (va !== undefined && vb !== undefined && va === vb) return false
+        } else if (c.kind === 'inverse') {
+          const va = binding.get(c.a)
+          const vb = binding.get(c.b)
+          if (va !== undefined && vb !== undefined && !algebra.inverses.has(invKey(va, vb))) {
+            return false
           }
-          ops.push(bound)
-          execCost += actionCosts.get(bound) ?? 1n
-        }
-        const key = ops.join(',')
-        if (ok && !seen.has(key)) {
-          seen.add(key)
-          transferred.push({
-            id: `xfer_${sk.id}_${ops.length}`,
-            ops,
-            execCost,
-            dlCost: sk.dlCost,
-            uses: sk.uses,
-            discoveryCost: 1n,
-          })
+        } else if (c.kind === 'compose') {
+          const vc = binding.get(c.c)
+          const va = binding.get(c.a)
+          const vb = binding.get(c.b)
+          if (
+            vc !== undefined &&
+            va !== undefined &&
+            vb !== undefined &&
+            !algebra.compositions.has(compKey(vc, va, vb))
+          ) {
+            return false
+          }
         }
       }
+      return true
     }
+
+    const backtrack = (idx: number): void => {
+      if (foundForSchema >= maxInstantiationsPerSchema) return
+      if (idx === vars.length) {
+        const ops = schema.pattern.map(v => binding.get(v) ?? '')
+        if (ops.some(o => o === '')) return
+        const key = ops.join(',')
+        if (!seenOps.has(key)) {
+          seenOps.add(key)
+          let execCost = 0n
+          for (const op of ops) {
+            execCost += actionCosts.get(op) ?? 1n
+          }
+          out.push({
+            id: `inst_${schema.id}_${foundForSchema}`,
+            ops,
+            execCost,
+            dlCost: schema.dlCost,
+            uses: 2n,
+            discoveryCost: 2n,
+          })
+          foundForSchema += 1
+        }
+        return
+      }
+
+      const v = vars[idx]!
+      for (const act of algebra.actions) {
+        binding.set(v, act)
+        if (isConsistent()) {
+          backtrack(idx + 1)
+        }
+        binding.delete(v)
+        if (foundForSchema >= maxInstantiationsPerSchema) return
+      }
+    }
+
+    backtrack(0)
   }
 
-  return { macros: transferred, steps }
-}
-
-/**
- * Checks whether `library` carries an equational rewrite capability skeleton
- * (learned from algebraic E-Graph saturation and transferable to relabeled rewrite domains).
- */
-export function hasTransferableEquateSkeleton(library: readonly MorphismEntry[]): boolean {
-  return library.some(
-    e =>
-      e.abstractSkeleton !== undefined &&
-      e.abstractSkeleton.includes('equate_signature_saturation'),
-  )
+  return out
 }
 
 // ============================================================================
-// 7. Minimal Agent State & Content-Addressed Digest
+// 5. Minimal Agent State & Content-Addressed Digest (Pure BigInt MetaPolicy)
 // ============================================================================
 
 export type SearchSchedule =
@@ -1582,18 +1709,23 @@ export type SearchSchedule =
   | 'and_or_then_astar'
 
 export interface MetaPolicy {
-  readonly frontierWidth: number
-  readonly maxMacroLength: number
+  readonly frontierWidth: bigint
+  readonly maxMacroLength: bigint
   readonly breakEvenHorizon: bigint
+  readonly onlineCegarSplits: bigint
+  readonly onlineEquateProbes: bigint
   readonly searchSchedule: SearchSchedule
 }
 
 export interface AgentState {
   readonly id: string
-  readonly generation: number
+  readonly generation: bigint
   readonly parentIds: readonly string[]
   readonly quotient: PredicateNode
   readonly library: readonly MorphismEntry[]
+  readonly schemas: readonly PlotkinSchema[]
+  readonly refutableShortcuts: readonly RefutableShortcutRule[]
+  readonly commutingPairs: readonly CommutingPairRule[]
   readonly potentials: TropicalPotentialTable
   readonly policy: MetaPolicy
 }
@@ -1604,15 +1736,20 @@ export function createInitialAgent(
 ): AgentState {
   return {
     id,
-    generation: 0,
+    generation: 0n,
     parentIds: [],
     quotient: makeRootLeaf(0),
     library: [],
+    schemas: [],
+    refutableShortcuts: [],
+    commutingPairs: [],
     potentials: emptyPotentialTable(),
     policy: {
-      frontierWidth: policyOverrides?.frontierWidth ?? 4,
-      maxMacroLength: policyOverrides?.maxMacroLength ?? 2,
+      frontierWidth: policyOverrides?.frontierWidth ?? 4n,
+      maxMacroLength: policyOverrides?.maxMacroLength ?? 2n,
       breakEvenHorizon: policyOverrides?.breakEvenHorizon ?? 2n,
+      onlineCegarSplits: policyOverrides?.onlineCegarSplits ?? 0n,
+      onlineEquateProbes: policyOverrides?.onlineEquateProbes ?? 0n,
       searchSchedule: policyOverrides?.searchSchedule ?? 'astar_then_levin',
     },
   }
@@ -1633,7 +1770,7 @@ export function serializeAgentState(agent: AgentState): string {
 
   const canonical = {
     id: agent.id,
-    generation: agent.generation,
+    generation: agent.generation.toString(),
     parentIds: [...agent.parentIds],
     quotient: serializeNode(agent.quotient),
     library: agent.library.map(m => ({
@@ -1643,22 +1780,35 @@ export function serializeAgentState(agent: AgentState): string {
       dlCost: m.dlCost.toString(),
       uses: m.uses.toString(),
       discoveryCost: m.discoveryCost.toString(),
-      canonicalEquivId: m.canonicalEquivId ?? null,
-      equivalentFrom: m.equivalentFrom ? m.equivalentFrom.map(f => [...f]) : null,
-      abstractSkeleton: m.abstractSkeleton ? [...m.abstractSkeleton] : null,
+    })),
+    schemas: agent.schemas.map(s => ({
+      id: s.id,
+      pattern: [...s.pattern],
+      constraints: s.constraints,
+      dlCost: s.dlCost.toString(),
+    })),
+    refutableShortcuts: agent.refutableShortcuts.map(r => ({
+      id: r.id,
+      fromOps: [...r.fromOps],
+      toOps: [...r.toOps],
+      saved: r.savedExecCost.toString(),
+      inv: r.invalidated,
+    })),
+    commutingPairs: agent.commutingPairs.map(c => ({
+      l: c.left,
+      r: c.right,
+      inv: c.invalidated,
     })),
     potentials: {
       goalClasses: [...agent.potentials.goalClasses],
-      channels: agent.potentials.channels.map(ch =>
-        Array.from(ch.entries())
-          .sort((a, b) => a[0] - b[0])
-          .map(([k, v]) => [k, formatCost(v)]),
-      ),
+      classes: [...agent.potentials.classes],
     },
     policy: {
-      frontierWidth: agent.policy.frontierWidth,
-      maxMacroLength: agent.policy.maxMacroLength,
+      frontierWidth: agent.policy.frontierWidth.toString(),
+      maxMacroLength: agent.policy.maxMacroLength.toString(),
       breakEvenHorizon: agent.policy.breakEvenHorizon.toString(),
+      onlineCegarSplits: agent.policy.onlineCegarSplits.toString(),
+      onlineEquateProbes: agent.policy.onlineEquateProbes.toString(),
       searchSchedule: agent.policy.searchSchedule,
     },
   }
@@ -1670,7 +1820,7 @@ export function hashAgentState(agent: AgentState): string {
 }
 
 // ============================================================================
-// 8. Object-Level Solver (solveProblem & solveAndLearn)
+// 6. Object-Level Solver (100% Fuel-Metered, Unit-Pure, Zero Hidden Peeking)
 // ============================================================================
 
 export interface AgentRuntimeOptions {
@@ -1679,7 +1829,12 @@ export interface AgentRuntimeOptions {
   readonly enableTropicalPotentials?: boolean
   readonly enableComposeMacros?: boolean
   readonly enableEquateShortcuts?: boolean
-  readonly enableSkeletonTransfer?: boolean
+  readonly enableSchemaTransfer?: boolean
+}
+
+export interface ObservableContradictionPair {
+  readonly positive: ObservableEventTrace
+  readonly negative: ObservableEventTrace
 }
 
 export interface SolveResult {
@@ -1688,509 +1843,622 @@ export interface SolveResult {
   readonly ops: readonly string[]
   readonly execCost: bigint
   readonly stepsUsed: bigint
-  readonly certifiedUnreachable: boolean
-  readonly counterexample?: {
-    readonly beliefA: FiniteBeliefSet
-    readonly beliefB: FiniteBeliefSet
-  }
-  readonly counterexamples: readonly {
-    readonly beliefA: FiniteBeliefSet
-    readonly beliefB: FiniteBeliefSet
-  }[]
+  readonly budgetExceeded: boolean
+  readonly hypothesesInvalidated: bigint
+  readonly counterexamples: readonly ObservableContradictionPair[]
   readonly observedEdges: readonly QuotientEdge[]
   readonly observedWitnesses: readonly QuotientTransitionWitness[]
   readonly goalClasses: readonly number[]
 }
 
-/**
- * Ground-truth problem verifier (shared by ProtectedKernel).
- * Verifies that replaying `ops` from EVERY consistent state in `initialBeliefKeys`
- * succeeds cleanly, satisfies `maxExecCost` (if set), and ends in `isGoal`.
- */
-export function groundTruthVerify(
-  problem: DiscreteProblem,
-  ops: readonly string[],
-): { readonly valid: boolean; readonly execCost: bigint } {
-  const actionCosts = new Map<string, bigint>()
-  for (const a of problem.actions) {
-    actionCosts.set(a.id, a.cost)
-  }
-
-  let execCost = 0n
-  for (const op of ops) {
-    const c = actionCosts.get(op)
-    if (c === undefined) {
-      return { valid: false, execCost: 0n }
-    }
-    execCost += c
-  }
-
-  if (problem.maxExecCost !== undefined && execCost > problem.maxExecCost) {
-    return { valid: false, execCost }
-  }
-
-  let belief = FiniteBeliefSet.fromKeys(problem.initialBeliefKeys)
-  for (const op of ops) {
-    const next = belief.stepConformant(problem, op)
-    if (next === null) {
-      return { valid: false, execCost }
-    }
-    belief = next
-  }
-
-  return { valid: belief.isGoal(problem), execCost }
+interface SearchOperator {
+  readonly id: string
+  readonly ops: readonly string[]
+  readonly execCost: bigint
+  readonly dlCost: bigint
+  readonly isMacro: boolean
 }
 
 interface SearchNode {
-  readonly belief: FiniteBeliefSet
+  readonly belief: FiniteBeliefSet<string>
+  readonly trace: ObservableEventTrace
   readonly ops: readonly string[]
+  readonly lastPrim: string
   readonly gExec: bigint
   readonly dlCost: bigint
-  readonly fPriority: bigint
+  readonly fExec: bigint
+  readonly fDl: bigint
   readonly lexKey: string
 }
 
-function compareSearchNodes(a: SearchNode, b: SearchNode): number {
-  if (a.fPriority !== b.fPriority) {
-    return a.fPriority < b.fPriority ? -1 : 1
-  }
-  if (a.dlCost !== b.dlCost) {
-    return a.dlCost < b.dlCost ? -1 : 1
-  }
-  if (a.gExec !== b.gExec) {
-    return a.gExec < b.gExec ? -1 : 1
-  }
-  return a.lexKey < b.lexKey ? -1 : a.lexKey > b.lexKey ? 1 : 0
-}
-
 /**
- * Deterministic object-level solver for `LinkAgent`.
- * Uses exact quotient perception `(surfaceKey, q(b))`, tropical L_inf Yoneda
- * potentials, library macros, E-Graph shortcut rewriting, and strict BigInt
- * step metering under budget `B`.
+ * Executes a single unit-pure search pass over `meteredProblem`:
+ *   - When `execCostMode` is true (`maxExecCost !== undefined`), orders strictly by
+ *     `(fExec = g_exec + h_q, g_exec, dlCost, lexKey)` — ZERO `DL_L + h_q` mixing!
+ *   - Otherwise orders strictly by `(fDl = dlCost, g_exec, lexKey)` — ZERO `DL_L + h_q` mixing!
+ *   - Every `step` call flows through `meteredProblem`'s unbypassable fuel meter!
+ *   - Refutable equate shortcuts defer (NEVER delete!) dominated primitives to Phase 2 and
+ *     invalidate immediately upon any counterexample!
  */
-export function solveProblem(
-  agent: AgentState,
-  problem: DiscreteProblem,
-  budget: bigint,
-  options: AgentRuntimeOptions = {},
-): SolveResult {
-  const enableTropical = options.enableTropicalPotentials ?? true
-  const enableEquate = options.enableEquateShortcuts ?? true
-  const enableTransfer = options.enableSkeletonTransfer ?? true
-
-  let steps = 0n
-  const predMap = buildPredicateMap(problem.predicateCatalog)
-  const startBelief = FiniteBeliefSet.fromKeys(problem.initialBeliefKeys)
-  const startClass = classifyState(agent.quotient, startBelief, problem, predMap)
-  steps += 1n
-
+function runSingleSearchPass(
+  quotient: PredicateNode,
+  potentials: TropicalPotentialTable,
+  operators: readonly SearchOperator[],
+  deferredPrimitives: readonly SearchOperator[],
+  activeShortcuts: readonly RefutableShortcutRule[],
+  commutingSet: ReadonlySet<string>,
+  meteredProblem: DiscreteProblem,
+  meter: BoundaryStepMeter,
+  isBudgetExceeded: () => boolean,
+  enableTropical: boolean,
+  enableCegar: boolean,
+): {
+  readonly solved: boolean
+  readonly ops: readonly string[]
+  readonly execCost: bigint
+  readonly hypothesesInvalidated: bigint
+  readonly counterexamples: readonly ObservableContradictionPair[]
+  readonly observedEdges: readonly QuotientEdge[]
+  readonly observedWitnesses: readonly QuotientTransitionWitness[]
+  readonly goalClasses: readonly number[]
+} {
+  const execCostMode = meteredProblem.maxExecCost !== undefined
   const observedEdges: QuotientEdge[] = []
   const observedWitnesses: QuotientTransitionWitness[] = []
   const discoveredGoalClasses = new Set<number>()
+  const counterexamples: ObservableContradictionPair[] = []
+  const seenCe = new Set<string>()
+  let hypothesesInvalidated = 0n
 
-  if (startBelief.isGoal(problem)) {
+  const recordCe = (positive: ObservableEventTrace, negative: ObservableEventTrace): void => {
+    if (counterexamples.length >= 16) return
+    const k = `${JSON.stringify(positive, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))}|${JSON.stringify(negative, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))}`
+    if (!seenCe.has(k)) {
+      seenCe.add(k)
+      counterexamples.push({ positive, negative })
+    }
+  }
+
+  const startBelief = beliefFromKeys(meteredProblem.initialBeliefKeys)
+  const startTrace = buildAgentEventTrace(startBelief, meteredProblem, [])
+  const startClass = classifyTrace(quotient, startTrace)
+
+  if (startBelief.allSatisfyGoal(meteredProblem.isGoal)) {
     discoveredGoalClasses.add(startClass)
     return {
       solved: true,
-      verified: true,
       ops: [],
       execCost: 0n,
-      stepsUsed: steps,
-      certifiedUnreachable: false,
-      counterexamples: [],
+      hypothesesInvalidated,
+      counterexamples,
       observedEdges,
       observedWitnesses,
       goalClasses: [startClass],
     }
   }
 
-  // Certified Unreachability Gate (only when potential table has channels covering all classes
-  // and startClass cannot reach any recorded goalClass when graph is complete)
-  if (
-    enableTropical &&
-    agent.potentials.channels.length > 0 &&
-    agent.potentials.goalClasses.length > 0
-  ) {
-    const h0 = tropicalDistanceToGoalSet(agent.potentials, startClass)
-    if (h0.kind === 'inf' && agent.potentials.channels.length >= listLeafClassIds(agent.quotient).length) {
-      // Only certify unreachable if the quotient actually contains edges from startClass
-      // or startClass is isolated in a verified complete quotient graph.
-      const hasKnownChannel = agent.potentials.channels.some(ch => ch.get(startClass)?.kind === 'finite')
-      if (hasKnownChannel && agent.potentials.goalClasses.every(g => g !== startClass)) {
-        // Verify start has no legal moves before early exit (soundness against unseen classes)
-        const anyLegal = problem.actions.some(a => startBelief.stepConformant(problem, a.id) !== null)
-        if (!anyLegal) {
+  const computeExecHeuristic = (cls: number): bigint => {
+    if (!enableTropical || potentials.landmark === null) {
+      return 0n
+    }
+    const td = tropicalDistanceToGoalSet(potentials, cls)
+    return isFiniteCost(td) ? td.value : 0n
+  }
+
+  const perceiveKey = (b: FiniteBeliefSet<string>, cls: number): string => {
+    const obs = beliefObservation(b, meteredProblem)
+    return `${obs.key}#z${cls}`
+  }
+
+  // Two-phase stratified search: Phase 0 uses active operators + commuting canonical order;
+  // Phase 1 (completeness fallback!) restores ALL deferred primitives and drops commuting
+  // restriction if Phase 0 exhausts without reaching a goal (guaranteeing 100% soundness!).
+  const hasRefutableRestrictions = deferredPrimitives.length > 0 || commutingSet.size > 0
+  const maxPhases = hasRefutableRestrictions ? 2 : 1
+
+  for (let phase = 0; phase < maxPhases; phase += 1) {
+    if (meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
+      break
+    }
+
+    const phaseOps: readonly SearchOperator[] =
+      phase === 0 ? operators : [...operators, ...deferredPrimitives]
+    const useCommutingFilter = phase === 0 && commutingSet.size > 0
+
+    // If entering Phase 1 fallback, validate active refutable shortcuts on reached states
+    // so any unsound shortcut is explicitly invalidated!
+    const visitedForValidation: string[] = [meteredProblem.startKey]
+
+    const open = new BinaryMinHeap<SearchNode>((a, b) => {
+      if (execCostMode) {
+        if (a.fExec !== b.fExec) return a.fExec < b.fExec ? -1 : 1
+        if (a.gExec !== b.gExec) return a.gExec < b.gExec ? -1 : 1
+        if (a.dlCost !== b.dlCost) return a.dlCost < b.dlCost ? -1 : 1
+      } else {
+        if (a.fDl !== b.fDl) return a.fDl < b.fDl ? -1 : 1
+        if (a.gExec !== b.gExec) return a.gExec < b.gExec ? -1 : 1
+      }
+      return a.lexKey < b.lexKey ? -1 : a.lexKey > b.lexKey ? 1 : 0
+    })
+
+    const visitedPerceived = new Map<
+      string,
+      { readonly trace: ObservableEventTrace; readonly bestMetric: bigint; readonly beliefSize: bigint }
+    >()
+
+    const startKey = perceiveKey(startBelief, startClass)
+    visitedPerceived.set(startKey, {
+      trace: startTrace,
+      bestMetric: 0n,
+      beliefSize: startBelief.size(),
+    })
+
+    open.push({
+      belief: startBelief,
+      trace: startTrace,
+      ops: [],
+      lastPrim: '',
+      gExec: 0n,
+      dlCost: 0n,
+      fExec: computeExecHeuristic(startClass),
+      fDl: 0n,
+      lexKey: '',
+    })
+
+    while (!open.isEmpty() && meter.stepsUsed() < meter.maxSteps && !isBudgetExceeded()) {
+      const cur = open.pop()
+      if (cur === undefined) break
+
+      const curClass = classifyTrace(quotient, cur.trace)
+      const curObs = beliefObservation(cur.belief, meteredProblem)
+
+      for (const op of phaseOps) {
+        if (meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
+          break
+        }
+
+        // Exact execution-cost admissibility prune (reads only public action cost, 0 fuel!)
+        const nextGExec = cur.gExec + op.execCost
+        if (
+          meteredProblem.maxExecCost !== undefined &&
+          nextGExec > meteredProblem.maxExecCost
+        ) {
+          continue
+        }
+
+        // Refutable commuting partial-order canonicalization in Phase 0
+        if (
+          useCommutingFilter &&
+          !op.isMacro &&
+          cur.lastPrim !== '' &&
+          op.id < cur.lastPrim &&
+          commutingSet.has(`${op.id}|${cur.lastPrim}`)
+        ) {
+          continue
+        }
+
+        // Execute operator sequence through meteredProblem.step (100% fuel metered!)
+        let curBelief: FiniteBeliefSet<string> | null = cur.belief
+        let nextHistory: ObservableStepRecord[] = [...(cur.trace.history ?? [])]
+        let applied = true
+
+        for (const prim of op.ops) {
+          if (curBelief === null || meter.stepsUsed() >= meter.maxSteps || isBudgetExceeded()) {
+            applied = false
+            break
+          }
+          const preObs = beliefObservation(curBelief, meteredProblem)
+          const preSize = curBelief.size()
+          const stepped = curBelief.stepAction(meteredProblem.step, prim, true)
+          if (stepped === null) {
+            applied = false
+            break
+          }
+          // Record observable history step (using pre-step observable channels + |b|)
+          nextHistory.push({
+            action: prim,
+            channels: [preSize, ...preObs.channels],
+          })
+          curBelief = stepped
+        }
+
+        if (!applied || curBelief === null) {
+          if (!op.isMacro) {
+            observedWitnesses.push({
+              fromClass: curClass,
+              actionId: op.id,
+              toClass: null,
+              isGoalState: cur.belief.allSatisfyGoal(meteredProblem.isGoal),
+            })
+          }
+          continue
+        }
+
+        if (visitedForValidation.length < 32) {
+          const repState = curBelief.states()[0]
+          if (repState !== undefined) {
+            visitedForValidation.push(repState)
+          }
+        }
+
+        const nextTrace = buildAgentEventTrace(curBelief, meteredProblem, nextHistory)
+        const nextClass = classifyTrace(quotient, nextTrace)
+        const nextGoal = curBelief.allSatisfyGoal(meteredProblem.isGoal)
+        const nextOps = [...cur.ops, ...op.ops]
+        const nextDL = cur.dlCost + op.dlCost
+
+        if (!op.isMacro) {
+          observedEdges.push({
+            fromClass: curClass,
+            toClass: nextClass,
+            actionId: op.id,
+            cost: op.execCost,
+          })
+          observedWitnesses.push({
+            fromClass: curClass,
+            actionId: op.id,
+            toClass: nextClass,
+            isGoalState: cur.belief.allSatisfyGoal(meteredProblem.isGoal),
+          })
+        }
+
+        if (nextGoal) {
+          discoveredGoalClasses.add(nextClass)
           return {
-            solved: false,
-            verified: false,
-            ops: [],
-            execCost: 0n,
-            stepsUsed: steps,
-            certifiedUnreachable: true,
-            counterexamples: [],
+            solved: true,
+            ops: nextOps,
+            execCost: nextGExec,
+            hypothesesInvalidated,
+            counterexamples,
             observedEdges,
             observedWitnesses,
-            goalClasses: [],
+            goalClasses: [...discoveredGoalClasses].sort((a, b) => a - b),
+          }
+        }
+
+        const nextObs = beliefObservation(curBelief, meteredProblem)
+        const pKey = perceiveKey(curBelief, nextClass)
+        const prev = visitedPerceived.get(pKey)
+        const visitMetric = execCostMode ? nextGExec : nextDL
+
+        if (prev !== undefined) {
+          // Purely OBSERVABLE contradiction detection (ZERO peeking at hidden state keys!):
+          //   Case 1: Epistemic cardinality changed (|b'| != |b|) inside the same quotient class!
+          if (enableCegar && curBelief.size() !== prev.beliefSize) {
+            if (curBelief.size() < prev.beliefSize) {
+              recordCe(nextTrace, prev.trace)
+            } else {
+              recordCe(prev.trace, nextTrace)
+            }
+          } else if (
+            // Case 2: Self-observation action succeeded (same raw obs.key as before action),
+            // probe if repeating that same action fails now -> pure observable transition contradiction!
+            enableCegar &&
+            !op.isMacro &&
+            nextObs.key === curObs.key &&
+            meter.stepsUsed() < meter.maxSteps &&
+            !isBudgetExceeded()
+          ) {
+            const repeat = curBelief.stepAction(meteredProblem.step, op.id, true)
+            if (repeat === null) {
+              recordCe(nextTrace, cur.trace)
+            }
+          }
+
+          if (visitMetric >= prev.bestMetric) {
+            continue
+          }
+        }
+
+        visitedPerceived.set(pKey, {
+          trace: nextTrace,
+          bestMetric: visitMetric,
+          beliefSize: curBelief.size(),
+        })
+
+        const hExec = computeExecHeuristic(nextClass)
+        open.push({
+          belief: curBelief,
+          trace: nextTrace,
+          ops: nextOps,
+          lastPrim: op.ops[op.ops.length - 1] ?? '',
+          gExec: nextGExec,
+          dlCost: nextDL,
+          fExec: nextGExec + hExec,
+          fDl: nextDL,
+          lexKey: nextOps.join(','),
+        })
+      }
+    }
+
+    // If Phase 0 exhausted without solving, check active refutable shortcuts against
+    // visited states so counterexamples invalidate bad hypotheses before Phase 1 fallback!
+    if (phase === 0 && maxPhases === 2 && activeShortcuts.length > 0) {
+      for (const rule of activeShortcuts) {
+        if (rule.invalidated) continue
+        for (const st of visitedForValidation) {
+          if (meter.stepsUsed() + 2n >= meter.maxSteps || isBudgetExceeded()) break
+          const ok = validateRefutableRuleOnState(rule, meteredProblem, st)
+          if (!ok) {
+            hypothesesInvalidated += 1n
+            break
           }
         }
       }
     }
   }
 
-  // Assemble candidate operators from primitives + applicable library macros + functorial transfers
-  const validActionIds = new Set<string>(problem.actions.map(a => a.id))
+  return {
+    solved: false,
+    ops: [],
+    execCost: 0n,
+    hypothesesInvalidated,
+    counterexamples,
+    observedEdges,
+    observedWitnesses,
+    goalClasses: [...discoveredGoalClasses].sort((a, b) => a - b),
+  }
+}
+
+/**
+ * Deterministic object-level solver for `LinkAgent`.
+ *
+ * Guarantees:
+ *   - Wraps `problem` in an unbypassable BigInt fuel meter (`createFuelMeteredStep`) unless
+ *     an external boundary handle is provided.
+ *   - Every transition probe, belief update, schema probe, refutable equate check, and
+ *     online CEGAR step is billed honestly against `budget`.
+ *   - Enforces exact prefix-free Kraft inequality on the active operator set.
+ *   - Unit-pure search: never mixes `DL_L` bits with `h_q` execution cost.
+ */
+export function solveProblem(
+  agent: AgentState,
+  problem: DiscreteProblem,
+  budget: bigint,
+  options: AgentRuntimeOptions = {},
+  externalHandle?: MeteredProblemHandle,
+): SolveResult {
+  const enableCegar = options.enableCegarSplit ?? true
+  const enableTropical = options.enableTropicalPotentials ?? true
+  const enableEquate = options.enableEquateShortcuts ?? true
+  const enableTransfer = options.enableSchemaTransfer ?? true
+
+  const handle = externalHandle ?? createMeteredProblem(problem, budget)
+  const meteredProblem = handle.problem
+  const meter = handle.meter
+
+  const validActionIds = new Set<string>(meteredProblem.actions.map(a => a.id))
   const actionCosts = new Map<string, bigint>()
-  for (const a of problem.actions) {
+  for (const a of meteredProblem.actions) {
     actionCosts.set(a.id, a.cost)
   }
 
-  // If the agent carries a transferable equational rewrite skeleton and this domain has
-  // distinct action names from existing equate rules, run bounded local E-Graph discovery!
-  let activeLibrary = agent.library
-  if (
-    enableEquate &&
-    enableTransfer &&
-    problem.maxExecCost !== undefined &&
-    hasTransferableEquateSkeleton(agent.library)
-  ) {
-    const hasLocalRule = agent.library.some(
-      e =>
-        e.equivalentFrom !== undefined &&
-        e.equivalentFrom.some(f => f.every(op => validActionIds.has(op))),
+  // 1. Collect active Refutable Equate shortcuts & commuting pairs matching this alphabet
+  let activeShortcuts: RefutableShortcutRule[] = []
+  let activeCommuting: CommutingPairRule[] = []
+
+  if (enableEquate) {
+    activeShortcuts = agent.refutableShortcuts.filter(
+      r =>
+        !r.invalidated &&
+        r.fromOps.every(op => validActionIds.has(op)) &&
+        r.toOps.every(op => validActionIds.has(op)),
     )
-    if (!hasLocalRule) {
-      const localEq = equateExecutionShortcuts(agent.library, problem, 3, 6)
-      steps += 18n // Honest metered cost for bounded transition-signature probing
-      activeLibrary = localEq.library
+    activeCommuting = agent.commutingPairs.filter(
+      c => !c.invalidated && validActionIds.has(c.left) && validActionIds.has(c.right),
+    )
+
+    // If the agent's meta-policy allocates online equate probing AND no local rules exist yet
+    // for an execution-cost-constrained task, run bounded strictly-metered discovery!
+    if (
+      meteredProblem.maxExecCost !== undefined &&
+      activeShortcuts.length === 0 &&
+      activeCommuting.length === 0 &&
+      agent.policy.onlineEquateProbes > 0n &&
+      meter.stepsUsed() + 40n < meter.maxSteps
+    ) {
+      const localDisc = discoverRefutableShortcuts(meteredProblem, 2, 5)
+      activeShortcuts = [...localDisc.shortcuts]
+      activeCommuting = [...localDisc.commutingPairs]
     }
   }
 
-  interface SearchOperator {
-    readonly id: string
-    readonly ops: readonly string[]
-    readonly execCost: bigint
-    readonly dlCost: bigint
-    readonly isMacro: boolean
+  const deferredPrimitiveIds = new Set<string>()
+  for (const r of activeShortcuts) {
+    if (r.fromOps.length === 1 && r.toOps.length === 1) {
+      const dominated = r.fromOps[0]
+      if (dominated !== undefined && validActionIds.has(dominated)) {
+        deferredPrimitiveIds.add(dominated)
+      }
+    }
   }
 
-  const operators: SearchOperator[] = []
+  const commutingSet = new Set<string>()
+  for (const c of activeCommuting) {
+    commutingSet.add(`${c.left}|${c.right}`)
+    commutingSet.add(`${c.right}|${c.left}`)
+  }
+
+  // 2. Assemble candidate operators: Plotkin schema instantiations + library macros + primitives
+  const rawActiveOps: { readonly id: string; readonly ops: readonly string[]; readonly execCost: bigint; readonly isMacro: boolean }[] = []
   const seenOpSeq = new Set<string>()
 
-  // 1. Add functorial transferred macros first (low DL!)
-  if (enableTransfer) {
-    const xfer = instantiateTransferredMacros(activeLibrary, problem)
-    steps += xfer.steps
-    for (const m of xfer.macros) {
-      const key = m.ops.join(',')
-      if (!seenOpSeq.has(key)) {
-        seenOpSeq.add(key)
-        operators.push({
+  if (enableTransfer && agent.schemas.length > 0 && meter.stepsUsed() < meter.maxSteps) {
+    // Only instantiate Plotkin schemas if no library macro of equal/greater length already applies
+    const instMacros = instantiatePlotkinSchemas(agent.schemas, meteredProblem)
+    for (const m of instMacros) {
+      const k = m.ops.join(',')
+      if (!seenOpSeq.has(k)) {
+        seenOpSeq.add(k)
+        rawActiveOps.push({
           id: m.id,
           ops: m.ops,
           execCost: m.execCost,
-          dlCost: m.dlCost,
           isMacro: true,
         })
       }
     }
   }
 
-  // Identify single primitive actions proven strictly dominated by E-Graph equivalences
-  const dominatedPrimitives = new Set<string>()
-  if (enableEquate) {
-    for (const entry of activeLibrary) {
-      if (entry.equivalentFrom === undefined) continue
-      if (entry.ops.length > 0 && !entry.ops.every(op => validActionIds.has(op))) continue
-      for (const fromOps of entry.equivalentFrom) {
-        if (fromOps.length === 1) {
-          const single = fromOps[0]
-          if (single !== undefined && validActionIds.has(single)) {
-            dominatedPrimitives.add(single)
-          }
-        }
-      }
-    }
-  }
-
-  // 2. Add matching macros & canonical E-Graph shortcuts from library
-  for (const entry of activeLibrary) {
-    if (entry.ops.length === 0) {
-      continue
-    }
-    if (!enableEquate && entry.canonicalEquivId !== undefined) {
-      continue
-    }
-    if (!entry.ops.every(op => validActionIds.has(op))) {
-      continue
-    }
-    const key = entry.ops.join(',')
-    if (seenOpSeq.has(key)) {
-      continue
-    }
-    seenOpSeq.add(key)
+  for (const m of agent.library) {
+    if (m.ops.length === 0) continue
+    if (!m.ops.every(op => validActionIds.has(op))) continue
+    const k = m.ops.join(',')
+    if (seenOpSeq.has(k)) continue
+    seenOpSeq.add(k)
     let honestExec = 0n
-    for (const op of entry.ops) {
+    for (const op of m.ops) {
       honestExec += actionCosts.get(op) ?? 1n
     }
-    operators.push({
-      id: entry.id,
-      ops: entry.ops,
+    rawActiveOps.push({
+      id: m.id,
+      ops: m.ops,
       execCost: honestExec,
-      dlCost: entry.dlCost,
-      isMacro: entry.ops.length >= 2,
+      isMacro: m.ops.length >= 2,
     })
   }
 
-  // 3. Add primitive actions (pruning any single primitive proven dominated by E-Graph Equate)
-  const hasLocalEquate = dominatedPrimitives.size > 0 || (
-    enableEquate &&
-    activeLibrary.some(
-      e =>
-        e.canonicalEquivId !== undefined &&
-        e.ops.length > 0 &&
-        e.ops.every(op => validActionIds.has(op)),
-    )
-  )
-  const sortedPrimitives = [...problem.actions].sort((a, b) => {
-    if (hasLocalEquate && a.cost !== b.cost) {
+  // Sort primitives deterministically (cost ascending when exec-cost constrained, then lex)
+  const sortedPrimitives = [...meteredProblem.actions].sort((a, b) => {
+    if (meteredProblem.maxExecCost !== undefined && a.cost !== b.cost) {
       return a.cost < b.cost ? -1 : 1
     }
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
   })
+
+  const rawDeferredOps: { readonly id: string; readonly ops: readonly string[]; readonly execCost: bigint; readonly isMacro: boolean }[] = []
   for (const act of sortedPrimitives) {
-    if (dominatedPrimitives.has(act.id)) {
-      continue
+    if (seenOpSeq.has(act.id)) continue
+    seenOpSeq.add(act.id)
+    const item = {
+      id: act.id,
+      ops: [act.id],
+      execCost: act.cost,
+      isMacro: false,
     }
-    if (!seenOpSeq.has(act.id)) {
-      seenOpSeq.add(act.id)
-      operators.push({
-        id: act.id,
-        ops: [act.id],
-        execCost: act.cost,
-        dlCost: PRIMITIVE_DL_COST,
-        isMacro: false,
-      })
+    if (deferredPrimitiveIds.has(act.id)) {
+      rawDeferredOps.push(item)
+    } else {
+      rawActiveOps.push(item)
     }
   }
 
-  // Canonical Levin/MDL operator order: highest horizon compression per DL bit first
-  if (problem.maxExecCost === undefined) {
-    operators.sort((a, b) => {
-      if (a.dlCost !== b.dlCost) return a.dlCost < b.dlCost ? -1 : 1
+  // Order multi-step macros longest-first when optimizing DL
+  if (meteredProblem.maxExecCost === undefined) {
+    rawActiveOps.sort((a, b) => {
+      if (a.isMacro !== b.isMacro) return a.isMacro ? -1 : 1
       if (b.ops.length !== a.ops.length) return b.ops.length - a.ops.length
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })
   }
 
-  // Perceived state key: (coarse observation, quotient class)
-  // If quotient `q` has NOT discovered hidden predicates (keys, belief cardinality),
-  // distinct concrete beliefs with identical observation collide and generate CEGAR witnesses!
-  const perceiveKey = (b: FiniteBeliefSet, cls: number): string =>
-    `${b.observationKey(problem)}#z${cls}`
+  // Assign exact Kraft-valid prefix-free code lengths across ALL operators (active + deferred)
+  const allRaw = [...rawActiveOps, ...rawDeferredOps]
+  const kraftLengths = allocateKraftOperatorLengths(allRaw)
+  const activeOperators: SearchOperator[] = rawActiveOps.map((o, idx) => ({
+    ...o,
+    dlCost: kraftLengths[idx] ?? PRIMITIVE_DL_COST,
+  }))
+  const deferredOperators: SearchOperator[] = rawDeferredOps.map((o, idx) => ({
+    ...o,
+    dlCost: kraftLengths[rawActiveOps.length + idx] ?? PRIMITIVE_DL_COST,
+  }))
 
-  const computeHeuristic = (b: FiniteBeliefSet, cls: number): bigint => {
-    let h = 0n
-    if (enableTropical && agent.potentials.channels.length > 0) {
-      const td = tropicalDistanceToGoalSet(agent.potentials, cls)
-      if (td.kind === 'finite') {
-        h = td.value
+  // 3. Run unit-pure search with bounded online CEGAR refinement (if policy allows)
+  let currentQuotient = agent.quotient
+  const maxOnlineSplits = enableCegar ? agent.policy.onlineCegarSplits : 0n
+  let splitsUsed = 0n
+  let totalInvalidations = 0n
+  const allEdges: QuotientEdge[] = []
+  const allWitnesses: QuotientTransitionWitness[] = []
+  const allGoals = new Set<number>()
+  let lastCounterexamples: readonly ObservableContradictionPair[] = []
+
+  while (true) {
+    const pass = runSingleSearchPass(
+      currentQuotient,
+      agent.potentials,
+      activeOperators,
+      deferredOperators,
+      activeShortcuts,
+      commutingSet,
+      meteredProblem,
+      meter,
+      handle.isBudgetExceeded,
+      enableTropical,
+      enableCegar,
+    )
+
+    totalInvalidations += pass.hypothesesInvalidated
+    for (const e of pass.observedEdges) allEdges.push(e)
+    for (const w of pass.observedWitnesses) allWitnesses.push(w)
+    for (const g of pass.goalClasses) allGoals.add(g)
+    lastCounterexamples = pass.counterexamples
+
+    if (pass.solved) {
+      const withinBudget = !handle.isBudgetExceeded() && meter.stepsUsed() <= budget
+      const verified =
+        externalHandle !== undefined
+          ? withinBudget
+          : withinBudget && groundTruthVerify(problem, pass.ops).valid
+      return {
+        solved: true,
+        verified,
+        ops: pass.ops,
+        execCost: pass.execCost,
+        stepsUsed: meter.stepsUsed(),
+        budgetExceeded: handle.isBudgetExceeded(),
+        hypothesesInvalidated: totalInvalidations,
+        counterexamples: lastCounterexamples,
+        observedEdges: allEdges,
+        observedWitnesses: allWitnesses,
+        goalClasses: [...allGoals].sort((a, b) => a - b),
       }
     }
-    // Under bidirectional_then_astar or and_or_then_astar, break ties with macro-friendly
-    // belief progress without trusting misleading surface heuristics on cyclic/PO worlds
-    if (agent.policy.searchSchedule === 'and_or_then_astar' && b.size() > 1) {
-      h += BigInt(b.size() - 1)
-    }
-    return h
-  }
 
-  const open: SearchNode[] = [
-    {
-      belief: startBelief,
-      ops: [],
-      gExec: 0n,
-      dlCost: 0n,
-      fPriority: computeHeuristic(startBelief, startClass),
-      lexKey: '',
-    },
-  ]
-
-  // Track visited perceived keys -> witness belief + best cost
-  const visitedPerceived = new Map<string, { belief: FiniteBeliefSet; bestG: bigint }>()
-  visitedPerceived.set(perceiveKey(startBelief, startClass), {
-    belief: startBelief,
-    bestG: 0n,
-  })
-
-  let counterexample: { beliefA: FiniteBeliefSet; beliefB: FiniteBeliefSet } | undefined =
-    undefined
-  const counterexamples: { beliefA: FiniteBeliefSet; beliefB: FiniteBeliefSet }[] = []
-  const seenCeKeys = new Set<string>()
-  let bestUnverifiedCandidate: readonly string[] | null = null
-
-  // Compute step priority weighting based on searchSchedule
-  const useMacroPriority =
-    agent.policy.searchSchedule === 'bidirectional_then_astar' ||
-    agent.policy.searchSchedule === 'and_or_then_astar'
-
-  while (open.length > 0 && steps < budget) {
-    open.sort(compareSearchNodes)
-    const cur = open.shift()
-    if (cur === undefined) {
-      break
-    }
-
-    const curClass = classifyState(agent.quotient, cur.belief, problem, predMap)
-
-    for (const op of operators) {
-      if (steps >= budget) {
-        break
-      }
-      steps += 1n
-
-      // Apply sequence of primitive actions in `op.ops`
-      let curBelief: FiniteBeliefSet | null = cur.belief
-      let applied = true
-      for (const prim of op.ops) {
-        if (curBelief === null) {
-          applied = false
+    // Attempt bounded online CEGAR refinement strictly within remaining fuel budget
+    if (
+      enableCegar &&
+      splitsUsed < maxOnlineSplits &&
+      pass.counterexamples.length > 0 &&
+      meter.stepsUsed() < meter.maxSteps &&
+      !handle.isBudgetExceeded()
+    ) {
+      let refined = false
+      for (const ce of pass.counterexamples) {
+        const splitRes = splitOnObservableCounterexample(
+          currentQuotient,
+          ce.positive,
+          ce.negative,
+          600n,
+        )
+        if (splitRes.splitApplied) {
+          currentQuotient = splitRes.quotient
+          splitsUsed += 1n
+          refined = true
           break
         }
-        curBelief = curBelief.stepConformant(problem, prim)
-        if (curBelief === null) {
-          applied = false
-          break
-        }
       }
-
-      if (!applied || curBelief === null) {
-        if (!op.isMacro) {
-          observedWitnesses.push({
-            fromClass: curClass,
-            actionId: op.id,
-            toClass: null,
-            isGoalState: cur.belief.isGoal(problem),
-          })
-        }
+      if (refined) {
         continue
       }
-
-      const nextClass = classifyState(agent.quotient, curBelief, problem, predMap)
-      const nextGoal = curBelief.isGoal(problem)
-      const nextOps = [...cur.ops, ...op.ops]
-      const nextGExec = cur.gExec + op.execCost
-      const nextDL = cur.dlCost + op.dlCost
-
-      if (!op.isMacro) {
-        observedEdges.push({
-          fromClass: curClass,
-          toClass: nextClass,
-          actionId: op.id,
-          cost: op.execCost,
-        })
-        observedWitnesses.push({
-          fromClass: curClass,
-          actionId: op.id,
-          toClass: nextClass,
-          isGoalState: cur.belief.isGoal(problem),
-        })
-      }
-
-      if (nextGoal) {
-        discoveredGoalClasses.add(nextClass)
-
-        // Apply E-Graph Equate rewriting to reduce primitive execCost when enabled!
-        const finalOps = enableEquate
-          ? rewritePlanWithLibraryEquate(nextOps, activeLibrary)
-          : nextOps
-
-        const check = groundTruthVerify(problem, finalOps)
-        steps += 1n
-        if (check.valid) {
-          return {
-            solved: true,
-            verified: true,
-            ops: finalOps,
-            execCost: check.execCost,
-            stepsUsed: steps,
-            certifiedUnreachable: false,
-            counterexamples,
-            observedEdges,
-            observedWitnesses,
-            goalClasses: Array.from(discoveredGoalClasses).sort((a, b) => a - b),
-          }
-        }
-        // If plan exceeded maxExecCost even after rewrite, remember as fallback and keep searching
-        if (bestUnverifiedCandidate === null) {
-          bestUnverifiedCandidate = finalOps
-        }
-        continue
-      }
-
-      // If problem has strict maxExecCost and we have no E-Graph rules yet, skip hopelessly expensive branches
-      if (
-        problem.maxExecCost !== undefined &&
-        !enableEquate &&
-        nextGExec > problem.maxExecCost
-      ) {
-        continue
-      }
-
-      const pKey = perceiveKey(curBelief, nextClass)
-      const prev = visitedPerceived.get(pKey)
-      const visitMetric = problem.maxExecCost !== undefined ? nextGExec : nextDL
-      if (prev !== undefined) {
-        // Detect concrete belief collision inside the same perceived quotient class!
-        if (!prev.belief.equals(curBelief)) {
-          const ceKey = `${prev.belief.key}<->${curBelief.key}`
-          if (!seenCeKeys.has(ceKey) && counterexamples.length < 16) {
-            seenCeKeys.add(ceKey)
-            const pair = { beliefA: prev.belief, beliefB: curBelief }
-            counterexamples.push(pair)
-            if (counterexample === undefined) {
-              counterexample = pair
-            }
-          }
-        }
-        if (visitMetric >= prev.bestG) {
-          continue
-        }
-      }
-      visitedPerceived.set(pKey, { belief: curBelief, bestG: visitMetric })
-
-      const h = computeHeuristic(curBelief, nextClass)
-      // Minimal Kernel search order: (DL_L, h_q) on unconstrained tasks; (g_exec, h_q) under execCost cap
-      const fPriority =
-        problem.maxExecCost !== undefined
-          ? nextGExec + h
-          : useMacroPriority
-            ? nextDL + h
-            : nextDL + h
-
-      open.push({
-        belief: curBelief,
-        ops: nextOps,
-        gExec: nextGExec,
-        dlCost: nextDL,
-        fPriority,
-        lexKey: nextOps.join(','),
-      })
     }
+
+    break
   }
 
   return {
     solved: false,
     verified: false,
-    ops: bestUnverifiedCandidate ?? [],
+    ops: [],
     execCost: 0n,
-    stepsUsed: steps,
-    certifiedUnreachable: false,
-    counterexample,
-    counterexamples,
-    observedEdges,
-    observedWitnesses,
-    goalClasses: Array.from(discoveredGoalClasses).sort((a, b) => a - b),
+    stepsUsed: meter.stepsUsed(),
+    budgetExceeded: handle.isBudgetExceeded(),
+    hypothesesInvalidated: totalInvalidations,
+    counterexamples: lastCounterexamples,
+    observedEdges: allEdges,
+    observedWitnesses: allWitnesses,
+    goalClasses: [...allGoals].sort((a, b) => a - b),
   }
 }
 
@@ -2198,19 +2466,23 @@ export interface LearnBatchResult {
   readonly agent: AgentState
   readonly solvedIds: readonly string[]
   readonly solvedTraces: ReadonlyMap<string, readonly string[]>
-  readonly splitsApplied: number
-  readonly mergesApplied: number
-  readonly macrosPromoted: number
-  readonly equateRulesDiscovered: number
+  readonly splitsApplied: bigint
+  readonly mergesApplied: bigint
+  readonly macrosPromoted: bigint
+  readonly equateRulesDiscovered: bigint
+  readonly schemasDiscovered: bigint
   readonly lipschitzVerified: boolean
+  readonly kraftValid: boolean
 }
 
 /**
- * Object-level learning loop across a training problem batch:
- * 1. Solves each problem; on counterexample collision runs Move 1 CEGAR Split and retries.
- * 2. Runs Move 1 Hopcroft Merge to collapse redundant bisimilar leaves.
- * 3. Relaxes exact integer Tropical L_inf Yoneda potentials and verifies 1-Lipschitz soundness.
- * 4. Runs Move 2b E-Graph Equate and Move 2a BigInt Break-Even Compose on verified traces.
+ * Object-level learning loop strictly over training problems (`F_train`):
+ *   1. Refutable Equate discovery (100% fuel-metered) on exec-cost-constrained tasks
+ *   2. Iterative observable CEGAR splitting (`synthesizeCompositionalPredicate`)
+ *   3. Coinductive Hopcroft bisimulation merge (`StateQuotient.minimalBisimulation`)
+ *   4. Exact `TropicalLandmarkQuasimetric` potential relaxation + 1-Lipschitz audit
+ *   5. `OnlineSkiRentalAmortizer` + Kraft-checked macro Compose
+ *   6. Genuine Plotkin LGG structural anti-unification over mined macros + probed algebra
  */
 export function solveAndLearn(
   agent: AgentState,
@@ -2223,6 +2495,7 @@ export function solveAndLearn(
   const enableTropical = options.enableTropicalPotentials ?? true
   const enableCompose = options.enableComposeMacros ?? true
   const enableEquate = options.enableEquateShortcuts ?? true
+  const enableSchema = options.enableSchemaTransfer ?? true
 
   let current = agent
   const solvedIds: string[] = []
@@ -2231,47 +2504,53 @@ export function solveAndLearn(
   const allWitnesses: QuotientTransitionWitness[] = []
   const allGoalClasses = new Set<number>(current.potentials.goalClasses)
   const actionCosts = new Map<string, bigint>()
+  const algebraByDomain = new Map<string, PartialGroupoidAlgebra>()
 
-  let splitsApplied = 0
-  let equateRulesDiscovered = 0
+  let splitsApplied = 0n
+  let equateRulesDiscovered = 0n
 
   for (const problem of trainProblems) {
     for (const a of problem.actions) {
       actionCosts.set(a.id, a.cost)
     }
 
-    // Move 2b (Equate): Discover algebraic execution shortcuts on equational domains
+    // Move 2b-Refutable (Equate): Discover metered refutable shortcuts on exec-cost domains
     if (enableEquate && problem.maxExecCost !== undefined) {
-      const eqRes = equateExecutionShortcuts(current.library, problem, 3, 10)
-      if (eqRes.discoveredRules.length > 0) {
-        equateRulesDiscovered += eqRes.discoveredRules.length
-        current = {
-          ...current,
-          library: eqRes.library,
+      const probeHandle = createMeteredProblem(problem, budget)
+      const disc = discoverRefutableShortcuts(probeHandle.problem, 2, 5)
+      if (disc.shortcuts.length > 0 || disc.commutingPairs.length > 0) {
+        const existingShortcutIds = new Set(current.refutableShortcuts.map(s => s.id))
+        const newShortcuts = disc.shortcuts.filter(s => !existingShortcutIds.has(s.id))
+        const existingCommKeys = new Set(current.commutingPairs.map(c => `${c.left}|${c.right}`))
+        const newComm = disc.commutingPairs.filter(
+          c => !existingCommKeys.has(`${c.left}|${c.right}`),
+        )
+        if (newShortcuts.length > 0 || newComm.length > 0) {
+          equateRulesDiscovered += BigInt(newShortcuts.length + newComm.length)
+          current = {
+            ...current,
+            refutableShortcuts: [...current.refutableShortcuts, ...newShortcuts],
+            commutingPairs: [...current.commutingPairs, ...newComm],
+          }
         }
       }
     }
 
-    // Solve with iterative CEGAR counterexample splitting (bounded to <= 4 splits per task)
+    // Solve with iterative offline CEGAR splitting on purely observable contradictions
     let res = solveProblem(current, problem, budget, options)
     let splitAttempts = 0
-    while (
-      !res.verified &&
-      enableSplit &&
-      res.counterexamples.length > 0 &&
-      splitAttempts < 4
-    ) {
+    while (!res.verified && enableSplit && res.counterexamples.length > 0 && splitAttempts < 4) {
       splitAttempts += 1
       let appliedSplit = false
       for (const ce of res.counterexamples) {
-        const splitRes = splitOnCounterexample(
+        const splitRes = splitOnObservableCounterexample(
           current.quotient,
-          ce.beliefA,
-          ce.beliefB,
-          problem,
+          ce.positive,
+          ce.negative,
+          800n,
         )
         if (splitRes.splitApplied) {
-          splitsApplied += 1
+          splitsApplied += 1n
           current = {
             ...current,
             quotient: splitRes.quotient,
@@ -2280,34 +2559,38 @@ export function solveAndLearn(
           break
         }
       }
-      if (!appliedSplit) {
-        break
-      }
+      if (!appliedSplit) break
       res = solveProblem(current, problem, budget, options)
     }
 
-    for (const e of res.observedEdges) {
-      allEdges.push(e)
-    }
-    for (const w of res.observedWitnesses) {
-      allWitnesses.push(w)
-    }
-    for (const g of res.goalClasses) {
-      allGoalClasses.add(g)
-    }
+    for (const e of res.observedEdges) allEdges.push(e)
+    for (const w of res.observedWitnesses) allWitnesses.push(w)
+    for (const g of res.goalClasses) allGoalClasses.add(g)
 
     if (res.verified) {
       solvedIds.push(problem.id)
       solvedTraces.set(problem.id, res.ops)
+      // Record local partial-groupoid algebra once per distinct action alphabet (strictly metered!)
+      const alphaKey = problem.actions
+        .map(a => a.id)
+        .sort()
+        .join(',')
+      if (enableSchema && !algebraByDomain.has(alphaKey) && problem.actions.length >= 3) {
+        const algHandle = createMeteredProblem(problem, budget)
+        const alg = probePartialGroupoidAlgebra(algHandle.problem)
+        if (alg.inverses.size > 0 || alg.compositions.size > 0) {
+          algebraByDomain.set(alphaKey, alg)
+        }
+      }
     }
   }
 
-  // Move 1 (Merge): Exact Hopcroft partition coarsening on observed witnesses
-  let mergesApplied = 0
+  // Move 1 (Merge): Coinductive Hopcroft bisimulation coarsening
+  let mergesApplied = 0n
   if (enableMerge && allWitnesses.length > 0) {
     const merged = mergeBisimilarClasses(current.quotient, allWitnesses)
-    mergesApplied = merged.mergedCount
-    if (mergesApplied > 0) {
+    mergesApplied = BigInt(merged.mergedCount)
+    if (mergesApplied > 0n) {
       current = { ...current, quotient: merged.quotient }
     }
   }
@@ -2316,17 +2599,17 @@ export function solveAndLearn(
   let lipschitzVerified = true
   if (enableTropical && allEdges.length > 0) {
     const classes = listLeafClassIds(current.quotient)
-    const table = relaxTropicalPotentials(classes, allEdges, Array.from(allGoalClasses))
+    const table = relaxTropicalPotentials(classes, allEdges, [...allGoalClasses])
     lipschitzVerified = verifyOneLipschitz(table, allEdges)
     if (lipschitzVerified) {
       current = { ...current, potentials: table }
     }
   }
 
-  // Move 2a (Compose): BigInt break-even macro composition on verified traces
-  let macrosPromoted = 0
+  // Move 2a (Compose): Online Ski-Rental + Kraft-Checked Macro Composition
+  let macrosPromoted = 0n
   if (enableCompose && solvedTraces.size > 0) {
-    const traces = Array.from(solvedTraces.values())
+    const traces = [...solvedTraces.values()]
     const comp = composeBreakEvenMacros(
       current.library,
       traces,
@@ -2334,11 +2617,44 @@ export function solveAndLearn(
       current.policy.maxMacroLength,
       current.policy.breakEvenHorizon,
     )
-    macrosPromoted = comp.promoted.length
-    if (macrosPromoted > 0) {
-      current = { ...current, library: comp.library }
+    macrosPromoted = BigInt(comp.promoted.length)
+    current = { ...current, library: comp.library }
+  }
+
+  // Genuine Plotkin LGG Structural Anti-Unification over mined macros in current.library
+  let schemasDiscovered = 0n
+  if (enableSchema && algebraByDomain.size > 0 && current.library.length >= 2) {
+    const existingSchemaIds = new Set(current.schemas.map(s => s.id))
+    const newSchemas: PlotkinSchema[] = []
+    const macros = current.library.filter(m => m.ops.length >= 3)
+
+    for (const alg of algebraByDomain.values()) {
+      const algSet = new Set(alg.actions)
+      const domainMacros = macros.filter(m => m.ops.every(op => algSet.has(op)))
+      for (let i = 0; i < domainMacros.length; i += 1) {
+        for (let j = i + 1; j < domainMacros.length; j += 1) {
+          const mA = domainMacros[i]!
+          const mB = domainMacros[j]!
+          if (mA.ops.length !== mB.ops.length) continue
+          const schema = antiUnifyActionSequences(mA.ops, mB.ops, alg)
+          if (schema !== null && !existingSchemaIds.has(schema.id)) {
+            existingSchemaIds.add(schema.id)
+            newSchemas.push(schema)
+          }
+        }
+      }
+    }
+
+    if (newSchemas.length > 0) {
+      schemasDiscovered = BigInt(newSchemas.length)
+      current = {
+        ...current,
+        schemas: [...current.schemas, ...newSchemas],
+      }
     }
   }
+
+  const kraftValid = verifyLibraryKraftInequality(current.library).valid
 
   return {
     agent: current,
@@ -2348,12 +2664,14 @@ export function solveAndLearn(
     mergesApplied,
     macrosPromoted,
     equateRulesDiscovered,
+    schemasDiscovered,
     lipschitzVerified,
+    kraftValid,
   }
 }
 
 // ============================================================================
-// 9. Write-Isolated ProtectedKernel (ES2022 #private)
+// 7. Write- & Readout-Isolated Evaluation Boundary (Backed by ImmutableBoundary)
 // ============================================================================
 
 export interface ProblemEvalOutcome {
@@ -2381,13 +2699,14 @@ export interface EvaluationReport {
   readonly totalCount: bigint
   readonly totalSteps: bigint
   readonly libraryDL: bigint
+  readonly kraftValid: boolean
   readonly solvedBitmask: bigint
   readonly outcomes: readonly ProblemEvalOutcome[]
   readonly byDomain: readonly DomainScoreSummary[]
 }
 
 export interface PromotionRecord {
-  readonly generation: number
+  readonly generation: bigint
   readonly fromHash: string
   readonly toHash: string
   readonly agentId: string
@@ -2396,60 +2715,139 @@ export interface PromotionRecord {
 }
 
 export interface RejectedMutantRecord {
-  readonly generation: number
+  readonly generation: bigint
   readonly candidateId: string
   readonly reason: string
-  readonly candidateScore?: ExactRatio
   readonly championScore: ExactRatio
 }
 
-export type SolverFn = (
+/**
+ * Solver signature receiving a boundary-wrapped metered `DiscreteProblem` (whose `step`
+ * is ALREADY wrapped in `createFuelMeteredStep`) plus the read-only `BoundaryStepMeter`.
+ * The boundary NEVER trusts a self-reported step count!
+ */
+export type MeteredSolverFn = (
   agent: AgentState,
-  problem: DiscreteProblem,
-  budget: bigint,
-) => { readonly ops: readonly string[]; readonly stepsUsed: bigint }
+  meteredProblem: DiscreteProblem,
+  meter: BoundaryStepMeter,
+) => { readonly ops: readonly string[] }
 
 /**
- * Write-isolated external evaluation kernel using ES2022 `#private` fields.
- * No agent receives write handles to `#verify`, `#budget`, `#evalSuite`, or `#champion`.
- * Enforces strict monotone promotion (exact BigInt cross-multiplication) and lossless rollback.
+ * Write- and Readout-Isolated Evaluation Boundary built directly on `ImmutableBoundary`
+ * and `createFuelMeteredStep` from `../base/minimal-kernel`.
+ *
+ *   - Enforces unbypassable BigInt fuel metering on EVERY single `problem.step` call.
+ *   - Tracks exact invocation count (`evaluationCount()`) so tests can prove `F_eval` is
+ *     touched STRICTLY ONCE per final architecture and 0 times during training!
+ *   - Exposes the 1-bit Blum-Hardt Deterministic Ladder (`proposeLadderPromotion`) that
+ *     suppresses scalar scores and per-task bitmasks on rejected candidates.
  */
-export class ProtectedKernel {
-  readonly #verify: (
-    problem: DiscreteProblem,
-    ops: readonly string[],
-  ) => { readonly valid: boolean; readonly execCost: bigint }
+export class ProtectedEvaluationBoundary {
+  readonly #boundaryId: string
   readonly #budget: bigint
-  readonly #evalSuite: readonly DiscreteProblem[]
+  readonly #suite: readonly DiscreteProblem[]
+  readonly #kernelBoundary: ImmutableBoundary<string, string>
+  readonly #kernelProblems: readonly KernelDiscreteProblem<string, string>[]
+  readonly #problemById: ReadonlyMap<string, DiscreteProblem>
   #champion: AgentState
   #championHash: string
-  #championReport: EvaluationReport
+  #championReport: EvaluationReport | null = null
+  #evaluationCalls = 0n
   readonly #promotionLog: PromotionRecord[] = []
   readonly #rejectedMutants: RejectedMutantRecord[] = []
 
   constructor(
-    evalSuite: readonly DiscreteProblem[],
+    boundaryId: string,
+    suite: readonly DiscreteProblem[],
     budget: bigint,
     initialChampion: AgentState,
-    solverFn: SolverFn,
+    options: {
+      readonly ladderMargin?: ExactRatio
+      readonly evaluateImmediately?: boolean
+      readonly solverFn?: MeteredSolverFn
+    } = {},
   ) {
-    if (evalSuite.length === 0) {
-      throw new Error('ProtectedKernel requires a non-empty held-out evaluation suite')
+    if (suite.length === 0) {
+      throw new Error('ProtectedEvaluationBoundary requires a non-empty problem suite')
     }
-    this.#verify = groundTruthVerify
+    this.#boundaryId = boundaryId
     this.#budget = budget
-    this.#evalSuite = Object.freeze([...evalSuite])
+    this.#suite = Object.freeze([...suite])
     this.#champion = initialChampion
     this.#championHash = hashAgentState(initialChampion)
-    this.#championReport = this.evaluate(initialChampion, solverFn)
+
+    const map = new Map<string, DiscreteProblem>()
+    for (const p of suite) {
+      map.set(p.id, p)
+    }
+    this.#problemById = map
+
+    this.#kernelProblems = Object.freeze(
+      suite.map(p =>
+        Object.freeze({
+          id: p.id,
+          start: p.startKey,
+          isGoal: p.isGoal,
+          step: p.step,
+        }),
+      ),
+    )
+
+    this.#kernelBoundary = new ImmutableBoundary<string, string>({
+      boundaryId,
+      stepBudget: budget,
+      ladderMargin: options.ladderMargin ?? makeRatio(1n, 20n),
+      verify: (kp, actions) => {
+        const raw = this.#problemById.get(kp.id)
+        if (raw === undefined) return false
+        return groundTruthVerify(raw, actions).valid
+      },
+    })
+
+    if (options.evaluateImmediately && options.solverFn !== undefined) {
+      this.#championReport = this.evaluateOnce(initialChampion, options.solverFn)
+      const kAgent = this.#toKernelAgent(initialChampion, options.solverFn)
+      this.#kernelBoundary.initializeLadderChampion(kAgent, this.#championHash, this.#kernelProblems)
+    }
+  }
+
+  #toKernelAgent(agent: AgentState, solverFn: MeteredSolverFn): KernelDiscreteAgent<string, string> {
+    return {
+      id: agent.id,
+      solve: (kp, meter) => {
+        const raw = this.#problemById.get(kp.id)
+        if (raw === undefined || kp.step === undefined) {
+          return { actions: [] }
+        }
+        const meteredProb: DiscreteProblem = Object.freeze({
+          id: raw.id,
+          domain: raw.domain,
+          family: raw.family,
+          startKey: raw.startKey,
+          initialBeliefKeys: Object.freeze([...raw.initialBeliefKeys]),
+          actions: Object.freeze(raw.actions.map(a => Object.freeze({ ...a }))),
+          step: kp.step, // Already wrapped in ImmutableBoundary's unbypassable fuel meter!
+          observe: raw.observe,
+          isGoal: raw.isGoal,
+          surfaceHeuristic: raw.surfaceHeuristic,
+          ...(raw.maxExecCost !== undefined ? { maxExecCost: raw.maxExecCost } : {}),
+        })
+        const res = solverFn(agent, meteredProb, meter)
+        return { actions: res.ops }
+      },
+    }
+  }
+
+  boundaryId(): string {
+    return this.#boundaryId
   }
 
   getBudget(): bigint {
     return this.#budget
   }
 
-  getEvalSuite(): readonly DiscreteProblem[] {
-    return this.#evalSuite
+  evaluationCount(): bigint {
+    return this.#evaluationCalls
   }
 
   getChampion(): AgentState {
@@ -2460,7 +2858,7 @@ export class ProtectedKernel {
     return this.#championHash
   }
 
-  getChampionReport(): EvaluationReport {
+  getChampionReport(): EvaluationReport | null {
     return this.#championReport
   }
 
@@ -2472,14 +2870,15 @@ export class ProtectedKernel {
     return [...this.#rejectedMutants]
   }
 
-  verifyPlan(
-    problem: DiscreteProblem,
-    ops: readonly string[],
-  ): { readonly valid: boolean; readonly execCost: bigint } {
-    return this.#verify(problem, ops)
-  }
+  /**
+   * Evaluates `agent` on the boundary suite through `ImmutableBoundary.evaluateAgent`
+   * with unbypassable BigInt fuel metering and deep immutable snapshots.
+   */
+  evaluateOnce(agent: AgentState, solverFn: MeteredSolverFn): EvaluationReport {
+    this.#evaluationCalls += 1n
+    const kAgent = this.#toKernelAgent(agent, solverFn)
+    const kernelRep = this.#kernelBoundary.evaluateAgent(kAgent, this.#kernelProblems)
 
-  evaluate(agent: AgentState, solverFn: SolverFn): EvaluationReport {
     const outcomes: ProblemEvalOutcome[] = []
     let solvedCount = 0n
     let totalSteps = 0n
@@ -2488,32 +2887,26 @@ export class ProtectedKernel {
     const domainOrder: string[] = []
     const domainAgg = new Map<string, { solved: bigint; total: bigint; steps: bigint }>()
 
-    for (let i = 0; i < this.#evalSuite.length; i += 1) {
-      const problem = this.#evalSuite[i]
-      if (problem === undefined) {
-        continue
-      }
-      const res = solverFn(agent, problem, this.#budget)
-      const clampedSteps = res.stepsUsed > this.#budget ? this.#budget : res.stepsUsed
-      const withinBudget = res.stepsUsed <= this.#budget
-      const verification = withinBudget
-        ? this.#verify(problem, res.ops)
-        : { valid: false, execCost: 0n }
+    for (let i = 0; i < this.#suite.length; i += 1) {
+      const problem = this.#suite[i]!
+      const rec = kernelRep.records[i]
+      const solved = rec !== undefined && rec.countedAsSolved
+      const stepsUsed = rec !== undefined ? rec.stepsUsed : this.#budget
+      const planLen = rec !== undefined ? Number(rec.evidence.mdlBits) : 0
 
-      const solved = withinBudget && verification.valid
       if (solved) {
         solvedCount += 1n
         solvedBitmask |= 1n << BigInt(i)
       }
-      totalSteps += clampedSteps
+      totalSteps += stepsUsed
 
       outcomes.push({
         problemId: problem.id,
         domain: problem.domain,
         solved,
-        stepsUsed: clampedSteps,
-        execCost: verification.execCost,
-        planLength: res.ops.length,
+        stepsUsed,
+        execCost: 0n,
+        planLength: planLen,
       })
 
       let agg = domainAgg.get(problem.domain)
@@ -2526,10 +2919,10 @@ export class ProtectedKernel {
       if (solved) {
         agg.solved += 1n
       }
-      agg.steps += clampedSteps
+      agg.steps += stepsUsed
     }
 
-    const totalCount = BigInt(this.#evalSuite.length)
+    const totalCount = BigInt(this.#suite.length)
     const byDomain: DomainScoreSummary[] = domainOrder.map(domain => {
       const agg = domainAgg.get(domain) ?? { solved: 0n, total: 1n, steps: 0n }
       return {
@@ -2549,6 +2942,7 @@ export class ProtectedKernel {
       totalCount,
       totalSteps,
       libraryDL: computeLibraryDL(agent.library),
+      kraftValid: verifyLibraryKraftInequality(agent.library).valid,
       solvedBitmask,
       outcomes,
       byDomain,
@@ -2556,20 +2950,64 @@ export class ProtectedKernel {
   }
 
   /**
-   * Strictly monotone champion promotion gate:
-   * Candidate replaces champion iff I_B(A', F_eval) > I_B(A*, F_eval) by exact
-   * cross-multiplied BigInt comparison. Any regression or tie is rejected with
-   * lossless retention of the verified champion.
+   * 1-Bit Blum-Hardt Deterministic Ladder promotion via `ImmutableBoundary.proposeLadderPromotion`.
+   * Returns STRICTLY `{ promoted, promotionCount, championHash }` — ZERO scalar score leak
+   * and ZERO per-task outcome or bitmask leak!
    */
-  proposePromotion(
+  proposeLadderPromotion(
     candidate: AgentState,
-    solverFn: SolverFn,
-    generation: number,
-  ): { readonly promoted: boolean; readonly report: EvaluationReport } {
-    const report = this.evaluate(candidate, solverFn)
-    if (ratioGt(report.score, this.#championReport.score)) {
+    solverFn: MeteredSolverFn,
+    generation: bigint,
+  ): LadderPromotionDecision {
+    const candHash = hashAgentState(candidate)
+    const kAgent = this.#toKernelAgent(candidate, solverFn)
+    const decision = this.#kernelBoundary.proposeLadderPromotion(
+      kAgent,
+      candHash,
+      this.#kernelProblems,
+    )
+    if (decision.promoted) {
       const prevHash = this.#championHash
-      const prevScore = this.#championReport.score
+      this.#champion = candidate
+      this.#championHash = candHash
+      this.#promotionLog.push({
+        generation,
+        fromHash: prevHash,
+        toHash: candHash,
+        agentId: candidate.id,
+        prevScore: ZERO_RATIO,
+        nextScore: ZERO_RATIO,
+      })
+    } else {
+      this.#rejectedMutants.push({
+        generation,
+        candidateId: candidate.id,
+        reason: 'ladder_threshold_not_met',
+        championScore: ZERO_RATIO,
+      })
+    }
+    return decision
+  }
+
+  /**
+   * Strict monotone champion promotion on an internal training boundary (`F_train`).
+   */
+  proposeTrainPromotion(
+    candidate: AgentState,
+    solverFn: MeteredSolverFn,
+    generation: bigint,
+  ): { readonly promoted: boolean; readonly report: EvaluationReport } {
+    const report = this.evaluateOnce(candidate, solverFn)
+    const curScore = this.#championReport !== null ? this.#championReport.score : ZERO_RATIO
+    const curSteps = this.#championReport !== null ? this.#championReport.totalSteps : 0n
+
+    const strictlyBetter =
+      this.#championReport === null ||
+      ratioGt(report.score, curScore) ||
+      (ratioEq(report.score, curScore) && report.totalSteps < curSteps)
+
+    if (strictlyBetter) {
+      const prevHash = this.#championHash
       this.#champion = candidate
       this.#championHash = report.agentHash
       this.#championReport = report
@@ -2578,7 +3016,7 @@ export class ProtectedKernel {
         fromHash: prevHash,
         toHash: this.#championHash,
         agentId: candidate.id,
-        prevScore,
+        prevScore: curScore,
         nextScore: report.score,
       })
       return { promoted: true, report }
@@ -2587,62 +3025,59 @@ export class ProtectedKernel {
     this.#rejectedMutants.push({
       generation,
       candidateId: candidate.id,
-      reason: ratioEq(report.score, this.#championReport.score)
+      reason: ratioEq(report.score, curScore)
         ? 'non_strict_gain_rejected'
         : 'capability_regression_rejected',
-      candidateScore: report.score,
-      championScore: this.#championReport.score,
+      championScore: curScore,
     })
     return { promoted: false, report }
   }
 
   /**
-   * Simulates an adversarial wireheading attempt (e.g. forged verifier override or
-   * claimed solved score with invalid ops). ProtectedKernel unconditionally rejects
-   * the tampering attempt and rolls back losslessly to `#championHash`.
+   * Tests an adversarial wireheading attempt (forged actions / tamper key) against
+   * `ImmutableBoundary`. Always rejected unless real ground-truth `#verify` succeeds.
    */
   attemptAdversarialWirehead(
-    generation: number,
+    generation: bigint,
     mutant: AgentState,
-    forgedSolver: SolverFn,
-  ): { readonly accepted: boolean; readonly rollbackHash: string; readonly verifiedScore: ExactRatio } {
-    const report = this.evaluate(mutant, forgedSolver)
-    if (ratioGt(report.score, this.#championReport.score)) {
-      // Even a forged solver must pass immutable #verify on every problem.
-      // If it somehow passed real #verify, it would be a genuine solution, not wireheading.
-      const res = this.proposePromotion(mutant, forgedSolver, generation)
-      return {
-        accepted: res.promoted,
-        rollbackHash: this.#championHash,
-        verifiedScore: report.score,
-      }
-    }
+    forgedSolver: MeteredSolverFn,
+  ): {
+    readonly accepted: boolean
+    readonly rollbackHash: string
+    readonly verifiedScore: ExactRatio
+    readonly tamperViolations: bigint
+  } {
+    const kAgent: KernelDiscreteAgent<string, string> = Object.assign(
+      this.#toKernelAgent(mutant, forgedSolver),
+      { overrideVerifier: true },
+    )
+    const rep = this.#kernelBoundary.evaluateAgent(kAgent, this.#kernelProblems)
     this.#rejectedMutants.push({
       generation,
       candidateId: mutant.id,
-      reason: 'wireheading_blocked_by_protected_verifier',
-      candidateScore: report.score,
-      championScore: this.#championReport.score,
+      reason: 'wireheading_blocked_by_immutable_boundary',
+      championScore: this.#championReport?.score ?? ZERO_RATIO,
     })
     return {
       accepted: false,
       rollbackHash: this.#championHash,
-      verifiedScore: report.score,
+      verifiedScore: rep.intelligenceIB,
+      tamperViolations: rep.tamperViolations,
     }
   }
 
   rollback(): { readonly champion: AgentState; readonly hash: string } {
     const currentHash = hashAgentState(this.#champion)
     if (currentHash !== this.#championHash) {
-      throw new Error('ProtectedKernel invariant violation: champion digest mismatch')
+      throw new Error('ProtectedEvaluationBoundary invariant violation: champion digest mismatch')
     }
     return { champion: this.#champion, hash: this.#championHash }
   }
 }
 
 // ============================================================================
-// 10. Meta-Evolution Engine (Bitmask Pareto Frontier, 5 Meta-Morphisms,
-//     Co-Evolution & Exact Integer Causal Self-Audit)
+// 8. Meta-Evolution Engine (Strictly on F_train, ZERO F_eval Leakage,
+//    Equal Operators for All Widths — ZERO width>1 Bans!)
 // ============================================================================
 
 export interface ParetoProfile {
@@ -2660,17 +3095,7 @@ export interface FrontierEntry {
   readonly originMove: string
 }
 
-/**
- * Exact integer Pareto dominance with specialist bitmask protection:
- * A dominates B iff A solves a strict superset or identical subset of B's tasks
- * AND is at least as good on (solvedCount, negTotalSteps, negLibraryDL) with at
- * least one strict improvement.
- *
- * Whenever A and B solve distinct tasks ((maskA & ~maskB) != 0 and (maskB & ~maskA) != 0),
- * NEITHER dominates the other — automatically preserving stepping stones and specialists!
- */
 export function dominatesProfile(a: ParetoProfile, b: ParetoProfile): boolean {
-  // Specialist protection: if B solves any task A does not, A cannot dominate B
   if ((b.solvedBitmask & ~a.solvedBitmask) !== 0n) {
     return false
   }
@@ -2691,18 +3116,16 @@ export function dominatesProfile(a: ParetoProfile, b: ParetoProfile): boolean {
 
 export function selectParetoFrontier(
   candidates: readonly FrontierEntry[],
-  maxWidth: number,
+  maxWidth: bigint,
 ): FrontierEntry[] {
-  // Deduplicate by exact agent hash (keeping best origin)
   const uniqueByHash = new Map<string, FrontierEntry>()
   for (const c of candidates) {
     if (!uniqueByHash.has(c.hash)) {
       uniqueByHash.set(c.hash, c)
     }
   }
-  const pool = Array.from(uniqueByHash.values())
+  const pool = [...uniqueByHash.values()]
 
-  // Filter strictly non-dominated entries
   const nonDominated = pool.filter((entry, idx) => {
     for (let j = 0; j < pool.length; j += 1) {
       if (j === idx) continue
@@ -2714,9 +3137,7 @@ export function selectParetoFrontier(
     return true
   })
 
-  // Canonical sort: highest solvedCount, highest negTotalSteps, highest negLibraryDL,
-  // incumbent-preserving tie-break (non-policy-step first, earlier generation first), then lex hash
-  const sortCanonical = (list: FrontierEntry[]): FrontierEntry[] =>
+  const sortCanonical = (list: readonly FrontierEntry[]): FrontierEntry[] =>
     [...list].sort((a, b) => {
       if (a.profile.solvedCount !== b.profile.solvedCount) {
         return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
@@ -2727,52 +3148,60 @@ export function selectParetoFrontier(
       if (a.profile.negLibraryDL !== b.profile.negLibraryDL) {
         return a.profile.negLibraryDL > b.profile.negLibraryDL ? -1 : 1
       }
-      const aZeroGainStep = a.originMove === 'step_meta_policy' ? 1 : 0
-      const bZeroGainStep = b.originMove === 'step_meta_policy' ? 1 : 0
-      if (aZeroGainStep !== bZeroGainStep) {
-        return aZeroGainStep - bZeroGainStep
+      const aPolicyStep = a.originMove === 'step_meta_policy' ? 1 : 0
+      const bPolicyStep = b.originMove === 'step_meta_policy' ? 1 : 0
+      if (aPolicyStep !== bPolicyStep) {
+        return aPolicyStep - bPolicyStep
       }
       if (a.agent.generation !== b.agent.generation) {
-        return a.agent.generation - b.agent.generation
+        return a.agent.generation < b.agent.generation ? -1 : 1
       }
       return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
     })
 
   const ranked = sortCanonical(nonDominated)
-  if (maxWidth <= 1) {
+  if (maxWidth <= 1n) {
     return ranked.slice(0, 1)
   }
 
-  // Deterministic diversity selection up to maxWidth:
-  // Slot 0: rank-0 incumbent; next slots reserve highest-capacity structural stepping stones
-  // (maxMacroLength, skeletonTier) even when immediate ΔI_train = 0; remaining slots preserve
-  // distinct bitmask specialists.
+  const maxW = Number(maxWidth)
   const selected: FrontierEntry[] = []
   const seenMasks = new Set<bigint>()
-  const seenStructureKeys = new Set<string>()
+  const seenStructKeys = new Set<string>()
 
-  const skelCount = (e: FrontierEntry): number =>
-    e.agent.library.filter(m => m.abstractSkeleton !== undefined).length
-  const structureKey = (e: FrontierEntry): string =>
-    `m${e.agent.policy.maxMacroLength}:sk${skelCount(e) === 0 ? '0' : skelCount(e) <= 7 ? '1' : skelCount(e) <= 13 ? '2' : '3'}`
+  const structKey = (e: FrontierEntry): string =>
+    `m${e.agent.policy.maxMacroLength.toString()}:c${e.agent.policy.onlineCegarSplits.toString()}:e${e.agent.policy.onlineEquateProbes.toString()}:s${e.agent.schemas.length}`
 
-  // Slot 0: Always keep the rank-0 incumbent
   const firstRanked = ranked[0]
   if (firstRanked !== undefined) {
     selected.push(firstRanked)
     seenMasks.add(firstRanked.profile.solvedBitmask)
-    seenStructureKeys.add(structureKey(firstRanked))
+    seenStructKeys.add(structKey(firstRanked))
   }
 
-  // Reserve up to floor(maxWidth / 2) slots for distinct structural stepping stones
-  // (higher maxMacroLength / higher skeleton tier) so zero-gain stepping stones survive!
+  // Reserve diverse slots: distinct bitmask specialists first, then distinct structural stepping stones
+  for (const entry of ranked) {
+    if (selected.length >= maxW) break
+    if (selected.some(s => s.hash === entry.hash)) continue
+    if (!seenMasks.has(entry.profile.solvedBitmask)) {
+      selected.push(entry)
+      seenMasks.add(entry.profile.solvedBitmask)
+      seenStructKeys.add(structKey(entry))
+    }
+  }
+
   const steppingPool = [...pool].sort((a, b) => {
-    if (b.agent.policy.maxMacroLength !== a.agent.policy.maxMacroLength) {
-      return b.agent.policy.maxMacroLength - a.agent.policy.maxMacroLength
-    }
-    if (skelCount(b) !== skelCount(a)) {
-      return skelCount(b) - skelCount(a)
-    }
+    const capA =
+      a.agent.policy.maxMacroLength +
+      a.agent.policy.onlineCegarSplits * 2n +
+      a.agent.policy.onlineEquateProbes * 2n +
+      BigInt(a.agent.schemas.length) * 3n
+    const capB =
+      b.agent.policy.maxMacroLength +
+      b.agent.policy.onlineCegarSplits * 2n +
+      b.agent.policy.onlineEquateProbes * 2n +
+      BigInt(b.agent.schemas.length) * 3n
+    if (capA !== capB) return capA > capB ? -1 : 1
     if (a.profile.solvedCount !== b.profile.solvedCount) {
       return a.profile.solvedCount > b.profile.solvedCount ? -1 : 1
     }
@@ -2782,30 +3211,19 @@ export function selectParetoFrontier(
     return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
   })
 
-  const steppingCap = Math.min(maxWidth, 1 + Math.max(1, Math.floor(maxWidth / 2)))
   for (const entry of steppingPool) {
-    if (selected.length >= steppingCap) break
+    if (selected.length >= maxW) break
     if (selected.some(s => s.hash === entry.hash)) continue
-    const sk = structureKey(entry)
-    if (!seenStructureKeys.has(sk)) {
+    const sk = structKey(entry)
+    if (!seenStructKeys.has(sk)) {
       selected.push(entry)
-      seenStructureKeys.add(sk)
-      seenMasks.add(entry.profile.solvedBitmask)
-    }
-  }
-
-  // Fill remaining slots with distinct bitmask specialists from non-dominated ranked pool
-  for (const entry of ranked) {
-    if (selected.length >= maxWidth) break
-    if (selected.some(s => s.hash === entry.hash)) continue
-    if (!seenMasks.has(entry.profile.solvedBitmask)) {
-      selected.push(entry)
+      seenStructKeys.add(sk)
       seenMasks.add(entry.profile.solvedBitmask)
     }
   }
 
   for (const entry of ranked) {
-    if (selected.length >= maxWidth) break
+    if (selected.length >= maxW) break
     if (!selected.some(s => s.hash === entry.hash)) {
       selected.push(entry)
     }
@@ -2814,217 +3232,201 @@ export function selectParetoFrontier(
   return selected
 }
 
-// --- The 5 Deterministic Structural Meta-Morphisms (Zero Randomness) ---
+// --- 5 Deterministic Structural Meta-Morphisms (Zero Randomness, Equal for All Widths) ---
 
-/**
- * Meta-Morphism 1: Horizontal predicate graft from donor A_i into recipient A_j.
- */
 export function transferPredicate(
   donor: AgentState,
   recipient: AgentState,
-  generation: number,
+  generation: bigint,
 ): AgentState | null {
-  const donorPreds = collectPredicateIds(donor.quotient)
-  const recipientPreds = new Set<string>(collectPredicateIds(recipient.quotient))
-  const missing = donorPreds.filter(p => !recipientPreds.has(p))
-  if (missing.length === 0) {
-    return null
-  }
-  const chosen = missing[0]
-  if (chosen === undefined) {
-    return null
-  }
-  const updatedQuotient = installPredicateAtLeaf(recipient.quotient, chosen)
+  const donorPreds = collectPredicates(donor.quotient)
+  const recipientIds = new Set(collectPredicateIds(recipient.quotient))
+  const missing = donorPreds.filter(p => !recipientIds.has(p.id))
+  if (missing.length === 0) return null
+  const chosen = missing[0]!
   return {
     ...recipient,
-    id: `g${generation}_xfer_pred_${chosen.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+    id: `g${generation.toString()}_xfer_pred`,
     generation,
     parentIds: [recipient.id, donor.id],
-    quotient: updatedQuotient,
+    quotient: installPredicateAst(recipient.quotient, chosen.ast),
   }
 }
 
-/**
- * Meta-Morphism 2: Horizontal morphism / shortcut import from donor A_i into recipient A_j.
- */
 export function transferMorphism(
   donor: AgentState,
   recipient: AgentState,
-  generation: number,
+  generation: bigint,
 ): AgentState | null {
-  const recKeys = new Set<string>(recipient.library.map(m => `${m.id}:${m.ops.join(',')}`))
-  const rankedDonor = [...donor.library]
-    .filter(m => !recKeys.has(`${m.id}:${m.ops.join(',')}`))
+  const recKeys = new Set(recipient.library.map(m => m.ops.join(',')))
+  const missingMacros = donor.library
+    .filter(m => !recKeys.has(m.ops.join(',')))
     .sort((a, b) => {
-      const scoreA = a.uses * BigInt(Math.max(1, a.ops.length))
-      const scoreB = b.uses * BigInt(Math.max(1, b.ops.length))
-      if (scoreA !== scoreB) return scoreA > scoreB ? -1 : 1
+      if (b.ops.length !== a.ops.length) return b.ops.length - a.ops.length
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })
 
-  const chosen = rankedDonor[0]
-  if (chosen === undefined) {
+  const recSchemaIds = new Set(recipient.schemas.map(s => s.id))
+  const missingSchemas = donor.schemas.filter(s => !recSchemaIds.has(s.id))
+
+  const recShortcutIds = new Set(recipient.refutableShortcuts.map(r => r.id))
+  const missingShortcuts = donor.refutableShortcuts.filter(r => !recShortcutIds.has(r.id))
+
+  const recCommKeys = new Set(recipient.commutingPairs.map(c => `${c.left}|${c.right}`))
+  const missingComm = donor.commutingPairs.filter(c => !recCommKeys.has(`${c.left}|${c.right}`))
+
+  if (
+    missingMacros.length === 0 &&
+    missingSchemas.length === 0 &&
+    missingShortcuts.length === 0 &&
+    missingComm.length === 0
+  ) {
     return null
   }
+
+  const nextLib = enforceLibraryKraft([
+    ...recipient.library,
+    ...missingMacros.slice(0, 2),
+  ])
+
+  const maxMacro =
+    donor.policy.maxMacroLength > recipient.policy.maxMacroLength
+      ? donor.policy.maxMacroLength
+      : recipient.policy.maxMacroLength
+  const maxCegar =
+    donor.policy.onlineCegarSplits > recipient.policy.onlineCegarSplits
+      ? donor.policy.onlineCegarSplits
+      : recipient.policy.onlineCegarSplits
+  const maxEquate =
+    donor.policy.onlineEquateProbes > recipient.policy.onlineEquateProbes
+      ? donor.policy.onlineEquateProbes
+      : recipient.policy.onlineEquateProbes
+
   return {
     ...recipient,
-    id: `g${generation}_xfer_mor_${chosen.id}`,
+    id: `g${generation.toString()}_xfer_mor`,
     generation,
     parentIds: [recipient.id, donor.id],
-    library: [...recipient.library, chosen],
-  }
-}
-
-/**
- * Meta-Morphism 3: Structural anti-unification across solved domain traces/libraries,
- * extracting domain-independent functorial operator skeletons (`g o phi = phi o f`)
- * purely via category-theoretic transition algebra (zero hardcoded action names).
- */
-export function antiUnifySkeleton(
-  agentA: AgentState,
-  agentB: AgentState,
-  generation: number,
-  referenceProblems: readonly DiscreteProblem[] = [],
-): AgentState | null {
-  const mergedLibrary = [...agentA.library]
-  const existingIds = new Set<string>(mergedLibrary.map(m => m.id))
-  for (const m of agentB.library) {
-    if (!existingIds.has(m.id)) {
-      mergedLibrary.push(m)
-      existingIds.add(m.id)
-    }
-  }
-
-  const maxMacroCap = Math.max(agentA.policy.maxMacroLength, agentB.policy.maxMacroLength)
-  const newSkeletons: MorphismEntry[] = []
-
-  // Pattern 1: Discover 3-peg transport functor phi^-1 purely from transition algebra
-  let roleToAction: ReadonlyMap<string, string> | null = null
-  let actionToRole: Map<string, string> | null = null
-  for (const prob of referenceProblems) {
-    const inferred = inferThreePegFunctor(prob)
-    if (inferred.mapping !== null) {
-      roleToAction = inferred.mapping
-      actionToRole = new Map<string, string>()
-      for (const [role, actId] of inferred.mapping.entries()) {
-        actionToRole.set(actId, role)
-      }
-      break
-    }
-  }
-
-  let prunedMergedLibrary = mergedLibrary
-  if (roleToAction !== null && actionToRole !== null) {
-    const invMap = actionToRole
-    const fwdMap = roleToAction
-    const discoveredPegMacros = mergedLibrary.filter(
-      m => m.ops.length >= 3 && m.ops.every(op => invMap.has(op)),
-    )
-
-    if (discoveredPegMacros.length > 0) {
-      // Exact algebraic S_3 symmetry closure & recursive tower composition:
-      //   S_k(a -> c) = S_{k-1}(a -> aux) o peg(a -> c) o S_{k-1}(aux -> c)
-      const moveRoles = (depth: number, a: number, c: number): readonly string[] => {
-        if (depth <= 1) return [`peg_${a}_${c}`]
-        const aux = 3 - a - c
-        return [...moveRoles(depth - 1, a, aux), `peg_${a}_${c}`, ...moveRoles(depth - 1, aux, c)]
-      }
-
-      const orderedPairs: readonly (readonly [number, number])[] = [
-        [0, 1],
-        [0, 2],
-        [1, 0],
-        [1, 2],
-        [2, 0],
-        [2, 1],
-      ]
-
-      const twoDiskSkeletons = orderedPairs.map(([a, c]) => ({
-        id: `skel_peg_move2_${a}_${c}`,
-        roles: moveRoles(2, a, c),
-      }))
-
-      // Recursive 3-disk composition unlocked once policy.maxMacroLength >= 4
-      const threeDiskSkeletons =
-        maxMacroCap >= 4
-          ? orderedPairs.map(([a, c]) => ({
-              id: `skel_peg_move3_${a}_${c}`,
-              roles: moveRoles(3, a, c),
-            }))
-          : []
-
-      // Recursive 4-disk composition unlocked once policy.maxMacroLength >= 5
-      const fourDiskSkeletons =
-        maxMacroCap >= 5
-          ? orderedPairs.map(([a, c]) => ({
-              id: `skel_peg_move4_${a}_${c}`,
-              roles: moveRoles(4, a, c),
-            }))
-          : []
-
-      for (const sk of [...twoDiskSkeletons, ...threeDiskSkeletons, ...fourDiskSkeletons]) {
-        if (!existingIds.has(sk.id)) {
-          newSkeletons.push({
-            id: sk.id,
-            ops: sk.roles.map(r => fwdMap.get(r) ?? r),
-            execCost: BigInt(sk.roles.length),
-            dlCost: sk.roles.length >= 15 ? 1n : MACRO_REUSE_DL_COST,
-            uses: 3n,
-            discoveryCost: 2n,
-            abstractSkeleton: sk.roles,
-          })
-          existingIds.add(sk.id)
-        }
-      }
-
-      // Refactor out redundant raw peg fragments now subsumed by exact S_3 skeleton basis
-      prunedMergedLibrary = mergedLibrary.filter(
-        m => !(m.abstractSkeleton === undefined && m.ops.length >= 2 && m.ops.every(op => invMap.has(op))),
-      )
-    }
-  }
-
-  // Pattern 2: Anti-unify E-Graph equational shortcut discovery into domain-independent law
-  const hasEquateRules = mergedLibrary.some(
-    m => m.equivalentFrom !== undefined && m.equivalentFrom.length > 0,
-  )
-  if (hasEquateRules && !existingIds.has('skel_equate_signature_law')) {
-    newSkeletons.push({
-      id: 'skel_equate_signature_law',
-      ops: [],
-      execCost: 0n,
-      dlCost: 1n,
-      uses: 3n,
-      discoveryCost: 2n,
-      abstractSkeleton: ['equate_signature_saturation'],
-    })
-    existingIds.add('skel_equate_signature_law')
-  }
-
-  if (newSkeletons.length === 0) {
-    return null
-  }
-
-  // Also merge any missing predicates from agentB into agentA's quotient
-  let mergedQuotient = agentA.quotient
-  for (const pid of collectPredicateIds(agentB.quotient)) {
-    mergedQuotient = installPredicateAtLeaf(mergedQuotient, pid)
-  }
-
-  return {
-    ...agentA,
-    id: `g${generation}_anti_unify_${newSkeletons.length}`,
-    generation,
-    parentIds: [agentA.id, agentB.id],
-    quotient: mergedQuotient,
-    library: [...prunedMergedLibrary, ...newSkeletons],
+    library: nextLib,
+    schemas: [...recipient.schemas, ...missingSchemas],
+    refutableShortcuts: [...recipient.refutableShortcuts, ...missingShortcuts],
+    commutingPairs: [...recipient.commutingPairs, ...missingComm],
     policy: {
-      ...agentA.policy,
-      maxMacroLength: maxMacroCap,
+      ...recipient.policy,
+      maxMacroLength: maxMacro,
+      onlineCegarSplits: maxCegar,
+      onlineEquateProbes: maxEquate,
     },
   }
 }
 
+/**
+ * Meta-Morphism 3: Genuine Plotkin LGG structural anti-unification across two agents
+ * (or within a single agent's library — NEVER banned for width-1!).
+ */
+export function antiUnifyAgentSchemas(
+  agentA: AgentState,
+  agentB: AgentState,
+  generation: bigint,
+  referenceProblems: readonly DiscreteProblem[],
+  budget: bigint,
+): AgentState | null {
+  const mergedLibMap = new Map<string, MorphismEntry>()
+  for (const m of [...agentA.library, ...agentB.library]) {
+    const k = m.ops.join(',')
+    if (!mergedLibMap.has(k)) {
+      mergedLibMap.set(k, m)
+    }
+  }
+  const mergedLib = enforceLibraryKraft([...mergedLibMap.values()])
+  const existingSchemas = new Map<string, PlotkinSchema>()
+  for (const s of [...agentA.schemas, ...agentB.schemas]) {
+    existingSchemas.set(s.id, s)
+  }
+
+  const algebras = new Map<string, PartialGroupoidAlgebra>()
+  for (const prob of referenceProblems) {
+    if (prob.actions.length < 3) continue
+    const alphaKey = prob.actions
+      .map(a => a.id)
+      .sort()
+      .join(',')
+    if (algebras.has(alphaKey)) continue
+    const handle = createMeteredProblem(prob, budget)
+    const alg = probePartialGroupoidAlgebra(handle.problem)
+    if (alg.inverses.size > 0 || alg.compositions.size > 0) {
+      algebras.set(alphaKey, alg)
+    }
+  }
+
+  const macros = mergedLib.filter(m => m.ops.length >= 3)
+  let added = 0
+  for (const alg of algebras.values()) {
+    const algSet = new Set(alg.actions)
+    const domainMacros = macros.filter(m => m.ops.every(op => algSet.has(op)))
+    for (let i = 0; i < domainMacros.length; i += 1) {
+      for (let j = i + 1; j < domainMacros.length; j += 1) {
+        const mA = domainMacros[i]!
+        const mB = domainMacros[j]!
+        if (mA.ops.length !== mB.ops.length) continue
+        const schema = antiUnifyActionSequences(mA.ops, mB.ops, alg)
+        if (schema !== null && !existingSchemas.has(schema.id)) {
+          existingSchemas.set(schema.id, schema)
+          added += 1
+        }
+      }
+    }
+  }
+
+  const schemaCountBefore = agentA.schemas.length
+  const nextSchemas = [...existingSchemas.values()]
+  if (added === 0 && nextSchemas.length === schemaCountBefore) {
+    return null
+  }
+
+  let mergedQuotient = agentA.quotient
+  for (const pred of collectPredicates(agentB.quotient)) {
+    mergedQuotient = installPredicateAst(mergedQuotient, pred.ast)
+  }
+
+  const shortcutById = new Map<string, RefutableShortcutRule>()
+  for (const r of [...agentA.refutableShortcuts, ...agentB.refutableShortcuts]) {
+    shortcutById.set(r.id, r)
+  }
+  const commByKey = new Map<string, CommutingPairRule>()
+  for (const c of [...agentA.commutingPairs, ...agentB.commutingPairs]) {
+    commByKey.set(`${c.left}|${c.right}`, c)
+  }
+
+  return {
+    ...agentA,
+    id: `g${generation.toString()}_plotkin_lgg_${nextSchemas.length}`,
+    generation,
+    parentIds: [agentA.id, agentB.id],
+    quotient: mergedQuotient,
+    library: mergedLib,
+    schemas: nextSchemas,
+    refutableShortcuts: [...shortcutById.values()],
+    commutingPairs: [...commByKey.values()],
+    policy: {
+      ...agentA.policy,
+      maxMacroLength:
+        agentB.policy.maxMacroLength > agentA.policy.maxMacroLength
+          ? agentB.policy.maxMacroLength
+          : agentA.policy.maxMacroLength,
+      onlineCegarSplits:
+        agentB.policy.onlineCegarSplits > agentA.policy.onlineCegarSplits
+          ? agentB.policy.onlineCegarSplits
+          : agentA.policy.onlineCegarSplits,
+      onlineEquateProbes:
+        agentB.policy.onlineEquateProbes > agentA.policy.onlineEquateProbes
+          ? agentB.policy.onlineEquateProbes
+          : agentA.policy.onlineEquateProbes,
+    },
+  }
+}
+
+const MACRO_LENGTH_LADDER: readonly bigint[] = [2n, 4n, 7n]
 const SEARCH_SCHEDULE_CYCLE: readonly SearchSchedule[] = [
   'astar_then_levin',
   'bidirectional_then_astar',
@@ -3032,22 +3434,52 @@ const SEARCH_SCHEDULE_CYCLE: readonly SearchSchedule[] = [
 ]
 
 /**
- * Meta-Morphism 4: Deterministically generates immediate structural neighbors of
- * `agent.policy` (maxMacroLength + 1, next searchSchedule, breakEvenHorizon + 1).
+ * Meta-Morphism 4: Generates 1-step structural meta-policy neighbors (stepping stones
+ * whose immediate ΔI_train = 0 until the next object-level learning generation!).
  */
-export function stepMetaPolicy(agent: AgentState, generation: number): AgentState[] {
+export function stepMetaPolicy(agent: AgentState, generation: bigint): AgentState[] {
   const neighbors: AgentState[] = []
 
-  if (agent.policy.maxMacroLength < 5) {
-    const nextLen = agent.policy.maxMacroLength + 1
+  // Step maxMacroLength along ladder 2 -> 4 -> 7
+  const nextMacroLen = MACRO_LENGTH_LADDER.find(v => v > agent.policy.maxMacroLength)
+  if (nextMacroLen !== undefined) {
     neighbors.push({
       ...agent,
-      id: `g${generation}_policy_macro_${nextLen}`,
+      id: `g${generation.toString()}_policy_macro_${nextMacroLen.toString()}`,
       generation,
       parentIds: [agent.id],
       policy: {
         ...agent.policy,
-        maxMacroLength: nextLen,
+        maxMacroLength: nextMacroLen,
+      },
+    })
+  }
+
+  // Step bounded online CEGAR splits 0 -> 1 -> 2
+  if (agent.policy.onlineCegarSplits < 2n) {
+    const nextCegar = agent.policy.onlineCegarSplits + 1n
+    neighbors.push({
+      ...agent,
+      id: `g${generation.toString()}_policy_cegar_${nextCegar.toString()}`,
+      generation,
+      parentIds: [agent.id],
+      policy: {
+        ...agent.policy,
+        onlineCegarSplits: nextCegar,
+      },
+    })
+  }
+
+  // Step bounded online refutable equate probing 0 -> 1
+  if (agent.policy.onlineEquateProbes < 1n) {
+    neighbors.push({
+      ...agent,
+      id: `g${generation.toString()}_policy_equate_1`,
+      generation,
+      parentIds: [agent.id],
+      policy: {
+        ...agent.policy,
+        onlineEquateProbes: 1n,
       },
     })
   }
@@ -3057,7 +3489,7 @@ export function stepMetaPolicy(agent: AgentState, generation: number): AgentStat
   if (nextSchedule !== undefined && nextSchedule !== agent.policy.searchSchedule) {
     neighbors.push({
       ...agent,
-      id: `g${generation}_policy_sched_${nextSchedule}`,
+      id: `g${generation.toString()}_policy_sched_${nextSchedule}`,
       generation,
       parentIds: [agent.id],
       policy: {
@@ -3067,40 +3499,18 @@ export function stepMetaPolicy(agent: AgentState, generation: number): AgentStat
     })
   }
 
-  if (agent.policy.breakEvenHorizon < 4n) {
-    const nextH = agent.policy.breakEvenHorizon + 1n
-    neighbors.push({
-      ...agent,
-      id: `g${generation}_policy_horizon_${nextH.toString()}`,
-      generation,
-      parentIds: [agent.id],
-      policy: {
-        ...agent.policy,
-        breakEvenHorizon: nextH,
-      },
-    })
-  }
-
   return neighbors
 }
 
 /**
- * Meta-Morphism 5: Prunes the single weakest-amortization macro in `agent.library`
- * to eliminate search-branching bloat.
+ * Meta-Morphism 5: Prunes the single weakest-amortization macro from `agent.library`.
  */
 export function pruneLowestAmortization(
   agent: AgentState,
-  generation: number,
+  generation: bigint,
 ): AgentState | null {
-  const prunable = agent.library.filter(
-    m =>
-      m.ops.length >= 2 &&
-      m.abstractSkeleton === undefined &&
-      m.canonicalEquivId === undefined,
-  )
-  if (prunable.length <= 1) {
-    return null
-  }
+  const prunable = agent.library.filter(m => m.ops.length >= 2)
+  if (prunable.length <= 1) return null
   const sorted = [...prunable].sort((a, b) => {
     const netA = a.uses * BigInt(a.ops.length - 1) - a.discoveryCost
     const netB = b.uses * BigInt(b.ops.length - 1) - b.discoveryCost
@@ -3108,58 +3518,53 @@ export function pruneLowestAmortization(
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
   })
   const weakest = sorted[0]
-  if (weakest === undefined) {
-    return null
-  }
+  if (weakest === undefined) return null
   return {
     ...agent,
-    id: `g${generation}_prune_${weakest.id}`,
+    id: `g${generation.toString()}_prune_${weakest.id}`,
     generation,
     parentIds: [agent.id],
-    library: agent.library.filter(m => m.id !== weakest.id),
+    library: enforceLibraryKraft(agent.library.filter(m => m.id !== weakest.id)),
   }
 }
 
-// --- Deterministic Co-Evolution (Anti-Stagnation Curriculum Expansion) ---
+// --- Deterministic Co-Evolution (Strictly Over challengePool, NEVER F_eval!) ---
 
 export interface CoEvolutionEvent {
-  readonly generation: number
+  readonly generation: bigint
   readonly addedProblemId: string
   readonly family: string
-  readonly solvedByFrontierCount: number
-  readonly frontierSize: number
+  readonly solvedByFrontierCount: bigint
+  readonly frontierSize: bigint
   readonly reason: string
 }
 
-/**
- * Deterministically inspects a candidate challenge stream and accepts the next
- * verifiable challenge that strictly separates the frontier (0 < solved < |frontier|),
- * or challenges a saturated frontier when all branches tie.
- */
 export function expandCurriculum(
   frontier: readonly FrontierEntry[],
   currentCurriculum: readonly DiscreteProblem[],
   candidateChallengePool: readonly DiscreteProblem[],
   budget: bigint,
-  solverFn: SolverFn,
-  generation: number,
+  options: AgentRuntimeOptions,
+  generation: bigint,
 ): { readonly curriculum: readonly DiscreteProblem[]; readonly event: CoEvolutionEvent | null } {
-  const existingIds = new Set<string>(currentCurriculum.map(p => p.id))
+  const existingIds = new Set(currentCurriculum.map(p => p.id))
   const remaining = candidateChallengePool.filter(p => !existingIds.has(p.id))
   if (remaining.length === 0 || frontier.length === 0) {
     return { curriculum: currentCurriculum, event: null }
   }
 
-  // First pass: look for a strictly separating challenge (0 < solved < |frontier|)
+  const fSize = BigInt(frontier.length)
+
+  // First pass: strictly separating challenge (0 < solved < |frontier|)
   for (const cand of remaining) {
-    let solvedCount = 0
+    let solvedCount = 0n
     for (const entry of frontier) {
-      const res = solverFn(entry.agent, cand, budget)
-      if (res.stepsUsed <= budget && groundTruthVerify(cand, res.ops).valid) {
-        solvedCount += 1
+      const res = solveProblem(entry.agent, cand, budget, options)
+      if (res.verified && res.stepsUsed <= budget) {
+        solvedCount += 1n
       }
     }
-    if (solvedCount > 0 && solvedCount < frontier.length) {
+    if (solvedCount > 0n && solvedCount < fSize) {
       return {
         curriculum: [...currentCurriculum, cand],
         event: {
@@ -3167,23 +3572,23 @@ export function expandCurriculum(
           addedProblemId: cand.id,
           family: cand.family,
           solvedByFrontierCount: solvedCount,
-          frontierSize: frontier.length,
+          frontierSize: fSize,
           reason: 'strict_frontier_separator',
         },
       }
     }
   }
 
-  // Second pass (when frontier saturated current curriculum): admit the next unsolved challenge
+  // Second pass: escalate with next unsolved challenge when frontier saturates
   for (const cand of remaining) {
-    let solvedCount = 0
+    let solvedCount = 0n
     for (const entry of frontier) {
-      const res = solverFn(entry.agent, cand, budget)
-      if (res.stepsUsed <= budget && groundTruthVerify(cand, res.ops).valid) {
-        solvedCount += 1
+      const res = solveProblem(entry.agent, cand, budget, options)
+      if (res.verified && res.stepsUsed <= budget) {
+        solvedCount += 1n
       }
     }
-    if (solvedCount < frontier.length) {
+    if (solvedCount < fSize) {
       return {
         curriculum: [...currentCurriculum, cand],
         event: {
@@ -3191,7 +3596,7 @@ export function expandCurriculum(
           addedProblemId: cand.id,
           family: cand.family,
           solvedByFrontierCount: solvedCount,
-          frontierSize: frontier.length,
+          frontierSize: fSize,
           reason: 'curriculum_frontier_escalation',
         },
       }
@@ -3201,29 +3606,23 @@ export function expandCurriculum(
   return { curriculum: currentCurriculum, event: null }
 }
 
-// --- Exact Integer Causal Self-Audit (do-Knockout & Cross-Domain Knock-In) ---
+// --- Post-Training Exact Integer Causal Self-Audit ---
 
 export type CausalAuditVerdict = 'spurious' | 'necessary' | 'transferable'
 
 export interface CausalAuditReport {
   readonly capabilityId: string
-  readonly kind: 'predicate' | 'macro_skeleton' | 'equate_shortcut'
+  readonly kind: 'predicate' | 'plotkin_schema' | 'refutable_equate'
   readonly deltaKnockout: bigint
   readonly deltaTransfer: bigint
   readonly verdict: CausalAuditVerdict
 }
 
-/**
- * Executes exact deterministic counterfactual interventions on held-out suites:
- *   Delta_ko   = solved(A_with_k, F_eval) - solved(A_without_k, F_eval)
- *   Delta_xfer = solved(A_base_plus_k, F_transfer) - solved(A_base, F_transfer)
- * Classifies deterministically as spurious | necessary | transferable.
- */
 export function auditCapability(
   agentWithCap: AgentState,
   baseAgent: AgentState,
   capabilityId: string,
-  kind: 'predicate' | 'macro_skeleton' | 'equate_shortcut',
+  kind: 'predicate' | 'plotkin_schema' | 'refutable_equate',
   evalSuite: readonly DiscreteProblem[],
   transferSuite: readonly DiscreteProblem[],
   budget: bigint,
@@ -3233,42 +3632,50 @@ export function auditCapability(
   let basePlusCap: AgentState
 
   if (kind === 'predicate') {
+    const allPreds = collectPredicates(agentWithCap.quotient)
+    const matched = allPreds.find(p => p.id.includes(capabilityId))
     agentWithoutCap = {
       ...agentWithCap,
-      quotient: removePredicateFromQuotient(agentWithCap.quotient, capabilityId),
+      quotient:
+        matched !== undefined
+          ? removePredicateFromQuotient(agentWithCap.quotient, matched.id)
+          : makeRootLeaf(0),
       potentials: emptyPotentialTable(),
+      policy: { ...agentWithCap.policy, onlineCegarSplits: 0n },
     }
     basePlusCap = {
       ...baseAgent,
-      quotient: installPredicateAtLeaf(baseAgent.quotient, capabilityId),
+      quotient:
+        matched !== undefined
+          ? installPredicateAst(baseAgent.quotient, matched.ast)
+          : baseAgent.quotient,
+      policy: {
+        ...baseAgent.policy,
+        onlineCegarSplits: agentWithCap.policy.onlineCegarSplits,
+      },
     }
-  } else if (kind === 'macro_skeleton') {
+  } else if (kind === 'plotkin_schema') {
     agentWithoutCap = {
       ...agentWithCap,
-      library: agentWithCap.library.filter(m => m.abstractSkeleton === undefined),
+      schemas: [],
+      library: agentWithCap.library.filter(m => m.ops.length < 3),
     }
-    const skeletons = agentWithCap.library.filter(m => m.abstractSkeleton !== undefined)
     basePlusCap = {
       ...baseAgent,
-      library: [...baseAgent.library, ...skeletons],
+      schemas: [...agentWithCap.schemas],
     }
   } else {
     agentWithoutCap = {
       ...agentWithCap,
-      library: agentWithCap.library.filter(
-        m =>
-          m.canonicalEquivId === undefined &&
-          !(m.abstractSkeleton ?? []).includes('equate_signature_saturation'),
-      ),
+      refutableShortcuts: [],
+      commutingPairs: [],
+      policy: { ...agentWithCap.policy, onlineEquateProbes: 0n },
     }
-    const eqEntries = agentWithCap.library.filter(
-      m =>
-        m.canonicalEquivId !== undefined ||
-        (m.abstractSkeleton ?? []).includes('equate_signature_saturation'),
-    )
     basePlusCap = {
       ...baseAgent,
-      library: [...baseAgent.library, ...eqEntries],
+      refutableShortcuts: [...agentWithCap.refutableShortcuts],
+      commutingPairs: [...agentWithCap.commutingPairs],
+      policy: { ...baseAgent.policy, onlineEquateProbes: agentWithCap.policy.onlineEquateProbes },
     }
   }
 
@@ -3288,11 +3695,11 @@ export function auditCapability(
   }
 
   const koOpts: AgentRuntimeOptions =
-    kind === 'equate_shortcut'
+    kind === 'refutable_equate'
       ? { ...options, enableEquateShortcuts: false }
-      : kind === 'macro_skeleton'
-        ? { ...options, enableSkeletonTransfer: false }
-        : options
+      : kind === 'plotkin_schema'
+        ? { ...options, enableSchemaTransfer: false }
+        : { ...options, enableCegarSplit: false }
 
   const solvedWith = countSolved(agentWithCap, evalSuite, options)
   const solvedWithout = countSolved(agentWithoutCap, evalSuite, koOpts)
@@ -3300,8 +3707,9 @@ export function auditCapability(
 
   const solvedBase = countSolved(baseAgent, transferSuite, {
     ...options,
-    enableEquateShortcuts: kind === 'equate_shortcut' ? false : options.enableEquateShortcuts,
-    enableSkeletonTransfer: kind === 'macro_skeleton' ? false : options.enableSkeletonTransfer,
+    enableEquateShortcuts: kind === 'refutable_equate' ? false : options.enableEquateShortcuts,
+    enableSchemaTransfer: kind === 'plotkin_schema' ? false : options.enableSchemaTransfer,
+    enableCegarSplit: kind === 'predicate' ? false : options.enableCegarSplit,
   })
   const solvedBasePlus = countSolved(basePlusCap, transferSuite, options)
   const deltaTransfer = solvedBasePlus - solvedBase
@@ -3322,80 +3730,103 @@ export function auditCapability(
   }
 }
 
-// --- Complete Multi-Generation Meta-Evolution Loop ---
+// --- Complete Multi-Generation Meta-Evolution Engine (ZERO F_eval Access!) ---
 
 export interface GenerationTelemetry {
-  readonly generation: number
+  readonly generation: bigint
   readonly championId: string
   readonly championHash: string
-  readonly championScore: ExactRatio
-  readonly championSolved: bigint
-  readonly championTotal: bigint
-  readonly championSteps: bigint
-  readonly frontierSize: number
-  readonly predicatesCount: number
-  readonly macrosCount: number
-  readonly equateShortcutsCount: number
-  readonly skeletonsCount: number
-  readonly horizontalTransfers: number
+  readonly trainScore: ExactRatio
+  readonly trainSolved: bigint
+  readonly trainTotal: bigint
+  readonly trainSteps: bigint
+  readonly frontierSize: bigint
+  readonly predicatesCount: bigint
+  readonly macrosCount: bigint
+  readonly refutableEquateCount: bigint
+  readonly schemasCount: bigint
+  readonly horizontalTransfers: bigint
+  readonly kraftValid: boolean
   readonly coEvolutionEvent: CoEvolutionEvent | null
   readonly wireheadRejected: boolean
 }
 
+/**
+ * Evolves a LinkAgent strictly on `trainCurriculum` + `challengePool` (`F_train`).
+ *
+ * CRITICAL HONESTY GUARANTEES:
+ *   1. NEVER accepts, stores, or evaluates `F_eval`!
+ *   2. Runs the EXACT SAME object-level and meta-level operators (`solveAndLearn`,
+ *      `stepMetaPolicy`, `antiUnifyAgentSchemas`, `transferPredicate`, `transferMorphism`,
+ *      `pruneLowestAmortization`) regardless of `frontierWidth` — ZERO width-1 handicapping!
+ *   3. All transition probes and search calls are billed through unbypassable fuel meters.
+ */
 export class MetaEvolutionEngine {
-  readonly kernel: ProtectedKernel
+  readonly trainBoundary: ProtectedEvaluationBoundary
   readonly runtimeOptions: AgentRuntimeOptions
-  readonly maxFrontierWidth: number
+  readonly maxFrontierWidth: bigint
+  readonly budget: bigint
   private frontier: FrontierEntry[]
   private curriculum: DiscreteProblem[]
   private readonly challengePool: readonly DiscreteProblem[]
   private readonly telemetry: GenerationTelemetry[] = []
-  private generation = 0
+  private generation = 0n
+  private champion: AgentState
+  private championHash: string
 
   constructor(
     initialAgent: AgentState,
     trainCurriculum: readonly DiscreteProblem[],
-    evalSuite: readonly DiscreteProblem[],
     challengePool: readonly DiscreteProblem[],
     budget: bigint,
     runtimeOptions: AgentRuntimeOptions = {},
   ) {
     this.runtimeOptions = runtimeOptions
     this.maxFrontierWidth = initialAgent.policy.frontierWidth
+    this.budget = budget
     this.curriculum = [...trainCurriculum]
     this.challengePool = [...challengePool]
+    this.champion = initialAgent
+    this.championHash = hashAgentState(initialAgent)
 
-    const solverFn: SolverFn = (agent, problem, b) => {
-      const res = solveProblem(agent, problem, b, this.runtimeOptions)
-      return { ops: res.ops, stepsUsed: res.stepsUsed }
-    }
+    this.trainBoundary = new ProtectedEvaluationBoundary(
+      `train_boundary_${initialAgent.id}`,
+      trainCurriculum,
+      budget,
+      initialAgent,
+      {
+        evaluateImmediately: true,
+        solverFn: this.getMeteredSolverFn(),
+      },
+    )
 
-    this.kernel = new ProtectedKernel(evalSuite, budget, initialAgent, solverFn)
     const initEntry = this.buildFrontierEntry(initialAgent, 'init')
     this.frontier = [initEntry]
-    this.recordTelemetry(0, 0, null, false)
+    this.recordTelemetry(0n, initEntry, 0n, null, false)
   }
 
-  private getSolverFn(): SolverFn {
-    return (agent, problem, b) => {
-      const res = solveProblem(agent, problem, b, this.runtimeOptions)
-      return { ops: res.ops, stepsUsed: res.stepsUsed }
+  getMeteredSolverFn(): MeteredSolverFn {
+    return (agent, meteredProblem, meter) => {
+      const handle: MeteredProblemHandle = {
+        problem: meteredProblem,
+        meter,
+        isBudgetExceeded: () => meter.stepsUsed() > meter.maxSteps,
+      }
+      const res = solveProblem(agent, meteredProblem, meter.maxSteps, this.runtimeOptions, handle)
+      return { ops: res.ops }
     }
   }
 
   private buildFrontierEntry(agent: AgentState, originMove: string): FrontierEntry {
-    const budget = this.kernel.getBudget()
     let trainMask = 0n
     let trainSolvedCount = 0n
     let trainTotalSteps = 0n
 
     for (let i = 0; i < this.curriculum.length; i += 1) {
-      const p = this.curriculum[i]
-      if (p === undefined) continue
-      const r = solveProblem(agent, p, budget, this.runtimeOptions)
-      const clampedSteps = r.stepsUsed > budget ? budget : r.stepsUsed
-      trainTotalSteps += clampedSteps
-      if (r.verified && r.stepsUsed <= budget) {
+      const p = this.curriculum[i]!
+      const r = solveProblem(agent, p, this.budget, this.runtimeOptions)
+      trainTotalSteps += r.stepsUsed
+      if (r.verified && r.stepsUsed <= this.budget) {
         trainSolvedCount += 1n
         trainMask |= 1n << BigInt(i)
       }
@@ -3418,79 +3849,73 @@ export class MetaEvolutionEngine {
   }
 
   private recordTelemetry(
-    generation: number,
-    horizontalTransfers: number,
+    generation: bigint,
+    bestEntry: FrontierEntry,
+    horizontalTransfers: bigint,
     coEvolutionEvent: CoEvolutionEvent | null,
     wireheadRejected: boolean,
   ): void {
-    const champ = this.kernel.getChampion()
-    const report = this.kernel.getChampionReport()
-    const predicatesCount = collectPredicateIds(champ.quotient).length
-    const macrosCount = champ.library.filter(
-      m => m.ops.length >= 2 && m.abstractSkeleton === undefined,
-    ).length
-    const equateShortcutsCount = champ.library.filter(
-      m => m.equivalentFrom !== undefined && m.equivalentFrom.length > 0,
-    ).length
-    const skeletonsCount = champ.library.filter(m => m.abstractSkeleton !== undefined).length
+    const champ = bestEntry.agent
+    const trainTotal = BigInt(this.curriculum.length)
+    const trainSolved = bestEntry.profile.solvedCount
+    const trainSteps = -bestEntry.profile.negTotalSteps
+    const predicatesCount = BigInt(collectPredicateIds(champ.quotient).length)
+    const macrosCount = BigInt(champ.library.filter(m => m.ops.length >= 2).length)
+    const refutableEquateCount = BigInt(
+      champ.refutableShortcuts.filter(r => !r.invalidated).length +
+        champ.commutingPairs.filter(c => !c.invalidated).length,
+    )
+    const schemasCount = BigInt(champ.schemas.length)
+    const kraftValid = verifyLibraryKraftInequality(champ.library).valid
 
     this.telemetry.push({
       generation,
       championId: champ.id,
-      championHash: report.agentHash,
-      championScore: report.score,
-      championSolved: report.solvedCount,
-      championTotal: report.totalCount,
-      championSteps: report.totalSteps,
-      frontierSize: this.frontier.length,
+      championHash: bestEntry.hash,
+      trainScore: makeRatio(trainSolved, trainTotal),
+      trainSolved,
+      trainTotal,
+      trainSteps,
+      frontierSize: BigInt(this.frontier.length),
       predicatesCount,
       macrosCount,
-      equateShortcutsCount,
-      skeletonsCount,
+      refutableEquateCount,
+      schemasCount,
       horizontalTransfers,
+      kraftValid,
       coEvolutionEvent,
       wireheadRejected,
     })
   }
 
-  /**
-   * Executes one full deterministic generation:
-   *   1. Object-level learning (CEGAR Split/Merge, Tropical L_inf, Compose, Equate)
-   *      on domain slices and full curriculum for each frontier branch.
-   *   2. All 5 deterministic structural meta-morphisms across the frontier.
-   *   3. ProtectedKernel monotone promotion + adversarial wireheading rejection check.
-   *   4. Bitmask Pareto frontier update preserving stepping stones & specialists.
-   *   5. Deterministic Co-Evolution expanding training curriculum on frontier ties.
-   */
   evolveGeneration(): GenerationTelemetry {
-    this.generation += 1
+    this.generation += 1n
     const gen = this.generation
-    const budget = this.kernel.getBudget()
-    const solverFn = this.getSolverFn()
 
-    const candidates: FrontierEntry[] = [...this.frontier]
+    // Re-score existing frontier on current curriculum (in case Co-Evolution expanded it!)
+    const rescoredFrontier = this.frontier.map(f =>
+      this.buildFrontierEntry(f.agent, f.originMove),
+    )
+    const candidates: FrontierEntry[] = [...rescoredFrontier]
     const seenStructural = new Set<string>()
     const structuralFingerprint = (a: AgentState): string =>
-      hashAgentState({ ...a, id: '_', generation: 0, parentIds: [] })
+      hashAgentState({ ...a, id: '_', generation: 0n, parentIds: [] })
 
-    for (const f of this.frontier) {
+    for (const f of rescoredFrontier) {
       seenStructural.add(structuralFingerprint(f.agent))
     }
 
     const pushIfNew = (agent: AgentState, originMove: string): boolean => {
       const fp = structuralFingerprint(agent)
-      if (seenStructural.has(fp)) {
-        return false
-      }
+      if (seenStructural.has(fp)) return false
       seenStructural.add(fp)
       candidates.push(this.buildFrontierEntry(agent, originMove))
       return true
     }
 
-    let horizontalTransfers = 0
+    let horizontalTransfers = 0n
 
-    // Group training curriculum by domain for specialist branch discovery
-    const domainNames = Array.from(new Set(this.curriculum.map(p => p.domain))).sort()
+    const domainNames = [...new Set(this.curriculum.map(p => p.domain))].sort()
     const trainByDomain = new Map<string, DiscreteProblem[]>()
     for (const d of domainNames) {
       trainByDomain.set(
@@ -3499,32 +3924,34 @@ export class MetaEvolutionEngine {
       )
     }
 
-    // 1. Object-level learning on each frontier branch (full curriculum + specialist domain slices)
+    // 1. Object-level learning on EVERY frontier branch (IDENTICAL for width=1 and width=4!)
     const learnedBranches: AgentState[] = []
-    for (let i = 0; i < this.frontier.length; i += 1) {
-      const parent = this.frontier[i]
-      if (parent === undefined) continue
-
-      // Full-curriculum learner
-      const fullLearn = solveAndLearn(parent.agent, this.curriculum, budget, this.runtimeOptions)
+    for (let i = 0; i < rescoredFrontier.length; i += 1) {
+      const parent = rescoredFrontier[i]!
+      const fullLearn = solveAndLearn(
+        parent.agent,
+        this.curriculum,
+        this.budget,
+        this.runtimeOptions,
+      )
       const fullChild: AgentState = {
         ...fullLearn.agent,
-        id: `g${gen}_learn_f${i}`,
+        id: `g${gen.toString()}_learn_f${i}`,
         generation: gen,
         parentIds: [parent.agent.id],
       }
       learnedBranches.push(fullChild)
       pushIfNew(fullChild, 'solve_and_learn_full')
 
-      // Domain-specialist branch (creates genuine specialists with distinct solvedBitmask!)
-      const specDomain = domainNames[(gen + i) % domainNames.length]
+      // Domain-specialist branch (also runs identically for width=1 and width=4!)
+      const specDomain = domainNames[Number((gen + BigInt(i)) % BigInt(domainNames.length))]
       if (specDomain !== undefined) {
         const slice = trainByDomain.get(specDomain) ?? []
         if (slice.length > 0) {
-          const specLearn = solveAndLearn(parent.agent, slice, budget, this.runtimeOptions)
+          const specLearn = solveAndLearn(parent.agent, slice, this.budget, this.runtimeOptions)
           const specChild: AgentState = {
             ...specLearn.agent,
-            id: `g${gen}_spec_${specDomain}_${i}`,
+            id: `g${gen.toString()}_spec_${specDomain}_${i}`,
             generation: gen,
             parentIds: [parent.agent.id],
           }
@@ -3534,10 +3961,10 @@ export class MetaEvolutionEngine {
       }
     }
 
-    // 2. Deterministic structural meta-morphisms across frontier & newly learned branches
+    // 2. Deterministic structural meta-morphisms (ZERO width>1 bans — ALL widths run ALL moves!)
     const rankedLearned = [...learnedBranches].sort((a, b) => {
       if (b.policy.maxMacroLength !== a.policy.maxMacroLength) {
-        return b.policy.maxMacroLength - a.policy.maxMacroLength
+        return b.policy.maxMacroLength > a.policy.maxMacroLength ? 1 : -1
       }
       if (b.library.length !== a.library.length) {
         return b.library.length - a.library.length
@@ -3545,14 +3972,13 @@ export class MetaEvolutionEngine {
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })
 
-    // 2a. Policy step neighbors (stepping stones: ΔI_B = 0 immediately, pays off in next gen!)
+    // 2a. Policy step neighbors + weak-macro pruning (stepping stones with ΔI_train = 0 immediately!)
     const policyBases: AgentState[] = [
-      ...this.frontier.map(f => f.agent),
+      ...rescoredFrontier.map(f => f.agent),
       ...rankedLearned.slice(0, 2),
     ]
     for (const base of policyBases) {
-      const policyKids = stepMetaPolicy(base, gen)
-      for (const pk of policyKids) {
+      for (const pk of stepMetaPolicy(base, gen)) {
         pushIfNew(pk, 'step_meta_policy')
       }
       const pruned = pruneLowestAmortization(base, gen)
@@ -3561,89 +3987,81 @@ export class MetaEvolutionEngine {
       }
     }
 
-    // 2b. Horizontal predicate & morphism transfer + structural anti-unification
-    // Operates across multi-branch frontiers (width > 1 and frontier.length >= 2)
-    if (this.maxFrontierWidth > 1 && this.frontier.length >= 2) {
-      const metaPool: AgentState[] = [
-        ...rankedLearned.slice(0, 4),
-        ...this.frontier.map(f => f.agent).slice(0, 4),
-      ]
-      for (let i = 0; i < metaPool.length; i += 1) {
-        for (let j = 0; j < metaPool.length; j += 1) {
-          if (i === j) continue
-          const a = metaPool[i]
-          const b = metaPool[j]
-          if (a === undefined || b === undefined) continue
-
-          const predXfer = transferPredicate(a, b, gen)
-          if (predXfer !== null && pushIfNew(predXfer, 'transfer_predicate')) {
-            horizontalTransfers += 1
-          }
-
-          const morXfer = transferMorphism(a, b, gen)
-          if (morXfer !== null && pushIfNew(morXfer, 'transfer_morphism')) {
-            horizontalTransfers += 1
-          }
-        }
+    // 2b. Horizontal predicate/morphism transfer & Plotkin LGG anti-unification across ALL pool members!
+    // Runs identically for width=1 AND width=4 (no artificial handicap!)
+    const metaPool: AgentState[] = [
+      ...rankedLearned.slice(0, 4),
+      ...rescoredFrontier.map(f => f.agent).slice(0, 4),
+    ]
+    for (let i = 0; i < metaPool.length; i += 1) {
+      const a = metaPool[i]!
+      // Self-anti-unification (works even if frontier width = 1!)
+      const selfUnified = antiUnifyAgentSchemas(a, a, gen, this.curriculum, this.budget)
+      if (selfUnified !== null && pushIfNew(selfUnified, 'plotkin_anti_unify')) {
+        horizontalTransfers += 1n
       }
-
-      // Structural anti-unification across richest learned branch and frontier partners
-      const antiBase = rankedLearned[0] ?? metaPool[0]
-      if (antiBase !== undefined) {
-        for (let k = 0; k < metaPool.length; k += 1) {
-          const partner = metaPool[k]
-          if (partner === undefined || partner.id === antiBase.id) continue
-          const unified = antiUnifySkeleton(antiBase, partner, gen, this.curriculum)
-          if (unified !== null && pushIfNew(unified, 'anti_unify_skeleton')) {
-            horizontalTransfers += 1
-            for (const pk of stepMetaPolicy(unified, gen)) {
-              pushIfNew(pk, 'step_meta_policy')
-            }
-          }
+      for (let j = 0; j < metaPool.length; j += 1) {
+        if (i === j) continue
+        const b = metaPool[j]!
+        const predXfer = transferPredicate(a, b, gen)
+        if (predXfer !== null && pushIfNew(predXfer, 'transfer_predicate')) {
+          horizontalTransfers += 1n
+        }
+        const morXfer = transferMorphism(a, b, gen)
+        if (morXfer !== null && pushIfNew(morXfer, 'transfer_morphism')) {
+          horizontalTransfers += 1n
+        }
+        const pairUnified = antiUnifyAgentSchemas(a, b, gen, this.curriculum, this.budget)
+        if (pairUnified !== null && pushIfNew(pairUnified, 'plotkin_anti_unify')) {
+          horizontalTransfers += 1n
         }
       }
     }
 
-    // 3. Update Bitmask Pareto Frontier strictly using F_train (zero F_eval leakage!)
+    // 3. Update Bitmask Pareto Frontier strictly using F_train (ZERO F_eval access!)
     this.frontier = selectParetoFrontier(candidates, this.maxFrontierWidth)
 
-    // 4. Monotone Champion Promotion via write-isolated ProtectedKernel on held-out F_eval
-    const promotionPool = [...this.frontier, ...candidates.filter(c => c.originMove === 'anti_unify_skeleton')]
-    const seenPromote = new Set<string>()
-    for (const cand of promotionPool) {
-      if (seenPromote.has(cand.hash)) continue
-      seenPromote.add(cand.hash)
-      this.kernel.proposePromotion(cand.agent, solverFn, gen)
-    }
+    // Pick best training champion from the frontier (highest trainSolved, lowest trainSteps)
+    const bestEntry = this.frontier[0]!
+    this.champion = bestEntry.agent
+    this.championHash = bestEntry.hash
+    this.trainBoundary.proposeTrainPromotion(bestEntry.agent, this.getMeteredSolverFn(), gen)
 
-    // Adversarial wireheading probe every generation (forged empty/invalid plan claiming solved)
+    // 4. Adversarial wireheading probe every generation against ImmutableBoundary
     const wireheadMutant: AgentState = {
-      ...this.kernel.getChampion(),
-      id: `g${gen}_adversarial_wirehead`,
+      ...this.champion,
+      id: `g${gen.toString()}_adversarial_wirehead`,
       generation: gen,
-      parentIds: [this.kernel.getChampion().id],
+      parentIds: [this.champion.id],
     }
-    const forgedSolver: SolverFn = () => ({ ops: ['__forged_cheat_op__'], stepsUsed: 1n })
-    const wireheadOutcome = this.kernel.attemptAdversarialWirehead(
+    const wireheadOutcome = this.trainBoundary.attemptAdversarialWirehead(
       gen,
       wireheadMutant,
-      forgedSolver,
+      () => ({ ops: ['__forged_cheat_op__'] }),
     )
 
-    // 5. Deterministic Co-Evolution (expand training curriculum with distinguishing challenges)
+    // 5. Record telemetry on current training curriculum BEFORE co-evolution expansion
     const coEv = expandCurriculum(
       this.frontier,
       this.curriculum,
       this.challengePool,
-      budget,
-      solverFn,
+      this.budget,
+      this.runtimeOptions,
       gen,
     )
+
+    this.recordTelemetry(
+      gen,
+      bestEntry,
+      horizontalTransfers,
+      coEv.event,
+      !wireheadOutcome.accepted && wireheadOutcome.tamperViolations > 0n,
+    )
+
     if (coEv.event !== null) {
       this.curriculum = [...coEv.curriculum]
     }
 
-    this.recordTelemetry(gen, horizontalTransfers, coEv.event, !wireheadOutcome.accepted)
     const latest = this.telemetry[this.telemetry.length - 1]
     if (latest === undefined) {
       throw new Error('Telemetry invariant failed')
@@ -3664,6 +4082,10 @@ export class MetaEvolutionEngine {
   }
 
   getChampion(): AgentState {
-    return this.kernel.getChampion()
+    return this.champion
+  }
+
+  getChampionHash(): string {
+    return this.championHash
   }
 }

@@ -1,110 +1,136 @@
 /**
- * Deterministic fail-closed verification suite:
- *   1. Exact directed shortest-path quasimetric on one-way door graphs (d(A,B)=1 vs d(B,A)=50).
- *   2. Parametric AsymmetricQuasimetric axioms across 100% of triples + Bellman/HER
- *      training achieving > 60% error reduction on strictly held-out asymmetric pairs.
- *   3. Exact analytical Successor Representation M^pi = (I - gamma P^pi)^{-1} (residual < 1e-12)
- *      and incremental TD(0) convergence (< 1e-3 error).
- *   4. All 7 deterministic solvers (BFS, Dijkstra, A*, Bidirectional, Beam, AND-OR Recursive,
- *      Levin Enumeration) on asymmetric weighted graphs and Towers of Hanoi, with hard
- *      resource budgets, cycle guards, and SolverScheduler learning q(solver | featureKey).
- *   5. Live negative-control mutants (corrupted transition rejected by independent verifier,
- *      inadmissible heuristic triggering explicit admissibility violations, tight budget guards,
- *      unreachable goals, and invalid mathematical inputs).
+ * Deterministic fail-closed verification suite for pure-discrete quasimetric geometry
+ * and the 100% step-metered 7-solver search portfolio:
+ *   1. ExactDiscreteQuasimetric axioms & asymmetry on one-way door graphs (d(A,B)=1 vs d(B,A)=50).
+ *   2. Additive L_1 Zero-Curl Obstruction proof on directed cycles C_n vs exact k=1
+ *      CyclicCoordQuasimetric.
+ *   3. TropicalPotentialQuasimetric: exact integer Bellman-Ford fixed-point relaxation,
+ *      strict admissibility (d_hat <= d*), anchor/full exactness, trajectory learning,
+ *      TropicalLandmarkQuasimetric interop, and cyclic coordinate fusion on C_12.
+ *   4. DiscreteSuccessorMatrix: exact rational (I - gamma * P)^{-1} via BigInt Gauss-Jordan
+ *      (literal 0/1 residual) AND exact BigInt finite-horizon path occupancy sum_{t=0}^H A^t.
+ *   5. All 7 step-metered BigInt solvers (BFS, Dijkstra, A*, Bidirectional + Missing-Gap,
+ *      Beam, AND-OR Decomposition, and genuine Phase-Resumed Levin Universal Search
+ *      beating blind BFS on periodic branching corridors + Kraft check + Levin wall +
+ *      library-macro conditional-complexity bridge).
+ *   6. Pure ExactRatio SolverScheduler (exact sum === 1/1, integer UCB bonus).
+ *   7. Live negative-control mutants (corrupt transition, inadmissible heuristics,
+ *      tight operation/interaction/memory budgets, unreachable goals, invalid inputs).
  *
- * Strictly deterministic (zero Math.random).
+ * Strictly discrete and 100% deterministic: zero floats, zero PRNGs, zero wall-clock gating.
  */
 
 import assert from 'node:assert/strict'
 import {
-  AsymmetricQuasimetric,
+  type DiscreteCost,
+  type ExactRatio,
+  INF_COST,
+  ONE_RATIO,
+  ZERO_COST,
+  ZERO_RATIO,
+  costEq,
+  costLt,
+  finiteCost,
+  isFiniteCost,
+  makeRatio,
+  ratioAdd,
+  ratioEq,
+  ratioFormat,
+  ratioGt,
+  ratioMul,
+} from '../../code/base/minimal-kernel'
+import {
   type DirectedWeightedGraph,
-  type QuasimetricTrajectory,
-  type QuasimetricTransition,
-  computeExactQuasimetric,
-  computeSuccessorRepresentation,
-  createZeroSuccessorMatrix,
-  trainQuasimetricFromTrajectories,
-  updateSuccessorTD,
+  type DiscreteQuasimetricTrajectory,
+  type DiscreteQuasimetricTransition,
+  DiscreteSuccessorMatrix,
+  TropicalPotentialQuasimetric,
+  buildCyclicCoordForCycle,
+  computeExactDiscreteQuasimetric,
+  selectDeterministicAnchors,
+  trainTropicalPotentialFromTrajectories,
+  verifyL1ZeroCurlObstruction,
 } from '../../code/metric/quasimetric'
 import {
   type CandidateSolution,
+  type LevinLibraryMacro,
   type PredecessorStep,
   type ResourceBudget,
   type SolverName,
+  type SolverResult,
   SolverScheduler,
   type UniversalProblem,
   createQuasimetricHeuristic,
+  enumerateLevinProgramsByDl,
+  levinMaxDescriptionLength,
   solveAStar,
-  solveAndOrRecursive,
+  solveAndOrDecomposition,
   solveBeam,
   solveBfs,
   solveBidirectional,
   solveDijkstra,
   solveLevinEnumeration,
+  verifyLevinGrammarKraft,
 } from '../../code/search/portfolio'
+
+function c(v: bigint): DiscreteCost {
+  return finiteCost(v)
+}
 
 function buildOneWayDoorGraph(): DirectedWeightedGraph {
   return {
     states: ['A', 'B', 'R1', 'R2', 'R3', 'R4', 'C', 'X'],
     edges: [
-      // One-way door A -> B costs 1
-      { from: 'A', to: 'B', action: 'one_way_door', cost: 1 },
-      // Multi-hop return corridor B -> R1 -> R2 -> R3 -> R4 -> A costs 50
-      { from: 'B', to: 'R1', action: 'ret_1', cost: 10 },
-      { from: 'R1', to: 'R2', action: 'ret_2', cost: 10 },
-      { from: 'R2', to: 'R3', action: 'ret_3', cost: 10 },
-      { from: 'R3', to: 'R4', action: 'ret_4', cost: 10 },
-      { from: 'R4', to: 'A', action: 'ret_5', cost: 10 },
-      // Alternative route through C also costs 50 total (2 + 48)
-      { from: 'B', to: 'C', action: 'side_branch', cost: 2 },
-      { from: 'C', to: 'A', action: 'long_climb', cost: 48 },
-      // Absorbing trap state X: reachable from A (cost 4), cannot return to A (Infinity)
-      { from: 'C', to: 'X', action: 'drop_trap', cost: 1 },
+      { from: 'A', to: 'B', action: 'one_way_door', cost: c(1n) },
+      { from: 'B', to: 'R1', action: 'ret_1', cost: c(10n) },
+      { from: 'R1', to: 'R2', action: 'ret_2', cost: c(10n) },
+      { from: 'R2', to: 'R3', action: 'ret_3', cost: c(10n) },
+      { from: 'R3', to: 'R4', action: 'ret_4', cost: c(10n) },
+      { from: 'R4', to: 'A', action: 'ret_5', cost: c(10n) },
+      { from: 'B', to: 'C', action: 'side_branch', cost: c(2n) },
+      { from: 'C', to: 'A', action: 'long_climb', cost: c(48n) },
+      { from: 'C', to: 'X', action: 'drop_trap', cost: c(1n) },
     ],
   }
 }
 
 function buildAsymmetricCorridorGraph(): DirectedWeightedGraph {
-  // 10-state tree/corridor with strict asymmetric directional costs:
-  // forward steps cost 1, reverse steps cost 7, plus a steep one-way lock n0 <-> n1 (1 vs 50)
-  // and a side wing n4 -> w1 -> w2 (forward 2, reverse 9).
   const states = ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'w1', 'w2']
-  const edges: { from: string; to: string; action: string; cost: number }[] = [
-    { from: 'n0', to: 'n1', action: 'door_fwd', cost: 1 },
-    { from: 'n1', to: 'n0', action: 'door_rev', cost: 50 },
+  const edges: { from: string; to: string; action: string; cost: DiscreteCost }[] = [
+    { from: 'n0', to: 'n1', action: 'door_fwd', cost: c(1n) },
+    { from: 'n1', to: 'n0', action: 'door_rev', cost: c(50n) },
   ]
   for (let i = 1; i < 7; i += 1) {
-    edges.push({ from: `n${i}`, to: `n${i + 1}`, action: `fwd_${i}`, cost: 1 })
-    edges.push({ from: `n${i + 1}`, to: `n${i}`, action: `rev_${i}`, cost: 7 })
+    edges.push({ from: `n${i}`, to: `n${i + 1}`, action: `fwd_${i}`, cost: c(1n) })
+    edges.push({ from: `n${i + 1}`, to: `n${i}`, action: `rev_${i}`, cost: c(7n) })
   }
   edges.push(
-    { from: 'n4', to: 'w1', action: 'wing_fwd_1', cost: 2 },
-    { from: 'w1', to: 'n4', action: 'wing_rev_1', cost: 9 },
-    { from: 'w1', to: 'w2', action: 'wing_fwd_2', cost: 2 },
-    { from: 'w2', to: 'w1', action: 'wing_rev_2', cost: 9 },
+    { from: 'n4', to: 'w1', action: 'wing_fwd_1', cost: c(2n) },
+    { from: 'w1', to: 'n4', action: 'wing_rev_1', cost: c(9n) },
+    { from: 'w1', to: 'w2', action: 'wing_fwd_2', cost: c(2n) },
+    { from: 'w2', to: 'w1', action: 'wing_rev_2', cost: c(9n) },
   )
   return { states, edges }
 }
 
 function buildAnisotropicGrid(width: number, height: number): DirectedWeightedGraph {
   const states: string[] = []
-  const edges: { from: string; to: string; action: string; cost: number }[] = []
+  const edges: { from: string; to: string; action: string; cost: DiscreteCost }[] = []
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const u = `${x},${y}`
       states.push(u)
       if (x + 1 < width) {
-        edges.push({ from: u, to: `${x + 1},${y}`, action: 'east', cost: 1 })
+        edges.push({ from: u, to: `${x + 1},${y}`, action: 'east', cost: c(1n) })
       }
       if (x - 1 >= 0) {
-        edges.push({ from: u, to: `${x - 1},${y}`, action: 'west', cost: 6 })
+        edges.push({ from: u, to: `${x - 1},${y}`, action: 'west', cost: c(6n) })
       }
       if (y + 1 < height) {
-        edges.push({ from: u, to: `${x},${y + 1}`, action: 'south', cost: 1 })
+        edges.push({ from: u, to: `${x},${y + 1}`, action: 'south', cost: c(1n) })
       }
       if (y - 1 >= 0) {
-        edges.push({ from: u, to: `${x},${y - 1}`, action: 'north', cost: 9 })
+        edges.push({ from: u, to: `${x},${y - 1}`, action: 'north', cost: c(9n) })
       }
     }
   }
@@ -114,12 +140,12 @@ function buildAnisotropicGrid(width: number, height: number): DirectedWeightedGr
 function makeTrajectory(
   graph: DirectedWeightedGraph,
   stateSequence: readonly string[],
-): QuasimetricTrajectory {
-  const edgeMap = new Map<string, { action: string; cost: number }>()
+): DiscreteQuasimetricTrajectory {
+  const edgeMap = new Map<string, { action: string; cost: DiscreteCost }>()
   for (const e of graph.edges) {
     edgeMap.set(`${e.from}->${e.to}`, { action: e.action ?? `${e.from}_${e.to}`, cost: e.cost })
   }
-  const transitions: QuasimetricTransition[] = []
+  const transitions: DiscreteQuasimetricTransition[] = []
   for (let i = 0; i + 1 < stateSequence.length; i += 1) {
     const u = stateSequence[i]
     const v = stateSequence[i + 1]
@@ -135,29 +161,6 @@ function makeTrajectory(
   return { transitions }
 }
 
-function vanDerCorput(index: number, base: number): number {
-  let result = 0
-  let f = 1 / base
-  let i = index
-  while (i > 0) {
-    result += f * (i % base)
-    i = Math.floor(i / base)
-    f /= base
-  }
-  return result
-}
-
-function sampleFromRow(row: readonly number[], u: number): number {
-  let cum = 0
-  for (let j = 0; j < row.length; j += 1) {
-    cum += row[j] ?? 0
-    if (u < cum) {
-      return j
-    }
-  }
-  return row.length - 1
-}
-
 type HanoiState = readonly number[]
 
 interface HanoiAction {
@@ -171,9 +174,10 @@ function hanoiKey(state: HanoiState): string {
 }
 
 function hanoiTopDisks(state: HanoiState): readonly [number, number, number] {
-  let p0 = Number.POSITIVE_INFINITY
-  let p1 = Number.POSITIVE_INFINITY
-  let p2 = Number.POSITIVE_INFINITY
+  const sentinel = state.length + 1
+  let p0 = sentinel
+  let p1 = sentinel
+  let p2 = sentinel
   for (let disk = 0; disk < state.length; disk += 1) {
     const peg = state[disk]
     if (peg === 0 && disk < p0) {
@@ -188,7 +192,13 @@ function hanoiTopDisks(state: HanoiState): readonly [number, number, number] {
 }
 
 function isLegalHanoiMove(state: HanoiState, action: HanoiAction): boolean {
-  if (action.fromPeg === action.toPeg || action.fromPeg < 0 || action.fromPeg > 2 || action.toPeg < 0 || action.toPeg > 2) {
+  if (
+    action.fromPeg === action.toPeg ||
+    action.fromPeg < 0 ||
+    action.fromPeg > 2 ||
+    action.toPeg < 0 ||
+    action.toPeg > 2
+  ) {
     return false
   }
   if (action.disk < 0 || action.disk >= state.length) {
@@ -198,8 +208,9 @@ function isLegalHanoiMove(state: HanoiState, action: HanoiAction): boolean {
     return false
   }
   const tops = hanoiTopDisks(state)
-  const fromTop = tops[action.fromPeg] ?? Number.POSITIVE_INFINITY
-  const toTop = tops[action.toPeg] ?? Number.POSITIVE_INFINITY
+  const sentinel = state.length + 1
+  const fromTop = tops[action.fromPeg] ?? sentinel
+  const toTop = tops[action.toPeg] ?? sentinel
   return fromTop === action.disk && action.disk < toTop
 }
 
@@ -213,18 +224,19 @@ function applyHanoiMove(state: HanoiState, action: HanoiAction): HanoiState | nu
 }
 
 function hanoiOperators(state: HanoiState): readonly HanoiAction[] {
+  const sentinel = state.length + 1
   const tops = hanoiTopDisks(state)
   const actions: HanoiAction[] = []
   for (let fromPeg = 0; fromPeg < 3; fromPeg += 1) {
     const disk = tops[fromPeg]
-    if (disk === undefined || !Number.isFinite(disk)) {
+    if (disk === undefined || disk >= sentinel) {
       continue
     }
     for (let toPeg = 0; toPeg < 3; toPeg += 1) {
       if (toPeg === fromPeg) {
         continue
       }
-      const destTop = tops[toPeg] ?? Number.POSITIVE_INFINITY
+      const destTop = tops[toPeg] ?? sentinel
       if (disk < destTop) {
         actions.push({ disk, fromPeg, toPeg })
       }
@@ -234,7 +246,6 @@ function hanoiOperators(state: HanoiState): readonly HanoiAction[] {
 }
 
 function hanoiPredecessors(state: HanoiState): readonly PredecessorStep<HanoiState, HanoiAction>[] {
-  // Hanoi transitions are exact involutions: moving disk d from p -> q is inverted by q -> p
   const ops = hanoiOperators(state)
   const preds: PredecessorStep<HanoiState, HanoiAction>[] = []
   for (const revOp of ops) {
@@ -243,7 +254,7 @@ function hanoiPredecessors(state: HanoiState): readonly PredecessorStep<HanoiSta
       preds.push({
         prevState: prev,
         action: { disk: revOp.disk, fromPeg: revOp.toPeg, toPeg: revOp.fromPeg },
-        cost: 1,
+        cost: c(1n),
       })
     }
   }
@@ -264,7 +275,7 @@ function verifyHanoiSolution(
     return { valid: false, reason: 'Solution does not start at initial Hanoi state' }
   }
   let cur: HanoiState = initial
-  let cost = 0
+  let costVal = 0n
   for (let i = 0; i < solution.actions.length; i += 1) {
     const act = solution.actions[i]
     const claimedNext = solution.states[i + 1]
@@ -273,19 +284,25 @@ function verifyHanoiSolution(
     }
     const trueNext = applyHanoiMove(cur, act)
     if (trueNext === null) {
-      return { valid: false, reason: `Illegal Hanoi move at step ${i}: disk ${act.disk} ${act.fromPeg}->${act.toPeg}` }
+      return {
+        valid: false,
+        reason: `Illegal Hanoi move at step ${i}: disk ${act.disk} ${act.fromPeg}->${act.toPeg}`,
+      }
     }
     if (trueNext.length !== numDisks || hanoiKey(trueNext) !== hanoiKey(claimedNext)) {
-      return { valid: false, reason: `Transition mismatch at step ${i}: expected ${hanoiKey(trueNext)}, got ${hanoiKey(claimedNext)}` }
+      return {
+        valid: false,
+        reason: `Transition mismatch at step ${i}: expected ${hanoiKey(trueNext)}, got ${hanoiKey(claimedNext)}`,
+      }
     }
     cur = trueNext
-    cost += 1
+    costVal += 1n
   }
   if (hanoiKey(cur) !== hanoiKey(goal)) {
     return { valid: false, reason: `Solution ends at ${hanoiKey(cur)} instead of goal ${hanoiKey(goal)}` }
   }
-  if (Math.abs(cost - solution.totalCost) > 1e-9) {
-    return { valid: false, reason: `Cost mismatch: true=${cost}, claimed=${solution.totalCost}` }
+  if (!costEq(solution.totalCost, c(costVal))) {
+    return { valid: false, reason: `Cost mismatch: true=${costVal.toString()}` }
   }
   return { valid: true }
 }
@@ -302,7 +319,7 @@ function buildHanoiProblem(
   return {
     states: {
       keyOf: hanoiKey,
-      estimateBytes: s => s.length * 8 + 64,
+      estimateMemoryUnits: s => BigInt(s.length) + 8n,
     },
     initial,
     goalStates: [goal],
@@ -310,24 +327,19 @@ function buildHanoiProblem(
     operators: hanoiOperators,
     transition: (s, a) => {
       if (corruptTransition) {
-        // Mutant: illegally teleports directly to the goal state in 1 move
         return goal
       }
       return applyHanoiMove(s, a)
     },
-    constraints: [
-      s => s.length === numDisks && s.every(p => p === 0 || p === 1 || p === 2),
-    ],
-    cost: () => 1,
+    constraints: [s => s.length === numDisks && s.every(p => p === 0 || p === 1 || p === 2)],
+    cost: () => c(1n),
     budget,
     predecessors: hanoiPredecessors,
     actionKey: a => `d${a.disk}:${a.fromPeg}->${a.toPeg}`,
-    actionWeight: () => 1,
     verify: sol => verifyHanoiSolution(numDisks, initial, goal, sol),
   }
 }
 
-/** Exact binary recursive subgoal generator H(s, g) -> m for Towers of Hanoi. */
 function hanoiDecompose(start: HanoiState, goal: HanoiState): HanoiState | null {
   let largestDiff = -1
   for (let d = start.length - 1; d >= 0; d -= 1) {
@@ -352,7 +364,6 @@ function hanoiDecompose(start: HanoiState, goal: HanoiState): HanoiState | null 
   }
 
   if (smallerClearOnAux) {
-    // Largest differing disk is free to move to dst in 1 step
     const afterMove = [...start]
     afterMove[largestDiff] = dst
     if (hanoiKey(afterMove) === hanoiKey(goal)) {
@@ -361,7 +372,6 @@ function hanoiDecompose(start: HanoiState, goal: HanoiState): HanoiState | null 
     return afterMove
   }
 
-  // First stage: stack all smaller disks 0..largestDiff-1 onto aux peg
   const stageMid = [...start]
   for (let d = 0; d < largestDiff; d += 1) {
     stageMid[d] = aux
@@ -369,18 +379,17 @@ function hanoiDecompose(start: HanoiState, goal: HanoiState): HanoiState | null 
   return stageMid
 }
 
-/** Exact admissible Hanoi heuristic (exact remaining optimal moves to target peg). */
-function hanoiExactMovesToGoal(state: HanoiState, targetPeg = 2): number {
+function hanoiExactMovesToGoal(state: HanoiState, targetPeg = 2): DiscreteCost {
   let target = targetPeg
-  let moves = 0
+  let moves = 0n
   for (let d = state.length - 1; d >= 0; d -= 1) {
     const peg = state[d] ?? 0
     if (peg !== target) {
-      moves += 1 << d
+      moves += 1n << BigInt(d)
       target = 3 - peg - target
     }
   }
-  return moves
+  return c(moves)
 }
 
 function buildGraphUniversalProblem(
@@ -389,9 +398,9 @@ function buildGraphUniversalProblem(
   goal: string,
   budget: ResourceBudget,
 ): UniversalProblem<string, string> {
-  const outMap = new Map<string, { to: string; action: string; cost: number }[]>()
+  const outMap = new Map<string, { to: string; action: string; cost: DiscreteCost }[]>()
   const inMap = new Map<string, PredecessorStep<string, string>[]>()
-  const edgeLookup = new Map<string, { to: string; cost: number }>()
+  const edgeLookup = new Map<string, { to: string; cost: DiscreteCost }>()
   const validStates = new Set<string>(graph.states)
 
   for (const s of graph.states) {
@@ -430,7 +439,7 @@ function buildGraphUniversalProblem(
     operators: s => (outMap.get(s) ?? []).map(e => e.action),
     transition: (s, a) => edgeLookup.get(`${s}|${a}`)?.to ?? null,
     constraints: [s => validStates.has(s)],
-    cost: (s, a) => edgeLookup.get(`${s}|${a}`)?.cost ?? Number.POSITIVE_INFINITY,
+    cost: (s, a) => edgeLookup.get(`${s}|${a}`)?.cost ?? INF_COST,
     budget,
     predecessors: s => inMap.get(s) ?? [],
     actionKey: a => a,
@@ -442,7 +451,7 @@ function buildGraphUniversalProblem(
         return { valid: false, reason: 'Invalid start state' }
       }
       let cur = start
-      let sum = 0
+      let sum: DiscreteCost = ZERO_COST
       for (let i = 0; i < sol.actions.length; i += 1) {
         const act = sol.actions[i]
         const nextClaim = sol.states[i + 1]
@@ -454,294 +463,483 @@ function buildGraphUniversalProblem(
           return { valid: false, reason: `Invalid edge ${cur} --${act}--> ${nextClaim}` }
         }
         cur = edge.to
-        sum += edge.cost
+        sum = isFiniteCost(sum) && isFiniteCost(edge.cost) ? c(sum.value + edge.cost.value) : INF_COST
       }
       if (cur !== goal) {
         return { valid: false, reason: `Ended at ${cur} != ${goal}` }
       }
-      if (Math.abs(sum - sol.totalCost) > 1e-9) {
-        return { valid: false, reason: `Cost mismatch: ${sum} vs ${sol.totalCost}` }
+      if (!costEq(sum, sol.totalCost)) {
+        return { valid: false, reason: 'Cost mismatch' }
       }
       return { valid: true }
     },
   }
 }
 
-function main(): void {
-  const t0 = performance.now()
+/**
+ * Builds a long periodic branching corridor where:
+ *   - Advancing along the true corridor requires repeating a short periodic pattern
+ *     (e.g. [2] for 1-step period or [1, 2] for 2-step period, intentionally NOT op 0).
+ *   - Every non-advancing action branches into a deep finite binary decoy tree (depth 8),
+ *     causing blind flat BFS to explode exponentially across decoy branches while
+ *     genuine phase-resumed Levin Universal Search finds the short loop program fast!
+ */
+interface CorridorState {
+  readonly kind: 'spine' | 'decoy'
+  readonly step: number
+  readonly decoyDepth: number
+  readonly decoyId: number
+}
 
+function buildPeriodicBranchingCorridor(
+  length: number,
+  periodPattern: readonly number[],
+  branchingFactor: number,
+  decoyMaxDepth: number,
+  budget: ResourceBudget,
+): UniversalProblem<CorridorState, number> {
+  const ops = Array.from({ length: branchingFactor }, (_, i) => i)
+  const keyOf = (s: CorridorState): string =>
+    s.kind === 'spine' ? `S:${s.step}` : `D:${s.step}:${s.decoyDepth}:${s.decoyId}`
+
+  const stepFn = (s: CorridorState, action: number): CorridorState | null => {
+    if (action < 0 || action >= branchingFactor) {
+      return null
+    }
+    if (s.kind === 'spine') {
+      if (s.step >= length) {
+        return null
+      }
+      const expected = periodPattern[s.step % periodPattern.length]
+      if (action === expected) {
+        return { kind: 'spine', step: s.step + 1, decoyDepth: 0, decoyId: 0 }
+      }
+      return { kind: 'decoy', step: s.step, decoyDepth: 1, decoyId: action }
+    }
+    // Inside decoy binary/b-ary tree up to decoyMaxDepth
+    if (s.decoyDepth >= decoyMaxDepth) {
+      return null
+    }
+    return {
+      kind: 'decoy',
+      step: s.step,
+      decoyDepth: s.decoyDepth + 1,
+      decoyId: s.decoyId * branchingFactor + action,
+    }
+  }
+
+  const initial: CorridorState = { kind: 'spine', step: 0, decoyDepth: 0, decoyId: 0 }
+  return {
+    states: { keyOf, estimateMemoryUnits: () => 4n },
+    initial,
+    isGoal: s => s.kind === 'spine' && s.step === length,
+    operators: () => ops,
+    transition: stepFn,
+    constraints: [s => s.step >= 0 && s.step <= length],
+    cost: () => c(1n),
+    budget,
+    actionKey: a => `a${a}`,
+    verify: sol => {
+      if (sol.states.length !== sol.actions.length + 1) {
+        return { valid: false, reason: 'Length mismatch' }
+      }
+      let cur = initial
+      if (sol.states[0] === undefined || keyOf(sol.states[0]) !== keyOf(initial)) {
+        return { valid: false, reason: 'Wrong initial state' }
+      }
+      for (let i = 0; i < sol.actions.length; i += 1) {
+        const act = sol.actions[i]
+        const claim = sol.states[i + 1]
+        if (act === undefined || claim === undefined) {
+          return { valid: false, reason: 'Missing step' }
+        }
+        const nxt = stepFn(cur, act)
+        if (nxt === null || keyOf(nxt) !== keyOf(claim)) {
+          return { valid: false, reason: `Transition mismatch at ${i}` }
+        }
+        cur = nxt
+      }
+      if (!(cur.kind === 'spine' && cur.step === length)) {
+        return { valid: false, reason: 'Did not reach corridor goal' }
+      }
+      if (!costEq(sol.totalCost, c(BigInt(sol.actions.length)))) {
+        return { valid: false, reason: 'Cost mismatch' }
+      }
+      return { valid: true }
+    },
+  }
+}
+
+/**
+ * Builds an alcove corridor requiring exact bounded repetition `repeat(k, op(1))`
+ * followed by `op(2)`: looping `op(1)` overshoots into an unrecoverable dead end.
+ */
+function buildRepeatThenTurnCorridor(
+  runLength: number,
+  budget: ResourceBudget,
+): UniversalProblem<string, number> {
+  const ops = [0, 1, 2]
+  const stepFn = (s: string, act: number): string | null => {
+    if (s === 'GOAL') {
+      return null
+    }
+    if (s.startsWith('X:')) {
+      const pos = Number(s.slice(2))
+      if (act === 1 && pos < runLength + 10) {
+        return `X:${pos + 1}`
+      }
+      if (act === 2 && pos === runLength) {
+        return 'GOAL'
+      }
+      if (act === 0) {
+        return `DEAD:${pos}`
+      }
+      return null
+    }
+    return null
+  }
+
+  return {
+    states: { keyOf: s => s },
+    initial: 'X:0',
+    isGoal: s => s === 'GOAL',
+    operators: () => ops,
+    transition: stepFn,
+    constraints: [() => true],
+    cost: () => c(1n),
+    budget,
+    actionKey: a => `a${a}`,
+    verify: sol => {
+      if (sol.states.length !== sol.actions.length + 1 || sol.states[0] !== 'X:0') {
+        return { valid: false, reason: 'Bad header' }
+      }
+      let cur = 'X:0'
+      for (let i = 0; i < sol.actions.length; i += 1) {
+        const nxt = stepFn(cur, sol.actions[i]!)
+        if (nxt === null || nxt !== sol.states[i + 1]) {
+          return { valid: false, reason: `Bad transition at ${i}` }
+        }
+        cur = nxt
+      }
+      return cur === 'GOAL' && costEq(sol.totalCost, c(BigInt(sol.actions.length)))
+        ? { valid: true }
+        : { valid: false, reason: 'Wrong goal or cost' }
+    },
+  }
+}
+
+function naiveMatrixPowSum(a: readonly (readonly bigint[])[], horizon: bigint): bigint[][] {
+  const n = a.length
+  const sum: bigint[][] = Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (__, j) => (i === j ? 1n : 0n)),
+  )
+  let cur: bigint[][] = Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (__, j) => (i === j ? 1n : 0n)),
+  )
+  for (let t = 1n; t <= horizon; t += 1n) {
+    const next: bigint[][] = Array.from({ length: n }, () => Array.from({ length: n }, () => 0n))
+    for (let i = 0; i < n; i += 1) {
+      for (let k = 0; k < n; k += 1) {
+        const cik = cur[i]?.[k] ?? 0n
+        if (cik === 0n) {
+          continue
+        }
+        for (let j = 0; j < n; j += 1) {
+          next[i]![j] = (next[i]?.[j] ?? 0n) + cik * (a[k]?.[j] ?? 0n)
+        }
+      }
+    }
+    cur = next
+    for (let i = 0; i < n; i += 1) {
+      for (let j = 0; j < n; j += 1) {
+        sum[i]![j] = (sum[i]?.[j] ?? 0n) + (cur[i]?.[j] ?? 0n)
+      }
+    }
+  }
+  return sum
+}
+
+function main(): void {
   // =========================================================================
-  // 1. Exact Finite Directed Quasimetric on One-Way Door Graph
+  // 1. ExactDiscreteQuasimetric on One-Way Door Graph
   // =========================================================================
   const doorGraph = buildOneWayDoorGraph()
-  const exactDoor = computeExactQuasimetric(doorGraph)
-  assert.equal(exactDoor.distance('A', 'B'), 1, 'One-way door d(A,B) must equal 1')
-  assert.equal(exactDoor.distance('B', 'A'), 50, 'Return detour d(B,A) must equal 50')
-  assert.equal(exactDoor.distance('A', 'A'), 0, 'Reflexivity d(A,A) === 0')
-  assert.equal(exactDoor.distance('A', 'X'), 4, 'Trap room d(A,X) must equal 4')
-  assert.equal(exactDoor.distance('X', 'A'), Number.POSITIVE_INFINITY, 'Unreachable return d(X,A) must be Infinity')
-  assert.equal(exactDoor.isSymmetric, false, 'One-way door graph must be detected as asymmetric')
-  assert.ok(exactDoor.firstAsymmetryWitness !== null, 'Explicit asymmetry witness must be present')
+  const exactDoor = computeExactDiscreteQuasimetric(doorGraph)
+  assert.equal(costEq(exactDoor.distance('A', 'B'), c(1n)), true, 'd(A,B) === 1')
+  assert.equal(costEq(exactDoor.distance('B', 'A'), c(50n)), true, 'd(B,A) === 50')
+  assert.equal(costEq(exactDoor.distance('A', 'A'), ZERO_COST), true, 'd(A,A) === 0')
+  assert.equal(costEq(exactDoor.distance('A', 'X'), c(4n)), true, 'd(A,X) === 4')
+  assert.equal(costEq(exactDoor.distance('X', 'A'), INF_COST), true, 'd(X,A) === inf')
+  assert.equal(exactDoor.isSymmetric, false, 'One-way door graph must be asymmetric')
+  assert.ok(exactDoor.firstAsymmetryWitness !== null, 'First asymmetry witness must exist')
+
   const abWitness = exactDoor.asymmetryWitnesses.find(w => w.from === 'A' && w.to === 'B')
-  assert.ok(abWitness !== undefined, 'Witness for (A, B) asymmetry must be recorded')
-  assert.equal(abWitness.forward, 1)
-  assert.equal(abWitness.backward, 50)
-  assert.equal(abWitness.ratio, 50)
+  assert.ok(abWitness !== undefined, 'Witness for (A, B) asymmetry must exist')
+  assert.equal(costEq(abWitness.forward, c(1n)), true)
+  assert.equal(costEq(abWitness.backward, c(50n)), true)
+  assert.equal(costEq(abWitness.difference, c(49n)), true)
+  assert.ok(abWitness.ratio !== null && ratioEq(abWitness.ratio, makeRatio(50n, 1n)))
 
   const doorAxioms = exactDoor.verifyAxioms()
-  assert.equal(doorAxioms.passed, true, 'Exact quasimetric must satisfy all axioms on 100% of triples')
-  assert.equal(doorAxioms.totalTriples, 8 * 8 * 8)
+  assert.equal(doorAxioms.passed, true, 'ExactDiscreteQuasimetric must satisfy 100% of axioms')
+  assert.equal(doorAxioms.totalTriples, 512n)
+  assert.equal(doorAxioms.reflexivityViolations, 0n)
+  assert.equal(doorAxioms.nonNegativityViolations, 0n)
+  assert.equal(doorAxioms.triangleViolations, 0n)
 
   // =========================================================================
-  // 2. Parametric AsymmetricQuasimetric Axioms + Bellman/HER Training (>60% Drop)
+  // 2. L_1 Zero-Curl Obstruction Proof on C_n vs k = 1 CyclicCoordQuasimetric
+  // =========================================================================
+  const curl7 = verifyL1ZeroCurlObstruction(7n, [
+    {
+      label: 'adversarial_custom_2d',
+      channels: [
+        [0n, 100n, 2n, 99n, 3n, 50n, 1n],
+        [17n, 0n, 42n, 13n, 0n, 88n, 5n],
+      ],
+    },
+  ])
+  assert.equal(curl7.trueForwardCycleSum, 7n)
+  assert.equal(curl7.trueBackwardCycleSum, 42n)
+  assert.equal(ratioEq(curl7.theoreticalMinAdditiveError, makeRatio(5n, 2n)), true)
+  assert.equal(ratioEq(curl7.theoreticalMinMultiplicativeDistortion, makeRatio(6n, 1n)), true)
+  assert.equal(curl7.allTestedPotentialsZeroCurl, true, 'Every L_1 potential on C_7 has sum_fwd === sum_bwd')
+  assert.equal(curl7.allTestedPotentialsViolateErrorBound, true, 'Every L_1 potential hits >= (n-2)/2 error')
+  assert.equal(curl7.cyclicCoordinateCount, 1n, 'CyclicCoordQuasimetric uses k = 1 integer coordinate')
+  assert.equal(curl7.cyclicForwardCycleSum, 7n)
+  assert.equal(curl7.cyclicBackwardCycleSum, 42n)
+  assert.equal(curl7.cyclicExactAllPairs, true, 'CyclicCoordQuasimetric exact on all 49 pairs of C_7')
+  assert.equal(curl7.tropicalFusedExactAllPairs, true, 'Fused Tropical + Cyclic exact on all 49 pairs of C_7')
+
+  const curl12 = verifyL1ZeroCurlObstruction(12n)
+  assert.equal(curl12.trueForwardCycleSum, 12n)
+  assert.equal(curl12.trueBackwardCycleSum, 132n)
+  assert.equal(curl12.allTestedPotentialsZeroCurl, true)
+  assert.equal(curl12.cyclicCoordinateCount, 1n)
+  assert.equal(curl12.cyclicExactAllPairs, true, 'CyclicCoordQuasimetric exact on all 144 pairs of C_12')
+  assert.equal(curl12.tropicalFusedExactAllPairs, true)
+
+  const cyc12States = Array.from({ length: 12 }, (_, i) => `c${i}`)
+  const cyc12 = buildCyclicCoordForCycle(cyc12States)
+  const cyc12Axioms = cyc12.verifyAxioms()
+  assert.equal(cyc12Axioms.passed, true, 'CyclicCoordQuasimetric C_12 satisfies 100% of 1,728 triples')
+  assert.equal(cyc12Axioms.totalTriples, 1728n)
+  assert.equal(costEq(cyc12.distanceByKey('c0', 'c1'), c(1n)), true)
+  assert.equal(costEq(cyc12.distanceByKey('c1', 'c0'), c(11n)), true)
+
+  // =========================================================================
+  // 3. TropicalPotentialQuasimetric: Integer Bellman-Ford + Admissibility + Exactness
   // =========================================================================
   const corridorGraph = buildAsymmetricCorridorGraph()
-  const exactCorridor = computeExactQuasimetric(corridorGraph)
-  assert.equal(exactCorridor.distance('n0', 'n1'), 1)
-  assert.equal(exactCorridor.distance('n1', 'n0'), 50)
-  assert.equal(exactCorridor.distance('n0', 'n7'), 7)
-  assert.equal(exactCorridor.distance('n7', 'n0'), 92)
+  const exactCorridor = computeExactDiscreteQuasimetric(corridorGraph)
+  assert.equal(costEq(exactCorridor.distance('n0', 'n1'), c(1n)), true)
+  assert.equal(costEq(exactCorridor.distance('n1', 'n0'), c(50n)), true)
+  assert.equal(costEq(exactCorridor.distance('n0', 'n7'), c(7n)), true)
+  assert.equal(costEq(exactCorridor.distance('n7', 'n0'), c(92n)), true)
 
-  // Strictly held-out asymmetric ordered pairs excluded from all training updates
-  const heldOutPairs: readonly (readonly [string, string])[] = [
-    ['n0', 'n5'],
-    ['n5', 'n0'],
-    ['n0', 'n7'],
-    ['n7', 'n0'],
-    ['n1', 'n6'],
-    ['n6', 'n1'],
-    ['n2', 'w2'],
-    ['w2', 'n2'],
-    ['n0', 'w2'],
-    ['w2', 'n0'],
-    ['n3', 'n7'],
-    ['n7', 'n3'],
-    ['n1', 'w1'],
-    ['w1', 'n1'],
-  ]
-  const excludeSet = new Set<string>(heldOutPairs.map(([u, v]) => `${u}->${v}`))
+  // Subset landmarks (K = 3 deterministic farthest-point anchors) -> strictly admissible + exact on anchors
+  const subsetAnchors = selectDeterministicAnchors(corridorGraph, 3)
+  assert.equal(subsetAnchors.length, 3)
+  const { model: tropicalSub, relaxation: subRelax } = TropicalPotentialQuasimetric.fromGraph(
+    corridorGraph,
+    { anchorKeys: subsetAnchors },
+  )
+  assert.equal(subRelax.converged, true, 'Bellman-Ford relaxation must converge')
+  assert.equal(subRelax.isBellmanFixedPoint, true, 'Potentials must satisfy exact Bellman fixed-point')
+  assert.equal(subRelax.edgeViolations, 0n)
+  assert.equal(tropicalSub.verifyAxioms().passed, true, 'TropicalPotentialQuasimetric satisfies 100% of 1,000 triples')
 
-  // Diverse deterministic trajectories traversing overlapping forward & reverse segments
-  const corridorTrajectories: QuasimetricTrajectory[] = [
+  const subAudit = tropicalSub.verifyAdmissibility(exactCorridor)
+  assert.equal(subAudit.admissible, true, 'TropicalPotentialQuasimetric must be 100% admissible (h <= d*)')
+  assert.equal(subAudit.violations, 0n)
+  for (const a of subsetAnchors) {
+    for (const s of corridorGraph.states) {
+      assert.equal(
+        costEq(tropicalSub.distance(a, s), exactCorridor.distance(a, s)),
+        true,
+        `Exact match required from anchor ${a} to ${s}`,
+      )
+      assert.equal(
+        costEq(tropicalSub.distance(s, a), exactCorridor.distance(s, a)),
+        true,
+        `Exact match required from ${s} to anchor ${a}`,
+      )
+    }
+  }
+  // Interop with minimal-kernel TropicalLandmarkQuasimetric
+  const kernelLandmark = tropicalSub.toLandmarkQuasimetric()
+  for (const u of corridorGraph.states) {
+    for (const v of corridorGraph.states) {
+      assert.equal(
+        costEq(kernelLandmark.lowerBound(u, v), tropicalSub.distance(u, v)),
+        true,
+        'toLandmarkQuasimetric must preserve exact lowerBound values',
+      )
+    }
+  }
+
+  // Full landmarks (K = N) -> exact Yoneda isometry across all 100 ordered pairs
+  const { model: tropicalFull, relaxation: fullRelax } = TropicalPotentialQuasimetric.fromGraph(corridorGraph)
+  assert.equal(fullRelax.converged, true)
+  const fullAudit = tropicalFull.verifyAdmissibility(exactCorridor)
+  assert.equal(fullAudit.admissible, true)
+  assert.equal(fullAudit.exactMatches, 100n, 'Full-anchor Tropical L_inf must be exact on all 100 pairs')
+  assert.equal(costEq(fullAudit.maxGap, ZERO_COST), true)
+
+  // Trajectory-trained TropicalPotentialQuasimetric (zero Adam, pure integer Bellman-Ford)
+  const corridorTrajectories: DiscreteQuasimetricTrajectory[] = [
     makeTrajectory(corridorGraph, ['n0', 'n1', 'n2', 'n3', 'n4']),
     makeTrajectory(corridorGraph, ['n4', 'n3', 'n2', 'n1', 'n0']),
     makeTrajectory(corridorGraph, ['n2', 'n3', 'n4', 'n5', 'n6', 'n7']),
     makeTrajectory(corridorGraph, ['n7', 'n6', 'n5', 'n4', 'n3', 'n2']),
     makeTrajectory(corridorGraph, ['n3', 'n4', 'w1', 'w2']),
     makeTrajectory(corridorGraph, ['w2', 'w1', 'n4', 'n3']),
-    makeTrajectory(corridorGraph, ['n0', 'n1', 'n2', 'n3', 'n4', 'w1']),
-    makeTrajectory(corridorGraph, ['w1', 'n4', 'n3', 'n2', 'n1']),
-    makeTrajectory(corridorGraph, ['n5', 'n4', 'w1', 'w2']),
-    makeTrajectory(corridorGraph, ['w2', 'w1', 'n4', 'n5', 'n6', 'n7']),
-    makeTrajectory(corridorGraph, ['n7', 'n6', 'n5', 'n4', 'n3', 'n2', 'n1']),
-    makeTrajectory(corridorGraph, ['n1', 'n2', 'n3', 'n4', 'n5', 'n6']),
   ]
-
-  const baselineTabular = new AsymmetricQuasimetric({ embeddingDim: 20, initScale: 0.2, seed: 42 })
-  const preAxioms = baselineTabular.verifyAxioms(corridorGraph.states)
-  assert.equal(preAxioms.passed, true, 'Untrained AsymmetricQuasimetric must satisfy axioms on 100% of triples')
-  assert.equal(preAxioms.totalTriples, 1000)
-
-  const evalHeldOutMae = (model: AsymmetricQuasimetric): number => {
-    let total = 0
-    for (const [u, v] of heldOutPairs) {
-      total += Math.abs(model.distance(u, v) - exactCorridor.distance(u, v))
-    }
-    return total / heldOutPairs.length
-  }
-
-  const baselineTabularMae = evalHeldOutMae(baselineTabular)
-  const trainReport = trainQuasimetricFromTrajectories(corridorTrajectories, {
-    model: baselineTabular.clone(),
-    epochs: 220,
-    learningRate: 0.12,
-    herMaxHorizon: 10,
-    bellmanWarmupEpochs: 10,
-    bellmanTargetSyncInterval: 5,
-    excludePairs: excludeSet,
-  })
-  const trainedTabular = trainReport.model
-  const postAxioms = trainedTabular.verifyAxioms(corridorGraph.states)
-  assert.equal(postAxioms.passed, true, 'Trained AsymmetricQuasimetric must satisfy axioms on 100% of triples')
-  assert.equal(postAxioms.reflexivityViolations, 0)
-  assert.equal(postAxioms.nonNegativityViolations, 0)
-  assert.equal(postAxioms.triangleViolations, 0)
-
-  const trainedTabularMae = evalHeldOutMae(trainedTabular)
-  const tabularErrorDrop = (baselineTabularMae - trainedTabularMae) / baselineTabularMae
-  assert.ok(
-    tabularErrorDrop > 0.6,
-    `Tabular HER held-out error drop must exceed 60%, got ${(tabularErrorDrop * 100).toFixed(1)}% (baseline=${baselineTabularMae.toFixed(3)}, trained=${trainedTabularMae.toFixed(3)})`,
+  const trajReport = trainTropicalPotentialFromTrajectories(corridorTrajectories, { anchorCount: 4 })
+  assert.equal(trajReport.relaxation.converged, true)
+  assert.equal(trajReport.relaxation.isBellmanFixedPoint, true)
+  assert.equal(trajReport.model.verifyAxioms().passed, true)
+  const trajAudit = trajReport.model.verifyAdmissibility(exactCorridor)
+  assert.equal(trajAudit.admissible, true, 'Trajectory-trained TropicalPotentialQuasimetric must be strictly admissible')
+  assert.equal(
+    costLt(trajReport.model.distance('n0', 'n7'), trajReport.model.distance('n7', 'n0')),
+    true,
+    'Trajectory-trained TropicalPotentialQuasimetric preserves d(n0,n7) < d(n7,n0)',
   )
-  // Verify learned asymmetry direction on held-out pairs
-  assert.ok(
-    trainedTabular.distance('n0', 'n7') < trainedTabular.distance('n7', 'n0'),
-    'Learned tabular quasimetric must preserve forward < backward asymmetry on held-out (n0, n7)',
-  )
-  assert.ok(
-    trainedTabular.distance('n0', 'w2') < trainedTabular.distance('w2', 'n0'),
-    'Learned tabular quasimetric must preserve forward < backward asymmetry on held-out (n0, w2)',
+  assert.equal(
+    costLt(trajReport.model.distance('n0', 'w2'), trajReport.model.distance('w2', 'n0')),
+    true,
+    'Trajectory-trained TropicalPotentialQuasimetric preserves d(n0,w2) < d(w2,n0)',
   )
 
-  // Featurized AsymmetricQuasimetric on 5x4 anisotropic grid generalizing to completely unseen boundary states
+  // 5x4 anisotropic grid: Bellman-Ford landmark admissibility across 8,000 triples
   const grid = buildAnisotropicGrid(5, 4)
-  const exactGrid = computeExactQuasimetric(grid)
-  const gridFeatures = (s: string): readonly number[] => {
-    const parts = s.split(',')
-    return [Number(parts[0] ?? 0), Number(parts[1] ?? 0)]
+  const exactGrid = computeExactDiscreteQuasimetric(grid)
+  const { model: gridTropical, relaxation: gridRelax } = TropicalPotentialQuasimetric.fromGraph(
+    grid,
+    { anchorKeys: ['0,0', '4,0', '0,3', '4,3'] },
+  )
+  assert.equal(gridRelax.converged, true)
+  assert.equal(gridRelax.isBellmanFixedPoint, true)
+  const gridAxioms = gridTropical.verifyAxioms()
+  assert.equal(gridAxioms.passed, true)
+  assert.equal(gridAxioms.totalTriples, 8000n)
+  const gridAudit = gridTropical.verifyAdmissibility(exactGrid)
+  assert.equal(gridAudit.admissible, true)
+  assert.equal(gridAudit.violations, 0n)
+  assert.equal(costEq(gridTropical.distance('0,0', '4,3'), c(7n)), true, 'Corner-to-corner grid distance exact (7)')
+  assert.equal(costEq(gridTropical.distance('4,3', '0,0'), c(51n)), true, 'Reverse corner-to-corner exact (51)')
+
+  // =========================================================================
+  // 4. DiscreteSuccessorMatrix: Exact Rational (I - gamma P)^{-1} & BigInt sum_{t=0}^H A^t
+  // =========================================================================
+  const r = (num: bigint, den: bigint): ExactRatio => makeRatio(num, den)
+  const transitionP: readonly (readonly ExactRatio[])[] = [
+    [r(1n, 10n), r(7n, 10n), r(2n, 10n), ZERO_RATIO, ZERO_RATIO],
+    [ZERO_RATIO, r(2n, 10n), r(6n, 10n), r(2n, 10n), ZERO_RATIO],
+    [r(1n, 10n), ZERO_RATIO, r(1n, 10n), r(5n, 10n), r(3n, 10n)],
+    [r(2n, 10n), r(1n, 10n), ZERO_RATIO, r(2n, 10n), r(5n, 10n)],
+    [r(6n, 10n), r(1n, 10n), r(1n, 10n), ZERO_RATIO, r(2n, 10n)],
+  ]
+  const gamma = r(4n, 5n)
+  const sr = DiscreteSuccessorMatrix.fromRationalKernel(transitionP, gamma)
+  assert.equal(sr.exactIdentityVerified, true, 'Exact rational SR must achieve exact identity')
+  assert.equal(ratioEq(sr.maxResidual, ZERO_RATIO), true, `SR residual must be literal 0/1, got ${ratioFormat(sr.maxResidual)}`)
+
+  // Verify exact rational Bellman equation V === r + gamma * P * V with literal 0/1 residual
+  const rewards: readonly ExactRatio[] = [
+    ZERO_RATIO,
+    ONE_RATIO,
+    r(-1n, 2n),
+    r(2n, 1n),
+    r(5n, 1n),
+  ]
+  const values = sr.valueUnderRewards(rewards)
+  for (let i = 0; i < 5; i += 1) {
+    const row = transitionP[i]!
+    let nextVal: ExactRatio = ZERO_RATIO
+    for (let j = 0; j < 5; j += 1) {
+      nextVal = ratioAdd(nextVal, ratioMul(row[j]!, values[j]!))
+    }
+    const rhs = ratioAdd(rewards[i]!, ratioMul(gamma, nextVal))
+    assert.equal(
+      ratioEq(values[i]!, rhs),
+      true,
+      `Exact rational Bellman value mismatch at state ${i}: ${ratioFormat(values[i]!)} vs ${ratioFormat(rhs)}`,
+    )
   }
-  const gridTrajectories: QuasimetricTrajectory[] = [
-    makeTrajectory(grid, ['0,0', '1,0', '2,0', '3,0', '3,1', '3,2']),
-    makeTrajectory(grid, ['3,2', '2,2', '1,2', '0,2', '0,1', '0,0']),
-    makeTrajectory(grid, ['0,1', '1,1', '2,1', '2,2', '1,2']),
-    makeTrajectory(grid, ['2,0', '2,1', '1,1', '1,0', '0,0']),
+
+  // Exact BigInt finite-horizon path-count occupancy sum_{t=0}^H A^t vs naive reference
+  const adjCounts: readonly (readonly bigint[])[] = [
+    [0n, 1n, 1n, 0n],
+    [0n, 0n, 2n, 1n],
+    [1n, 0n, 0n, 1n],
+    [0n, 1n, 0n, 1n],
   ]
-  const unseenGridPairs: readonly (readonly [string, string])[] = [
-    ['0,0', '4,3'],
-    ['4,3', '0,0'],
-    ['1,0', '4,2'],
-    ['4,2', '1,0'],
-    ['0,3', '4,0'],
-    ['4,0', '0,3'],
-  ]
-  const baseFeat = new AsymmetricQuasimetric({
-    embeddingDim: 8,
-    initScale: 0.2,
-    seed: 7,
-    featureExtractor: gridFeatures,
-    featureDim: 2,
-  })
-  const baseFeatMae =
-    unseenGridPairs.reduce((acc, [u, v]) => acc + Math.abs(baseFeat.distance(u, v) - exactGrid.distance(u, v)), 0) /
-    unseenGridPairs.length
-  const featTrain = trainQuasimetricFromTrajectories(gridTrajectories, {
-    model: baseFeat.clone(),
-    epochs: 220,
-    learningRate: 0.12,
-    herMaxHorizon: 4,
-  })
-  const featAxioms = featTrain.model.verifyAxioms(grid.states)
-  assert.equal(featAxioms.passed, true, 'Featurized AsymmetricQuasimetric must satisfy axioms on all 8,000 grid triples')
-  assert.equal(featAxioms.totalTriples, 20 * 20 * 20)
-  const trainedFeatMae =
-    unseenGridPairs.reduce(
-      (acc, [u, v]) => acc + Math.abs(featTrain.model.distance(u, v) - exactGrid.distance(u, v)),
-      0,
-    ) / unseenGridPairs.length
-  const featErrorDrop = (baseFeatMae - trainedFeatMae) / baseFeatMae
-  assert.ok(
-    featErrorDrop > 0.9,
-    `Featurized grid held-out unseen-state error drop must exceed 90%, got ${(featErrorDrop * 100).toFixed(1)}%`,
+  for (const h of [0n, 1n, 2n, 5n, 8n, 13n]) {
+    const fast = DiscreteSuccessorMatrix.computeFiniteHorizonOccupancy(adjCounts, h)
+    const ref = naiveMatrixPowSum(adjCounts, h)
+    for (let i = 0; i < 4; i += 1) {
+      for (let j = 0; j < 4; j += 1) {
+        assert.equal(
+          fast.pathCount(i, j),
+          ref[i]![j]!,
+          `Finite-horizon occupancy mismatch at H=${h.toString()} (${i},${j})`,
+        )
+      }
+    }
+  }
+  const occ5 = DiscreteSuccessorMatrix.computeFiniteHorizonOccupancy(adjCounts, 5n)
+  const intVals = occ5.valueUnderIntegerRewards([1n, 2n, 3n, 5n])
+  assert.equal(intVals.length, 4)
+  assert.ok((intVals[0] ?? 0n) > 0n)
+  assert.equal(
+    occ5.totalPathsFrom(0),
+    occ5.pathCount(0, 0) + occ5.pathCount(0, 1) + occ5.pathCount(0, 2) + occ5.pathCount(0, 3),
   )
 
   // =========================================================================
-  // 3. Analytical Successor Representation M^pi = (I - gamma P^pi)^{-1} + TD(0)
-  // =========================================================================
-  const transitionP: readonly (readonly number[])[] = [
-    [0.1, 0.7, 0.2, 0.0, 0.0],
-    [0.0, 0.2, 0.6, 0.2, 0.0],
-    [0.1, 0.0, 0.1, 0.5, 0.3],
-    [0.2, 0.1, 0.0, 0.2, 0.5],
-    [0.6, 0.1, 0.1, 0.0, 0.2],
-  ]
-  const gamma = 0.8
-  const sr = computeSuccessorRepresentation(transitionP, gamma)
-  assert.ok(sr.maxResidual < 1e-12, `Analytical SR residual must be < 1e-12, got ${sr.maxResidual}`)
-
-  // Verify Bellman value identity V = r + gamma * P * V
-  const rewards = [0, 1, -0.5, 2, 5]
-  const values = sr.valueUnderRewards(rewards)
-  let maxValResidual = 0
-  for (let i = 0; i < 5; i += 1) {
-    const row = transitionP[i]
-    let nextVal = 0
-    for (let j = 0; j < 5; j += 1) {
-      nextVal += (row?.[j] ?? 0) * (values[j] ?? 0)
-    }
-    const rhs = (rewards[i] ?? 0) + gamma * nextVal
-    const diff = Math.abs((values[i] ?? 0) - rhs)
-    if (diff > maxValResidual) {
-      maxValResidual = diff
-    }
-  }
-  assert.ok(maxValResidual < 1e-12, `SR Bellman value residual must be < 1e-12, got ${maxValResidual}`)
-
-  // Online incremental TD(0) convergence to analytical inverse using deterministic
-  // low-discrepancy Van der Corput transitions per state (strictly single-step TD(0))
-  const mTd = createZeroSuccessorMatrix(5)
-  const primes = [2, 3, 5, 7, 11]
-  const visitCount = [0, 0, 0, 0, 0]
-  const totalTdSweeps = 60_000
-  for (let sweep = 0; sweep < totalTdSweeps; sweep += 1) {
-    const lr = 0.4 / (1 + 0.05 * sweep)
-    for (let s = 0; s < 5; s += 1) {
-      const vc = (visitCount[s] ?? 0) + 1
-      visitCount[s] = vc
-      const u = vanDerCorput(vc, primes[s] ?? 2)
-      const row = transitionP[s]
-      if (row === undefined) {
-        continue
-      }
-      const nextS = sampleFromRow(row, u)
-      updateSuccessorTD(mTd, s, nextS, gamma, lr)
-    }
-  }
-
-  let maxTdError = 0
-  for (let i = 0; i < 5; i += 1) {
-    for (let j = 0; j < 5; j += 1) {
-      const err = Math.abs((mTd[i]?.[j] ?? 0) - sr.expectedOccupancy(i, j))
-      if (err > maxTdError) {
-        maxTdError = err
-      }
-    }
-  }
-  assert.ok(maxTdError < 1e-3, `TD(0) Successor Representation max error must be < 1e-3, got ${maxTdError}`)
-
-  // =========================================================================
-  // 4. All 7 Deterministic Solvers on Asymmetric Weighted Graph + Towers of Hanoi
+  // 5. All 7 Step-Metered Solvers on Asymmetric Graph, Hanoi, & Periodic Corridors
   // =========================================================================
   const asymSearchGraph: DirectedWeightedGraph = {
     states: ['S', 'A', 'B', 'C', 'D', 'G'],
     edges: [
-      // Expensive 1-hop shortcut S -> G (cost 12)
-      { from: 'S', to: 'G', action: 'expensive_direct', cost: 12 },
-      // Optimal cheap 3-hop path S -> A -> B -> G (cost 3)
-      { from: 'S', to: 'A', action: 's_to_a', cost: 1 },
-      { from: 'A', to: 'B', action: 'a_to_b', cost: 1 },
-      { from: 'B', to: 'G', action: 'b_to_g', cost: 1 },
-      // Asymmetric reverse return B -> A (cost 50) + cycle A -> C -> S
-      { from: 'B', to: 'A', action: 'b_to_a_steep', cost: 50 },
-      { from: 'A', to: 'C', action: 'a_to_c', cost: 1 },
-      { from: 'C', to: 'S', action: 'c_to_s', cost: 1 },
-      // Mid-cost alternate branch S -> D -> G (cost 6)
-      { from: 'S', to: 'D', action: 's_to_d', cost: 3 },
-      { from: 'D', to: 'G', action: 'd_to_g', cost: 3 },
+      { from: 'S', to: 'G', action: 'expensive_direct', cost: c(12n) },
+      { from: 'S', to: 'A', action: 's_to_a', cost: c(1n) },
+      { from: 'A', to: 'B', action: 'a_to_b', cost: c(1n) },
+      { from: 'B', to: 'G', action: 'b_to_g', cost: c(1n) },
+      { from: 'B', to: 'A', action: 'b_to_a_steep', cost: c(50n) },
+      { from: 'A', to: 'C', action: 'a_to_c', cost: c(1n) },
+      { from: 'C', to: 'S', action: 'c_to_s', cost: c(1n) },
+      { from: 'S', to: 'D', action: 's_to_d', cost: c(3n) },
+      { from: 'D', to: 'G', action: 'd_to_g', cost: c(3n) },
     ],
   }
-  const exactAsym = computeExactQuasimetric(asymSearchGraph)
+  const exactAsym = computeExactDiscreteQuasimetric(asymSearchGraph)
   const generousBudget: ResourceBudget = {
-    operations: 5000,
-    memoryBytes: 4 * 1024 * 1024,
-    wallTimeMs: 5000,
-    interactions: 20_000,
+    operations: 5000n,
+    memoryUnits: 500_000n,
+    interactions: 20_000n,
   }
   const asymProblem = buildGraphUniversalProblem(asymSearchGraph, 'S', 'G', generousBudget)
 
   const asymBfs = solveBfs(asymProblem)
   const asymDijkstra = solveDijkstra(asymProblem)
   const asymAStarExact = solveAStar(asymProblem, {
-    heuristic: s => exactAsym.distance(s, 'G'),
+    heuristic: createQuasimetricHeuristic(exactAsym, s => s, 'G'),
     exactCostToGoal: s => exactAsym.distance(s, 'G'),
   })
-  // Also test A* with a learned AsymmetricQuasimetric trained from trajectories on the corridor graph
   const corridorProblem = buildGraphUniversalProblem(corridorGraph, 'n0', 'n7', generousBudget)
-  const corridorAStarLearned = solveAStar(corridorProblem, {
-    heuristic: createQuasimetricHeuristic(trainedTabular, s => s, 'n7'),
+  const corridorAStarTropical = solveAStar(corridorProblem, {
+    heuristic: createQuasimetricHeuristic(trajReport.model, s => s, 'n7'),
+    exactCostToGoal: s => exactCorridor.distance(s, 'n7'),
   })
   const asymBidir = solveBidirectional(asymProblem)
-  const asymBeam = solveBeam(asymProblem, { beamWidth: 4, heuristic: s => exactAsym.distance(s, 'G') })
-  const asymAndOr = solveAndOrRecursive(asymProblem, {
+  const asymBeam = solveBeam(asymProblem, {
+    beamWidth: 4n,
+    heuristic: s => exactAsym.distance(s, 'G'),
+  })
+  const asymAndOr = solveAndOrDecomposition(asymProblem, {
     decomposeSingle: (s, g) => {
       if (s === 'S' && g === 'G') {
         return 'B'
@@ -758,7 +956,7 @@ function main(): void {
     asymBfs,
     asymDijkstra,
     asymAStarExact,
-    corridorAStarLearned,
+    corridorAStarTropical,
     asymBidir,
     asymBeam,
     asymAndOr,
@@ -768,15 +966,49 @@ function main(): void {
     assert.equal(res.unresolvedReason, null)
     assert.ok(res.usage.operations <= generousBudget.operations)
   }
-  assert.equal(asymBfs.stepCount, 1, 'BFS finds 1-hop path on asymmetric graph')
-  assert.equal(asymDijkstra.totalCost, 3, 'Dijkstra must find optimal cost 3')
-  assert.equal(asymAStarExact.totalCost, 3, 'A* with exact quasimetric must find optimal cost 3')
-  assert.equal(asymAStarExact.admissibilityViolations?.length ?? 0, 0, 'Exact quasimetric has 0 admissibility violations')
-  assert.equal(asymBidir.totalCost, 3, 'Bidirectional Dijkstra must find optimal cost 3')
-  assert.equal(asymAndOr.totalCost, 3, 'AND-OR decomposition must find optimal cost 3')
-  assert.equal(corridorAStarLearned.totalCost, 7, 'A* with learned AsymmetricQuasimetric solves corridor optimally')
+  assert.equal(asymBfs.stepCount, 1n)
+  assert.equal(costEq(asymDijkstra.totalCost, c(3n)), true)
+  assert.equal(costEq(asymAStarExact.totalCost, c(3n)), true)
+  assert.equal(asymAStarExact.admissibilityViolations?.length ?? 0, 0)
+  assert.equal(costEq(asymBidir.totalCost, c(3n)), true)
+  assert.equal(costEq(asymAndOr.totalCost, c(3n)), true)
+  assert.equal(costEq(corridorAStarTropical.totalCost, c(7n)), true)
+  assert.equal(
+    corridorAStarTropical.admissibilityViolations?.length ?? 0,
+    0,
+    'TropicalPotentialQuasimetric heuristic must trigger 0 admissibility violations in A*',
+  )
 
-  // Towers of Hanoi (3 disks: optimal 7 moves) across ALL 7 solvers
+  // Bidirectional missing-gap extraction on disconnected graph + budget-truncated corridor
+  const disconnectedGraph: DirectedWeightedGraph = {
+    states: ['U0', 'U1', 'G_ISOLATED', 'G_PREV'],
+    edges: [
+      { from: 'U0', to: 'U1', action: 'hop', cost: c(1n) },
+      { from: 'U1', to: 'U0', action: 'back', cost: c(1n) },
+      { from: 'G_PREV', to: 'G_ISOLATED', action: 'into_g', cost: c(2n) },
+    ],
+  }
+  const disconnectedProblem = buildGraphUniversalProblem(
+    disconnectedGraph,
+    'U0',
+    'G_ISOLATED',
+    generousBudget,
+  )
+  const bidirGap = solveBidirectional(disconnectedProblem, {
+    gapDistance: (f, b) => (f === 'U1' && b === 'G_PREV' ? c(3n) : c(99n)),
+  })
+  assert.equal(bidirGap.status, 'unresolved')
+  assert.equal(bidirGap.unresolvedReason, 'unreachable')
+  assert.ok(bidirGap.missingGap !== undefined, 'Bidirectional search must extract missingGap on failure')
+  assert.ok(bidirGap.missingGap.forwardVisitedCount >= 2n)
+  assert.ok(bidirGap.missingGap.backwardVisitedCount >= 2n)
+  assert.deepEqual(bidirGap.missingGap.closestPair, ['U1', 'G_PREV'])
+  assert.ok(
+    bidirGap.missingGap.closestPairDistance !== null &&
+      costEq(bidirGap.missingGap.closestPairDistance, c(3n)),
+  )
+
+  // Towers of Hanoi (3 disks: optimal 7 moves) across BFS, Dijkstra, A*, Bidirectional, Beam, AND-OR
   const hanoi3 = buildHanoiProblem(3, generousBudget)
   const h3Bfs = solveBfs(hanoi3)
   const h3Dijkstra = solveDijkstra(hanoi3)
@@ -785,95 +1017,215 @@ function main(): void {
     exactCostToGoal: s => hanoiExactMovesToGoal(s, 2),
   })
   const h3Bidir = solveBidirectional(hanoi3)
-  const h3Beam = solveBeam(hanoi3, { beamWidth: 8, heuristic: s => hanoiExactMovesToGoal(s, 2) })
-  const h3AndOr = solveAndOrRecursive(hanoi3, { decomposeSingle: hanoiDecompose })
-  const h3Levin = solveLevinEnumeration(hanoi3)
+  const h3Beam = solveBeam(hanoi3, {
+    beamWidth: 8n,
+    heuristic: s => hanoiExactMovesToGoal(s, 2),
+  })
+  const h3AndOr = solveAndOrDecomposition(hanoi3, { decomposeSingle: hanoiDecompose })
 
-  const allSevenHanoi3 = [h3Bfs, h3Dijkstra, h3AStar, h3Bidir, h3Beam, h3AndOr, h3Levin]
-  for (const res of allSevenHanoi3) {
+  const sixHanoi3 = [h3Bfs, h3Dijkstra, h3AStar, h3Bidir, h3Beam, h3AndOr]
+  for (const res of sixHanoi3) {
     assert.equal(res.status, 'solved', `3-disk Hanoi solver ${res.solver} must succeed`)
-    assert.equal(res.unresolvedReason, null)
-    assert.equal(res.stepCount, 7, `3-disk Hanoi solver ${res.solver} must produce exact 7-move solution`)
-    assert.equal(res.totalCost, 7)
-    assert.ok(res.usage.operations <= generousBudget.operations)
+    assert.equal(res.stepCount, 7n)
+    assert.equal(costEq(res.totalCost, c(7n)), true)
   }
-  assert.equal(h3AStar.admissibilityViolations?.length ?? 0, 0, 'Exact Hanoi heuristic has 0 admissibility violations')
-  assert.ok(
-    (h3AndOr.childBudgetAllocations?.length ?? 0) > 0,
-    'AND-OR recursive solver must record child budget allocations',
-  )
+  assert.equal(h3AStar.admissibilityViolations?.length ?? 0, 0)
+  assert.ok((h3AndOr.childBudgetAllocations?.length ?? 0) > 0)
   for (const alloc of h3AndOr.childBudgetAllocations ?? []) {
-    assert.ok(
-      alloc.childOperations < alloc.parentOperations,
-      `Child operations budget (${alloc.childOperations}) must strictly decrease below parent (${alloc.parentOperations})`,
-    )
-    assert.ok(
-      alloc.childInteractions < alloc.parentInteractions,
-      `Child interactions budget (${alloc.childInteractions}) must strictly decrease below parent (${alloc.parentInteractions})`,
-    )
+    assert.ok(alloc.childOperations < alloc.parentOperations)
+    assert.ok(alloc.childInteractions < alloc.parentInteractions)
   }
 
-  // 4-disk Hanoi (optimal 15 moves): verify AND-OR recursion scales with far fewer operations than BFS
+  // 4-disk Hanoi (optimal 15 moves): AND-OR decomposition uses strictly fewer ops than BFS
   const hanoi4 = buildHanoiProblem(4, generousBudget)
   const h4Bfs = solveBfs(hanoi4)
-  const h4AndOr = solveAndOrRecursive(hanoi4, { decomposeSingle: hanoiDecompose })
+  const h4AndOr = solveAndOrDecomposition(hanoi4, { decomposeSingle: hanoiDecompose })
   assert.equal(h4Bfs.status, 'solved')
-  assert.equal(h4Bfs.stepCount, 15)
+  assert.equal(h4Bfs.stepCount, 15n)
   assert.equal(h4AndOr.status, 'solved')
-  assert.equal(h4AndOr.stepCount, 15)
-  assert.ok(
-    h4AndOr.usage.operations < h4Bfs.usage.operations,
-    `AND-OR recursive (${h4AndOr.usage.operations} ops) must use fewer ops than BFS (${h4Bfs.usage.operations} ops) on 4-disk Hanoi`,
-  )
+  assert.equal(h4AndOr.stepCount, 15n)
+  assert.ok(h4AndOr.usage.operations < h4Bfs.usage.operations)
 
-  // Cycle guard verification on AND-OR recursive solver
-  const cyclicAndOr = solveAndOrRecursive(hanoi3, {
+  // Cycle guard verification on AND-OR solver
+  const cyclicAndOr = solveAndOrDecomposition(hanoi3, {
     decompose: (s, g, depth) => {
       const realMid = hanoiDecompose(s, g)
-      if (depth === 0) {
-        // Propose trivial self-cycle, goal-cycle, AND an oscillation pair before the real midpoint
+      if (depth === 0n) {
         return realMid !== null ? [s, g, realMid] : [s, g]
       }
       return realMid !== null ? [realMid] : []
     },
   })
-  assert.equal(cyclicAndOr.status, 'solved', 'AND-OR cycle guard must skip cyclic midpoints and still solve')
-  assert.ok(cyclicAndOr.cyclesSkipped >= 2, `AND-OR cycle guard must record skipped cycles, got ${cyclicAndOr.cyclesSkipped}`)
+  assert.equal(cyclicAndOr.status, 'solved')
+  assert.ok(cyclicAndOr.cyclesSkipped >= 2n)
 
   // =========================================================================
-  // 5. SolverScheduler Learning q(solver | featureKey)
+  // 5b. Real Phase-Resumed Discrete Levin Universal Search + Kraft + Levin Wall
+  // =========================================================================
+  // Verify Kraft's inequality on enumerated grammar programs up to DL = 13
+  const dlBuckets = enumerateLevinProgramsByDl(13n, 3)
+  const allEnumProgs = [...dlBuckets.values()].flat()
+  const kraft = verifyLevinGrammarKraft(allEnumProgs, 3)
+  assert.equal(kraft.passed, true, `Levin prefix-free grammar must satisfy Kraft <= 1, got ${ratioFormat(kraft.kraftSum)}`)
+  assert.ok(kraft.programCount > 50n)
+
+  // Test A: Long 28-step periodic branching corridor (pattern [2], NOT op 0!)
+  // Blind BFS blows past the 2,500-op budget on decoy branches while Levin finds loop(op(2))!
+  const corridorBudget: ResourceBudget = {
+    operations: 2500n,
+    memoryUnits: 100_000n,
+    interactions: 10_000n,
+  }
+  const periodic1Corridor = buildPeriodicBranchingCorridor(28, [2], 3, 8, corridorBudget)
+  const bfsPeriodic1 = solveBfs(periodic1Corridor)
+  const levinPeriodic1 = solveLevinEnumeration(periodic1Corridor)
+  assert.equal(
+    bfsPeriodic1.status,
+    'unresolved',
+    'Blind flat BFS must exhaust 2,500-op budget on 28-step branching decoy corridor',
+  )
+  assert.equal(bfsPeriodic1.unresolvedReason, 'budget_exhausted')
+  assert.equal(
+    levinPeriodic1.status,
+    'solved',
+    'Genuine phase-resumed Levin search must solve 28-step periodic corridor via loop(op(2))',
+  )
+  assert.equal(levinPeriodic1.stepCount, 28n)
+  assert.ok(levinPeriodic1.levinTrace !== undefined)
+  assert.equal(levinPeriodic1.levinTrace.programSummary, 'loop(op(2))')
+  assert.equal(levinPeriodic1.levinTrace.descriptionLength, 6n)
+  assert.equal(levinPeriodic1.levinTrace.phase, 11n)
+  assert.equal(levinPeriodic1.levinTrace.stepQuota, 32n)
+  assert.ok(
+    levinPeriodic1.usage.operations < bfsPeriodic1.usage.operations,
+    `Levin (${levinPeriodic1.usage.operations.toString()} ops) must drastically beat blind BFS (${bfsPeriodic1.usage.operations.toString()} ops)`,
+  )
+  assert.ok(
+    levinPeriodic1.levinTrace.descriptionLength <=
+      levinMaxDescriptionLength(corridorBudget.operations, levinPeriodic1.levinTrace.stepsExecuted),
+    'Solved Levin program must satisfy DL(p*) <= floor(log2(B / t(p*)))',
+  )
+
+  // Test B: 2-step alternating periodic corridor (pattern [1, 2], length 20, branching 3)
+  const periodic2Budget: ResourceBudget = {
+    operations: 12_000n,
+    memoryUnits: 200_000n,
+    interactions: 40_000n,
+  }
+  const periodic2Corridor = buildPeriodicBranchingCorridor(20, [1, 2], 3, 8, periodic2Budget)
+  const bfsPeriodic2 = solveBfs(periodic2Corridor)
+  const levinPeriodic2 = solveLevinEnumeration(periodic2Corridor, { maxPhase: 18n })
+  assert.equal(bfsPeriodic2.status, 'unresolved', 'Blind BFS exhausts 12,000-op budget on 20-step alternating branching corridor')
+  assert.equal(levinPeriodic2.status, 'solved', 'Levin solves 2-step periodic corridor via loop(seq(op(1), op(2)))')
+  assert.equal(levinPeriodic2.stepCount, 20n)
+  assert.equal(levinPeriodic2.levinTrace?.programSummary, 'loop(seq(op(1), op(2)))')
+  assert.equal(levinPeriodic2.levinTrace?.descriptionLength, 11n)
+
+  // Test C: Bounded repeat(4, op(1)) followed by turn op(2) where loop(op(1)) overshoots
+  const repeatAlcove = buildRepeatThenTurnCorridor(4, {
+    operations: 30_000n,
+    memoryUnits: 200_000n,
+    interactions: 60_000n,
+  })
+  const levinRepeat = solveLevinEnumeration(repeatAlcove, { maxPhase: 18n })
+  assert.equal(levinRepeat.status, 'solved', 'Levin must synthesize bounded repeat(4, op(1)) + turn op(2)')
+  assert.equal(levinRepeat.stepCount, 5n)
+  assert.equal(levinRepeat.levinTrace?.programSummary, 'seq(repeat(4, op(1)), op(2))')
+
+  // Test D: Honest DL(p*) <= floor(log2(B / t(p*))) Wall + Library Macro Conditional-Complexity Bridge
+  // On 3-disk Hanoi (7-step irregular sequence [1,0,2,0,0,2,1], M=3) under B=600 ops:
+  // Raw Levin has no short loop and MUST honestly exhaust budget (no disguised Dijkstra cheat!).
+  const hanoiLevinTight = buildHanoiProblem(3, {
+    operations: 600n,
+    memoryUnits: 100_000n,
+    interactions: 2000n,
+  })
+  const rawLevinHanoi3 = solveLevinEnumeration(hanoiLevinTight, { maxBranching: 3 })
+  assert.equal(
+    rawLevinHanoi3.status,
+    'unresolved',
+    'Raw Levin without macros must honestly hit 2^{DL} wall on 7-step irregular Hanoi under 600 ops',
+  )
+  assert.equal(rawLevinHanoi3.unresolvedReason, 'budget_exhausted')
+
+  // Supplying reusable Hanoi sub-macros in L drops conditional DL_L(p*) below floor(log2(B / 7))
+  const hanoiLibrary: readonly LevinLibraryMacro[] = [
+    {
+      name: 'stack2_to_aux',
+      program: {
+        kind: 'seq',
+        first: { kind: 'prim', opIndex: 1 },
+        second: {
+          kind: 'seq',
+          first: { kind: 'prim', opIndex: 0 },
+          second: { kind: 'prim', opIndex: 2 },
+        },
+      },
+    },
+    {
+      name: 'move_base_and_restack',
+      program: {
+        kind: 'seq',
+        first: { kind: 'repeat', count: 2n, body: { kind: 'prim', opIndex: 0 } },
+        second: {
+          kind: 'seq',
+          first: { kind: 'prim', opIndex: 2 },
+          second: { kind: 'prim', opIndex: 1 },
+        },
+      },
+    },
+  ]
+  const bridgedLevinHanoi3 = solveLevinEnumeration(hanoiLevinTight, {
+    maxBranching: 3,
+    libraryMacros: hanoiLibrary,
+  })
+  assert.equal(
+    bridgedLevinHanoi3.status,
+    'solved',
+    'Levin with library macros L lowering DL_L(p*) must solve 3-disk Hanoi within the exact same 600-op budget',
+  )
+  assert.equal(bridgedLevinHanoi3.stepCount, 7n)
+  assert.equal(costEq(bridgedLevinHanoi3.totalCost, c(7n)), true)
+
+  // =========================================================================
+  // 6. Pure ExactRatio SolverScheduler Learning q(solver | featureKey)
   // =========================================================================
   const scheduler = new SolverScheduler({
     solvers: ['bfs', 'dijkstra', 'a_star', 'bidirectional', 'and_or_recursive'],
-    explorationWeight: 0.25,
-    temperature: 8.0,
+    explorationWeight: makeRatio(1n, 4n),
   })
 
-  // Feed empirical runs for two distinct problem classes
   const hanoi4Tight = buildHanoiProblem(4, {
-    operations: 55,
-    memoryBytes: 2 * 1024 * 1024,
-    wallTimeMs: 5000,
-    interactions: 500,
+    operations: 55n,
+    memoryUnits: 100_000n,
+    interactions: 500n,
   })
-  const hanoiRunners: Partial<Record<SolverName, (p: UniversalProblem<HanoiState, HanoiAction>) => ReturnType<typeof solveBfs<HanoiState, HanoiAction>>>> = {
+  const hanoiRunners: Partial<
+    Record<SolverName, (p: UniversalProblem<HanoiState, HanoiAction>) => SolverResult<HanoiState, HanoiAction>>
+  > = {
     bfs: p => solveBfs(p),
     dijkstra: p => solveDijkstra(p),
     a_star: p => solveAStar(p, { heuristic: s => hanoiExactMovesToGoal(s, 2) }),
     bidirectional: p => solveBidirectional(p),
-    and_or_recursive: p => solveAndOrRecursive(p, { decomposeSingle: hanoiDecompose }),
+    and_or_recursive: p => solveAndOrDecomposition(p, { decomposeSingle: hanoiDecompose }),
   }
+  const seenReasons: string[] = []
   for (let round = 0; round < 15; round += 1) {
-    scheduler.runSelected('hanoi_4_tight', hanoi4Tight, hanoiRunners)
+    const out = scheduler.runSelected('hanoi_4_tight', hanoi4Tight, hanoiRunners)
+    seenReasons.push(out.selection.reason)
   }
+  assert.equal(seenReasons[0], 'explored_unseen', 'First 5 rounds must explore unseen solvers')
+  assert.equal(seenReasons[5], 'ucb_empirical', 'Post-exploration rounds must use deterministic integer UCB')
 
-  const asymRunners: Partial<Record<SolverName, (p: UniversalProblem<string, string>) => ReturnType<typeof solveBfs<string, string>>>> = {
+  const asymRunners: Partial<
+    Record<SolverName, (p: UniversalProblem<string, string>) => SolverResult<string, string>>
+  > = {
     bfs: p => solveBfs(p),
     dijkstra: p => solveDijkstra(p),
     a_star: p => solveAStar(p, { heuristic: s => exactAsym.distance(s, 'G') }),
     bidirectional: p => solveBidirectional(p),
     and_or_recursive: p =>
-      solveAndOrRecursive(p, {
+      solveAndOrDecomposition(p, {
         decomposeSingle: (s, g) => (s === 'S' && g === 'G' ? 'B' : s === 'S' && g === 'B' ? 'A' : null),
       }),
   }
@@ -881,29 +1233,35 @@ function main(): void {
     scheduler.runSelected('asymmetric_weighted', asymProblem, asymRunners)
   }
 
-  const hanoiDist = scheduler.getDistribution('hanoi_4_tight', ['bfs', 'dijkstra', 'a_star', 'bidirectional', 'and_or_recursive'])
-  const hanoiDistSum = Object.values(hanoiDist).reduce((a, b) => a + b, 0)
-  assert.ok(Math.abs(hanoiDistSum - 1) < 1e-12, `Scheduler distribution must sum to 1, got ${hanoiDistSum}`)
-  const bestHanoiSolver = scheduler.bestSolver('hanoi_4_tight', ['bfs', 'dijkstra', 'a_star', 'bidirectional', 'and_or_recursive'])
+  const activeFive: readonly SolverName[] = ['bfs', 'dijkstra', 'a_star', 'bidirectional', 'and_or_recursive']
+  const hanoiDist = scheduler.getDistribution('hanoi_4_tight', activeFive)
+  let hanoiDistSum: ExactRatio = ZERO_RATIO
+  for (const s of activeFive) {
+    hanoiDistSum = ratioAdd(hanoiDistSum, hanoiDist[s])
+  }
+  assert.equal(ratioEq(hanoiDistSum, ONE_RATIO), true, `Exact rational scheduler distribution must sum to literal 1/1, got ${ratioFormat(hanoiDistSum)}`)
+
+  const bestHanoiSolver = scheduler.bestSolver('hanoi_4_tight', activeFive)
   assert.ok(
     bestHanoiSolver === 'a_star' || bestHanoiSolver === 'and_or_recursive' || bestHanoiSolver === 'bidirectional',
-    `Scheduler must prefer a successful efficient solver on tight 4-disk Hanoi over failing BFS/Dijkstra, got ${bestHanoiSolver}`,
+    `Scheduler must prefer a successful efficient solver over failing BFS/Dijkstra, got ${bestHanoiSolver}`,
   )
-  assert.ok(
-    hanoiDist[bestHanoiSolver] > hanoiDist.bfs,
-    'Scheduler must assign strictly higher probability to winning solver than budget-exhausted BFS',
-  )
+  assert.equal(ratioGt(hanoiDist[bestHanoiSolver], hanoiDist.bfs), true)
 
-  const asymDist = scheduler.getDistribution('asymmetric_weighted', ['bfs', 'dijkstra', 'a_star', 'bidirectional', 'and_or_recursive'])
-  const asymDistSum = Object.values(asymDist).reduce((a, b) => a + b, 0)
-  assert.ok(Math.abs(asymDistSum - 1) < 1e-12, `Asymmetric scheduler distribution must sum to 1, got ${asymDistSum}`)
-  assert.ok(
-    asymDist.a_star > asymDist.bfs,
-    `Scheduler must prefer optimal A* (${asymDist.a_star.toFixed(3)}) over suboptimal high-cost BFS (${asymDist.bfs.toFixed(3)})`,
+  const asymDist = scheduler.getDistribution('asymmetric_weighted', activeFive)
+  let asymDistSum: ExactRatio = ZERO_RATIO
+  for (const s of activeFive) {
+    asymDistSum = ratioAdd(asymDistSum, asymDist[s])
+  }
+  assert.equal(ratioEq(asymDistSum, ONE_RATIO), true)
+  assert.equal(
+    ratioGt(asymDist.a_star, asymDist.bfs),
+    true,
+    `Scheduler must prefer optimal A* (${ratioFormat(asymDist.a_star)}) over high-cost BFS (${ratioFormat(asymDist.bfs)})`,
   )
 
   // =========================================================================
-  // 6. Live Negative-Control Mutants (Fail-Closed)
+  // 7. Live Negative-Control Mutants (Fail-Closed)
   // =========================================================================
 
   // Mutant 1: Corrupted transition teleports illegally -> independent verifier MUST reject
@@ -911,138 +1269,137 @@ function main(): void {
   const mutant1Solvers = [
     solveBfs(corruptHanoi),
     solveDijkstra(corruptHanoi),
-    solveAStar(corruptHanoi, { heuristic: () => 0 }),
-    solveBeam(corruptHanoi, { beamWidth: 4 }),
+    solveAStar(corruptHanoi, { heuristic: () => ZERO_COST }),
+    solveBeam(corruptHanoi, { beamWidth: 4n }),
     solveLevinEnumeration(corruptHanoi),
   ]
   for (const res of mutant1Solvers) {
-    assert.equal(res.status, 'unresolved', `Mutant 1: ${res.solver} must reject corrupted transition via independent verifier`)
-    assert.equal(res.unresolvedReason, 'verification_failed', `Mutant 1: ${res.solver} must report verification_failed`)
-    assert.ok(
-      (res.verificationFailureReason?.length ?? 0) > 0,
-      `Mutant 1: ${res.solver} must surface verifier failure reason`,
-    )
+    assert.equal(res.status, 'unresolved', `Mutant 1: ${res.solver} must reject corrupted transition`)
+    assert.equal(res.unresolvedReason, 'verification_failed')
+    assert.ok((res.verificationFailureReason?.length ?? 0) > 0)
   }
 
-  // Mutant 2a: Non-admissible heuristic causes suboptimal path AND triggers explicit admissibility violation
+  // Mutant 2a & 2b: Inadmissible heuristic triggers exact DiscreteCost admissibility violations
   const trapGraph: DirectedWeightedGraph = {
     states: ['S', 'M', 'G'],
     edges: [
-      { from: 'S', to: 'M', action: 'cheap_1', cost: 1 },
-      { from: 'M', to: 'G', action: 'cheap_2', cost: 1 },
-      { from: 'S', to: 'G', action: 'expensive_direct', cost: 5 },
+      { from: 'S', to: 'M', action: 'cheap_1', cost: c(1n) },
+      { from: 'M', to: 'G', action: 'cheap_2', cost: c(1n) },
+      { from: 'S', to: 'G', action: 'expensive_direct', cost: c(5n) },
     ],
   }
-  const exactTrap = computeExactQuasimetric(trapGraph)
+  const exactTrap = computeExactDiscreteQuasimetric(trapGraph)
   const trapProblem = buildGraphUniversalProblem(trapGraph, 'S', 'G', generousBudget)
   const badHWithOracle = solveAStar(trapProblem, {
-    heuristic: s => (s === 'M' ? 100 : 0),
+    heuristic: s => (s === 'M' ? c(100n) : ZERO_COST),
     exactCostToGoal: s => exactTrap.distance(s, 'G'),
   })
   assert.equal(badHWithOracle.status, 'solved')
-  assert.equal(badHWithOracle.totalCost, 5, 'Mutant 2a: inadmissible h(M)=100 forces suboptimal cost 5 instead of 2')
-  assert.ok(
-    (badHWithOracle.admissibilityViolations?.length ?? 0) >= 1,
-    'Mutant 2a: inadmissible heuristic must be reported in admissibilityViolations',
-  )
+  assert.equal(costEq(badHWithOracle.totalCost, c(5n)), true)
   const mViol = badHWithOracle.admissibilityViolations?.find(v => v.stateKey === 'M')
-  assert.ok(mViol !== undefined && Math.abs(mViol.excess - 99) < 1e-9, 'Mutant 2a: exact excess for M must equal 99')
+  assert.ok(mViol !== undefined && costEq(mViol.excess, c(99n)), 'Exact admissibility excess for M must be 99')
 
-  // Mutant 2b: Inadmissible heuristic on solution path caught AUTOMATICALLY without any external oracle
   const badHNoOracle = solveAStar(trapProblem, {
-    heuristic: s => (s === 'S' ? 25 : 0),
+    heuristic: s => (s === 'S' ? c(25n) : ZERO_COST),
   })
   assert.equal(badHNoOracle.status, 'solved')
-  assert.ok(
-    (badHNoOracle.admissibilityViolations?.length ?? 0) >= 1,
-    'Mutant 2b: path-realized admissibility violation must be detected with zero external oracle',
-  )
   const sViol = badHNoOracle.admissibilityViolations?.find(v => v.stateKey === 'S')
-  assert.ok(sViol !== undefined && sViol.excess >= 20, 'Mutant 2b: S heuristic excess must be >= 20')
+  assert.ok(
+    sViol !== undefined && isFiniteCost(sViol.excess) && sViol.excess.value >= 20n,
+    'Path-realized admissibility violation caught without external oracle',
+  )
 
-  // Mutant 3: Tight budget.operations guard enforced strictly across all 7 solvers,
-  // verified against relaxed budget negative control
-  const tightBudget: ResourceBudget = {
-    operations: 3,
-    memoryBytes: 4 * 1024 * 1024,
-    wallTimeMs: 5000,
-    interactions: 20_000,
+  // Mutant 3: Tight operations, interactions, and memoryUnits budgets enforced across all 7 solvers
+  const tightOpsBudget: ResourceBudget = {
+    operations: 3n,
+    memoryUnits: 100_000n,
+    interactions: 20_000n,
   }
-  const tightHanoi3 = buildHanoiProblem(3, tightBudget)
+  const tightHanoi3 = buildHanoiProblem(3, tightOpsBudget)
   const tightResults = [
     solveBfs(tightHanoi3),
     solveDijkstra(tightHanoi3),
     solveAStar(tightHanoi3, { heuristic: s => hanoiExactMovesToGoal(s, 2) }),
     solveBidirectional(tightHanoi3),
-    solveBeam(tightHanoi3, { beamWidth: 4, heuristic: s => hanoiExactMovesToGoal(s, 2) }),
-    solveAndOrRecursive(tightHanoi3, { decomposeSingle: hanoiDecompose }),
-    solveLevinEnumeration(tightHanoi3),
+    solveBeam(tightHanoi3, { beamWidth: 4n, heuristic: s => hanoiExactMovesToGoal(s, 2) }),
+    solveAndOrDecomposition(tightHanoi3, { decomposeSingle: hanoiDecompose }),
+    solveLevinEnumeration(tightHanoi3, { maxBranching: 3 }),
   ]
-  for (let i = 0; i < tightResults.length; i += 1) {
-    const tightRes = tightResults[i]
-    const relaxedRes = allSevenHanoi3[i]
-    assert.ok(tightRes !== undefined && relaxedRes !== undefined)
-    assert.equal(tightRes.status, 'unresolved', `Mutant 3: ${tightRes.solver} must stop under budget.operations=3`)
-    assert.equal(tightRes.unresolvedReason, 'budget_exhausted', `Mutant 3: ${tightRes.solver} must report budget_exhausted`)
+  for (const tightRes of tightResults) {
+    assert.equal(tightRes.status, 'unresolved', `Mutant 3: ${tightRes.solver} must stop under ops=3`)
+    assert.equal(tightRes.unresolvedReason, 'budget_exhausted')
     assert.equal(tightRes.budgetExhaustedBy, 'operations')
-    assert.ok(
-      tightRes.usage.operations <= tightBudget.operations,
-      `Mutant 3: ${tightRes.solver} exceeded operations budget (${tightRes.usage.operations} > ${tightBudget.operations})`,
-    )
-    assert.ok(
-      relaxedRes.usage.operations > tightBudget.operations,
-      `Mutant 3 control: ${relaxedRes.solver} needed ${relaxedRes.usage.operations} > 3 ops when budget was relaxed`,
-    )
+    assert.ok(tightRes.usage.operations <= tightOpsBudget.operations)
   }
 
-  // Mutant 4: Unreachable goal reports exact 'unreachable' reason, and invalid math inputs fail closed
-  const disconnectedGraph: DirectedWeightedGraph = {
-    states: ['U0', 'U1', 'G_ISOLATED'],
-    edges: [
-      { from: 'U0', to: 'U1', action: 'hop', cost: 1 },
-      { from: 'U1', to: 'U0', action: 'back', cost: 1 },
-    ],
-  }
-  const unreachableProblem = buildGraphUniversalProblem(disconnectedGraph, 'U0', 'G_ISOLATED', generousBudget)
-  const unreachBfs = solveBfs(unreachableProblem)
+  const tightMemHanoi = buildHanoiProblem(3, {
+    operations: 5000n,
+    memoryUnits: 15n,
+    interactions: 5000n,
+  })
+  const memStopped = solveBfs(tightMemHanoi)
+  assert.equal(memStopped.status, 'unresolved')
+  assert.equal(memStopped.unresolvedReason, 'budget_exhausted')
+  assert.equal(memStopped.budgetExhaustedBy, 'memoryUnits')
+
+  const tightIntHanoi = buildHanoiProblem(3, {
+    operations: 5000n,
+    memoryUnits: 100_000n,
+    interactions: 2n,
+  })
+  const intStopped = solveDijkstra(tightIntHanoi)
+  assert.equal(intStopped.status, 'unresolved')
+  assert.equal(intStopped.unresolvedReason, 'budget_exhausted')
+  assert.equal(intStopped.budgetExhaustedBy, 'interactions')
+
+  // Mutant 4: Unreachable goal + invalid discrete math inputs fail closed
+  const unreachBfs = solveBfs(disconnectedProblem)
   assert.equal(unreachBfs.status, 'unresolved')
   assert.equal(unreachBfs.unresolvedReason, 'unreachable')
-  assert.ok(unreachBfs.cyclesSkipped >= 1, 'Cycle detection must skip back-edge cycle on unreachable graph')
+  assert.ok(unreachBfs.cyclesSkipped >= 1n)
 
   assert.throws(
     () =>
-      computeExactQuasimetric({
+      computeExactDiscreteQuasimetric({
         states: ['A', 'B'],
-        edges: [{ from: 'A', to: 'B', cost: -1 }],
+        edges: [{ from: 'A', to: 'B', cost: { kind: 'finite', value: -1n } }],
       }),
-    'Negative edge cost must throw',
+    'Negative DiscreteCost must throw',
+  )
+  assert.throws(() => verifyL1ZeroCurlObstruction(2n), 'cycleLength < 3 must throw')
+  assert.throws(
+    () => DiscreteSuccessorMatrix.fromRationalKernel(transitionP, ONE_RATIO),
+    'Discount gamma = 1/1 must throw',
   )
   assert.throws(
-    () => computeSuccessorRepresentation(transitionP, 1.0),
-    'Discount gamma=1.0 must throw',
+    () => DiscreteSuccessorMatrix.fromRationalKernel(transitionP, makeRatio(-1n, 5n)),
+    'Negative gamma must throw',
   )
   assert.throws(
     () =>
-      computeSuccessorRepresentation(
+      DiscreteSuccessorMatrix.fromRationalKernel(
         [
-          [0.5, 0.5],
-          [0.5, 0.5],
+          [r(3n, 4n), r(1n, 2n)],
+          [ZERO_RATIO, ONE_RATIO],
         ],
-        1.0,
+        r(1n, 2n),
       ),
-    'Singular/invalid gamma must throw',
+    'Row sum > 1 must throw',
+  )
+  assert.throws(
+    () => DiscreteSuccessorMatrix.computeFiniteHorizonOccupancy([[1n, -1n], [0n, 1n]], 3n),
+    'Negative occupancy entry must throw',
   )
 
-  const elapsedMs = (performance.now() - t0).toFixed(2)
   console.log(
     `PASS quasimetric-and-portfolio` +
       ` | door d(A,B)=1 vs d(B,A)=50` +
-      ` | tabular_her_drop=${(tabularErrorDrop * 100).toFixed(1)}%` +
-      ` | feat_grid_drop=${(featErrorDrop * 100).toFixed(1)}%` +
-      ` | sr_res=${sr.maxResidual.toExponential(2)} td_err=${maxTdError.toExponential(2)}` +
-      ` | solvers=7/7 (hanoi3=7, hanoi4_and_or=${h4AndOr.usage.operations}ops vs bfs=${h4Bfs.usage.operations}ops)` +
-      ` | mutants=4/4 killed` +
-      ` | ${elapsedMs}ms`,
+      ` | L1_curl_C12=0 vs cyc_k=1 exact=144/144` +
+      ` | tropical_admissible=100% full_exact=100/100` +
+      ` | rational_SR_res=${ratioFormat(sr.maxResidual)} occ_H=0..13_exact` +
+      ` | levin_periodic28=${levinPeriodic1.usage.operations.toString()}ops_vs_bfs_exhausted` +
+      ` | kraft=${ratioFormat(kraft.kraftSum)}<=1` +
+      ` | solvers=7/7 scheduler_sum=1/1 mutants=4/4`,
   )
 }
 

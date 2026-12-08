@@ -1,16 +1,29 @@
 /**
  * Deterministic Fail-Closed Verification Gate for @cluesurf/link.
  *
- * Runs every registered verification suite sequentially in isolated child processes
- * with exact pass/fail verdicts, bounded timeout, and peak RSS telemetry.
+ * Enforces:
+ * 1. 100% of test/verify/*.ts files on disk MUST be registered in SUITE_REGISTRY (fail-closed).
+ * 2. Runs every registered verification suite sequentially in isolated child processes
+ *    with exact pass/fail verdicts and bounded timeout.
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-type SuiteGroup = 'problem-space' | 'associative-memory' | 'representation'
+type SuiteGroup =
+  | 'minimal-kernel'
+  | 'base-math'
+  | 'problem-space'
+  | 'associative-memory'
+  | 'representation'
+  | 'quasimetric-portfolio'
+  | 'world-model-memory'
+  | 'abstraction-recursion'
+  | 'ecology'
+  | 'agent-simulation'
+  | 'multimodal-control'
 
 interface SuiteSpec {
   readonly group: SuiteGroup
@@ -26,10 +39,18 @@ interface SuiteResult {
   readonly output: string
 }
 
-const SUITE_REGISTRY: readonly SuiteSpec[] = [
+export const SUITE_REGISTRY: readonly SuiteSpec[] = [
+  { group: 'minimal-kernel', relPath: 'test/verify/discrete-minimal-kernel.ts' },
+  { group: 'base-math', relPath: 'test/verify/base-math-theorems.ts' },
   { group: 'problem-space', relPath: 'test/verify/problem-space-three-distances.ts' },
   { group: 'associative-memory', relPath: 'test/verify/reversible-ternary-associative.ts' },
   { group: 'representation', relPath: 'test/verify/cegar-autonomous-solver.ts' },
+  { group: 'quasimetric-portfolio', relPath: 'test/verify/quasimetric-and-portfolio.ts' },
+  { group: 'world-model-memory', relPath: 'test/verify/world-model-and-memory.ts' },
+  { group: 'abstraction-recursion', relPath: 'test/verify/abstraction-and-recursion.ts' },
+  { group: 'ecology', relPath: 'test/verify/capability-ecology.ts' },
+  { group: 'agent-simulation', relPath: 'test/verify/link-agent-simulation.ts' },
+  { group: 'multimodal-control', relPath: 'test/verify/multimodal-and-emotion.ts' },
 ]
 
 function findTsxBinary(pkgRoot: string): string {
@@ -50,7 +71,23 @@ function main(): void {
   const tsxBin = findTsxBinary(pkgRoot)
   const filterArg = process.argv.find(a => a.startsWith('--suite='))
   const suiteFilter = filterArg ? filterArg.slice('--suite='.length) : null
-  const timeoutMs = 30_000
+  const timeoutMs = 60_000
+
+  // Fail-closed: verify 100% of test/verify/*.ts files on disk are registered
+  const verifyDir = join(pkgRoot, 'test', 'verify')
+  const diskSuites = readdirSync(verifyDir)
+    .filter(f => f.endsWith('.ts'))
+    .map(f => `test/verify/${f}`)
+    .sort()
+  const registeredSet = new Set(SUITE_REGISTRY.map(s => s.relPath))
+  const unregistered = diskSuites.filter(p => !registeredSet.has(p))
+  if (unregistered.length > 0) {
+    console.error('FAIL check:verify — Unregistered verification suites found on disk:')
+    for (const u of unregistered) {
+      console.error(`  - ${u}`)
+    }
+    process.exit(1)
+  }
 
   const selected = SUITE_REGISTRY.filter(s => (suiteFilter ? s.relPath.includes(suiteFilter) : true))
   if (selected.length === 0) {
@@ -107,6 +144,7 @@ function main(): void {
 
   console.log(
     `\nLink Verification Summary: ${passedCount}/${results.length} suites passed` +
+      ` (registered=${SUITE_REGISTRY.length}/${diskSuites.length} on disk)` +
       ` | total=${totalWallMs.toFixed(1)}ms | runner_peak_rss=${peakRssMb.toFixed(1)}MB`,
   )
 

@@ -37,7 +37,7 @@ Formalize pure integer multi-resource budgets `B = (B_steps, B_mem, B_dl)` (zero
 - **Closed in Base v2**: constructive Lean proofs of non-interference kernel isolation, holdout-overfitting obstruction, Bitmask Pareto specialist survival, adaptive query-tree NFL, plus `T = 500` adaptive attack tests.
 - **Open obligations**: coupled curriculum scheduling complexity (Open Problem 2), phase transitions for non-stagnation (Open Problem 3), and procedural generator complexity bounds under unbounded self-modification (Open Problem 10).
 
-## 6. Two Kernel Control Laws, Multi-Agent Limits, and Reversible Substrates
+## 6. Kernel Control Laws and Multi-Agent Limits
 
 Formalize the **Two Kernel Control Laws** (Viability-Kernel Admissibility Gate `Win(G_viable)` via Lexicographic-Pareto `ℕ_∞ ×_lex ℕ_∞^m` and Budget-Normalized Marginal Return `ΔI_B / ΔB` + immediate `k = 1` split), bounded Level-`k` ranked-belief Theory of Mind, stake-weighted trust calibration and individually rational cooperation, the **Adversarial Determinism Minimax Obstruction** (`Ω(T)` regret on Matching Pennies without exogenous entropy), and clean-ancilla reversible ternary embedding `U_f^3 = I` with Bennett pebbling metered inside `B`.
 

@@ -1,107 +1,63 @@
 # Foundations of Link
 
-Link defines intelligence directly as general problem-solving capability under bounded computational resources. No linguistic competence, biological substrate, neural architecture, or subjective experience is presupposed.
+Link defines intelligence directly as general problem-solving capability under bounded discrete computational resources. No linguistic competence, biological substrate, neural architecture, floating-point continuum, random number generator, or subjective experience is presupposed.
 
 ## Base Primitives
 
-- A state `s ∈ S` is a distinguishable configuration.
-- A distinction is an inequality `s₁ ≠ s₂`.
-- A problem is a gap between a current state and a target state set.
-- An admissible transformation `a ∈ A` maps states through transition dynamics `s_{t+1} = T(s_t, a_t)` subject to constraints `C(s, a)`.
-- A solution `γ = (s_0, s_1, ..., s_k)` is an admissible path reaching a goal state `s_k ∈ G`.
-- Intelligence is the capability to discover valid, low-cost solutions across problem distributions within a finite computational budget `B`.
+Base v2 ([00-minimal-kernel.md](../math/00-minimal-kernel.md)) rests on three strictly discrete deterministic structures, two dual structural moves, two kernel control laws, and one self-application recursion:
 
-## Universal Incomplete Problem Tuple
-
-Every problem encountered by an autonomous agent is represented by the six-tuple:
-
-```text
-P = (S_i, G, A, C, K, U)
-```
-
-- `S_i` is the set of possible initial states.
-- `G` is the goal set or goal predicate.
-- `A` is the set of available transformations.
-- `C` is the admissibility constraint set.
-- `K` is the agent's current knowledge.
-- `U` is the uncertainty over missing states, rules, constraints, or goals.
-
-Any component of `P` may initially be unknown. Discovering missing states, hidden constraints, causal rules, reusable operators, or better abstractions is itself a state-to-state problem inside the same formalism.
+- A **factored discrete state** `s ∈ S ⊆ X_1 × ... × X_m` is a distinguishable finite configuration decomposed across sparse causally coupled slots.
+- A **distinction** is an inequality `s_1 ≠ s_2` witnessed by an observable predicate `p ∈ P_DSL`.
+- A **presented operator monoid** `(M_i, ∘, ε)` for each player `i ∈ I` (`|I| ≥ 1`) acts partially on `S`, inducing the Grothendieck action category `S ⋊ M` with exact discrete execution costs in the Lexicographic-Pareto quantale `Q = ℕ_∞ ×_lex ℕ_∞^m` (reducing to `(ℕ ∪ {∞}, ≥, +, 0)` for scalar task cost).
+- Under partial observation or noisy sensing, beliefs live in the discrete Lawvere presheaf space `[S, ℕ ∪ {∞}]` of **Spohn/Tropical cost-ranked beliefs** `β` (updated via min-plus Viterbi relaxation and exact `Cost.monus` normalization, recovering `Pow(S)` at `{0, ∞}` without empty-set collapse), and solutions are finite **Contingent Policy Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with exact `r`-plausible minimax cost.
+- An **immutable write-isolated and readout-isolated evidence boundary `(E, B)`** evaluates pure data-encoded candidate IR inside an unbypassable integer fuel meter `B = (B_steps, B_mem, B_dl) ∈ ℕ^3`, returning graded discrete evidence `E(β_0, π, G) → (falsified, residualCost, mdlBits)` and guarding against adaptive holdout overfitting via the **1-Bit Blum-Hardt Deterministic Ladder** or single-use disjoint procedural holdout batches.
 
 ## Three Distances of a Problem Space
 
-Link separates three distances that do not coincide in general problem graphs.
+Link separates three exact discrete distances that do not coincide in general weighted directed graphs:
 
-- Structural distance `d_S(s_i, s_g)` measures direct representation difference between states, such as Hamming or coordinate mismatch.
-- Transformational distance `d_T(s_i, s_g)` measures the minimum number of admissible operations along a valid path `γ ∈ Γ(s_i, s_g)`.
-- Computational search difficulty `d_C(P)` measures the computational work required by a specified solver class to discover a valid path.
+- **Structural distance `d_S(s_i, s_g)`**: direct surface or observational mismatch between states (symmetric and blind to one-way constraints).
+- **Transformational distance `d_T(s_i, s_g) = d^*(s_i, s_g)`**: minimum primitive execution cost along any admissible trajectory (or minimax `r`-plausible contingent policy tree) in `ℕ ∪ {∞}`, obeying asymmetry (`d^*(x, y) ≠ d^*(y, x)`) and `∞` unreachability.
+- **Computational discovery cost `d_C(A, P)`**: exact integer work `(B_steps, B_mem, B_dl)` required by a deterministic solver `A` to discover and verify a valid solution to problem `P`.
 
-Two states can have `d_S = 1` while requiring `d_T ≫ 1` admissible transformations, and a problem with short `d_T` can still impose large `d_C` without an informative heuristic or macro-operator library.
+Two states can sit at `d_S = 1` while requiring `d_T ≫ 1` admissible operations, and a problem with short `d_T` can still impose large `d_C` without factored quotients `q_G`, structured quasimetrics `Φ`, and combinator compression `L`.
 
-## Universal Associative Operator and Reversible Embedding
+## Discrete Associative Retrieval and Clean-Ancilla Reversible Embedding
 
-Associative retrieval and transformation share a single algebraic form. Given a query `q`, keys `K`, values `V`, and a similarity-normalization map `σ`:
+Inside Link's discrete base, associative retrieval operates strictly over exact integer and finite-set structures (content-addressed quotient indices, cached verified morphisms, bitmask signatures, and exact integer similarity). Continuous softmax Modern Hopfield networks (`R(q) = V softmax(β K^T q)`) and continuous Koopman spectral subspaces sit strictly outside the discrete base as optional analytic comparison adapters.
 
-```text
-R(q) = V σ(Kᵀ q)
-```
-
-Choosing `σ(z) = softmax(β z)` recovers Modern Hopfield energy descent for:
+Any finite-state discrete map `f : X → ℤ_3^m` inside Link (including strictly many-to-one associative retrieval) embeds without information loss into an exact order-3 reversible ternary bijection using an `m`-trit clean ancilla register `y = 0`:
 
 ```text
-E(q) = (1/2) ‖q‖² − (1/β) log Σ_μ exp(β x_μᵀ q)
+U_f(x, y)   = (x, (y + f(x)) mod 3)
+U_f^{-1}(x, y) = (x, (y - f(x)) mod 3)
+U_f^3       = I
 ```
 
-where a unit gradient step yields `q' = X softmax(β Xᵀ q)`, matching scaled dot-product attention when queries, keys, and values are projected linearly.
+Executing `T`-step, `S`-space irreversible computations cleanly without accumulating `O(T)` garbage registers incurs Bennett reversible pebbling overhead (`O(T^{1 + ε})` steps and `O(S log T)` ancilla space), accounted strictly inside integer budget `B = (B_steps, B_mem, B_dl)`. Under a single immutable global bijection `F(x, m, w)` partitioned into fast working state `x`, medium memory `m`, and slow coupling parameters `w`, changing `w` realizes distinct effective functions without altering the global update law, while coarse observation projections generate local branching uncertainty inside globally deterministic dynamics.
 
-Even when a retrieval map `R : X → ℤ₃^m` is strictly many-to-one and non-injective, it embeds without information loss into an exact order-3 reversible ternary bijection:
+## Compositional Agent State and Two Dual Moves
+
+An evolving Base v2 agent is specified by `A = (q_G, T̂, L, Φ)` paired with meta-policy `π_meta`:
+
+- `q_G : S → Z_1 × ... × Z_m`: factored goal-indexed quotient synthesized from compositional discrete predicate grammar `P_DSL` over observable `Event` streams (zero `predicateCatalog`, zero hidden-state peeking).
+- `T̂`: explicit weighted abstract transition and discrepancy model (distinguishing white-box sound unreachability from black-box empirical models).
+- `L ⊆ M`: exact integer Kraft-valid library of primitives, parameterized/recursive combinators, and certified equational representatives.
+- `Φ`: structured compositional discrete quasimetrics combining `[N][K]` forward/reverse landmarks, modular cyclic coordinates `(θ(y) − θ(x)) mod m` (collapsing `C_n` from `k = n` to `k = 1` integer), and pure-integer `1`-Lipschitz max-plus networks.
+
+Two dual structural moves reshape `(q_G, T̂, L, Φ)` online:
+
+- **Move 1 (`Coinductive Merge / Compositional Split` on `q_G`)**: `Split` synthesizes the minimal-`DL(p)` separating predicate in `P_DSL` immediately on the first concrete contradiction (`k = 1`, with witness-pair XOR/relational fallback), terminating in `≤ |S| − 1` splits on finite `S`. `Merge` runs top-down coinductive Hopcroft / Paige-Tarjan refinement preserving `(G, dom, w)` to compute the unique minimal weighted Lawvere bisimulation `S / ∼_bisim`.
+- **Move 2 (`Parameterized Compose / Stratified Equate` on `L`)**: `Compose` extracts parameterized/recursive combinators via Plotkin AST anti-unification gated by 2-competitive Deterministic Online Ski-Rental and full corpus Kraft bloat tax `(N − n) · Δc_bloat`. `Equate` strictly separates **Certified `Equate`** (exact integer E-Graph proof, safe to prune) from **Refutable `Equate`** (probe hint, never deletes primitives, invalidated on first counterexample).
+
+## Operational Capability and Conceptual Separation
+
+Over an explicit finite held-out problem family `F_eval`, operational intelligence under pure integer budget `B = (B_steps, B_mem, B_dl)` is the exact reduced rational ratio:
 
 ```text
-U_R(x, y) = (x, (y + R(x)) mod 3)
-U_R⁻¹(x, y) = (x, (y − R(x)) mod 3)
-U_R³ = I
+I_B(A, F_eval) = |{ P ∈ F_eval | A deterministically outputs verified π within B }| / |F_eval|
 ```
 
-Under a single immutable global bijection `F(x, m, w) = (x', m', w')` partitioned into fast working state `x`, medium memory `m`, and slow coupling parameters `w`, changing only `w` realizes strictly distinct effective computations `C_{w₁} ≠ C_{w₂}` without altering the base update law. When an embedded observer reads only a coarse projection `O(s)`, deterministic global transitions (`H(X_{t+1} | X_t) = 0`) generate genuine local branching uncertainty (`H(O_{t+1} | O_t) > 0`).
+Self-application lifts `(q_G, T̂, L, Φ)` onto meta-space `S_meta` using exact integer Bitmask Pareto frontiers (`W ≥ 2`), deterministic distinguishing challenge enumeration `G(θ)` minimizing integer frontier imbalance `|2 · passCount(P) − |F_front||`, and exact integer `do`-ablation audits (`Δ_ko`, `Δ_xfer`).
 
-## Predictive Coarse-Graining
-
-An abstraction map `π : X → Z` paired with latent dynamics `G : Z → Z` forms an approximate dynamical semiconjugacy when `π ∘ F ≈ G ∘ π`. Finite-dimensional Koopman invariant subspaces yield linear multi-horizon predictors `φ(F(x)) = A φ(x)`. Grouping histories by identical conditional future distributions (`x⁻ ∼ y⁻`) produces Crutchfield causal states minimizing statistical complexity `C_μ = H(S)`.
-
-## Evolving Solver and Four Structural Operators
-
-An autonomous solver is represented by the evolving six-tuple:
-
-```text
-I_t = (S_t, A_t, T_t, M_t, H_t, Φ_t)
-```
-
-- `S_t` is the current abstract state space.
-- `A_t` is the current primitive and macro-operator library.
-- `T_t` is the learned transition model.
-- `M_t` is the associative memory of solved problems, failed paths, and operators.
-- `H_t` is the search heuristic and metareasoning controller.
-- `Φ_t = {φ_1, ..., φ_n}` is a dynamic representational atlas linked by chart translations `τ_{ij} : Z_i → Z_j`.
-
-Four structural operators rewrite `(S_t, A_t)` online during interaction.
-
-- Split (CEGAR predicate invention) detects aliased states `φ(s₁) = φ(s₂)` whose transitions diverge (`φ(T(s₁, a)) ≠ φ(T(s₂, a))`) and refines the abstraction via `φ'(s) = (φ(s), c*(s))`. On any finite space `S`, valid splits terminate in at most `|S| − 1` steps.
-- Merge (behavioral equivalence) collapses distinct states `s₁ ≠ s₂` whose transitions and goal memberships match across actions, shrinking representational complexity without losing solvability.
-- Compose (solutions becoming edges) turns a verified multi-step path `f_k ∘ ... ∘ f_1` into a single macro-operator `F` scored under resource-weighted compression `J(f) = L(f) + Σ_i [L(γ_i | f, P_i) + λ C(f, P_i)]`, preserving exact reachability while compressing planning depth from `k` to `1`.
-- Transfer (equivariant analogy) discovers a structure-preserving correspondence `φ` satisfying `g ∘ φ = φ ∘ f`, transporting solved paths and macro-operators directly across isomorphic or surface-permuted domains.
-
-## Bidirectional Discovery and Operational Measures
-
-Forward search from current capabilities and backward search from goal preconditions expose unbridged gaps as concrete subproblems `P_missing = (s_f, s_b)`. Autonomous problem generation targets the boundary of current competence via `U(P) = 4 p(1 − p)`, peaking at estimated success probability `p = 0.5`, while rational metareasoning allocates computation by positive Value of Computation `VOC(c)`.
-
-Operational intelligence on a problem distribution `D` under computational budget `B` is measured by:
-
-```text
-I_B(A, D) = E_{P ~ D}[Q(P, A(P, B))]
-```
-
-Paired with experience `n`, the conversion rate `ΔI / Δn` separates standing problem-solving capability from skill-acquisition efficiency.
-
-## Orthogonal Triad
-
-Link formalizes Problem-Solving Intelligence, Mathematical Utility, and Experiential Valence as three independent binary or graded axes. A system can solve hard state-space problems with or without an explicit utility function, and with or without subjective experience. Every combination of the eight boolean assignments in `Fin 8` is realizable without contradiction.
+Link keeps problem-solving capability formally separate from both agent utility preferences and first-person experiential metaphysics ([0001-separation-from-vibe.md](../decision/0001-separation-from-vibe.md)), and states its proved mathematical walls upfront: the Adversarial Determinism Minimax Obstruction (`Ω(T)` regret on Matching Pennies without exogenous entropy), Levin's `DL_L ≤ log_2(B / t) − 1` tractability band, Matoušek's `Ω(n^{1/2})` `L_∞` expander lower bound, and Discrete Contraction Impossibility on separated `ℕ` spaces.

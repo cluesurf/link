@@ -3435,7 +3435,9 @@ export class MorphismLibrary<S, A> {
       if (cmpF !== 0) {
         return cmpF
       }
-      const cmpG = costCmp(a.execCost, b.execCost)
+      // Classic A* tie-breaking when f = g + h is equal: prefer highest g (smallest remaining h,
+      // strictly closest to goal), then smallest DL_L (macro preference), then canonical key.
+      const cmpG = costCmp(b.execCost, a.execCost)
       if (cmpG !== 0) {
         return cmpG
       }
@@ -4773,19 +4775,17 @@ export function synthesizeCompositionalPredicate(
     return fa < fb ? -1 : fa > fb ? 1 : 0
   })
 
-  const separates = (pred: DiscretePredicateAst): boolean => {
-    const posTrue = positives.every(o => evaluatePredicateAst(pred, o))
-    const negFalse = negatives.every(o => !evaluatePredicateAst(pred, o))
-    if (posTrue && negFalse) {
-      return true
-    }
-    const posFalse = positives.every(o => !evaluatePredicateAst(pred, o))
-    const negTrue = negatives.every(o => evaluatePredicateAst(pred, o))
-    return posFalse && negTrue
-  }
+  const separatesDirect = (pred: DiscretePredicateAst): boolean =>
+    positives.every(o => evaluatePredicateAst(pred, o)) &&
+    negatives.every(o => !evaluatePredicateAst(pred, o))
+
+  const separatesInverted = (pred: DiscretePredicateAst): boolean =>
+    positives.every(o => !evaluatePredicateAst(pred, o)) &&
+    negatives.every(o => evaluatePredicateAst(pred, o))
 
   let evaluated = 0n
   const informativeAtoms: DiscretePredicateAst[] = []
+  let bestInverted: { readonly pred: DiscretePredicateAst; readonly dl: bigint } | null = null
 
   for (const cand of candidates) {
     if (evaluated >= maxCandidates) {
@@ -4794,23 +4794,42 @@ export function synthesizeCompositionalPredicate(
     if (options.chargeCandidate !== undefined && !options.chargeCandidate()) {
       break
     }
-    evaluated += 1n
-    if (separates(cand)) {
-      const oriented = positives.every(o => evaluatePredicateAst(cand, o))
-        ? cand
-        : ({ kind: 'not', inner: cand } as const)
+    const candDl = predicateDescriptionLength(cand)
+    if (bestInverted !== null && candDl >= bestInverted.dl) {
       return {
         found: true,
-        predicate: oriented,
-        descriptionLength: predicateDescriptionLength(oriented),
+        predicate: bestInverted.pred,
+        descriptionLength: bestInverted.dl,
         candidatesEvaluated: evaluated,
       }
+    }
+    evaluated += 1n
+    if (separatesDirect(cand)) {
+      return {
+        found: true,
+        predicate: cand,
+        descriptionLength: candDl,
+        candidatesEvaluated: evaluated,
+      }
+    }
+    if (bestInverted === null && separatesInverted(cand)) {
+      const inv: DiscretePredicateAst = { kind: 'not', inner: cand }
+      bestInverted = { pred: inv, dl: predicateDescriptionLength(inv) }
     }
     // Keep atoms that split the combined sample non-trivially for bounded depth-2 conjunctions
     const posHits = positives.filter(o => evaluatePredicateAst(cand, o)).length
     const negHits = negatives.filter(o => evaluatePredicateAst(cand, o)).length
     if (posHits > 0 && negHits < negatives.length && informativeAtoms.length < 24) {
       informativeAtoms.push(cand)
+    }
+  }
+
+  if (bestInverted !== null) {
+    return {
+      found: true,
+      predicate: bestInverted.pred,
+      descriptionLength: bestInverted.dl,
+      candidatesEvaluated: evaluated,
     }
   }
 
@@ -4830,14 +4849,20 @@ export function synthesizeCompositionalPredicate(
           left: informativeAtoms[i]!,
           right: informativeAtoms[j]!,
         }
-        if (separates(conj)) {
-          const oriented = positives.every(o => evaluatePredicateAst(conj, o))
-            ? conj
-            : ({ kind: 'not', inner: conj } as const)
+        if (separatesDirect(conj)) {
           return {
             found: true,
-            predicate: oriented,
-            descriptionLength: predicateDescriptionLength(oriented),
+            predicate: conj,
+            descriptionLength: predicateDescriptionLength(conj),
+            candidatesEvaluated: evaluated,
+          }
+        }
+        if (separatesInverted(conj)) {
+          const inv: DiscretePredicateAst = { kind: 'not', inner: conj }
+          return {
+            found: true,
+            predicate: inv,
+            descriptionLength: predicateDescriptionLength(inv),
             candidatesEvaluated: evaluated,
           }
         }

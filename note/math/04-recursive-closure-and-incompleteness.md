@@ -104,7 +104,7 @@ Theorem 4.4 explains Link's exact split between formal proof (`V_0` in Lean 4 fo
 
 ## Clean-Ancilla Reversible Ternary Bridge and Bennett Pebbling Overhead
 
-Any finite-state computation inside Link embeds losslessly into a reversible ternary dynamical law, provided clean ancilla registers and reversible pebbling costs are accounted honestly inside `B`.
+Any finite-state computation inside Link embeds losslessly into a reversible ternary dynamical law, provided clean ancilla registers and reversible pebbling costs are accounted explicitly inside `B`.
 
 **Theorem 4.5 (Reversible Ternary Clean-Ancilla Bridge and Bennett Pebbling).** Let `X` be any finite set, `m ≥ 1`, and `f : X → ℤ_3^m` be any function (possibly strictly many-to-one). Define `U_f : X × ℤ_3^m → X × ℤ_3^m` by componentwise addition modulo `3`:
 

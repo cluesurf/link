@@ -5,3 +5,6 @@ import Link.MacroComposition
 import Link.LawvereQuasimetric
 import Link.RecursiveKernel
 import Link.MinimalKernel
+import Link.TropicalUniversality
+import Link.RankedBelief
+import Link.GameAndPolicy

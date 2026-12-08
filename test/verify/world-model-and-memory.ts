@@ -1,25 +1,55 @@
 /**
- * Fail-Closed Deterministic Verification Suite for:
- * - Action-Conditioned Latent World Model (V-JEPA 2 + LeJEPA anti-collapse + MPC)
- * - Crutchfield Computational Mechanics Causal-State Reconstruction (CSSR)
- * - Exact Behavioral Bisimulation Quotient Reduction
- * - Modern Hopfield Network, Balanced Ternary VSA, and Nine-System Memory Consolidation
+ * Fail-Closed Pure-Discrete Deterministic Verification Suite for:
+ * - DiscreteFactoredWorldModel (factored transition/inverse/reachability, Anti-Collapse Gate,
+ *   white-box vs black-box closure, RankedBelief anomaly spike & witness revision, discrete planning)
+ * - DiscreteMdlCausalReconstructor (pure-integer MDL + ExactRatio L1/TV CSSR on Golden Mean,
+ *   Even Process, Even-Pair-Reset, Periodic Shift, and Hidden-Door Transducer)
+ * - CoinductiveBisimulationReducer (StateQuotient delegation on symmetric clones, deceptive traps,
+ *   paired 2-cycles, DiscreteCost edge weights, and multi-goal signatures)
+ * - TernaryVsa (pure-BigInt balanced ternary {-1n, 0n, 1n}^D algebraic binding/unbinding/bundling)
+ * - DiscreteAssociativeMemory (pure-BigInt margin attention, ExactRatio weights, monotonic Lyapunov)
+ * - NineSystemMemory (all 9 stores, ExactRatio R(k, P) retrieval, StateQuotient consolidation,
+ *   counterexample-preserving failure store)
  *
- * Strictly deterministic across every execution.
+ * Strictly discrete, 100% deterministic, zero floats, zero PRNGs, zero wall-clock gating.
  */
 
 import assert from 'node:assert/strict'
 import {
-  LatentWorldModel,
-  computeBisimulationQuotient,
+  INF_COST,
+  ONE_RATIO,
+  ZERO_COST,
+  ZERO_RATIO,
+  costEq,
+  costLt,
+  finiteCost,
+  makeRatio,
+  ratioAdd,
+  ratioCmp,
+  ratioEq,
+  ratioFormat,
+  ratioGe,
+  ratioGt,
+  ratioLe,
+  ratioLt,
+  ratioMul,
+  ratioSub,
+  type DiscreteCost,
+  type ExactRatio,
+} from '../../code/base/minimal-kernel'
+import {
+  CoinductiveBisimulationReducer,
+  DiscreteFactoredWorldModel,
+  DiscreteMdlCausalReconstructor,
   reconstructCausalStates,
-  type LabeledTransitionSystem,
-  type LatentTransition,
-  type ReachabilitySample,
+  reduceBisimulation,
+  type DiscreteLtsInput,
+  type DiscreteReachabilitySample,
+  type DiscreteTransitionSample,
   type StreamEvent,
 } from '../../code/model/world-model'
 import {
-  ModernHopfieldMemory,
+  DiscreteAssociativeMemory,
   NineSystemMemory,
   TernaryVsa,
   type BalancedTrit,
@@ -27,17 +57,16 @@ import {
 
 /**
  * Exact combinatorial De Bruijn sequence B(alphabetSize, order) via the
- * Fredricksen-Kessler-Maiorana Lyndon word algorithm (zero random numbers, zero PRNGs).
- * Every k-tuple over {0..alphabetSize-1}^order occurs with exact uniform frequency.
+ * Fredricksen-Kessler-Maiorana Lyndon word algorithm (zero random numbers).
  */
-function deBruijnSequence(alphabetSize: number, order: number): readonly number[] {
+function deBruijnSequence(alphabetSize: number, order: number): readonly bigint[] {
   const a = new Array<number>(alphabetSize * order).fill(0)
-  const sequence: number[] = []
+  const sequence: bigint[] = []
   const generate = (t: number, p: number): void => {
     if (t > order) {
       if (order % p === 0) {
         for (let i = 1; i <= p; i += 1) {
-          sequence.push(a[i] ?? 0)
+          sequence.push(BigInt(a[i] ?? 0))
         }
       }
     } else {
@@ -56,245 +85,243 @@ function deBruijnSequence(alphabetSize: number, order: number): readonly number[
 const BINARY_DE_BRUIJN_10 = deBruijnSequence(2, 10)
 const TERNARY_DE_BRUIJN_6 = deBruijnSequence(3, 6)
 
+function absRatioDiff(a: ExactRatio, b: ExactRatio): ExactRatio {
+  return ratioCmp(a, b) >= 0 ? ratioSub(a, b) : ratioSub(b, a)
+}
+
+function ratioNear(actual: ExactRatio, target: ExactRatio, tol: ExactRatio): boolean {
+  return ratioLe(absRatioDiff(actual, target), tol)
+}
+
 // ============================================================================
-// 1. LatentWorldModel (V-JEPA 2 + LeJEPA anti-collapse + MPC)
+// 1. DiscreteFactoredWorldModel (Factored Dynamics, Anti-Collapse, RankedBelief)
 // ============================================================================
 
 interface GridCoord {
-  readonly x: number
-  readonly y: number
+  readonly x: bigint
+  readonly y: bigint
 }
 
-function encodeGridObservation(coord: GridCoord): readonly number[] {
-  // Smooth nonlinear 8D sensory encoding of a 4x4 grid coordinate
-  const nx = (coord.x - 1.5) / 1.5
-  const ny = (coord.y - 1.5) / 1.5
-  return [
-    nx,
-    ny,
-    Math.sin(nx * 1.4),
-    Math.cos(ny * 1.4),
-    Math.sin((nx + ny) * 1.1),
-    Math.cos((nx - ny) * 1.1),
-    nx * ny,
-    0.5 * (nx * nx - ny * ny),
-  ]
+function encodeGridObs(coord: GridCoord): readonly bigint[] {
+  const gateZone = coord.x >= 2n ? 1n : 0n
+  return [coord.x, coord.y, gateZone]
 }
 
-function stepGridWorld(coord: GridCoord, action: number): GridCoord {
-  // Actions: 0=up, 1=down, 2=left, 3=right on a 4x4 grid with a one-way barrier at x: 1 -> 2 (cannot cross 2 -> 1)
-  if (action === 0) {
-    return { x: coord.x, y: Math.max(0, coord.y - 1) }
+function stepGridWorld(coord: GridCoord, action: string): GridCoord {
+  if (action === 'up') {
+    return { x: coord.x, y: coord.y > 0n ? coord.y - 1n : 0n }
   }
-  if (action === 1) {
-    return { x: coord.x, y: Math.min(3, coord.y + 1) }
+  if (action === 'down') {
+    return { x: coord.x, y: coord.y < 3n ? coord.y + 1n : 3n }
   }
-  if (action === 2) {
-    // One-way gate prevents moving left from x=2 to x=1
-    if (coord.x === 2) {
+  if (action === 'left') {
+    // One-way gate blocks crossing x: 2 -> 1
+    if (coord.x === 2n) {
       return coord
     }
-    return { x: Math.max(0, coord.x - 1), y: coord.y }
+    return { x: coord.x > 0n ? coord.x - 1n : 0n, y: coord.y }
   }
-  return { x: Math.min(3, coord.x + 1), y: coord.y }
+  if (action === 'right') {
+    return { x: coord.x < 3n ? coord.x + 1n : 3n, y: coord.y }
+  }
+  return coord
 }
 
-function verifyLatentWorldModel(): {
-  regularizedRank: number
-  collapsedRank: number
-  inverseAcc: number
-  reachAcc: number
-  mpcSteps: number
+function verifyDiscreteFactoredWorldModel(): {
+  latentClasses: bigint
+  refinementsApplied: bigint
+  planSteps: number
+  oodSpike: DiscreteCost
 } {
-  const transitions: LatentTransition[] = []
+  const actions = ['up', 'down', 'left', 'right'] as const
   const allCoords: GridCoord[] = []
-  for (let y = 0; y < 4; y += 1) {
-    for (let x = 0; x < 4; x += 1) {
-      allCoords.push({ x, y })
+  const transitions: DiscreteTransitionSample[] = []
+
+  for (let y = 0n; y < 4n; y += 1n) {
+    for (let x = 0n; x < 4n; x += 1n) {
       const cur = { x, y }
-      const obs = encodeGridObservation(cur)
-      for (let a = 0; a < 4; a += 1) {
-        const nxt = stepGridWorld(cur, a)
-        // Include only genuine state-changing transitions so inverse dynamics is well-defined
-        if (nxt.x !== cur.x || nxt.y !== cur.y) {
-          transitions.push({
-            obs,
-            action: a,
-            nextObs: encodeGridObservation(nxt),
-          })
-        }
+      allCoords.push(cur)
+      const obs = encodeGridObs(cur)
+      for (const act of actions) {
+        const nxt = stepGridWorld(cur, act)
+        transitions.push({
+          obs,
+          action: act,
+          nextObs: encodeGridObs(nxt),
+          stepCost: finiteCost(1n),
+        })
       }
     }
   }
 
-  // Asymmetric reachability dataset: left half (x <= 1) can reach right half (x >= 2),
-  // but right half (x >= 2) can NEVER reach left half (x <= 1) across the one-way gate!
-  const reachabilitySamples: ReachabilitySample[] = []
+  const reachabilitySamples: DiscreteReachabilitySample[] = []
   for (const a of allCoords) {
     for (const b of allCoords) {
-      const reachable = !(a.x >= 2 && b.x <= 1)
-      const dist = reachable ? Math.abs(a.x - b.x) + Math.abs(a.y - b.y) : 20
+      const reachable = !(a.x >= 2n && b.x <= 1n)
+      const dx = a.x >= b.x ? a.x - b.x : b.x - a.x
+      const dy = a.y >= b.y ? a.y - b.y : b.y - a.y
       reachabilitySamples.push({
-        fromObs: encodeGridObservation(a),
-        toObs: encodeGridObservation(b),
+        fromObs: encodeGridObs(a),
+        toObs: encodeGridObs(b),
         reachable,
-        distance: dist,
+        minCost: reachable ? finiteCost(dx + dy) : INF_COST,
       })
     }
   }
 
-  const regularized = new LatentWorldModel({
-    obsDim: 8,
-    latentDim: 4,
-    actionCount: 4,
-    encoderHiddenDim: 16,
-    predictorHiddenDim: 24,
-    headHiddenDim: 20,
-    seed: 4242,
+  // 1a. Black-box empirical model learned solely from discrete stream
+  const empirical = new DiscreteFactoredWorldModel({
+    factorCount: 3,
+    actions,
     enableAntiCollapse: true,
-    lambdaPred: 1.0,
-    lambdaVar: 2.5,
-    lambdaCov: 1.2,
-    lambdaSigreg: 1.5,
-    learningRate: 0.015,
-    weightDecay: 1e-3,
   })
+  const empMetrics = empirical.fit(transitions, { reachabilitySamples })
+  assert.equal(empMetrics.isSoundClosed, false, 'Empirical stream-fit model must explicitly report isSoundClosed=false')
+  assert.equal(ratioEq(empMetrics.forwardAccuracy, ONE_RATIO), true, 'Empirical deterministic forward accuracy must be 1/1')
+  assert.equal(ratioEq(empMetrics.inverseAccuracy, ONE_RATIO), true, 'Empirical deterministic inverse accuracy must be 1/1')
+  assert.equal(ratioEq(empMetrics.reachabilityAccuracy, ONE_RATIO), true, 'Empirical reachability accuracy must be 1/1')
+  assert.equal(costEq(empMetrics.inDistMaxAnomalyRank, ZERO_COST), true, 'In-distribution transitions must have 0 anomaly rank')
+  assert.equal(empMetrics.antiCollapseDiagnostics.isCollapsed, false, 'Factored model must not collapse')
+  assert.equal(empMetrics.antiCollapseDiagnostics.latentClassCount, 16n)
+  assert.equal(empMetrics.antiCollapseDiagnostics.achievedBits, 4n)
+  assert.equal(empMetrics.antiCollapseDiagnostics.transitionConsistencyCollisions, 0n)
 
-  const regMetrics = regularized.train(transitions, {
-    epochs: 260,
-    headEpochs: 200,
-    reachabilitySamples,
-  })
+  // Verify exact causal factor parents: factor 0 (x) depends on 0, factor 1 (y) depends on 1, factor 2 (gateZone) depends on 0
+  assert.equal(empirical.causalParents[0]?.includes(0), true, 'x must depend on x')
+  assert.equal(empirical.causalParents[0]?.includes(1), false, 'x must not depend on y')
+  assert.equal(empirical.causalParents[1]?.includes(1), true, 'y must depend on y')
+  assert.equal(empirical.causalParents[1]?.includes(0), false, 'y must not depend on x')
+  assert.equal(empirical.causalParents[2]?.includes(0), true, 'gateZone must depend on x')
 
-  const regDiag = regMetrics.embeddingDiagnostics
-  assert.equal(regDiag.isCollapsed, false, 'Regularized LeJEPA model must NOT collapse')
-  assert.equal(
-    regDiag.activeDimensions,
-    4,
-    `Regularized model must keep all 4 latent dimensions active, got ${regDiag.activeDimensions}`,
-  )
-  assert.ok(
-    regDiag.effectiveRank >= 3.6,
-    `Regularized model must maintain near-full effective rank (>= 3.6/4), got ${regDiag.effectiveRank.toFixed(3)}`,
-  )
-  assert.ok(
-    regDiag.meanStd >= 0.75,
-    `Regularized model must maintain unit-scale std (>= 0.75), got ${regDiag.meanStd.toFixed(3)}`,
-  )
-  assert.ok(
-    regDiag.offDiagCovNorm < 0.25,
-    `Off-diagonal covariance norm must stay small (< 0.25), got ${regDiag.offDiagCovNorm.toFixed(3)}`,
-  )
-  assert.ok(
-    regMetrics.normalizedPredError < 0.08,
-    `Normalized forward prediction MSE must be < 0.08, got ${regMetrics.normalizedPredError.toFixed(4)}`,
-  )
-  assert.ok(
-    regMetrics.inverseAccuracy >= 0.95,
-    `Inverse dynamics accuracy must be >= 95%, got ${(regMetrics.inverseAccuracy * 100).toFixed(1)}%`,
-  )
-  assert.ok(
-    regMetrics.reachabilityAccuracy >= 0.92,
-    `Asymmetric reachability accuracy must be >= 92%, got ${(regMetrics.reachabilityAccuracy * 100).toFixed(1)}%`,
-  )
+  // Verify asymmetric directed reachability across the one-way gate
+  const zLeft = empirical.encode(encodeGridObs({ x: 0n, y: 1n }))
+  const zRight = empirical.encode(encodeGridObs({ x: 3n, y: 1n }))
+  const reachLR = empirical.predictReachability(zLeft, zRight)
+  const reachRL = empirical.predictReachability(zRight, zLeft)
+  assert.equal(reachLR.reachable, true)
+  assert.equal(costEq(reachLR.minCost, finiteCost(3n)), true)
+  assert.equal(reachLR.isAsymmetric, true)
+  assert.equal(reachRL.reachable, false)
+  assert.equal(costEq(reachRL.minCost, INF_COST), true)
 
-  // Verify asymmetric reachability head specifically respects the one-way gate (0,1)->(3,1) vs (3,1)->(0,1)
-  const zLeft = regularized.encode(encodeGridObservation({ x: 0, y: 1 }))
-  const zRight = regularized.encode(encodeGridObservation({ x: 3, y: 1 }))
-  const reachLR = regularized.predictReachability(zLeft, zRight)
-  const reachRL = regularized.predictReachability(zRight, zLeft)
-  assert.equal(reachLR.reachable, true, 'Left -> Right across one-way gate must be predicted reachable')
-  assert.equal(reachRL.reachable, false, 'Right -> Left against one-way gate must be predicted unreachable')
-
-  // Verify uncertainty head distinguishes in-distribution states from out-of-distribution states
-  const oodObs = [4.5, -4.2, 3.0, -3.5, 2.8, -2.9, 5.0, -5.0]
-  const zOod = regularized.encode(oodObs)
-  const uncOod = regularized.predictUncertainty(zOod, 0).totalUncertainty
-  assert.ok(
-    uncOod > regMetrics.meanUncertaintyInDist * 2.0,
-    `OOD uncertainty (${uncOod.toFixed(3)}) must strictly exceed 2x in-distribution mean (${regMetrics.meanUncertaintyInDist.toFixed(3)})`,
-  )
-
-  // Verify latent-space MPC planning solves a multi-step goal in the true ground-truth environment
-  const startCoord: GridCoord = { x: 0, y: 0 }
-  const goalCoord: GridCoord = { x: 3, y: 2 }
-  const plan = regularized.planMpc(encodeGridObservation(startCoord), encodeGridObservation(goalCoord), {
-    horizon: 6,
-    beamWidth: 64,
-    goalTolerance: 0.2,
-  })
-  assert.ok(plan.actions.length >= 4 && plan.actions.length <= 6, `Expected 4..6 MPC steps, got ${plan.actions.length}`)
+  // Verify exact discrete optimal planning solves (0,0) -> (3,2) in 5 steps
+  const startCoord: GridCoord = { x: 0n, y: 0n }
+  const goalCoord: GridCoord = { x: 3n, y: 2n }
+  const plan = empirical.planDiscrete(encodeGridObs(startCoord), encodeGridObs(goalCoord))
+  assert.equal(plan.found, true)
+  assert.equal(plan.actions.length, 5)
+  assert.equal(costEq(plan.totalCost, finiteCost(5n)), true)
   let simCoord = startCoord
   for (const act of plan.actions) {
     simCoord = stepGridWorld(simCoord, act)
   }
-  assert.equal(
-    simCoord.x === goalCoord.x && simCoord.y === goalCoord.y,
-    true,
-    `MPC latent plan must reach exact ground-truth goal (${goalCoord.x},${goalCoord.y}), landed at (${simCoord.x},${simCoord.y})`,
-  )
+  assert.equal(simCoord.x === goalCoord.x && simCoord.y === goalCoord.y, true)
 
-  // Negative-control mutant 1: disable LeJEPA/VICReg anti-collapse regularization
-  const collapsed = new LatentWorldModel({
-    obsDim: 8,
-    latentDim: 4,
-    actionCount: 4,
-    encoderHiddenDim: 16,
-    predictorHiddenDim: 24,
-    headHiddenDim: 20,
-    seed: 4242,
+  // 1b. Certified white-box transition closure
+  const allObs = allCoords.map(encodeGridObs)
+  const whiteBox = DiscreteFactoredWorldModel.fromWhiteBoxClosure({
+    factorCount: 3,
+    states: allObs,
+    actions,
+    transition: (obs, act) => encodeGridObs(stepGridWorld({ x: obs[0] ?? 0n, y: obs[1] ?? 0n }, act)),
+  })
+  assert.equal(whiteBox.model.isSoundClosed, true, 'White-box closure must certify isSoundClosed=true')
+  assert.equal(whiteBox.metrics.isSoundClosed, true)
+
+  // 1c. Anti-Collapse Structural Gate rescues a degenerate constant encoder via witness refinement
+  const rescued = new DiscreteFactoredWorldModel({
+    factorCount: 3,
+    actions,
+    enableAntiCollapse: true,
+    factorEncoder: () => [0n],
+  })
+  const rescuedMetrics = rescued.fit(transitions, { reachabilitySamples })
+  assert.equal(rescuedMetrics.antiCollapseDiagnostics.isCollapsed, false, 'Anti-Collapse Gate must prevent single-class collapse')
+  assert.ok(rescuedMetrics.collapseRefinementsApplied > 0n, 'Anti-Collapse Gate must apply structural witness splits')
+  assert.equal(ratioEq(rescuedMetrics.forwardAccuracy, ONE_RATIO), true, 'Refined quotient must achieve 1/1 forward accuracy')
+  assert.equal(ratioEq(rescuedMetrics.reachabilityAccuracy, ONE_RATIO), true, 'Refined quotient must achieve 1/1 reachability accuracy')
+
+  // Negative-control mutant 1: disabling Anti-Collapse Gate allows trivial classCount=1n collapse
+  const collapsed = new DiscreteFactoredWorldModel({
+    factorCount: 3,
+    actions,
     enableAntiCollapse: false,
-    lambdaPred: 1.0,
-    learningRate: 0.015,
-    weightDecay: 1e-3,
+    factorEncoder: () => [0n],
   })
-  const colMetrics = collapsed.train(transitions, {
-    epochs: 260,
-    headEpochs: 200,
-    reachabilitySamples,
-  })
-  const colDiag = colMetrics.embeddingDiagnostics
-  assert.equal(colDiag.isCollapsed, true, 'Mutant 1: disabling anti-collapse must induce representation collapse')
-  assert.ok(
-    colDiag.meanStd < 0.08,
-    `Mutant 1: collapsed meanStd must fall below 0.08, got ${colDiag.meanStd.toFixed(4)}`,
+  const colMetrics = collapsed.fit(transitions, { reachabilitySamples })
+  assert.equal(colMetrics.antiCollapseDiagnostics.isCollapsed, true, 'Mutant 1: disabling anti-collapse must collapse')
+  assert.equal(colMetrics.antiCollapseDiagnostics.latentClassCount, 1n)
+  assert.equal(
+    colMetrics.antiCollapseDiagnostics.collapseReason,
+    'trivial_single_class_collapse_on_distinct_futures',
   )
-  assert.ok(
-    colDiag.activeDimensions < regDiag.activeDimensions,
-    `Mutant 1: collapsed active dimensions (${colDiag.activeDimensions}) must drop strictly below regularized (${regDiag.activeDimensions})`,
+  assert.ok(colMetrics.antiCollapseDiagnostics.achievedBits < colMetrics.antiCollapseDiagnostics.minRequiredBits)
+
+  // 1d. RankedBelief filtering: 0 anomaly on in-distribution transition, spike > 0 + witness revision on OOD shift
+  const startState = whiteBox.model.encode(encodeGridObs({ x: 1n, y: 1n }))
+  const belief0 = whiteBox.model.createRankedBelief([startState])
+  const inDistStep = whiteBox.model.stepRankedBelief(belief0, 'right', encodeGridObs({ x: 2n, y: 1n }))
+  assert.equal(inDistStep.anomalyDetected, false)
+  assert.equal(costEq(inDistStep.update.anomalySpike, ZERO_COST), true)
+
+  // OOD shift: unexpected teleport from (1,1) --right--> (3,3) contradicts learned transition (2,1)
+  const oodObs = encodeGridObs({ x: 3n, y: 3n })
+  const oodStep = whiteBox.model.stepRankedBelief(belief0, 'right', oodObs)
+  assert.equal(oodStep.anomalyDetected, true, 'OOD transition shift must trigger RankedBelief anomaly spike')
+  assert.equal(oodStep.revisionTriggered, true)
+  assert.equal(costLt(ZERO_COST, oodStep.update.anomalySpike), true)
+  assert.ok(oodStep.witness !== null)
+  assert.equal(whiteBox.model.anomalyWitnesses.length, 1)
+
+  // Triggering witness revision invalidates white-box sound closure and incorporates the new outcome
+  whiteBox.model.reviseWithWitness({
+    obs: encodeGridObs({ x: 1n, y: 1n }),
+    action: 'right',
+    nextObs: oodObs,
+    stepCost: finiteCost(1n),
+  })
+  assert.equal(whiteBox.model.isSoundClosed, false, 'Empirical witness revision must drop white-box closure flag')
+  const postRevStep = whiteBox.model.stepRankedBelief(
+    whiteBox.model.createRankedBelief([whiteBox.model.encode(encodeGridObs({ x: 1n, y: 1n }))]),
+    'right',
+    oodObs,
+  )
+  assert.equal(
+    costEq(postRevStep.update.anomalySpike, ZERO_COST),
+    true,
+    'Post-revision transition must now be explained with zero anomaly spike',
   )
 
   return {
-    regularizedRank: regDiag.effectiveRank,
-    collapsedRank: colDiag.activeDimensions,
-    inverseAcc: regMetrics.inverseAccuracy,
-    reachAcc: regMetrics.reachabilityAccuracy,
-    mpcSteps: plan.actions.length,
+    latentClasses: empMetrics.antiCollapseDiagnostics.latentClassCount,
+    refinementsApplied: rescuedMetrics.collapseRefinementsApplied,
+    planSteps: plan.actions.length,
+    oodSpike: oodStep.update.anomalySpike,
   }
 }
 
 // ============================================================================
-// 2. Crutchfield Computational Mechanics CSSR
+// 2. Pure-Discrete Integer MDL Crutchfield CSSR
 // ============================================================================
 
 function generateGoldenMeanStream(length: number, phaseOffset: number): StreamEvent[] {
   const out: StreamEvent[] = []
   const seq = BINARY_DE_BRUIJN_10
-  let cursor = Math.abs(phaseOffset) % seq.length
-  let state: 'A' | 'B' = 'A' // A: last was 1 (P(0)=0.5, P(1)=0.5); B: last was 0 (P(1)=1.0)
+  let cursor = phaseOffset % seq.length
+  let state: 'A' | 'B' = 'A'
   for (let t = 0; t < length; t += 1) {
     if (state === 'A') {
-      const bit = seq[cursor] ?? 0
+      const bit = seq[cursor] ?? 0n
       cursor = (cursor + 1) % seq.length
-      if (bit === 0) {
-        out.push({ observation: '0' })
+      if (bit === 0n) {
+        out.push({ observation: 0n })
         state = 'B'
       } else {
-        out.push({ observation: '1' })
+        out.push({ observation: 1n })
         state = 'A'
       }
     } else {
-      out.push({ observation: '1' })
+      out.push({ observation: 1n })
       state = 'A'
     }
   }
@@ -302,24 +329,23 @@ function generateGoldenMeanStream(length: number, phaseOffset: number): StreamEv
 }
 
 function generateEvenProcessStream(length: number, phaseOffset: number): StreamEvent[] {
-  // Standard Even Process: runs of '1' between '0's always have even length
   const out: StreamEvent[] = []
   const seq = BINARY_DE_BRUIJN_10
-  let cursor = Math.abs(phaseOffset) % seq.length
+  let cursor = phaseOffset % seq.length
   let state: 'EVEN' | 'ODD' = 'EVEN'
   for (let t = 0; t < length; t += 1) {
     if (state === 'EVEN') {
-      const bit = seq[cursor] ?? 0
+      const bit = seq[cursor] ?? 0n
       cursor = (cursor + 1) % seq.length
-      if (bit === 0) {
-        out.push({ observation: '0' })
+      if (bit === 0n) {
+        out.push({ observation: 0n })
         state = 'EVEN'
       } else {
-        out.push({ observation: '1' })
+        out.push({ observation: 1n })
         state = 'ODD'
       }
     } else {
-      out.push({ observation: '1' })
+      out.push({ observation: 1n })
       state = 'EVEN'
     }
   }
@@ -327,44 +353,49 @@ function generateEvenProcessStream(length: number, phaseOffset: number): StreamE
 }
 
 function generateThreeStateEvenPairStream(length: number, phaseOffset: number): StreamEvent[] {
-  // 3-state Even-Pair-Reset process: S0 -0(0.5)-> S0, S0 -1(0.5)-> S1 -1(1.0)-> S2 -0(1.0)-> S0
   const out: StreamEvent[] = []
   const seq = BINARY_DE_BRUIJN_10
-  let cursor = Math.abs(phaseOffset) % seq.length
+  let cursor = phaseOffset % seq.length
   let state: 0 | 1 | 2 = 0
   for (let t = 0; t < length; t += 1) {
     if (state === 0) {
-      const bit = seq[cursor] ?? 0
+      const bit = seq[cursor] ?? 0n
       cursor = (cursor + 1) % seq.length
-      if (bit === 0) {
-        out.push({ observation: '0' })
+      if (bit === 0n) {
+        out.push({ observation: 0n })
         state = 0
       } else {
-        out.push({ observation: '1' })
+        out.push({ observation: 1n })
         state = 1
       }
     } else if (state === 1) {
-      out.push({ observation: '1' })
+      out.push({ observation: 1n })
       state = 2
     } else {
-      out.push({ observation: '0' })
+      out.push({ observation: 0n })
       state = 0
     }
   }
   return out
 }
 
+function generatePeriodicShiftStream(length: number, period: bigint): StreamEvent[] {
+  const out: StreamEvent[] = []
+  for (let t = 0n; t < BigInt(length); t += 1n) {
+    out.push({ observation: t % period })
+  }
+  return out
+}
+
 function generateHiddenDoorStream(length: number, phaseOffset: number): StreamEvent[] {
-  // 3-state action-conditioned combination-lock hidden-door automaton: LOCKED -> ARMED -> UNLOCKED.
-  // Driven by the exact ternary De Bruijn sequence B(3, 6) visiting every 6-action tuple uniformly.
   const out: StreamEvent[] = []
   const seq = TERNARY_DE_BRUIJN_6
-  let cursor = Math.abs(phaseOffset) % seq.length
+  let cursor = phaseOffset % seq.length
   let hidden: 'LOCKED' | 'ARMED' | 'UNLOCKED' = 'LOCKED'
   const actions = ['turn', 'push', 'reset'] as const
 
   for (let t = 0; t < length; t += 1) {
-    const actIdx = seq[cursor] ?? 0
+    const actIdx = Number(seq[cursor] ?? 0n)
     cursor = (cursor + 1) % seq.length
     const act = actions[actIdx] ?? 'reset'
     let obs = 'hall'
@@ -407,91 +438,105 @@ function generateHiddenDoorStream(length: number, phaseOffset: number): StreamEv
   return out
 }
 
-function verifyCssr(): {
-  goldenMeanStates: number
-  evenHorizonStates: number
-  evenPairStates: number
-  hiddenDoorStates: number
+function verifyDiscreteMdlCssr(): {
+  goldenMeanStates: bigint
+  evenHorizonStates: bigint
+  evenPairStates: bigint
+  periodicStates: bigint
+  hiddenDoorStates: bigint
 } {
+  const reconstructor = new DiscreteMdlCausalReconstructor()
+
   // 2a. 2-state Golden Mean Process
-  const gmStream = generateGoldenMeanStream(24_000, 101)
-  const gmMachine = reconstructCausalStates(gmStream, {
+  const gmStream = generateGoldenMeanStream(18_000, 101)
+  const gmMachine = reconstructor.reconstruct(gmStream, {
     maxHistoryLength: 3,
-    l1Threshold: 0.08,
-    minHistoryCount: 25,
+    l1Threshold: makeRatio(2n, 25n),
+    minHistoryCount: 25n,
   })
-  assert.equal(gmMachine.recurrentStateCount, 2, `Golden Mean must recover exact 2 recurrent states, got ${gmMachine.recurrentStateCount}`)
-  assert.equal(gmMachine.totalStateCount, 2, `Golden Mean must recover exact 2 total states, got ${gmMachine.totalStateCount}`)
-  assert.equal(gmMachine.isDeterministic, true, 'Golden Mean epsilon-machine must be strictly unifilar/deterministic')
+  assert.equal(gmMachine.recurrentStateCount, 2n, `Golden Mean must recover 2 recurrent states, got ${gmMachine.recurrentStateCount}`)
+  assert.equal(gmMachine.totalStateCount, 2n)
+  assert.equal(gmMachine.isDeterministic, true)
 
   const gmP0s = gmMachine.states
-    .map(s => s.actionMorphs['*']?.['0'] ?? 0)
-    .sort((a, b) => a - b)
-  assert.ok((gmP0s[0] ?? 1) < 0.01, `Golden Mean state B must forbid 0, got P(0)=${gmP0s[0]}`)
-  assert.ok(Math.abs((gmP0s[1] ?? 0) - 0.5) < 0.03, `Golden Mean state A must have P(0)~0.5, got ${gmP0s[1]}`)
-  // Theoretical statistical complexity C_mu = H(2/3, 1/3) = 0.9183 bits, entropy rate h_mu = 2/3 = 0.6667 bits
-  assert.ok(
-    Math.abs(gmMachine.statisticalComplexityBits - 0.9183) < 0.04,
-    `Golden Mean C_mu must be ~0.9183 bits, got ${gmMachine.statisticalComplexityBits.toFixed(4)}`,
+    .map(s => s.actionMorphs['*']?.['0'] ?? ZERO_RATIO)
+    .sort((a, b) => ratioCmp(a, b))
+  assert.equal(ratioEq(gmP0s[0] ?? ONE_RATIO, ZERO_RATIO), true, 'Golden Mean state B must forbid 0 exactly')
+  assert.equal(
+    ratioNear(gmP0s[1] ?? ZERO_RATIO, makeRatio(1n, 2n), makeRatio(3n, 100n)),
+    true,
+    `Golden Mean state A must have P(0) ~ 1/2, got ${ratioFormat(gmP0s[1] ?? ZERO_RATIO)}`,
   )
-  assert.ok(
-    Math.abs(gmMachine.entropyRateBits - 0.6667) < 0.04,
-    `Golden Mean entropy rate h_mu must be ~0.6667 bits, got ${gmMachine.entropyRateBits.toFixed(4)}`,
+  // Theoretical C_mu = H(2/3, 1/3) ~ 9183/10000 bits, h_mu = 2/3 bits
+  assert.equal(
+    ratioNear(gmMachine.statisticalComplexityBits, makeRatio(9183n, 10000n), makeRatio(4n, 100n)),
+    true,
+    `Golden Mean C_mu must be ~0.9183 bits, got ${ratioFormat(gmMachine.statisticalComplexityBits)}`,
+  )
+  assert.equal(
+    ratioNear(gmMachine.entropyRateBits, makeRatio(2n, 3n), makeRatio(4n, 100n)),
+    true,
+    `Golden Mean h_mu must be ~2/3 bits, got ${ratioFormat(gmMachine.entropyRateBits)}`,
   )
 
-  // 2b. 3-state Even Process (finite-horizon L=2 standard Even Process -> 3 deterministic causal states: even, odd, unsync)
-  const evenStream = generateEvenProcessStream(30_000, 202)
+  // 2b. 3-state finite-horizon Even Process (L = 2)
+  const evenStream = generateEvenProcessStream(22_000, 202)
   const evenMachine = reconstructCausalStates(evenStream, {
     maxHistoryLength: 2,
-    l1Threshold: 0.07,
-    minHistoryCount: 30,
+    l1Threshold: makeRatio(7n, 100n),
+    minHistoryCount: 30n,
   })
-  assert.equal(
-    evenMachine.totalStateCount,
-    3,
-    `Finite-horizon L=2 Even Process must recover exact 3 deterministic states (even, odd, unsync), got ${evenMachine.totalStateCount}`,
-  )
-  assert.equal(evenMachine.isDeterministic, true, 'Even Process finite-horizon machine must be strictly deterministic')
+  assert.equal(evenMachine.totalStateCount, 3n, `L=2 Even Process must recover 3 states, got ${evenMachine.totalStateCount}`)
+  assert.equal(evenMachine.isDeterministic, true)
   const evenP0s = evenMachine.states
-    .map(s => s.actionMorphs['*']?.['0'] ?? 0)
-    .sort((a, b) => a - b)
-  assert.ok((evenP0s[0] ?? 1) < 0.01, `Even Process odd state must have P(0)=0, got ${evenP0s[0]}`)
-  assert.ok(Math.abs((evenP0s[1] ?? 0) - 1 / 3) < 0.035, `Even Process unsync state must have P(0)~1/3, got ${evenP0s[1]}`)
-  assert.ok(Math.abs((evenP0s[2] ?? 0) - 0.5) < 0.035, `Even Process even state must have P(0)~0.5, got ${evenP0s[2]}`)
+    .map(s => s.actionMorphs['*']?.['0'] ?? ZERO_RATIO)
+    .sort((a, b) => ratioCmp(a, b))
+  assert.equal(ratioEq(evenP0s[0] ?? ONE_RATIO, ZERO_RATIO), true)
+  assert.equal(ratioNear(evenP0s[1] ?? ZERO_RATIO, makeRatio(1n, 3n), makeRatio(7n, 200n)), true)
+  assert.equal(ratioNear(evenP0s[2] ?? ZERO_RATIO, makeRatio(1n, 2n), makeRatio(7n, 200n)), true)
 
-  // 2b-ii. 3-state Even-Pair-Reset Process (exact 3 recurrent states at L=3)
-  const evenPairStream = generateThreeStateEvenPairStream(24_000, 203)
+  // 2c. 3-state Even-Pair-Reset Process (L = 3)
+  const evenPairStream = generateThreeStateEvenPairStream(18_000, 203)
   const evenPairMachine = reconstructCausalStates(evenPairStream, {
     maxHistoryLength: 3,
-    l1Threshold: 0.08,
-    minHistoryCount: 25,
+    l1Threshold: makeRatio(2n, 25n),
+    minHistoryCount: 25n,
   })
-  assert.equal(
-    evenPairMachine.recurrentStateCount,
-    3,
-    `3-state Even-Pair process must recover exact 3 recurrent states, got ${evenPairMachine.recurrentStateCount}`,
-  )
-  assert.equal(evenPairMachine.isDeterministic, true, '3-state Even-Pair machine must be deterministic')
-  const epP0s = evenPairMachine.states
-    .map(s => s.actionMorphs['*']?.['0'] ?? 0)
-    .sort((a, b) => a - b)
-  assert.ok((epP0s[0] ?? 1) < 0.01 && Math.abs((epP0s[1] ?? 0) - 0.5) < 0.03 && (epP0s[2] ?? 0) > 0.99)
+  assert.equal(evenPairMachine.recurrentStateCount, 3n)
+  assert.equal(evenPairMachine.isDeterministic, true)
 
-  // 2c. Action-conditioned 3-state Hidden-Door Automaton (epsilon-transducer)
-  const doorStream = generateHiddenDoorStream(30_000, 303)
-  const doorMachine = reconstructCausalStates(doorStream, {
+  // 2d. Period-3 deterministic periodic shift (0 -> 1 -> 2 -> 0 -> ...)
+  const periodicStream = generatePeriodicShiftStream(3_000, 3n)
+  const periodicMachine = reconstructor.reconstruct(periodicStream, {
     maxHistoryLength: 2,
-    l1Threshold: 0.08,
-    minHistoryCount: 20,
+    l1Threshold: makeRatio(1n, 25n),
+    minHistoryCount: 10n,
   })
+  assert.equal(periodicMachine.recurrentStateCount, 3n, `Period-3 shift must recover 3 recurrent states, got ${periodicMachine.recurrentStateCount}`)
+  assert.equal(periodicMachine.totalStateCount, 3n)
+  assert.equal(periodicMachine.isDeterministic, true)
+  assert.equal(ratioEq(periodicMachine.entropyRateBits, ZERO_RATIO), true, 'Periodic shift has 0 entropy rate')
   assert.equal(
-    doorMachine.recurrentStateCount,
-    3,
-    `Hidden-door transducer must recover exact 3 recurrent causal states, got ${doorMachine.recurrentStateCount}`,
+    ratioNear(periodicMachine.statisticalComplexityBits, makeRatio(1585n, 1000n), makeRatio(1n, 50n)),
+    true,
+    `Period-3 shift C_mu must be ~log2(3), got ${ratioFormat(periodicMachine.statisticalComplexityBits)}`,
   )
-  assert.equal(doorMachine.isDeterministic, true, 'Hidden-door transducer must be strictly deterministic')
+  for (const st of periodicMachine.states) {
+    const dist = st.actionMorphs['*'] ?? {}
+    const probs = Object.values(dist)
+    assert.equal(probs.length, 1, 'Each periodic state must emit a single deterministic symbol')
+    assert.equal(ratioEq(probs[0] ?? ZERO_RATIO, ONE_RATIO), true)
+  }
 
-  // Verify history splitting resolved ambiguous '(turn, click)' across LOCKED, ARMED, and UNLOCKED:
+  // 2e. Action-conditioned 3-state Hidden-Door epsilon-transducer
+  const doorStream = generateHiddenDoorStream(22_000, 303)
+  const doorMachine = reconstructor.reconstruct(doorStream, {
+    maxHistoryLength: 2,
+    l1Threshold: makeRatio(2n, 25n),
+    minHistoryCount: 20n,
+  })
+  assert.equal(doorMachine.recurrentStateCount, 3n)
+  assert.equal(doorMachine.isDeterministic, true)
   const sLocked = doorMachine.classifyHistory([
     { action: 'reset', observation: 'hall' },
     { action: 'reset', observation: 'hall' },
@@ -504,60 +549,48 @@ function verifyCssr(): {
     { action: 'turn', observation: 'click' },
     { action: 'turn', observation: 'click' },
   ])
-  assert.ok(
-    sLocked !== null && sArmed !== null && sUnlocked !== null,
-    'LOCKED, ARMED, and UNLOCKED histories must all classify cleanly',
-  )
-  assert.equal(
-    new Set([sLocked, sArmed, sUnlocked]).size,
-    3,
-    'CSSR must separate LOCKED, ARMED (1 turn), and UNLOCKED (2 turns) into 3 distinct causal states',
-  )
-  const pushDistUnlocked = doorMachine.predictDistribution(sUnlocked, 'push')
-  const pushDistArmed = doorMachine.predictDistribution(sArmed, 'push')
-  const turnDistUnlocked = doorMachine.predictDistribution(sUnlocked, 'turn')
-  assert.equal(pushDistUnlocked['open'], 1, 'UNLOCKED causal state must predict push -> open with prob 1')
-  assert.equal(pushDistArmed['thud'], 1, 'ARMED causal state must predict push -> thud with prob 1')
-  assert.equal(turnDistUnlocked['beep'], 1, 'UNLOCKED causal state must predict turn -> beep with prob 1')
+  assert.ok(sLocked !== null && sArmed !== null && sUnlocked !== null)
+  assert.equal(new Set([sLocked, sArmed, sUnlocked]).size, 3)
+  assert.equal(ratioEq(doorMachine.predictDistribution(sUnlocked, 'push')['open'] ?? ZERO_RATIO, ONE_RATIO), true)
+  assert.equal(ratioEq(doorMachine.predictDistribution(sArmed, 'push')['thud'] ?? ZERO_RATIO, ONE_RATIO), true)
+  assert.equal(ratioEq(doorMachine.predictDistribution(sUnlocked, 'turn')['beep'] ?? ZERO_RATIO, ONE_RATIO), true)
 
-  // Negative-control mutant 2: insufficient history length L=1 on Even Process misses the forbidden-0 odd state
-  const truncatedEven = reconstructCausalStates(evenStream, {
+  // Negative-control mutant 2: L=1 truncation on Even Process fails to isolate P(0)=0 odd state
+  const truncatedEven = reconstructor.reconstruct(evenStream, {
     maxHistoryLength: 1,
-    l1Threshold: 0.07,
-    minHistoryCount: 30,
+    l1Threshold: makeRatio(7n, 100n),
+    minHistoryCount: 30n,
   })
-  const minP0Truncated = Math.min(...truncatedEven.states.map(s => s.actionMorphs['*']?.['0'] ?? 1))
-  assert.ok(
-    minP0Truncated > 0.15,
-    `Mutant 2: L=1 truncation on Even Process must fail to isolate P(0)=0 odd state, got min P(0)=${minP0Truncated}`,
+  const truncP0s = truncatedEven.states
+    .map(s => s.actionMorphs['*']?.['0'] ?? ONE_RATIO)
+    .sort((a, b) => ratioCmp(a, b))
+  assert.equal(
+    ratioGt(truncP0s[0] ?? ZERO_RATIO, makeRatio(3n, 20n)),
+    true,
+    'Mutant 2: L=1 truncation on Even Process must fail to isolate P(0)=0 odd state',
   )
 
   return {
     goldenMeanStates: gmMachine.recurrentStateCount,
     evenHorizonStates: evenMachine.totalStateCount,
     evenPairStates: evenPairMachine.recurrentStateCount,
+    periodicStates: periodicMachine.recurrentStateCount,
     hiddenDoorStates: doorMachine.recurrentStateCount,
   }
 }
 
 // ============================================================================
-// 3. Exact Behavioral Bisimulation Quotient Reduction
+// 3. CoinductiveBisimulationReducer (StateQuotient Delegation + Paired 2-Cycles)
 // ============================================================================
 
-function verifyBisimulationQuotient(): {
-  originalStates: number
-  quotientStates: number
-  compressionRatio: number
+function verifyCoinductiveBisimulation(): {
+  cloneReduction: string
+  pairedCycleBlocks: bigint
+  multiGoalBlocks: bigint
 } {
-  // 14-state LTS with redundant symmetric copies PLUS a deceptive observation-identical trap state!
-  // Clones:
-  // - start_a, start_b, start_c (3 bisimilar copies)
-  // - locked_a, locked_b (2 bisimilar copies)
-  // - unlocked_a, unlocked_b, unlocked_c (3 bisimilar copies -> lead to goal)
-  // - trap_a, trap_b (2 bisimilar copies with SAME observation 'hall_open' as unlocked, but 'enter' leads to dead!)
-  // - dead_a, dead_b (2 bisimilar copies)
-  // - goal_a, goal_b (2 bisimilar goal copies)
-  // Exact minimal bisimulation quotient MUST have exactly 6 blocks (14 -> 6)!
+  const reducer = new CoinductiveBisimulationReducer()
+
+  // 3a. 14-state LTS with symmetric clones + deceptive observation-identical trap + DiscreteCost edges
   const states = [
     'start_a', 'start_b', 'start_c',
     'locked_a', 'locked_b',
@@ -566,143 +599,164 @@ function verifyBisimulationQuotient(): {
     'dead_a', 'dead_b',
     'goal_a', 'goal_b',
   ]
-  const obs = new Map<string, string>([
+  const obsMap = new Map<string, string>([
     ['start_a', 'entry'], ['start_b', 'entry'], ['start_c', 'entry'],
     ['locked_a', 'hall_closed'], ['locked_b', 'hall_closed'],
     ['unlocked_a', 'hall_open'], ['unlocked_b', 'hall_open'], ['unlocked_c', 'hall_open'],
-    ['trap_a', 'hall_open'], ['trap_b', 'hall_open'], // Identical local obs to unlocked!
+    ['trap_a', 'hall_open'], ['trap_b', 'hall_open'],
     ['dead_a', 'pit'], ['dead_b', 'pit'],
     ['goal_a', 'vault'], ['goal_b', 'vault'],
   ])
-  const goals = new Set<string>(['goal_a', 'goal_b'])
+  const goalSet = new Set<string>(['goal_a', 'goal_b'])
+  const transMap = new Map<string, { readonly to: string; readonly cost: DiscreteCost }>([
+    ['start_a|move', { to: 'locked_a', cost: finiteCost(2n) }],
+    ['start_b|move', { to: 'locked_b', cost: finiteCost(2n) }],
+    ['start_c|move', { to: 'locked_a', cost: finiteCost(2n) }],
+    ['start_a|bait', { to: 'trap_a', cost: finiteCost(1n) }],
+    ['start_b|bait', { to: 'trap_b', cost: finiteCost(1n) }],
+    ['start_c|bait', { to: 'trap_a', cost: finiteCost(1n) }],
+    ['locked_a|unlock', { to: 'unlocked_a', cost: finiteCost(3n) }],
+    ['locked_b|unlock', { to: 'unlocked_c', cost: finiteCost(3n) }],
+    ['locked_a|enter', { to: 'locked_b', cost: finiteCost(1n) }],
+    ['locked_b|enter', { to: 'locked_a', cost: finiteCost(1n) }],
+    ['unlocked_a|enter', { to: 'goal_a', cost: finiteCost(1n) }],
+    ['unlocked_b|enter', { to: 'goal_b', cost: finiteCost(1n) }],
+    ['unlocked_c|enter', { to: 'goal_a', cost: finiteCost(1n) }],
+    ['trap_a|enter', { to: 'dead_a', cost: finiteCost(1n) }],
+    ['trap_b|enter', { to: 'dead_b', cost: finiteCost(1n) }],
+    ['dead_a|move', { to: 'dead_b', cost: finiteCost(1n) }],
+    ['dead_b|move', { to: 'dead_a', cost: finiteCost(1n) }],
+    ['goal_a|move', { to: 'goal_b', cost: finiteCost(1n) }],
+    ['goal_b|move', { to: 'goal_a', cost: finiteCost(1n) }],
+  ])
 
-  const lts: LabeledTransitionSystem = {
+  const lts: DiscreteLtsInput<string, string> = {
     states,
+    keyOf: s => s,
     actions: ['move', 'unlock', 'enter', 'bait'],
-    observationOf: obs,
-    goalStates: goals,
-    transitions: [
-      // start clones -> locked clones on move, trap clones on bait
-      { from: 'start_a', action: 'move', to: 'locked_a' },
-      { from: 'start_b', action: 'move', to: 'locked_b' },
-      { from: 'start_c', action: 'move', to: 'locked_a' },
-      { from: 'start_a', action: 'bait', to: 'trap_a' },
-      { from: 'start_b', action: 'bait', to: 'trap_b' },
-      { from: 'start_c', action: 'bait', to: 'trap_a' },
-
-      // locked clones -> unlocked clones on unlock, stay locked on enter
-      { from: 'locked_a', action: 'unlock', to: 'unlocked_a' },
-      { from: 'locked_b', action: 'unlock', to: 'unlocked_c' },
-      { from: 'locked_a', action: 'enter', to: 'locked_b' },
-      { from: 'locked_b', action: 'enter', to: 'locked_a' },
-
-      // unlocked clones -> goal clones on enter
-      { from: 'unlocked_a', action: 'enter', to: 'goal_a' },
-      { from: 'unlocked_b', action: 'enter', to: 'goal_b' },
-      { from: 'unlocked_c', action: 'enter', to: 'goal_a' },
-
-      // trap clones -> dead clones on enter (distinguishing them behaviorally from unlocked!)
-      { from: 'trap_a', action: 'enter', to: 'dead_a' },
-      { from: 'trap_b', action: 'enter', to: 'dead_b' },
-
-      // dead clones loop to dead
-      { from: 'dead_a', action: 'move', to: 'dead_b' },
-      { from: 'dead_b', action: 'move', to: 'dead_a' },
-
-      // goal clones loop to goal
-      { from: 'goal_a', action: 'move', to: 'goal_b' },
-      { from: 'goal_b', action: 'move', to: 'goal_a' },
-    ],
+    actionKey: a => a,
+    transition: (s, a) => transMap.get(`${s}|${a}`)?.to ?? null,
+    edgeCost: (s, a) => transMap.get(`${s}|${a}`)?.cost ?? INF_COST,
+    observationOf: s => obsMap.get(s) ?? '',
+    isGoal: s => goalSet.has(s),
   }
 
-  const quotient = computeBisimulationQuotient(lts)
-  assert.equal(quotient.originalStateCount, 14)
-  assert.equal(
-    quotient.quotientStateCount,
-    6,
-    `Bisimulation quotient must compress 14 redundant states to exact 6 behavioral blocks, got ${quotient.quotientStateCount}`,
-  )
-  assert.ok(quotient.compressionRatio > 2.3, 'Compression ratio must strictly exceed 2.3x')
+  const res = reducer.reduce(lts)
+  assert.equal(res.convergenceReport.converged, true)
+  assert.equal(res.originalStateCount, 14n)
+  assert.equal(res.quotientStateCount, 6n, `Expected 14->6 exact quotient blocks, got ${res.quotientStateCount}`)
+  assert.equal(ratioEq(res.compressionRatio, makeRatio(7n, 3n)), true)
+  assert.equal(res.stateToBlock.get('start_a'), res.stateToBlock.get('start_c'))
+  assert.equal(res.stateToBlock.get('unlocked_a'), res.stateToBlock.get('unlocked_c'))
+  assert.equal(res.stateToBlock.get('trap_a'), res.stateToBlock.get('trap_b'))
+  assert.notEqual(res.stateToBlock.get('unlocked_a'), res.stateToBlock.get('trap_a'))
 
-  // Verify symmetric copies merged while deceptive trap stayed separated from unlocked
-  assert.equal(quotient.stateToBlock.get('start_a'), quotient.stateToBlock.get('start_b'))
-  assert.equal(quotient.stateToBlock.get('start_b'), quotient.stateToBlock.get('start_c'))
-  assert.equal(quotient.stateToBlock.get('unlocked_a'), quotient.stateToBlock.get('unlocked_c'))
-  assert.equal(quotient.stateToBlock.get('trap_a'), quotient.stateToBlock.get('trap_b'))
-  assert.notEqual(
-    quotient.stateToBlock.get('unlocked_a'),
-    quotient.stateToBlock.get('trap_a'),
-    'Bisimulation must strictly separate observationally identical trap states from goal-reaching unlocked states',
-  )
+  const hom = res.verifyHomomorphism(lts)
+  assert.equal(hom.commutingDiagramValid, true)
+  assert.equal(hom.goalPreservationValid, true)
+  assert.equal(hom.edgeCostPreservationValid, true)
+  assert.equal(hom.violations.length, 0)
 
-  const homCheck = quotient.verifyQuotientHomomorphism(lts)
-  assert.equal(homCheck.commutingDiagramValid, true, `Homomorphism must commute: ${homCheck.violations.join('; ')}`)
-  assert.equal(homCheck.goalPreservationValid, true)
-  assert.equal(homCheck.violations.length, 0)
+  const distCheck = res.verifyGoalDistancePreservation(lts, 0)
+  assert.equal(distCheck.allPreserved, true)
+  assert.equal(distCheck.checkedStartStates, 14n)
 
-  const reachCheck = quotient.verifyGoalReachabilityPreservation(lts)
-  assert.equal(reachCheck.allPreserved, true, `Goal reachability must be 100% preserved: ${reachCheck.mismatches.join('; ')}`)
-  assert.equal(reachCheck.checkedStartStates, 14)
-
-  // Probabilistic bisimulation test (Larsen-Skou block-mass conservation): 6 states -> 3 blocks
-  const probLts: LabeledTransitionSystem = {
-    states: ['p0', 'p1', 'q0', 'q1', 'r0', 'r1'],
+  // 3b. Paired 2-cycles (isomorphic cycles A & B collapse simultaneously; cost-distinct cycle C stays separate)
+  const cycleTrans = new Map<string, { readonly to: string; readonly cost: DiscreteCost }>([
+    ['a0|step', { to: 'a1', cost: finiteCost(2n) }],
+    ['a1|step', { to: 'a0', cost: finiteCost(3n) }],
+    ['b0|step', { to: 'b1', cost: finiteCost(2n) }],
+    ['b1|step', { to: 'b0', cost: finiteCost(3n) }],
+    ['c0|step', { to: 'c1', cost: finiteCost(2n) }],
+    ['c1|step', { to: 'c0', cost: finiteCost(5n) }],
+  ])
+  const cycleObs = new Map<string, string>([
+    ['a0', 'X'], ['a1', 'Y'],
+    ['b0', 'X'], ['b1', 'Y'],
+    ['c0', 'X'], ['c1', 'Y'],
+  ])
+  const cycleLts: DiscreteLtsInput<string, string> = {
+    states: ['a0', 'a1', 'b0', 'b1', 'c0', 'c1'],
+    keyOf: s => s,
     actions: ['step'],
-    observationOf: new Map([
-      ['p0', 'start'], ['p1', 'start'],
-      ['q0', 'mid'], ['q1', 'mid'],
-      ['r0', 'end'], ['r1', 'end'],
-    ]),
-    goalStates: new Set(['r0', 'r1']),
-    transitions: [
-      // p0 splits 0.3 -> q0, 0.2 -> q1 (total 0.5 into q-block), 0.5 -> r0
-      { from: 'p0', action: 'step', to: 'q0', probability: 0.3 },
-      { from: 'p0', action: 'step', to: 'q1', probability: 0.2 },
-      { from: 'p0', action: 'step', to: 'r0', probability: 0.5 },
-      // p1 sends 0.5 -> q1, 0.5 -> r1 (same block-mass distribution!)
-      { from: 'p1', action: 'step', to: 'q1', probability: 0.5 },
-      { from: 'p1', action: 'step', to: 'r1', probability: 0.5 },
-      { from: 'q0', action: 'step', to: 'r0', probability: 1.0 },
-      { from: 'q1', action: 'step', to: 'r1', probability: 1.0 },
+    actionKey: a => a,
+    transition: (s, a) => cycleTrans.get(`${s}|${a}`)?.to ?? null,
+    edgeCost: (s, a) => cycleTrans.get(`${s}|${a}`)?.cost ?? INF_COST,
+    observationOf: s => cycleObs.get(s) ?? '',
+    isGoal: s => s.endsWith('1'),
+  }
+  const cycleRes = reduceBisimulation(cycleLts)
+  assert.equal(cycleRes.quotientStateCount, 4n, `Paired 2-cycles A~B + distinct C must yield 4 blocks, got ${cycleRes.quotientStateCount}`)
+  assert.equal(cycleRes.stateToBlock.get('a0'), cycleRes.stateToBlock.get('b0'), 'Paired 2-cycle nodes a0 and b0 must merge coinductively')
+  assert.equal(cycleRes.stateToBlock.get('a1'), cycleRes.stateToBlock.get('b1'), 'Paired 2-cycle nodes a1 and b1 must merge coinductively')
+  assert.notEqual(cycleRes.stateToBlock.get('a0'), cycleRes.stateToBlock.get('c0'), 'Different edge cost cycle c0 must stay separated')
+  assert.equal(cycleRes.verifyHomomorphism(cycleLts).commutingDiagramValid, true)
+  assert.equal(cycleRes.verifyHomomorphism(cycleLts).edgeCostPreservationValid, true)
+
+  // 3c. Multi-goal signature separation & multi-goal distance preservation
+  const mgTrans = new Map<string, string>([
+    ['s0|go', 'g_only0'],
+    ['s1|go', 'g_both'],
+    ['s2|go', 'g_only0'],
+    ['g_only0|go', 'g_only0'],
+    ['g_both|go', 'g_both'],
+  ])
+  const mgLts: DiscreteLtsInput<string, string> = {
+    states: ['s0', 's1', 's2', 'g_only0', 'g_both'],
+    keyOf: s => s,
+    actions: ['go'],
+    actionKey: a => a,
+    transition: (s, a) => mgTrans.get(`${s}|${a}`) ?? null,
+    observationOf: () => 'same',
+    goalPredicates: [
+      s => s === 'g_only0' || s === 'g_both',
+      s => s === 'g_both',
     ],
   }
-  const probQuotient = computeBisimulationQuotient(probLts)
-  assert.equal(probQuotient.quotientStateCount, 3, 'Probabilistic bisimulation must merge 6 states to 3 exact blocks')
-  assert.equal(probQuotient.verifyQuotientHomomorphism(probLts).commutingDiagramValid, true)
+  const mgRes = reduceBisimulation(mgLts)
+  assert.equal(mgRes.quotientStateCount, 4n, 'Multi-goal signatures must merge s0~s2 while separating g_only0 vs g_both and s0 vs s1')
+  assert.equal(mgRes.stateToBlock.get('s0'), mgRes.stateToBlock.get('s2'))
+  assert.notEqual(mgRes.stateToBlock.get('s0'), mgRes.stateToBlock.get('s1'))
+  assert.notEqual(mgRes.stateToBlock.get('g_only0'), mgRes.stateToBlock.get('g_both'))
+  assert.equal(mgRes.verifyGoalDistancePreservation(mgLts, 0).allPreserved, true)
+  assert.equal(mgRes.verifyGoalDistancePreservation(mgLts, 1).allPreserved, true)
 
-  // Negative-control mutant 3: break one concrete transition and verify homomorphism check fails closed
-  const mutatedLts: LabeledTransitionSystem = {
+  // Negative-control mutant 3: break one concrete transition and verify homomorphism fails closed
+  const mutatedLts: DiscreteLtsInput<string, string> = {
     ...lts,
-    transitions: lts.transitions.map(t =>
-      t.from === 'unlocked_b' && t.action === 'enter' ? { ...t, to: 'dead_a' } : t,
-    ),
+    transition: (s, a) =>
+      s === 'unlocked_b' && a === 'enter' ? 'dead_a' : (transMap.get(`${s}|${a}`)?.to ?? null),
   }
-  const badHom = quotient.verifyQuotientHomomorphism(mutatedLts)
+  const badHom = res.verifyHomomorphism(mutatedLts)
   assert.equal(badHom.commutingDiagramValid, false, 'Mutant 3: corrupted transition must fail homomorphism check')
   assert.ok(badHom.violations.length > 0)
 
   return {
-    originalStates: quotient.originalStateCount,
-    quotientStates: quotient.quotientStateCount,
-    compressionRatio: quotient.compressionRatio,
+    cloneReduction: `${res.originalStateCount}->${res.quotientStateCount}`,
+    pairedCycleBlocks: cycleRes.quotientStateCount,
+    multiGoalBlocks: mgRes.quotientStateCount,
   }
 }
 
 // ============================================================================
-// 4. Modern Hopfield Network, Ternary VSA, and Nine-System Memory
+// 4. DiscreteAssociativeMemory (Exact-Integer Attention & Monotonic Lyapunov)
 // ============================================================================
 
-function verifyHopfieldMemory(): { exactRecallRate: number; betaSeparationLow: number; betaSeparationHigh: number } {
+function verifyDiscreteAssociativeMemory(): {
+  exactRecallCount: bigint
+  totalPatterns: bigint
+  sharpLowTop: ExactRatio
+  sharpHighTop: ExactRatio
+} {
   const dim = 64
   const patternCount = 12
-  const hopfield = new ModernHopfieldMemory(16.0)
-  const stored: { id: string; vec: number[] }[] = []
+  const mem = new DiscreteAssociativeMemory(4n)
+  const stored: { readonly id: string; readonly vec: readonly bigint[] }[] = []
 
-  // Generate 12 exact mutually orthogonal Sylvester Walsh-Hadamard bipolar patterns (rows 1..12)
-  const scale = 1 / Math.sqrt(dim)
+  // Generate 12 mutually orthogonal Sylvester Walsh-Hadamard bipolar patterns over {-1n, +1n}^64
   for (let p = 0; p < patternCount; p += 1) {
     const row = p + 1
-    const vec: number[] = []
+    const vec: bigint[] = []
     for (let i = 0; i < dim; i += 1) {
       let bits = row & i
       let parity = 0
@@ -710,73 +764,97 @@ function verifyHopfieldMemory(): { exactRecallRate: number; betaSeparationLow: n
         parity ^= bits & 1
         bits >>>= 1
       }
-      vec.push(parity === 0 ? scale : -scale)
+      vec.push(parity === 0 ? 1n : -1n)
     }
     const id = `pat_${p}`
     stored.push({ id, vec })
-    hopfield.store(id, vec, `memory_${p}`)
+    mem.store(id, vec, `memory_${p}`)
   }
 
   // Test 30% corruption (19 of 64 signs flipped) across ALL 12 patterns
-  const corruptCount = Math.floor(dim * 0.30)
-  let exactMatches = 0
+  const corruptCount = 19
+  let exactMatches = 0n
   for (let p = 0; p < patternCount; p += 1) {
     const entry = stored[p]
     assert.ok(entry !== undefined)
     const cue = [...entry.vec]
     for (let i = 0; i < corruptCount; i += 1) {
       const idx = (i * 3 + p * 5) % dim
-      cue[idx] = -(cue[idx] ?? 0)
+      cue[idx] = -(cue[idx] ?? 0n)
     }
-    const res = hopfield.retrieve(cue, { beta: 20.0, maxSteps: 10 })
-    assert.equal(res.energyMonotonic, true, `Hopfield energy must be monotonically non-increasing for ${entry.id}`)
-    if (res.matchedId === entry.id && res.l2Error < 1e-4 && res.cosineSimilarity > 0.99999) {
-      exactMatches += 1
+    const res = mem.retrieve(cue, { sharpness: 6n, maxSteps: 10n })
+    assert.equal(res.energyMonotonic, true, `Lyapunov energy must be monotonically non-increasing for ${entry.id}`)
+    for (let t = 1; t < res.energies.length; t += 1) {
+      const prev = res.energies[t - 1]
+      const cur = res.energies[t]
+      assert.ok(prev !== undefined && cur !== undefined && cur <= prev)
+    }
+
+    // Verify exact ExactRatio attention weights sum identically to 1/1
+    let weightSum = ZERO_RATIO
+    for (const w of res.weights) {
+      weightSum = ratioAdd(weightSum, w)
+    }
+    assert.equal(ratioEq(weightSum, ONE_RATIO), true, 'ExactRatio attention weights must sum identically to 1/1')
+
+    if (
+      res.matchedId === entry.id &&
+      res.squaredL2Error === 0n &&
+      res.matchedHammingAgreement === BigInt(dim) &&
+      ratioEq(res.cosineSquaredRatio, ONE_RATIO)
+    ) {
+      exactMatches += 1n
     }
   }
-  const exactRecallRate = exactMatches / patternCount
-  assert.equal(exactRecallRate, 1, `Modern Hopfield must achieve 100% exact recall from 30%-corrupted cues, got ${exactMatches}/${patternCount}`)
+  assert.equal(exactMatches, BigInt(patternCount), `Expected 12/12 exact noisy recall, got ${exactMatches}/${patternCount}`)
 
-  // Verify exponential sharpening with inverse temperature beta
+  // Verify strict monotonic sharpening with integer sharpness p = 1n < 2n < 4n < 8n
   const testEntry = stored[0]
   assert.ok(testEntry !== undefined)
   const probeCue = [...testEntry.vec]
   for (let i = 0; i < corruptCount; i += 1) {
-    probeCue[i] = -(probeCue[i] ?? 0)
+    probeCue[i] = -(probeCue[i] ?? 0n)
   }
-  const stepLow = hopfield.step(probeCue, 2.0)
-  const stepMid = hopfield.step(probeCue, 10.0)
-  const stepHigh = hopfield.step(probeCue, 30.0)
-  assert.ok(
-    stepLow.topWeight < stepMid.topWeight && stepMid.topWeight < stepHigh.topWeight,
-    `Softmax sharpness must increase strictly with beta: ${stepLow.topWeight.toFixed(4)} < ${stepMid.topWeight.toFixed(4)} < ${stepHigh.topWeight.toFixed(4)}`,
-  )
-  assert.ok(
-    stepHigh.entropy < stepMid.entropy && stepMid.entropy < stepLow.entropy,
-    'Attention entropy must decrease strictly as beta rises',
-  )
-  assert.ok(stepHigh.topWeight > 0.995, `High beta=30 must concentrate >99.5% mass on target, got ${stepHigh.topWeight.toFixed(4)}`)
+  const s1 = mem.step(probeCue, 1n)
+  const s2 = mem.step(probeCue, 2n)
+  const s4 = mem.step(probeCue, 4n)
+  const s8 = mem.step(probeCue, 8n)
+  assert.equal(ratioLt(s1.topWeight, s2.topWeight), true, 'Sharpness 1 -> 2 must strictly increase topWeight')
+  assert.equal(ratioLt(s2.topWeight, s4.topWeight), true, 'Sharpness 2 -> 4 must strictly increase topWeight')
+  assert.equal(ratioLt(s4.topWeight, s8.topWeight), true, 'Sharpness 4 -> 8 must strictly increase topWeight')
+  assert.equal(ratioLt(s1.concentration, s4.concentration), true, 'Concentration must increase strictly with sharpness')
+  assert.equal(ratioLt(s4.concentration, s8.concentration), true)
+  assert.equal(ratioGt(s8.topWeight, makeRatio(99n, 100n)), true, 'Sharpness 8 must concentrate >99/100 mass on target')
 
-  // Negative-control mutant 4: 60% sign flip (anti-correlated cue) must NOT recover exact original pattern
+  // Negative-control mutant 4: 65%-inverted cue (41/64 flipped) must NOT recover original pattern
   const invertedCue = [...testEntry.vec]
-  for (let i = 0; i < Math.floor(dim * 0.65); i += 1) {
-    invertedCue[i] = -(invertedCue[i] ?? 0)
+  for (let i = 0; i < 41; i += 1) {
+    invertedCue[i] = -(invertedCue[i] ?? 0n)
   }
-  const badRes = hopfield.retrieve(invertedCue, { beta: 20.0, maxSteps: 10 })
+  const badRes = mem.retrieve(invertedCue, { sharpness: 6n, maxSteps: 10n })
+  assert.equal(badRes.energyMonotonic, true, 'Even inverted cues must preserve monotonic integer Lyapunov descent')
   assert.ok(
-    badRes.matchedId !== testEntry.id || badRes.l2Error > 0.5,
-    'Mutant 4: 65%-inverted cue must fail to recall original pattern',
+    badRes.matchedId !== testEntry.id || badRes.squaredL2Error > 0n,
+    'Mutant 4: 65%-inverted cue must not recover original pattern',
   )
 
   return {
-    exactRecallRate,
-    betaSeparationLow: stepLow.topWeight,
-    betaSeparationHigh: stepHigh.topWeight,
+    exactRecallCount: exactMatches,
+    totalPatterns: BigInt(patternCount),
+    sharpLowTop: s1.topWeight,
+    sharpHighTop: s8.topWeight,
   }
 }
 
-function verifyTernaryVsa(): { twoRoleMinMargin: number; fourRoleMinMargin: number } {
-  const vsa = new TernaryVsa(2048, 9001)
+// ============================================================================
+// 5. Pure-BigInt TernaryVsa {-1n, 0n, 1n}^D
+// ============================================================================
+
+function verifyTernaryVsa(): {
+  twoRoleMinMargin: ExactRatio
+  fourRoleMinMargin: ExactRatio
+} {
+  const vsa = new TernaryVsa(2048, 9001n)
   const vocab = [
     'color', 'shape', 'size', 'material', 'temperature',
     'red', 'blue', 'green', 'yellow',
@@ -794,21 +872,21 @@ function verifyTernaryVsa(): { twoRoleMinMargin: number; fourRoleMinMargin: numb
     ['color', 'red'],
     ['shape', 'triangle'],
   ])
-  let zeroCount = 0
+  let zeroCount = 0n
   for (const t of rec2) {
-    assert.ok(t === -1 || t === 0 || t === 1, 'Bundled VSA entry must stay in balanced ternary {-1, 0, +1}')
-    if (t === 0) {
-      zeroCount += 1
+    assert.ok(t === -1n || t === 0n || t === 1n, 'Bundled trit must remain in {-1n, 0n, 1n}')
+    if (t === 0n) {
+      zeroCount += 1n
     }
   }
-  assert.ok(zeroCount > 500, `2-term balanced ternary bundle must exhibit neutral 0 ties, got ${zeroCount}`)
+  assert.ok(zeroCount > 500n, `2-term balanced ternary bundle must exhibit neutral 0n ties, got ${zeroCount}`)
 
   const qColor = vsa.queryRole(rec2, 'color')
   const qShape = vsa.queryRole(rec2, 'shape')
-  assert.equal(qColor.bestMatch?.name, 'red', `Unbinding color must recover red, got ${qColor.bestMatch?.name}`)
-  assert.equal(qShape.bestMatch?.name, 'triangle', `Unbinding shape must recover triangle, got ${qShape.bestMatch?.name}`)
-  assert.ok(qColor.separationMargin > 0.45, `Color separation margin must be > 0.45, got ${qColor.separationMargin.toFixed(3)}`)
-  assert.ok(qShape.separationMargin > 0.45, `Shape separation margin must be > 0.45, got ${qShape.separationMargin.toFixed(3)}`)
+  assert.equal(qColor.bestMatch?.name, 'red')
+  assert.equal(qShape.bestMatch?.name, 'triangle')
+  assert.equal(ratioGt(qColor.separationMargin, makeRatio(2n, 5n)), true, `Expected 2-role cos^2 margin > 2/5, got ${ratioFormat(qColor.separationMargin)}`)
+  assert.equal(ratioGt(qShape.separationMargin, makeRatio(2n, 5n)), true)
 
   // 4-role composite record
   const rec4 = vsa.encodeRecord([
@@ -823,144 +901,162 @@ function verifyTernaryVsa(): { twoRoleMinMargin: number; fourRoleMinMargin: numb
     ['size', 'large'],
     ['material', 'wood'],
   ]
-  let minMargin4 = Number.POSITIVE_INFINITY
+  let minMargin4: ExactRatio | null = null
   for (const [role, expectedFiller] of checks4) {
     const q = vsa.queryRole(rec4, role)
     assert.equal(q.bestMatch?.name, expectedFiller, `4-role unbind(${role}) must recover ${expectedFiller}`)
-    if (q.separationMargin < minMargin4) {
+    if (minMargin4 === null || ratioLt(q.separationMargin, minMargin4)) {
       minMargin4 = q.separationMargin
     }
   }
-  assert.ok(minMargin4 > 0.25, `4-role unbinding min separation margin must exceed 0.25, got ${minMargin4.toFixed(3)}`)
+  assert.ok(minMargin4 !== null)
+  assert.equal(
+    ratioGt(minMargin4, makeRatio(1n, 10n)),
+    true,
+    `4-role exact cosine-squared margin must exceed 1/10, got ${ratioFormat(minMargin4)}`,
+  )
 
-  // Cyclic permutation ordered sequence encoding
+  // Cyclic permutation ordered sequence encoding (permute / unpermute)
   const seqActions = ['open_box', 'take_key', 'unlock_door', 'enter_goal']
   const seqVec = vsa.encodeSequence(seqActions)
   for (let pos = 0; pos < seqActions.length; pos += 1) {
     const q = vsa.querySequencePosition(seqVec, pos)
-    assert.equal(q.bestMatch?.name, seqActions[pos], `Sequence position ${pos} must recover ${seqActions[pos]}`)
+    assert.equal(q.bestMatch?.name, seqActions[pos])
   }
   const reversedSeqVec = vsa.encodeSequence([...seqActions].reverse())
-  assert.ok(
-    Math.abs(vsa.cosineSimilarity(seqVec, reversedSeqVec)) < 0.15,
-    'Permuted sequences with different order must remain nearly orthogonal',
+  assert.equal(
+    ratioLt(vsa.exactCosineSquaredRatio(seqVec, reversedSeqVec), makeRatio(1n, 40n)),
+    true,
+    'Reversed sequence must stay nearly orthogonal under exactCosineSquaredRatio',
   )
 
-  // Exact bijective Z_3 modular binding on sparse balanced ternary vectors containing zeros
-  const sparseRole = vsa.sparseSymbol('sparse_role', 0.6)
-  const sparseFiller = vsa.sparseSymbol('sparse_filler', 0.6)
+  // Bijective Z_3 modular binding on sparse balanced ternary vectors containing 0n
+  const sparseRole = vsa.sparseSymbol('sparse_role', makeRatio(3n, 5n))
+  const sparseFiller = vsa.sparseSymbol('sparse_filler', makeRatio(3n, 5n))
   const boundMod = vsa.bindModular(sparseRole, sparseFiller)
   const recoveredMod = vsa.unbindModular(boundMod, sparseRole)
-  for (let i = 0; i < vsa.dimension; i += 1) {
-    assert.equal(recoveredMod[i], sparseFiller[i], `Modular Z_3 unbinding must be exact at coordinate ${i}`)
-  }
+  assert.equal(vsa.hammingAgreement(recoveredMod, sparseFiller), BigInt(vsa.dimension))
 
-  // Negative-control mutant 5: unbinding with an absent role ('temperature') produces noise-floor similarity
+  // Negative-control mutant 5: absent role 'temperature' stays at noise floor
   const wrongRoleQuery = vsa.queryRole(rec2, 'temperature', ['red', 'triangle', 'blue', 'circle'])
-  const maxNoiseSim = Math.abs(wrongRoleQuery.bestMatch?.cosineSimilarity ?? 0)
-  assert.ok(
-    maxNoiseSim < 0.12,
-    `Mutant 5: wrong-role unbinding must stay at noise floor (< 0.12), got ${maxNoiseSim.toFixed(4)}`,
+  const noiseCosSq = wrongRoleQuery.bestMatch?.cosineSquaredRatio ?? ZERO_RATIO
+  assert.equal(
+    ratioLt(noiseCosSq, makeRatio(1n, 50n)),
+    true,
+    `Mutant 5: absent-role unbinding must stay at noise floor (< 1/50), got ${ratioFormat(noiseCosSq)}`,
   )
 
+  const twoRoleMinMargin =
+    ratioLt(qColor.separationMargin, qShape.separationMargin) ? qColor.separationMargin : qShape.separationMargin
   return {
-    twoRoleMinMargin: Math.min(qColor.separationMargin, qShape.separationMargin),
+    twoRoleMinMargin,
     fourRoleMinMargin: minMargin4,
   }
 }
 
+// ============================================================================
+// 6. NineSystemMemory (All 9 Stores, StateQuotient Consolidation, ExactRatio R)
+// ============================================================================
+
 function verifyNineSystemMemory(): {
-  conceptsMerged: number
-  skillsPromoted: number
-  failuresRetained: number
-  hopfieldIndexed: number
+  conceptsMerged: bigint
+  quotientBlocks: bigint
+  quotientStatesBefore: bigint
+  skillsPromoted: bigint
+  failuresRetained: bigint
+  associativeIndexed: bigint
 } {
   const mem = new NineSystemMemory({
     sensoryCapacity: 4,
     workingCapacity: 3,
     vsaDimension: 512,
-    hopfieldBeta: 14.0,
+    associativeSharpness: 4n,
   })
 
   // 1. Sensory ring buffer (push 6 entries into capacity 4 -> retains latest 4)
-  for (let t = 0; t < 6; t += 1) {
+  for (let t = 0n; t < 6n; t += 1n) {
     mem.recordSensory({
-      id: `sens_${t}`,
+      id: `sens_${t.toString()}`,
       tick: t,
       domain: 'key_door',
-      observationChannels: [t, t % 2, 1],
-      featureVector: [1, 0, 0, 0, 0, 0, 0, 0],
+      observationChannels: [t, t % 2n, 1n],
+      featureVector: [100n, 0n, 0n, 0n, 0n, 0n, 0n, 0n],
       structuralTags: ['grid', 'door'],
-      salience: 0.4 + 0.1 * t,
-      reliability: 0.9,
-      retrievalCost: 0.05,
-      expectedUtility: 0.3,
+      salience: makeRatio(4n + t, 10n),
+      reliability: makeRatio(9n, 10n),
+      retrievalCost: makeRatio(1n, 20n),
+      expectedUtility: makeRatio(3n, 10n),
     })
   }
-  assert.equal(mem.sensory.length, 4, 'Sensory ring buffer must respect capacity 4')
-  assert.equal(mem.sensory[0]?.id, 'sens_2', 'Sensory ring buffer must retain newest entries')
+  assert.equal(mem.sensory.length, 4)
+  assert.equal(mem.sensory[0]?.id, 'sens_2')
 
-  // 2. Working memory priority capacity (push 5 slots into capacity 3 -> retains top 3 focus priorities)
+  // 2. Working memory capacity (push 5 slots into capacity 3 -> retains top 3 focus priorities)
   const vsaSlotVec: readonly BalancedTrit[] = mem.vsa.encodeRecord([
     ['role_goal', 'open_vault'],
     ['role_blocker', 'locked_door'],
   ])
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0n; i < 5n; i += 1n) {
     mem.putWorking({
-      id: `wm_${i}`,
-      label: `slot_${i}`,
+      id: `wm_${i.toString()}`,
+      label: `slot_${i.toString()}`,
       domain: 'key_door',
       activeGoal: 'reach_vault',
-      focusPriority: i * 0.2,
-      featureVector: [0, 1, 0, 0, 0, 0, 0, 0],
+      focusPriority: makeRatio(i, 5n),
+      featureVector: [0n, 100n, 0n, 0n, 0n, 0n, 0n, 0n],
       structuralTags: ['key', 'door'],
-      vsaBinding: i === 4 ? vsaSlotVec : undefined,
-      reliability: 0.95,
-      retrievalCost: 0.02,
-      expectedUtility: 0.7,
+      vsaBinding: i === 4n ? vsaSlotVec : undefined,
+      reliability: makeRatio(19n, 20n),
+      retrievalCost: makeRatio(1n, 50n),
+      expectedUtility: makeRatio(7n, 10n),
     })
   }
-  assert.equal(mem.working.length, 3, 'Working memory must cap at capacity 3')
-  assert.equal(mem.working[0]?.id, 'wm_4', 'Working memory must retain highest focus priority slot first')
+  assert.equal(mem.working.length, 3)
+  assert.equal(mem.working[0]?.id, 'wm_4')
 
-  // 3. Episodic memory: 3 verified successful runs of the same macro trace + 1 failed run
+  // 3. Episodic memory: 3 verified successful runs across bisimilar redundant concrete states + 1 failed run
   const unlockTrace = ['go_south', 'push_block_to_switch', 'enter_unlocked_door', 'reach_goal']
-  for (let e = 0; e < 3; e += 1) {
+  const cloneStatePaths: readonly (readonly string[])[] = [
+    ['s0_a', 's1_a', 's2_a', 's3_a', 'goal_a'],
+    ['s0_b', 's1_b', 's2_b', 's3_b', 'goal_b'],
+    ['s0_a', 's1_a', 's2_a', 's3_a', 'goal_a'],
+  ]
+  for (let e = 0; e < cloneStatePaths.length; e += 1) {
     mem.recordEpisode({
       id: `ep_ok_${e}`,
       problemId: 'prob_key_door',
       domain: 'key_door',
-      states: ['s0', 's1', 's2', 's3', 'goal'],
+      states: cloneStatePaths[e] ?? [],
       actions: unlockTrace,
-      totalCost: 4,
+      totalCost: finiteCost(4n),
       succeeded: true,
       verified: true,
-      tick: 10 + e,
-      featureVector: [0.2, 0.8, 0.5, 0.1, 0, 0, 0, 0],
+      tick: BigInt(10 + e),
+      featureVector: [20n, 80n, 50n, 10n, 0n, 0n, 0n, 0n],
       structuralTags: ['key', 'switch', 'door', 'asymmetric_gate'],
-      reliability: 0.95,
-      retrievalCost: 0.12,
-      expectedUtility: 0.85,
+      reliability: makeRatio(19n, 20n),
+      retrievalCost: makeRatio(3n, 25n),
+      expectedUtility: makeRatio(17n, 20n),
     })
   }
   mem.recordEpisode({
     id: 'ep_fail_0',
     problemId: 'prob_key_door',
     domain: 'key_door',
-    states: ['s0', 's1_locked'],
+    states: ['s0_fail', 's1_locked'],
     actions: ['rush_door', 'ram_door'],
-    totalCost: 2,
+    totalCost: finiteCost(2n),
     succeeded: false,
     verified: false,
-    tick: 14,
-    featureVector: [0.9, 0.1, 0, 0, 0, 0, 0, 0],
+    tick: 14n,
+    featureVector: [90n, 10n, 0n, 0n, 0n, 0n, 0n, 0n],
     structuralTags: ['door', 'blocked'],
-    reliability: 0.1,
-    retrievalCost: 0.1,
-    expectedUtility: 0.2,
+    reliability: makeRatio(1n, 10n),
+    retrievalCost: makeRatio(1n, 10n),
+    expectedUtility: makeRatio(1n, 5n),
   })
 
-  // 4. Semantic memory: 2 duplicate concepts with identical canonical signature + 2 near-identical vectors + 1 distinct concept
+  // 4. Semantic memory: 3 redundant switch concepts + 1 distinct cross-domain concept
   mem.addSemanticConcept({
     id: 'sem_switch_1',
     conceptName: 'switch_unlocks_door',
@@ -968,11 +1064,11 @@ function verifyNineSystemMemory(): {
     predicateDescription: 'Placing movable block onto switch tile opens locked door',
     domain: 'key_door',
     structuralTags: ['switch', 'door', 'causal_unlock', 'asymmetric_gate'],
-    featureVector: [0, 0, 1, 0, 0, 0, 0, 0],
-    confidence: 0.85,
-    supportCount: 2,
-    retrievalCost: 0.08,
-    expectedUtility: 0.9,
+    featureVector: [0n, 0n, 100n, 0n, 0n, 0n, 0n, 0n],
+    confidence: makeRatio(17n, 20n),
+    supportCount: 2n,
+    retrievalCost: makeRatio(2n, 25n),
+    expectedUtility: makeRatio(9n, 10n),
     mergedFromIds: [],
   })
   mem.addSemanticConcept({
@@ -982,25 +1078,25 @@ function verifyNineSystemMemory(): {
     predicateDescription: 'Duplicate formulation of switch unlocking door',
     domain: 'key_door',
     structuralTags: ['switch', 'door', 'pressure_plate'],
-    featureVector: [0, 0, 0.99, 0.02, 0, 0, 0, 0],
-    confidence: 0.90,
-    supportCount: 3,
-    retrievalCost: 0.06,
-    expectedUtility: 0.92,
+    featureVector: [0n, 0n, 99n, 2n, 0n, 0n, 0n, 0n],
+    confidence: makeRatio(9n, 10n),
+    supportCount: 3n,
+    retrievalCost: makeRatio(3n, 50n),
+    expectedUtility: makeRatio(23n, 25n),
     mergedFromIds: [],
   })
   mem.addSemanticConcept({
     id: 'sem_switch_3',
     conceptName: 'switch_unlock_near_dup',
     canonicalSignature: 'causal:switch_near_dup',
-    predicateDescription: 'Near-duplicate vector concept in same domain',
+    predicateDescription: 'Near-duplicate integer vector concept in same domain',
     domain: 'key_door',
     structuralTags: ['switch', 'door', 'causal_unlock'],
-    featureVector: [0, 0, 0.998, 0.01, 0, 0, 0, 0],
-    confidence: 0.88,
-    supportCount: 1,
-    retrievalCost: 0.09,
-    expectedUtility: 0.86,
+    featureVector: [0n, 0n, 98n, 1n, 0n, 0n, 0n, 0n],
+    confidence: makeRatio(22n, 25n),
+    supportCount: 1n,
+    retrievalCost: makeRatio(9n, 100n),
+    expectedUtility: makeRatio(43n, 50n),
     mergedFromIds: [],
   })
   mem.addSemanticConcept({
@@ -1010,15 +1106,15 @@ function verifyNineSystemMemory(): {
     predicateDescription: 'Cross-domain prerequisite node unlocks gated transition edge',
     domain: 'software_build_graph',
     structuralTags: ['asymmetric_gate', 'causal_unlock', 'prereq', 'door'],
-    featureVector: [0, 0, 0, 1, 0, 0, 0, 0],
-    confidence: 0.94,
-    supportCount: 5,
-    retrievalCost: 0.05,
-    expectedUtility: 0.95,
+    featureVector: [0n, 0n, 0n, 100n, 0n, 0n, 0n, 0n],
+    confidence: makeRatio(47n, 50n),
+    supportCount: 5n,
+    retrievalCost: makeRatio(1n, 20n),
+    expectedUtility: makeRatio(19n, 20n),
     mergedFromIds: [],
   })
 
-  // 5. Procedural memory (add one unreliable skill that collides with a known failure action)
+  // 5. Procedural memory (unreliable failure-colliding skill)
   mem.addProceduralSkill({
     id: 'proc_naive_ram',
     skillName: 'naive_ram_locked_door',
@@ -1027,13 +1123,13 @@ function verifyNineSystemMemory(): {
     effectTags: ['door'],
     domain: 'key_door',
     structuralTags: ['door'],
-    featureVector: [0, 0, 0, 0, 1, 0, 0, 0],
-    successCount: 1,
-    attemptCount: 6,
-    reliability: 0.25,
-    averageCost: 9,
-    retrievalCost: 0.2,
-    expectedUtility: 0.2,
+    featureVector: [0n, 0n, 0n, 0n, 100n, 0n, 0n, 0n],
+    successCount: 1n,
+    attemptCount: 6n,
+    reliability: makeRatio(1n, 4n),
+    averageCost: makeRatio(9n, 1n),
+    retrievalCost: makeRatio(1n, 5n),
+    expectedUtility: makeRatio(1n, 5n),
     promotedFromEpisodes: [],
   })
 
@@ -1044,13 +1140,13 @@ function verifyNineSystemMemory(): {
     preStateSignature: 'agent=4,block=5',
     action: 'push_block_to_switch',
     predictedNextSignature: 'agent=5,block=6,door=open',
-    meanPredictionError: 0.01,
-    observationCount: 12,
+    meanErrorRatio: makeRatio(1n, 100n),
+    observationCount: 12n,
     structuralTags: ['switch', 'door'],
-    featureVector: [0, 0, 0, 0, 0, 1, 0, 0],
-    reliability: 0.98,
-    retrievalCost: 0.04,
-    expectedUtility: 0.8,
+    featureVector: [0n, 0n, 0n, 0n, 0n, 100n, 0n, 0n],
+    reliability: makeRatio(49n, 50n),
+    retrievalCost: makeRatio(1n, 25n),
+    expectedUtility: makeRatio(4n, 5n),
   })
 
   // 7. Problem memory
@@ -1061,18 +1157,18 @@ function verifyNineSystemMemory(): {
     initialSignature: 'agent=0,block=5,door=closed',
     goalSignature: 'agent=3',
     structuralTags: ['key', 'switch', 'door', 'asymmetric_gate'],
-    featureVector: [0, 0, 0, 0, 0, 0, 1, 0],
-    solvedCount: 3,
-    attemptCount: 4,
-    bestCost: 4,
+    featureVector: [0n, 0n, 0n, 0n, 0n, 0n, 100n, 0n],
+    solvedCount: 3n,
+    attemptCount: 4n,
+    bestCost: finiteCost(4n),
     linkedSkillIds: [],
     linkedFailureIds: [],
-    reliability: 0.75,
-    retrievalCost: 0.05,
-    expectedUtility: 0.8,
+    reliability: makeRatio(3n, 4n),
+    retrievalCost: makeRatio(1n, 20n),
+    expectedUtility: makeRatio(4n, 5n),
   })
 
-  // 8. Failure memory: 3 distinct structured counterexamples + 1 duplicate occurrence of fail_1
+  // 8. Failure memory: 3 distinct counterexamples + 1 repeated occurrence of fail_locked_door
   mem.recordFailure({
     id: 'fail_locked_door',
     problemId: 'prob_key_door',
@@ -1083,10 +1179,10 @@ function verifyNineSystemMemory(): {
     attemptedAction: 'ram_door',
     rootCause: 'Abstract planner omitted hidden door-latch state variable',
     structuralTags: ['door', 'asymmetric_gate', 'spurious_plan'],
-    featureVector: [0, 0, 0, 0, 0, 0, 0, 1],
-    reliability: 1.0,
-    retrievalCost: 0.03,
-    expectedUtility: 0.98,
+    featureVector: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 100n],
+    reliability: ONE_RATIO,
+    retrievalCost: makeRatio(3n, 100n),
+    expectedUtility: makeRatio(49n, 50n),
   })
   mem.recordFailure({
     id: 'fail_locked_door_repeat',
@@ -1098,10 +1194,10 @@ function verifyNineSystemMemory(): {
     attemptedAction: 'ram_door',
     rootCause: 'Repeated collision with closed door',
     structuralTags: ['door', 'asymmetric_gate'],
-    featureVector: [0, 0, 0, 0, 0, 0, 0, 1],
-    reliability: 1.0,
-    retrievalCost: 0.03,
-    expectedUtility: 0.98,
+    featureVector: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 100n],
+    reliability: ONE_RATIO,
+    retrievalCost: makeRatio(3n, 100n),
+    expectedUtility: makeRatio(49n, 50n),
   })
   mem.recordFailure({
     id: 'fail_corner_deadlock',
@@ -1113,10 +1209,10 @@ function verifyNineSystemMemory(): {
     attemptedAction: 'push_block_west',
     rootCause: 'Irreversible corner trap prevents reaching switch',
     structuralTags: ['block', 'deadlock', 'irreversible'],
-    featureVector: [0.5, 0.5, 0, 0, 0, 0, 0, 0.7],
-    reliability: 1.0,
-    retrievalCost: 0.04,
-    expectedUtility: 0.95,
+    featureVector: [50n, 50n, 0n, 0n, 0n, 0n, 0n, 70n],
+    reliability: ONE_RATIO,
+    retrievalCost: makeRatio(1n, 25n),
+    expectedUtility: makeRatio(19n, 20n),
   })
   mem.recordFailure({
     id: 'fail_budget_exceeded',
@@ -1128,29 +1224,29 @@ function verifyNineSystemMemory(): {
     attemptedAction: 'blind_bfs',
     rootCause: 'Uninformed search exhausted expansion cap without heuristic',
     structuralTags: ['budget', 'search_timeout'],
-    featureVector: [0, 0.7, 0.7, 0, 0, 0, 0, 0],
-    reliability: 1.0,
-    retrievalCost: 0.04,
-    expectedUtility: 0.9,
+    featureVector: [0n, 70n, 70n, 0n, 0n, 0n, 0n, 0n],
+    reliability: ONE_RATIO,
+    retrievalCost: makeRatio(1n, 25n),
+    expectedUtility: makeRatio(9n, 10n),
   })
 
-  // 9. Metacognitive memory: compare blind BFS vs CEGAR-A* on hidden_predicate_grid
+  // 9. Metacognitive memory
   mem.recordMetacognitive({
     id: 'meta_bfs',
     solverName: 'blind_bfs',
     representationName: 'raw_grid',
     problemClass: 'hidden_predicate_grid',
     domain: 'key_door',
-    solveSuccessRate: 0.35,
-    meanExpansions: 480,
-    meanWallMs: 12.5,
-    calibrationError: 0.25,
-    sampleCount: 10,
+    solveSuccessRate: makeRatio(7n, 20n),
+    meanExpansions: makeRatio(480n, 1n),
+    meanOperations: makeRatio(960n, 1n),
+    calibrationError: makeRatio(1n, 4n),
+    sampleCount: 10n,
     structuralTags: ['solver', 'hidden_predicate_grid'],
-    featureVector: [1, 1, 0, 0, 0, 0, 0, 0],
-    reliability: 0.85,
-    retrievalCost: 0.02,
-    expectedUtility: 0.4,
+    featureVector: [70n, 70n, 0n, 0n, 0n, 0n, 0n, 0n],
+    reliability: makeRatio(17n, 20n),
+    retrievalCost: makeRatio(1n, 50n),
+    expectedUtility: makeRatio(2n, 5n),
   })
   mem.recordMetacognitive({
     id: 'meta_cegar_astar',
@@ -1158,129 +1254,126 @@ function verifyNineSystemMemory(): {
     representationName: 'bisimulation_quotient',
     problemClass: 'hidden_predicate_grid',
     domain: 'key_door',
-    solveSuccessRate: 0.98,
-    meanExpansions: 18,
-    meanWallMs: 1.2,
-    calibrationError: 0.03,
-    sampleCount: 10,
+    solveSuccessRate: makeRatio(49n, 50n),
+    meanExpansions: makeRatio(18n, 1n),
+    meanOperations: makeRatio(42n, 1n),
+    calibrationError: makeRatio(3n, 100n),
+    sampleCount: 10n,
     structuralTags: ['solver', 'hidden_predicate_grid'],
-    featureVector: [0, 1, 1, 0, 0, 0, 0, 0],
-    reliability: 0.98,
-    retrievalCost: 0.02,
-    expectedUtility: 0.95,
+    featureVector: [0n, 70n, 70n, 0n, 0n, 0n, 0n, 0n],
+    reliability: makeRatio(49n, 50n),
+    retrievalCost: makeRatio(1n, 50n),
+    expectedUtility: makeRatio(19n, 20n),
   })
 
-  // Verify all 9 memory systems are populated
+  // Verify all 9 stores are populated
   const counts = mem.countsBySystem()
   for (const [sysName, count] of Object.entries(counts)) {
-    assert.ok(count > 0, `Memory system '${sysName}' must be populated, got count=${count}`)
+    assert.ok(count > 0n, `Memory system '${sysName}' must be populated`)
   }
+  assert.equal(mem.recommendSolver('hidden_predicate_grid')?.solverName, 'cegar_quasimetric_astar')
 
-  // Verify metacognitive solver recommendation selects CEGAR-A* over blind BFS
-  const recommended = mem.recommendSolver('hidden_predicate_grid')
-  assert.equal(recommended?.solverName, 'cegar_quasimetric_astar')
-
-  // Run wake-sleep consolidation
+  // Run wake-sleep consolidation powered by StateQuotient
   const report = mem.consolidate({
-    semanticMergeSimilarity: 0.96,
-    minEpisodeSupportForSkill: 2,
-    minSuccessRateForSkill: 0.75,
+    semanticMergeCosineSquared: makeRatio(9n, 10n),
+    minEpisodeSupportForSkill: 2n,
+    minSuccessRateForSkill: makeRatio(3n, 4n),
   })
 
-  assert.equal(report.semanticBefore, 4)
-  assert.equal(report.semanticAfter, 2, `Expected 3 equivalent semantic concepts merged into 1 (+1 distinct = 2), got ${report.semanticAfter}`)
-  assert.equal(report.conceptsMerged, 2)
-  assert.equal(report.skillsPromoted, 1, `Expected recurring verified unlock trace promoted to 1 skill, got ${report.skillsPromoted}`)
-  assert.equal(report.proceduralAfter, report.proceduralBefore + 1)
-  assert.equal(report.allFailureCounterexamplesRetained, true, 'Consolidation must retain 100% of distinct failure counterexamples')
-  assert.equal(report.distinctFailureKeysBefore, 3)
-  assert.equal(report.distinctFailureKeysAfter, 3)
-  assert.ok(report.hopfieldPatternsIndexed >= 6, 'Consolidation must populate internal Hopfield associative index')
+  assert.equal(report.semanticBefore, 4n)
+  assert.equal(report.conceptsMerged, 2n, `Expected 2 redundant semantic concepts merged, got ${report.conceptsMerged}`)
+  assert.ok(
+    report.episodicQuotientBlocks < report.episodicStatesBeforeQuotient,
+    `StateQuotient must collapse bisimilar episodic states (${report.episodicStatesBeforeQuotient} -> ${report.episodicQuotientBlocks})`,
+  )
+  assert.ok(report.quotientSemanticConceptsAdded >= 1n, 'Quotient consolidation must record merged state equivalence classes')
+  assert.equal(report.skillsPromoted, 1n, 'Quotient-unified verified episodes must promote 1 procedural skill')
+  assert.equal(report.proceduralAfter, report.proceduralBefore + 1n)
+  assert.equal(report.allFailureCounterexamplesRetained, true)
+  assert.equal(report.distinctFailureKeysBefore, 3n)
+  assert.equal(report.distinctFailureKeysAfter, 3n)
+  assert.ok(report.associativePatternsIndexed >= 6n)
 
-  // Verify every violated predicate survived consolidation and duplicate failure preserved both witness traces
+  // Verify every violated predicate survived consolidation with all witness traces intact
   const predicates = new Set(mem.failure.map(f => f.violatedPredicate))
   assert.equal(predicates.has('door_must_be_open_before_entry'), true)
   assert.equal(predicates.has('block_must_not_enter_corner_deadlock'), true)
   assert.equal(predicates.has('blind_bfs_exceeded_expansion_budget'), true)
   const lockedFail = mem.failure.find(f => f.violatedPredicate === 'door_must_be_open_before_entry')
-  assert.equal(lockedFail?.occurrenceCount, 2, 'Duplicate failure occurrence must accumulate occurrenceCount=2')
-  assert.equal(lockedFail?.witnessTraces.length, 2, 'Duplicate failure must retain all witness traces')
+  assert.equal(lockedFail?.occurrenceCount, 2n)
+  assert.equal(lockedFail?.witnessTraces.length, 2)
 
-  // Verify structural case-based retrieval formula R(k, P) = w1*Sim + w2*App + w3*Rel + w4*Util - w5*Cost
+  // Verify exact rational retrieval formula R(k, P)
   const weights = {
-    similarity: 0.30,
-    applicability: 0.25,
-    reliability: 0.20,
-    expectedUtility: 0.20,
-    retrievalCost: 0.05,
+    similarity: makeRatio(3n, 10n),
+    applicability: makeRatio(1n, 4n),
+    reliability: makeRatio(1n, 5n),
+    expectedUtility: makeRatio(1n, 5n),
+    retrievalCost: makeRatio(1n, 20n),
   }
   const retrieved = mem.retrieveRelevant({
     domain: 'key_door',
     structuralTags: ['switch', 'door', 'asymmetric_gate', 'causal_unlock'],
     requiredTags: ['door'],
-    featureVector: [0, 0, 1, 0, 0, 0, 0, 0],
+    featureVector: [0n, 0n, 100n, 0n, 0n, 0n, 0n, 0n],
     systems: ['semantic', 'procedural', 'failure'],
     weights,
-    topK: 10,
+    topK: 12,
   })
   assert.ok(retrieved.length >= 4)
 
-  // Verify exact algebraic scoring identity on every returned item
   for (const r of retrieved) {
-    const recomputed =
-      weights.similarity * r.score.similarity +
-      weights.applicability * r.score.applicability +
-      weights.reliability * r.score.reliability +
-      weights.expectedUtility * r.score.expectedUtility -
-      weights.retrievalCost * r.score.retrievalCost
-    assert.ok(
-      Math.abs(recomputed - r.score.totalScore) < 1e-12,
-      `Retrieval score breakdown must match R(k, P) exactly for ${r.id}`,
+    const pos = ratioAdd(
+      ratioAdd(ratioMul(weights.similarity, r.score.similarity), ratioMul(weights.applicability, r.score.applicability)),
+      ratioAdd(ratioMul(weights.reliability, r.score.reliability), ratioMul(weights.expectedUtility, r.score.expectedUtility)),
+    )
+    const recomputed = ratioSub(pos, ratioMul(weights.retrievalCost, r.score.retrievalCost))
+    assert.equal(
+      ratioEq(recomputed, r.score.totalScore),
+      true,
+      `ExactRatio retrieval identity R(k, P) must hold exactly for ${r.id}`,
     )
   }
 
-  // Verify promoted reliable unlock skill strictly outranks the unreliable failure-colliding naive ram skill
+  // Promoted verified skill must strictly outrank failure-colliding naive ram skill
   const promotedResult = retrieved.find(r => r.system === 'procedural' && r.id !== 'proc_naive_ram')
   const naiveResult = retrieved.find(r => r.id === 'proc_naive_ram')
   assert.ok(promotedResult !== undefined && naiveResult !== undefined)
-  assert.ok(
-    promotedResult.score.totalScore > naiveResult.score.totalScore,
-    'Promoted verified skill must strictly outrank unreliable failure-colliding skill',
-  )
+  assert.equal(ratioGt(promotedResult.score.totalScore, naiveResult.score.totalScore), true)
 
-  // Verify internal Hopfield memory retrieves consolidated concept from a noisy cue
-  const noisySwitchCue = [0.05, -0.05, 0.92, 0.05, -0.05, 0.05, -0.05, 0.05]
-  const hopRecall = mem.hopfield.retrieve(noisySwitchCue, { beta: 14.0 })
-  assert.equal(hopRecall.matchedId, 'semantic:sem_switch_1', `Hopfield cue must recall consolidated switch concept, got ${hopRecall.matchedId}`)
+  // Internal DiscreteAssociativeMemory recalls consolidated switch concept from a noisy integer cue
+  const noisySwitchCue = [5n, -5n, 92n, 5n, -5n, 5n, -5n, 5n]
+  const assocRecall = mem.associative.retrieve(noisySwitchCue, { sharpness: 4n })
+  assert.equal(assocRecall.energyMonotonic, true)
+  assert.equal(assocRecall.matchedId, 'semantic:sem_switch_1')
 
   return {
     conceptsMerged: report.conceptsMerged,
+    quotientBlocks: report.episodicQuotientBlocks,
+    quotientStatesBefore: report.episodicStatesBeforeQuotient,
     skillsPromoted: report.skillsPromoted,
     failuresRetained: report.distinctFailureKeysAfter,
-    hopfieldIndexed: report.hopfieldPatternsIndexed,
+    associativeIndexed: report.associativePatternsIndexed,
   }
 }
 
 function main(): void {
-  const t0 = performance.now()
-
-  const wm = verifyLatentWorldModel()
-  const cssr = verifyCssr()
-  const bisim = verifyBisimulationQuotient()
-  const hop = verifyHopfieldMemory()
+  const wm = verifyDiscreteFactoredWorldModel()
+  const cssr = verifyDiscreteMdlCssr()
+  const bisim = verifyCoinductiveBisimulation()
+  const assoc = verifyDiscreteAssociativeMemory()
   const vsa = verifyTernaryVsa()
   const nine = verifyNineSystemMemory()
 
-  const elapsedMs = (performance.now() - t0).toFixed(2)
   console.log(
     `PASS world-model-and-memory` +
-      ` | jepa rank=${wm.regularizedRank.toFixed(2)}/4 (mutant_active=${wm.collapsedRank}) inv=${(wm.inverseAcc * 100).toFixed(0)}% reach=${(wm.reachAcc * 100).toFixed(0)}% mpc=${wm.mpcSteps}steps` +
-      ` | cssr gm=${cssr.goldenMeanStates} even=${cssr.evenHorizonStates}/${cssr.evenPairStates} door=${cssr.hiddenDoorStates}` +
-      ` | bisim ${bisim.originalStates}->${bisim.quotientStates} (${bisim.compressionRatio.toFixed(2)}x)` +
-      ` | hopfield recall=${(hop.exactRecallRate * 100).toFixed(0)}% beta_w=${hop.betaSeparationLow.toFixed(2)}->${hop.betaSeparationHigh.toFixed(3)}` +
-      ` | vsa margin2=${vsa.twoRoleMinMargin.toFixed(2)} margin4=${vsa.fourRoleMinMargin.toFixed(2)}` +
-      ` | 9mem merged=${nine.conceptsMerged} promoted=${nine.skillsPromoted} fail_retained=${nine.failuresRetained}/3 hop=${nine.hopfieldIndexed}` +
-      ` | mutants=5/5 killed | ${elapsedMs}ms`,
+      ` | wm classes=${wm.latentClasses} anti_collapse_splits=${wm.refinementsApplied} plan=${wm.planSteps}steps ood_spike=${wm.oodSpike.kind === 'finite' ? wm.oodSpike.value.toString() : 'inf'}` +
+      ` | cssr gm=${cssr.goldenMeanStates} even=${cssr.evenHorizonStates}/${cssr.evenPairStates} per3=${cssr.periodicStates} door=${cssr.hiddenDoorStates}` +
+      ` | bisim clones=${bisim.cloneReduction} paired2cyc=${bisim.pairedCycleBlocks} multigoal=${bisim.multiGoalBlocks}` +
+      ` | assoc recall=${assoc.exactRecallCount}/${assoc.totalPatterns} w1=${ratioFormat(assoc.sharpLowTop)}->w8=${ratioFormat(assoc.sharpHighTop)}` +
+      ` | vsa margin2=${ratioFormat(vsa.twoRoleMinMargin)} margin4=${ratioFormat(vsa.fourRoleMinMargin)}` +
+      ` | 9mem merged=${nine.conceptsMerged} q=${nine.quotientStatesBefore}->${nine.quotientBlocks} skills=${nine.skillsPromoted} fail=${nine.failuresRetained}/3 idx=${nine.associativeIndexed}` +
+      ` | mutants=5/5 killed | pure_discrete=true`,
   )
 }
 

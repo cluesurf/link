@@ -1,16 +1,64 @@
 /**
- * Asymmetric problem-solving geometry: exact finite directed shortest-path quasimetrics,
- * parametric asymmetric quasimetrics d_theta(x, y) = sum_i max(0, f_i(y) - f_i(x))
- * trained via deterministic Bellman + Hindsight Experience Replay (HER),
- * and analytical / incremental TD(0) Successor Representations M^pi = (I - gamma P^pi)^{-1}.
+ * Pure-discrete asymmetric problem-solving geometry for @cluesurf/link:
+ *   1. ExactDiscreteQuasimetric: exact all-pairs directed shortest-path quasimetric
+ *      over DiscreteCost in N u {inf} via deterministic multi-source Dijkstra +
+ *      BinaryMinHeap, explicit asymmetry witnesses (ExactRatio), and exhaustive
+ *      reflexivity / non-negativity / directed triangle axiom verification.
+ *   2. TropicalPotentialQuasimetric: node-major [N][K] forward/reverse Tropical L_inf
+ *      potentials d_hat(x, y) = max(max_k (f_k(y) -. f_k(x)), max_k (g_k(x) -. g_k(y)))
+ *      trained via exact integer Bellman-Ford / min-plus fixed-point relaxation
+ *      (monotonically exact, always admissible d_hat <= d*), optionally fused with
+ *      CyclicCoordQuasimetric coordinates ((theta(y) - theta(x)) mod m) solving C_n
+ *      in k = 1 integer coordinate.
+ *   3. verifyL1ZeroCurlObstruction: exact discrete witness proving that ANY additive
+ *      L_1 potential sum_i max(0, f_i(y) - f_i(x)) on directed cycle C_n satisfies
+ *      sum_fwd === sum_bwd, blocking asymmetric directed cycles while Tropical L_inf
+ *      + CyclicCoordQuasimetric represents them with zero error.
+ *   4. DiscreteSuccessorMatrix: exact rational (ExactRatio) discounted successor
+ *      representation M = (I - gamma * P)^{-1} via exact BigInt Gauss-Jordan
+ *      elimination AND exact BigInt finite-horizon path-count occupancy sum_{t=0}^H P^t.
  *
- * Strictly deterministic (zero Math.random).
+ * Strictly discrete and 100% deterministic: zero floats, zero PRNGs, zero wall-clock gating.
  */
+
+import {
+  BinaryMinHeap,
+  CyclicCoordQuasimetric,
+  type DiscreteCost,
+  type ExactRatio,
+  INF_COST,
+  ONE_RATIO,
+  TropicalLandmarkQuasimetric,
+  ZERO_COST,
+  ZERO_RATIO,
+  bigintAbs,
+  costAdd,
+  costCmp,
+  costEq,
+  costLe,
+  costLt,
+  costMax,
+  costMin,
+  costMonus,
+  finiteCost,
+  isFiniteCost,
+  makeRatio,
+  ratioAdd,
+  ratioCmp,
+  ratioDiv,
+  ratioEq,
+  ratioFormat,
+  ratioGe,
+  ratioLe,
+  ratioLt,
+  ratioMul,
+  ratioSub,
+} from '../base/minimal-kernel'
 
 export interface WeightedDirectedEdge {
   readonly from: string
   readonly to: string
-  readonly cost: number
+  readonly cost: DiscreteCost
   readonly action?: string
 }
 
@@ -26,212 +74,131 @@ export interface ProblemGraphLike {
 
 export type DirectedWeightedGraphInput = DirectedWeightedGraph | ProblemGraphLike
 
-export interface AsymmetryWitness {
+export interface DiscreteAsymmetryWitness {
   readonly from: string
   readonly to: string
-  readonly forward: number
-  readonly backward: number
-  readonly difference: number
-  readonly ratio: number
+  readonly forward: DiscreteCost
+  readonly backward: DiscreteCost
+  readonly difference: DiscreteCost
+  /** Exact backward / forward ratio when both are finite and forward > 0; null denotes infinite ratio. */
+  readonly ratio: ExactRatio | null
 }
 
-export interface QuasimetricAxiomReport {
+export interface DiscreteQuasimetricAxiomReport {
   readonly passed: boolean
-  readonly stateCount: number
-  readonly totalTriples: number
-  readonly reflexivityViolations: number
-  readonly nonNegativityViolations: number
-  readonly triangleViolations: number
-  readonly maxTriangleExcess: number
+  readonly stateCount: bigint
+  readonly totalTriples: bigint
+  readonly reflexivityViolations: bigint
+  readonly nonNegativityViolations: bigint
+  readonly triangleViolations: bigint
 }
 
-export interface ExactQuasimetric {
+export interface ExactDiscreteQuasimetric {
   readonly states: readonly string[]
   readonly indexOf: ReadonlyMap<string, number>
-  readonly matrix: readonly (readonly number[])[]
+  readonly matrix: readonly (readonly DiscreteCost[])[]
   readonly isSymmetric: boolean
-  readonly maxAsymmetry: number
-  readonly asymmetryWitnesses: readonly AsymmetryWitness[]
-  readonly firstAsymmetryWitness: AsymmetryWitness | null
-  distance(from: string, to: string): number
-  verifyAxioms(tolerance?: number): QuasimetricAxiomReport
+  readonly maxAsymmetry: DiscreteCost
+  readonly asymmetryWitnesses: readonly DiscreteAsymmetryWitness[]
+  readonly firstAsymmetryWitness: DiscreteAsymmetryWitness | null
+  distance(from: string, to: string): DiscreteCost
+  verifyAxioms(): DiscreteQuasimetricAxiomReport
 }
 
-export interface QuasimetricTransition {
+export interface DiscreteQuasimetricTransition {
   readonly from: string
   readonly to: string
   readonly action: string
-  readonly cost: number
+  readonly cost: DiscreteCost
 }
 
-export interface QuasimetricTrajectory {
-  readonly transitions: readonly QuasimetricTransition[]
+export interface DiscreteQuasimetricTrajectory {
+  readonly transitions: readonly DiscreteQuasimetricTransition[]
 }
 
-export interface AsymmetricQuasimetricOptions {
-  readonly embeddingDim?: number
-  readonly initScale?: number
-  readonly seed?: number
-  readonly featureExtractor?: (state: string) => readonly number[]
-  readonly featureDim?: number
+export interface BellmanRelaxationReport {
+  readonly sweepsRun: bigint
+  readonly relaxationsPerformed: bigint
+  readonly converged: boolean
+  readonly isBellmanFixedPoint: boolean
+  readonly edgeViolations: bigint
 }
 
-export interface TrainQuasimetricOptions {
-  readonly model?: AsymmetricQuasimetric
-  readonly embeddingDim?: number
-  readonly initScale?: number
-  readonly seed?: number
-  readonly featureExtractor?: (state: string) => readonly number[]
-  readonly featureDim?: number
-  readonly epochs?: number
-  readonly learningRate?: number
-  readonly huberDelta?: number
-  readonly herMaxHorizon?: number
-  readonly bellmanTargetSyncInterval?: number
-  readonly bellmanWarmupEpochs?: number
-  readonly weightDecay?: number
-  readonly excludePairs?: ReadonlySet<string>
+export interface AdmissibilityAuditReport {
+  readonly admissible: boolean
+  readonly totalPairsChecked: bigint
+  readonly finitePairsChecked: bigint
+  readonly exactMatches: bigint
+  readonly violations: bigint
+  readonly maxGap: DiscreteCost
+  readonly meanFiniteGap: ExactRatio
 }
 
-export interface TrainQuasimetricReport {
-  readonly model: AsymmetricQuasimetric
-  readonly epochs: number
-  readonly trainingPairCount: number
-  readonly transitionCount: number
-  readonly stateCount: number
-  readonly initialTrainMae: number
-  readonly finalTrainMae: number
-  readonly epochMaeHistory: readonly number[]
+export interface TropicalPotentialOptions {
+  readonly anchorKeys?: readonly string[]
+  readonly anchorCount?: number
+  readonly maxSweeps?: bigint
+  readonly cyclicCoords?: readonly CyclicCoordQuasimetric[]
 }
 
-export interface SuccessorRepresentationResult {
-  readonly matrix: readonly (readonly number[])[]
-  readonly gamma: number
+export interface L1PotentialCheck {
+  readonly label: string
+  readonly dimension: bigint
+  readonly sumForward: bigint
+  readonly sumBackward: bigint
+  readonly curlResidual: bigint
+  readonly maxEdgeError: ExactRatio
+  readonly lowerBoundSatisfied: boolean
+}
+
+export interface L1ZeroCurlObstructionReport {
+  readonly cycleLength: bigint
+  readonly trueForwardCycleSum: bigint
+  readonly trueBackwardCycleSum: bigint
+  readonly theoreticalMinAdditiveError: ExactRatio
+  readonly theoreticalMinMultiplicativeDistortion: ExactRatio
+  readonly allTestedPotentialsZeroCurl: boolean
+  readonly allTestedPotentialsViolateErrorBound: boolean
+  readonly l1Checks: readonly L1PotentialCheck[]
+  readonly cyclicCoordinateCount: bigint
+  readonly cyclicForwardCycleSum: bigint
+  readonly cyclicBackwardCycleSum: bigint
+  readonly cyclicExactAllPairs: boolean
+  readonly tropicalFusedExactAllPairs: boolean
+}
+
+export interface FiniteHorizonOccupancyMatrix {
   readonly dimension: number
-  readonly maxResidual: number
-  expectedOccupancy(fromIndex: number, targetIndex: number): number
-  valueUnderRewards(rewards: readonly number[]): readonly number[]
+  readonly horizon: bigint
+  readonly occupancy: readonly (readonly bigint[])[]
+  readonly terminalPower: readonly (readonly bigint[])[]
+  pathCount(fromIndex: number, targetIndex: number): bigint
+  totalPathsFrom(fromIndex: number): bigint
+  valueUnderIntegerRewards(rewards: readonly bigint[]): readonly bigint[]
 }
 
-export interface SuccessorTdStepResult {
-  readonly matrix: number[][]
-  readonly tdErrorLInf: number
-  readonly tdErrorL2: number
-}
-
-interface HeapNode {
-  readonly priority: number
-  readonly index: number
-}
-
-class IndexMinHeap {
-  private readonly items: HeapNode[] = []
-
-  get size(): number {
-    return this.items.length
+function assertValidDiscreteCost(cost: DiscreteCost, label: string): DiscreteCost {
+  if (isFiniteCost(cost) && cost.value < 0n) {
+    throw new Error(`${label} must be non-negative, received ${cost.value.toString()}`)
   }
-
-  push(priority: number, index: number): void {
-    this.items.push({ priority, index })
-    this.siftUp(this.items.length - 1)
-  }
-
-  pop(): HeapNode | undefined {
-    if (this.items.length === 0) {
-      return undefined
-    }
-    const top = this.items[0]
-    const last = this.items.pop()
-    if (this.items.length > 0 && last !== undefined) {
-      this.items[0] = last
-      this.siftDown(0)
-    }
-    return top
-  }
-
-  private less(i: number, j: number): boolean {
-    const a = this.items[i]
-    const b = this.items[j]
-    if (a === undefined || b === undefined) {
-      return false
-    }
-    if (a.priority !== b.priority) {
-      return a.priority < b.priority
-    }
-    return a.index < b.index
-  }
-
-  private siftUp(pos: number): void {
-    let idx = pos
-    while (idx > 0) {
-      const parent = (idx - 1) >> 1
-      if (!this.less(idx, parent)) {
-        break
-      }
-      const cur = this.items[idx]
-      const par = this.items[parent]
-      if (cur !== undefined && par !== undefined) {
-        this.items[idx] = par
-        this.items[parent] = cur
-      }
-      idx = parent
-    }
-  }
-
-  private siftDown(pos: number): void {
-    let idx = pos
-    const n = this.items.length
-    while (true) {
-      const left = idx * 2 + 1
-      const right = left + 1
-      let smallest = idx
-      if (left < n && this.less(left, smallest)) {
-        smallest = left
-      }
-      if (right < n && this.less(right, smallest)) {
-        smallest = right
-      }
-      if (smallest === idx) {
-        break
-      }
-      const cur = this.items[idx]
-      const sm = this.items[smallest]
-      if (cur !== undefined && sm !== undefined) {
-        this.items[idx] = sm
-        this.items[smallest] = cur
-      }
-      idx = smallest
-    }
-  }
-}
-
-function canonicalCode(input: string): number {
-  let acc = 0
-  for (let i = 0; i < input.length; i += 1) {
-    acc = (acc * 131 + input.charCodeAt(i) + i + 1) % 65521
-  }
-  return acc
-}
-
-function algebraicHarmonicWeight(key: string, dimIndex: number, phaseIndex: number): number {
-  const code = canonicalCode(key)
-  const phase = Math.abs(phaseIndex) % 997
-  const angle =
-    ((code + 1) * (dimIndex + 1) * 1.618033988749895 + (phase + 1) * (dimIndex + 0.5)) *
-    0.7853981633974483
-  return Math.cos(angle)
+  return cost
 }
 
 function isProblemGraphLike(input: DirectedWeightedGraphInput): input is ProblemGraphLike {
   return typeof (input as ProblemGraphLike).states === 'function'
 }
 
-function normalizeGraph(input: DirectedWeightedGraphInput): {
-  states: string[]
-  edges: WeightedDirectedEdge[]
-} {
+interface NormalizedGraph {
+  readonly states: readonly string[]
+  readonly indexOf: ReadonlyMap<string, number>
+  readonly minEdges: readonly { readonly fromIdx: number; readonly toIdx: number; readonly cost: DiscreteCost }[]
+  readonly fwdAdj: readonly (readonly { readonly to: number; readonly cost: DiscreteCost }[])[]
+  readonly revAdj: readonly (readonly { readonly to: number; readonly cost: DiscreteCost }[])[]
+}
+
+function normalizeGraph(input: DirectedWeightedGraphInput): NormalizedGraph {
   const stateSet = new Set<string>()
-  const edges: WeightedDirectedEdge[] = []
+  const rawEdges: WeightedDirectedEdge[] = []
 
   if (isProblemGraphLike(input)) {
     const rawStates = input.states()
@@ -240,12 +207,10 @@ function normalizeGraph(input: DirectedWeightedGraphInput): {
     }
     for (const s of rawStates) {
       for (const edge of input.outgoing(s)) {
-        if (!Number.isFinite(edge.cost) || edge.cost < 0) {
-          throw new Error(`Directed edge cost must be finite and non-negative: ${edge.from} -> ${edge.to} (${edge.cost})`)
-        }
+        assertValidDiscreteCost(edge.cost, `Directed edge cost ${edge.from} -> ${edge.to}`)
         stateSet.add(edge.from)
         stateSet.add(edge.to)
-        edges.push(edge)
+        rawEdges.push(edge)
       }
     }
   } else {
@@ -253,27 +218,14 @@ function normalizeGraph(input: DirectedWeightedGraphInput): {
       stateSet.add(s)
     }
     for (const edge of input.edges) {
-      if (!Number.isFinite(edge.cost) || edge.cost < 0) {
-        throw new Error(`Directed edge cost must be finite and non-negative: ${edge.from} -> ${edge.to} (${edge.cost})`)
-      }
+      assertValidDiscreteCost(edge.cost, `Directed edge cost ${edge.from} -> ${edge.to}`)
       stateSet.add(edge.from)
       stateSet.add(edge.to)
-      edges.push(edge)
+      rawEdges.push(edge)
     }
   }
 
   const states = [...stateSet].sort()
-  return { states, edges }
-}
-
-/**
- * Computes the exact all-pairs directed shortest-path quasimetric d*(u, v)
- * over a finite directed non-negative weighted graph using deterministic
- * All-Pairs Dijkstra, returning Infinity for unreachable ordered pairs
- * and explicit asymmetry witnesses wherever d(u, v) != d(v, u).
- */
-export function computeExactQuasimetric(graph: DirectedWeightedGraphInput): ExactQuasimetric {
-  const { states, edges } = normalizeGraph(graph)
   const n = states.length
   const indexOf = new Map<string, number>()
   for (let i = 0; i < n; i += 1) {
@@ -283,10 +235,11 @@ export function computeExactQuasimetric(graph: DirectedWeightedGraphInput): Exac
     }
   }
 
-  // Build deduplicated minimum-cost adjacency lists
-  const adj: { to: number; cost: number }[][] = Array.from({ length: n }, () => [])
-  const minEdgeCost = new Map<string, number>()
-  for (const e of edges) {
+  const minEdgeCost = new Map<string, { fromIdx: number; toIdx: number; cost: DiscreteCost }>()
+  for (const e of rawEdges) {
+    if (!isFiniteCost(e.cost)) {
+      continue
+    }
     const u = indexOf.get(e.from)
     const v = indexOf.get(e.to)
     if (u === undefined || v === undefined) {
@@ -294,70 +247,86 @@ export function computeExactQuasimetric(graph: DirectedWeightedGraphInput): Exac
     }
     const pairKey = `${u}:${v}`
     const prev = minEdgeCost.get(pairKey)
-    if (prev === undefined || e.cost < prev) {
-      minEdgeCost.set(pairKey, e.cost)
+    if (prev === undefined || costLt(e.cost, prev.cost)) {
+      minEdgeCost.set(pairKey, { fromIdx: u, toIdx: v, cost: e.cost })
     }
   }
-  for (const [pairKey, cost] of minEdgeCost.entries()) {
-    const parts = pairKey.split(':')
-    const u = Number(parts[0])
-    const v = Number(parts[1])
-    const row = adj[u]
-    if (row !== undefined) {
-      row.push({ to: v, cost })
+
+  const minEdges = [...minEdgeCost.values()].sort((a, b) =>
+    a.fromIdx !== b.fromIdx ? a.fromIdx - b.fromIdx : a.toIdx - b.toIdx,
+  )
+
+  const fwdAdj: { to: number; cost: DiscreteCost }[][] = Array.from({ length: n }, () => [])
+  const revAdj: { to: number; cost: DiscreteCost }[][] = Array.from({ length: n }, () => [])
+
+  for (const e of minEdges) {
+    fwdAdj[e.fromIdx]?.push({ to: e.toIdx, cost: e.cost })
+    revAdj[e.toIdx]?.push({ to: e.fromIdx, cost: e.cost })
+  }
+
+  return { states, indexOf, minEdges, fwdAdj, revAdj }
+}
+
+function runSingleSourceDijkstra(
+  src: number,
+  nodeCount: number,
+  adj: readonly (readonly { readonly to: number; readonly cost: DiscreteCost }[])[],
+): DiscreteCost[] {
+  const dist: DiscreteCost[] = Array.from({ length: nodeCount }, () => INF_COST)
+  dist[src] = ZERO_COST
+  const heap = new BinaryMinHeap<{ readonly node: number; readonly d: DiscreteCost }>((a, b) => {
+    const cmp = costCmp(a.d, b.d)
+    return cmp !== 0 ? cmp : a.node - b.node
+  })
+  heap.push({ node: src, d: ZERO_COST })
+
+  while (!heap.isEmpty()) {
+    const top = heap.pop()
+    if (top === undefined) {
+      break
     }
-  }
-  for (const row of adj) {
-    row.sort((a, b) => a.to - b.to)
-  }
-
-  const matrix: number[][] = Array.from({ length: n }, () => Array<number>(n).fill(Number.POSITIVE_INFINITY))
-
-  for (let src = 0; src < n; src += 1) {
-    const dist = matrix[src]
-    if (dist === undefined) {
+    const best = dist[top.node] ?? INF_COST
+    if (costLt(best, top.d)) {
       continue
     }
-    dist[src] = 0
-    const settled = new Uint8Array(n)
-    const heap = new IndexMinHeap()
-    heap.push(0, src)
-
-    while (heap.size > 0) {
-      const top = heap.pop()
-      if (top === undefined) {
-        break
-      }
-      const u = top.index
-      if (settled[u] === 1) {
-        continue
-      }
-      settled[u] = 1
-      const du = dist[u]
-      if (du === undefined || !Number.isFinite(du)) {
-        continue
-      }
-      const neighbors = adj[u]
-      if (neighbors === undefined) {
-        continue
-      }
-      for (const edge of neighbors) {
-        if (settled[edge.to] === 1) {
-          continue
-        }
-        const cand = du + edge.cost
-        const curBest = dist[edge.to]
-        if (curBest === undefined || cand < curBest) {
-          dist[edge.to] = cand
-          heap.push(cand, edge.to)
-        }
+    const neighbors = adj[top.node]
+    if (neighbors === undefined) {
+      continue
+    }
+    for (const edge of neighbors) {
+      const cand = costAdd(top.d, edge.cost)
+      const curBest = dist[edge.to] ?? INF_COST
+      if (costLt(cand, curBest)) {
+        dist[edge.to] = cand
+        heap.push({ node: edge.to, d: cand })
       }
     }
   }
+  return dist
+}
 
-  const witnesses: AsymmetryWitness[] = []
-  let maxAsymmetry = 0
-  const eps = 1e-12
+// ---------------------------------------------------------------------------
+// 1. ExactDiscreteQuasimetric
+// ---------------------------------------------------------------------------
+
+/**
+ * Computes the exact all-pairs directed shortest-path quasimetric d*(u, v) in N u {inf}
+ * via deterministic multi-source Dijkstra using BinaryMinHeap, recording explicit
+ * ExactRatio asymmetry witnesses and an exhaustive N^3 axiom verifier.
+ */
+export function computeExactDiscreteQuasimetric(
+  graph: DirectedWeightedGraphInput,
+): ExactDiscreteQuasimetric {
+  const norm = normalizeGraph(graph)
+  const { states, indexOf, fwdAdj } = norm
+  const n = states.length
+
+  const matrix: DiscreteCost[][] = Array.from({ length: n }, (_, src) =>
+    runSingleSourceDijkstra(src, n, fwdAdj),
+  )
+
+  const witnesses: DiscreteAsymmetryWitness[] = []
+  let maxAsymmetry: DiscreteCost = ZERO_COST
 
   for (let i = 0; i < n; i += 1) {
     const si = states[i]
@@ -371,45 +340,31 @@ export function computeExactQuasimetric(graph: DirectedWeightedGraphInput): Exac
       if (sj === undefined || rowJ === undefined) {
         continue
       }
-      const dIJ = rowI[j] ?? Number.POSITIVE_INFINITY
-      const dJI = rowJ[i] ?? Number.POSITIVE_INFINITY
-
-      if (dIJ === dJI) {
+      const dIJ = rowI[j] ?? INF_COST
+      const dJI = rowJ[i] ?? INF_COST
+      if (costEq(dIJ, dJI)) {
         continue
       }
-      const bothFinite = Number.isFinite(dIJ) && Number.isFinite(dJI)
-      const diff = bothFinite ? Math.abs(dIJ - dJI) : Number.POSITIVE_INFINITY
-      if (bothFinite && diff <= eps) {
-        continue
-      }
+      const ijSmaller = costLt(dIJ, dJI)
+      const forward = ijSmaller ? dIJ : dJI
+      const backward = ijSmaller ? dJI : dIJ
+      const from = ijSmaller ? si : sj
+      const to = ijSmaller ? sj : si
+      const difference = costMonus(backward, forward)
+      const ratio: ExactRatio | null =
+        isFiniteCost(backward) && isFiniteCost(forward) && forward.value > 0n
+          ? makeRatio(backward.value, forward.value)
+          : null
 
-      // Orient witness so forward < backward
-      const forward = dIJ < dJI ? dIJ : dJI
-      const backward = dIJ < dJI ? dJI : dIJ
-      const from = dIJ < dJI ? si : sj
-      const to = dIJ < dJI ? sj : si
-      const ratio =
-        !Number.isFinite(backward)
-          ? Number.POSITIVE_INFINITY
-          : forward === 0
-            ? Number.POSITIVE_INFINITY
-            : backward / forward
-
-      witnesses.push({ from, to, forward, backward, difference: diff, ratio })
-      if (diff > maxAsymmetry) {
-        maxAsymmetry = diff
-      }
+      witnesses.push({ from, to, forward, backward, difference, ratio })
+      maxAsymmetry = costMax(maxAsymmetry, difference)
     }
   }
 
   witnesses.sort((a, b) => {
-    const aInf = !Number.isFinite(a.difference)
-    const bInf = !Number.isFinite(b.difference)
-    if (aInf !== bInf) {
-      return aInf ? -1 : 1
-    }
-    if (a.difference !== b.difference) {
-      return b.difference - a.difference
+    const cmpDiff = costCmp(b.difference, a.difference)
+    if (cmpDiff !== 0) {
+      return cmpDiff
     }
     if (a.from !== b.from) {
       return a.from < b.from ? -1 : 1
@@ -417,34 +372,33 @@ export function computeExactQuasimetric(graph: DirectedWeightedGraphInput): Exac
     return a.to < b.to ? -1 : a.to > b.to ? 1 : 0
   })
 
-  const distance = (from: string, to: string): number => {
+  const distance = (from: string, to: string): DiscreteCost => {
     const i = indexOf.get(from)
     const j = indexOf.get(to)
     if (i === undefined || j === undefined) {
-      return from === to ? 0 : Number.POSITIVE_INFINITY
+      return from === to ? ZERO_COST : INF_COST
     }
-    return matrix[i]?.[j] ?? Number.POSITIVE_INFINITY
+    return matrix[i]?.[j] ?? INF_COST
   }
 
-  const verifyAxioms = (tolerance = 1e-12): QuasimetricAxiomReport => {
-    let reflexivityViolations = 0
-    let nonNegativityViolations = 0
-    let triangleViolations = 0
-    let maxTriangleExcess = 0
+  const verifyAxioms = (): DiscreteQuasimetricAxiomReport => {
+    let reflexivityViolations = 0n
+    let nonNegativityViolations = 0n
+    let triangleViolations = 0n
 
     for (let i = 0; i < n; i += 1) {
       const rowI = matrix[i]
       if (rowI === undefined) {
         continue
       }
-      const dII = rowI[i] ?? Number.POSITIVE_INFINITY
-      if (dII !== 0) {
-        reflexivityViolations += 1
+      const dII = rowI[i] ?? INF_COST
+      if (!costEq(dII, ZERO_COST)) {
+        reflexivityViolations += 1n
       }
       for (let j = 0; j < n; j += 1) {
-        const dIJ = rowI[j] ?? Number.POSITIVE_INFINITY
-        if (Number.isNaN(dIJ) || dIJ < -tolerance) {
-          nonNegativityViolations += 1
+        const dIJ = rowI[j] ?? INF_COST
+        if (isFiniteCost(dIJ) && dIJ.value < 0n) {
+          nonNegativityViolations += 1n
         }
       }
     }
@@ -455,251 +409,439 @@ export function computeExactQuasimetric(graph: DirectedWeightedGraphInput): Exac
         continue
       }
       for (let j = 0; j < n; j += 1) {
-        const dIJ = rowI[j] ?? Number.POSITIVE_INFINITY
+        const dIJ = rowI[j] ?? INF_COST
         const rowJ = matrix[j]
-        if (rowJ === undefined || !Number.isFinite(dIJ)) {
+        if (rowJ === undefined) {
           continue
         }
         for (let k = 0; k < n; k += 1) {
-          const dJK = rowJ[k] ?? Number.POSITIVE_INFINITY
-          if (!Number.isFinite(dJK)) {
-            continue
-          }
-          const dIK = rowI[k] ?? Number.POSITIVE_INFINITY
-          const rhs = dIJ + dJK
-          if (!Number.isFinite(dIK)) {
-            triangleViolations += 1
-            maxTriangleExcess = Number.POSITIVE_INFINITY
-          } else if (dIK > rhs + tolerance) {
-            triangleViolations += 1
-            const excess = dIK - rhs
-            if (excess > maxTriangleExcess) {
-              maxTriangleExcess = excess
-            }
+          const dJK = rowJ[k] ?? INF_COST
+          const dIK = rowI[k] ?? INF_COST
+          if (!costLe(dIK, costAdd(dIJ, dJK))) {
+            triangleViolations += 1n
           }
         }
       }
     }
 
+    const bigN = BigInt(n)
     return {
-      passed: reflexivityViolations === 0 && nonNegativityViolations === 0 && triangleViolations === 0,
-      stateCount: n,
-      totalTriples: n * n * n,
+      passed:
+        reflexivityViolations === 0n &&
+        nonNegativityViolations === 0n &&
+        triangleViolations === 0n,
+      stateCount: bigN,
+      totalTriples: bigN * bigN * bigN,
       reflexivityViolations,
       nonNegativityViolations,
       triangleViolations,
-      maxTriangleExcess,
     }
   }
 
   return {
-    states,
+    states: Object.freeze([...states]),
     indexOf,
-    matrix,
+    matrix: Object.freeze(matrix.map(r => Object.freeze([...r]))),
     isSymmetric: witnesses.length === 0,
     maxAsymmetry,
-    asymmetryWitnesses: witnesses,
+    asymmetryWitnesses: Object.freeze(witnesses),
     firstAsymmetryWitness: witnesses[0] ?? null,
     distance,
     verifyAxioms,
   }
 }
 
+// ---------------------------------------------------------------------------
+// 2. TropicalPotentialQuasimetric (Integer Bellman-Ford + Cyclic Coordinates)
+// ---------------------------------------------------------------------------
+
 /**
- * Parametric asymmetric quasimetric:
- *   d_theta(x, y) = sum_{i=0}^{k-1} max(0, f_i(y) - f_i(x))
- *
- * Guarantees by construction for every parameter vector theta:
- *   1. Reflexivity: d_theta(x, x) === 0
- *   2. Non-negativity: d_theta(x, y) >= 0
- *   3. Directed triangle inequality: d_theta(x, z) <= d_theta(x, y) + d_theta(y, z)
- *   4. Strict asymmetry: permits d_theta(x, y) != d_theta(y, x)
+ * Deterministic farthest-point landmark anchor selector (pure BigInt, zero PRNGs).
+ * Picks the lexicographically first state as anchor 0, then greedily selects each next
+ * anchor maximizing the minimum symmetric reachability gap to already-chosen anchors.
  */
-export class AsymmetricQuasimetric {
-  readonly embeddingDim: number
-  readonly initScale: number
-  readonly seed: number
-  private readonly featureExtractor?: (state: string) => readonly number[]
-  private featureDim: number | null
-  private weights: Float64Array | null = null
-  private readonly tabular = new Map<string, Float64Array>()
+export function selectDeterministicAnchors(
+  graph: DirectedWeightedGraphInput,
+  count: number,
+): readonly string[] {
+  if (!Number.isInteger(count) || count < 0) {
+    throw new Error(`Anchor count must be a non-negative integer, received ${count}`)
+  }
+  const norm = normalizeGraph(graph)
+  const n = norm.states.length
+  if (n === 0 || count === 0) {
+    return []
+  }
+  const targetK = count < n ? count : n
+  const chosenIndices: number[] = [0]
+  const chosenSet = new Set<number>([0])
 
-  constructor(options: AsymmetricQuasimetricOptions = {}) {
-    const dim = options.embeddingDim ?? 16
-    if (!Number.isInteger(dim) || dim < 1) {
-      throw new Error(`embeddingDim must be a positive integer, received ${dim}`)
-    }
-    const initScale = options.initScale ?? 0.25
-    if (!Number.isFinite(initScale) || initScale < 0) {
-      throw new Error(`initScale must be finite and non-negative, received ${initScale}`)
-    }
-    this.embeddingDim = dim
-    this.initScale = initScale
-    this.seed = options.seed ?? 0x517cc1b7
-    this.featureExtractor = options.featureExtractor
-    this.featureDim = options.featureDim ?? null
+  const minDistToAnchors: DiscreteCost[] = Array.from({ length: n }, () => INF_COST)
 
-    if (this.featureExtractor !== undefined && this.featureDim !== null) {
-      this.initWeights(this.featureDim)
+  const updateWithAnchor = (anchorIdx: number): void => {
+    const fwd = runSingleSourceDijkstra(anchorIdx, n, norm.fwdAdj)
+    const rev = runSingleSourceDijkstra(anchorIdx, n, norm.revAdj)
+    for (let u = 0; u < n; u += 1) {
+      const symmetricStep = costMin(fwd[u] ?? INF_COST, rev[u] ?? INF_COST)
+      const prev = minDistToAnchors[u] ?? INF_COST
+      minDistToAnchors[u] = costMin(prev, symmetricStep)
     }
   }
 
-  get isFeaturized(): boolean {
-    return this.featureExtractor !== undefined
-  }
+  updateWithAnchor(0)
 
-  knownStates(): readonly string[] {
-    return [...this.tabular.keys()].sort()
-  }
+  while (chosenIndices.length < targetK) {
+    let bestIdx = -1
+    let bestDist: DiscreteCost = ZERO_COST
+    let foundFinite = false
 
-  private initWeights(fDim: number): Float64Array {
-    if (!Number.isInteger(fDim) || fDim < 1) {
-      throw new Error(`featureDim must be a positive integer, received ${fDim}`)
-    }
-    this.featureDim = fDim
-    const w = new Float64Array(this.embeddingDim * fDim)
-    for (let i = 0; i < this.embeddingDim; i += 1) {
-      for (let j = 0; j < fDim; j += 1) {
-        w[i * fDim + j] = algebraicHarmonicWeight(`w:${i}:${j}`, i * fDim + j, this.seed) * this.initScale
+    for (let u = 0; u < n; u += 1) {
+      if (chosenSet.has(u)) {
+        continue
+      }
+      const d = minDistToAnchors[u] ?? INF_COST
+      if (!isFiniteCost(d)) {
+        // Prefer covering disconnected components first (lexicographically smallest)
+        bestIdx = u
+        foundFinite = false
+        break
+      }
+      if (!foundFinite || costLt(bestDist, d)) {
+        bestIdx = u
+        bestDist = d
+        foundFinite = true
       }
     }
-    this.weights = w
-    return w
+
+    if (bestIdx === -1) {
+      break
+    }
+    chosenIndices.push(bestIdx)
+    chosenSet.add(bestIdx)
+    updateWithAnchor(bestIdx)
   }
 
-  private ensureWeights(features: readonly number[]): Float64Array {
-    if (this.weights === null) {
-      return this.initWeights(features.length)
-    }
-    if (this.featureDim !== features.length) {
-      throw new Error(`Feature dimension mismatch: expected ${this.featureDim}, received ${features.length}`)
-    }
-    return this.weights
-  }
+  return chosenIndices
+    .map(idx => norm.states[idx])
+    .filter((s): s is string => s !== undefined)
+}
 
-  private getOrCreateTabular(state: string): Float64Array {
-    const existing = this.tabular.get(state)
-    if (existing !== undefined) {
-      return existing
-    }
-    const vec = new Float64Array(this.embeddingDim)
-    for (let i = 0; i < this.embeddingDim; i += 1) {
-      vec[i] = algebraicHarmonicWeight(state, i, this.seed) * this.initScale
-    }
-    this.tabular.set(state, vec)
-    return vec
+/**
+ * Helper constructing a 1-coordinate CyclicCoordQuasimetric for a directed cycle
+ * s_0 -> s_1 -> ... -> s_{m-1} -> s_0 of unit edges.
+ */
+export function buildCyclicCoordForCycle(
+  orderedCycleStates: readonly string[],
+): CyclicCoordQuasimetric {
+  if (orderedCycleStates.length < 1) {
+    throw new Error('Cycle must contain at least 1 state')
   }
+  const coords = new Map<string, bigint>()
+  for (let i = 0; i < orderedCycleStates.length; i += 1) {
+    const st = orderedCycleStates[i]
+    if (st !== undefined) {
+      coords.set(st, BigInt(i))
+    }
+  }
+  return new CyclicCoordQuasimetric(BigInt(orderedCycleStates.length), coords)
+}
 
-  /** Computes the latent potential vector f(s) in R^k. */
-  embed(state: string): readonly number[] {
-    if (this.featureExtractor !== undefined) {
-      const phi = this.featureExtractor(state)
-      const w = this.ensureWeights(phi)
-      const fDim = phi.length
-      const out = new Array<number>(this.embeddingDim)
-      for (let i = 0; i < this.embeddingDim; i += 1) {
-        let sum = 0
-        const rowOffset = i * fDim
-        for (let j = 0; j < fDim; j += 1) {
-          sum += (w[rowOffset + j] ?? 0) * (phi[j] ?? 0)
+/**
+ * Pure-integer node-major [N][K] forward/reverse Tropical L_inf quasimetric:
+ *   d_hat(x, y) = max( max_k (f_k(y) -. f_k(x)), max_k (g_k(x) -. g_k(y)), max_c d_cyc_c(x, y) )
+ *
+ * Potentials f[u][k] (from anchor_k to u) and g[u][k] (from u to anchor_k) are trained
+ * strictly via exact integer Bellman-Ford / min-plus fixed-point relaxation:
+ *   f[v][k] <- min(f[v][k], f[u][k] + c(u, v))
+ *   g[u][k] <- min(g[u][k], g[v][k] + c(u, v))
+ *
+ * At fixed point:
+ *   - Satisfies all quasimetric axioms on 100% of triples (zero floats, zero tolerance).
+ *   - Strictly admissible: d_hat(x, y) <= d*(x, y) for every pair (x, y).
+ *   - Monotonically exact on anchor rows/columns and exact everywhere when K = N
+ *     or when cyclic sub-manifolds carry a valid 1-coordinate CyclicCoordQuasimetric.
+ */
+export class TropicalPotentialQuasimetric {
+  readonly states: readonly string[]
+  readonly anchorKeys: readonly string[]
+  private readonly indexOf: ReadonlyMap<string, number>
+  private readonly forwardPotentials: DiscreteCost[][]
+  private readonly reversePotentials: DiscreteCost[][]
+  private readonly cyclicCoords: readonly CyclicCoordQuasimetric[]
+
+  constructor(options: {
+    readonly states: readonly string[]
+    readonly anchorKeys: readonly string[]
+    readonly forwardPotentials?: readonly (readonly DiscreteCost[])[]
+    readonly reversePotentials?: readonly (readonly DiscreteCost[])[]
+    readonly cyclicCoords?: readonly CyclicCoordQuasimetric[]
+  }) {
+    const sortedStates = [...new Set(options.states)].sort()
+    const n = sortedStates.length
+    const idxMap = new Map<string, number>()
+    for (let i = 0; i < n; i += 1) {
+      const s = sortedStates[i]
+      if (s !== undefined) {
+        idxMap.set(s, i)
+      }
+    }
+
+    const validAnchors: string[] = []
+    const seenAnchors = new Set<string>()
+    for (const ak of options.anchorKeys) {
+      if (idxMap.has(ak) && !seenAnchors.has(ak)) {
+        seenAnchors.add(ak)
+        validAnchors.push(ak)
+      }
+    }
+
+    const k = validAnchors.length
+    const fwd: DiscreteCost[][] = Array.from({ length: n }, (_, u) =>
+      Array.from({ length: k }, (__, a) => {
+        const provided = options.forwardPotentials?.[u]?.[a]
+        if (provided !== undefined) {
+          return assertValidDiscreteCost(provided, `forwardPotentials[${u}][${a}]`)
         }
-        out[i] = sum
-      }
-      return out
-    }
-    return Array.from(this.getOrCreateTabular(state))
+        return sortedStates[u] === validAnchors[a] ? ZERO_COST : INF_COST
+      }),
+    )
+    const rev: DiscreteCost[][] = Array.from({ length: n }, (_, u) =>
+      Array.from({ length: k }, (__, a) => {
+        const provided = options.reversePotentials?.[u]?.[a]
+        if (provided !== undefined) {
+          return assertValidDiscreteCost(provided, `reversePotentials[${u}][${a}]`)
+        }
+        return sortedStates[u] === validAnchors[a] ? ZERO_COST : INF_COST
+      }),
+    )
+
+    this.states = Object.freeze(sortedStates)
+    this.anchorKeys = Object.freeze(validAnchors)
+    this.indexOf = idxMap
+    this.forwardPotentials = fwd
+    this.reversePotentials = rev
+    this.cyclicCoords = Object.freeze([...(options.cyclicCoords ?? [])])
   }
 
-  /** Sets an explicit tabular latent vector f(state) (tabular mode only). */
-  setEmbedding(state: string, values: readonly number[]): void {
-    if (this.featureExtractor !== undefined) {
-      throw new Error('Cannot call setEmbedding on a featurized AsymmetricQuasimetric')
-    }
-    if (values.length !== this.embeddingDim) {
-      throw new Error(`Embedding length mismatch: expected ${this.embeddingDim}, received ${values.length}`)
-    }
-    const vec = new Float64Array(this.embeddingDim)
-    for (let i = 0; i < this.embeddingDim; i += 1) {
-      const val = values[i]
-      if (val === undefined || !Number.isFinite(val)) {
-        throw new Error(`Embedding values must be finite numbers`)
-      }
-      vec[i] = val
-    }
-    this.tabular.set(state, vec)
+  get landmarkCount(): bigint {
+    return BigInt(this.anchorKeys.length)
   }
 
-  /** Evaluates d_theta(from, to) = sum_i max(0, f_i(to) - f_i(from)). */
-  distance(from: string, to: string): number {
-    if (from === to) {
-      return 0
-    }
-    if (this.featureExtractor !== undefined) {
-      const phiFrom = this.featureExtractor(from)
-      const phiTo = this.featureExtractor(to)
-      const w = this.ensureWeights(phiFrom)
-      const fDim = phiFrom.length
-      let total = 0
-      for (let i = 0; i < this.embeddingDim; i += 1) {
-        let diff = 0
-        const rowOffset = i * fDim
-        for (let j = 0; j < fDim; j += 1) {
-          diff += (w[rowOffset + j] ?? 0) * ((phiTo[j] ?? 0) - (phiFrom[j] ?? 0))
-        }
-        if (diff > 0) {
-          total += diff
-        }
-      }
-      return total
-    }
-
-    const fx = this.getOrCreateTabular(from)
-    const fy = this.getOrCreateTabular(to)
-    let total = 0
-    for (let i = 0; i < this.embeddingDim; i += 1) {
-      const diff = (fy[i] ?? 0) - (fx[i] ?? 0)
-      if (diff > 0) {
-        total += diff
-      }
+  get cyclicCoordinateCount(): bigint {
+    let total = 0n
+    for (const c of this.cyclicCoords) {
+      total += c.coordinateCount()
     }
     return total
   }
 
-  /** Deep deterministic snapshot used as a frozen Bellman target network. */
-  clone(): AsymmetricQuasimetric {
-    const copy = new AsymmetricQuasimetric({
-      embeddingDim: this.embeddingDim,
-      initScale: this.initScale,
-      seed: this.seed,
-      featureExtractor: this.featureExtractor,
-      featureDim: this.featureDim ?? undefined,
-    })
-    if (this.weights !== null && copy.weights !== null) {
-      copy.weights.set(this.weights)
-    } else if (this.weights !== null && this.featureDim !== null) {
-      copy.initWeights(this.featureDim)
-      copy.weights?.set(this.weights)
-    }
-    for (const [k, vec] of this.tabular.entries()) {
-      copy.tabular.set(k, new Float64Array(vec))
-    }
-    return copy
+  getForwardTable(): readonly (readonly DiscreteCost[])[] {
+    return this.forwardPotentials.map(row => Object.freeze([...row]))
+  }
+
+  getReverseTable(): readonly (readonly DiscreteCost[])[] {
+    return this.reversePotentials.map(row => Object.freeze([...row]))
   }
 
   /**
-   * Runtime check of all three quasimetric axioms across every triple in `states`:
-   * reflexivity d(x, x) === 0, non-negativity d(x, y) >= 0, and
-   * directed triangle inequality d(x, z) <= d(x, y) + d(y, z) + tolerance.
+   * Exact integer Bellman-Ford / min-plus fixed-point relaxation over directed edges.
+   * Each sweep relaxes all [N][K] forward and reverse potentials in deterministic order
+   * until fixed point (0 updates) or maxSweeps is reached.
    */
-  verifyAxioms(states: readonly string[], tolerance = 1e-12): QuasimetricAxiomReport {
+  relaxBellmanFixedPoint(
+    edges: readonly WeightedDirectedEdge[],
+    maxSweeps?: bigint,
+  ): BellmanRelaxationReport {
+    const n = this.states.length
+    const k = this.anchorKeys.length
+    const limit = maxSweeps ?? (n > 0 ? BigInt(n) : 1n)
+
+    const compiled: { readonly u: number; readonly v: number; readonly cost: DiscreteCost }[] = []
+    for (const e of edges) {
+      assertValidDiscreteCost(e.cost, `Relaxation edge ${e.from} -> ${e.to}`)
+      if (!isFiniteCost(e.cost)) {
+        continue
+      }
+      const u = this.indexOf.get(e.from)
+      const v = this.indexOf.get(e.to)
+      if (u !== undefined && v !== undefined) {
+        compiled.push({ u, v, cost: e.cost })
+      }
+    }
+    compiled.sort((a, b) =>
+      a.u !== b.u ? a.u - b.u : a.v !== b.v ? a.v - b.v : costCmp(a.cost, b.cost),
+    )
+
+    let sweepsRun = 0n
+    let relaxationsPerformed = 0n
+    let converged = false
+
+    if (k === 0 || compiled.length === 0) {
+      converged = true
+    } else {
+      for (let sweep = 1n; sweep <= limit; sweep += 1n) {
+        sweepsRun = sweep
+        let changed = false
+        for (const edge of compiled) {
+          const fwdU = this.forwardPotentials[edge.u]
+          const fwdV = this.forwardPotentials[edge.v]
+          const revU = this.reversePotentials[edge.u]
+          const revV = this.reversePotentials[edge.v]
+          if (
+            fwdU === undefined ||
+            fwdV === undefined ||
+            revU === undefined ||
+            revV === undefined
+          ) {
+            continue
+          }
+          for (let a = 0; a < k; a += 1) {
+            // Forward min-plus relaxation: f_a(v) <= f_a(u) + c(u, v)
+            const fu = fwdU[a] ?? INF_COST
+            if (isFiniteCost(fu)) {
+              const candF = costAdd(fu, edge.cost)
+              if (costLt(candF, fwdV[a] ?? INF_COST)) {
+                fwdV[a] = candF
+                changed = true
+                relaxationsPerformed += 1n
+              }
+            }
+            // Reverse min-plus relaxation: g_a(u) <= g_a(v) + c(u, v)
+            const gv = revV[a] ?? INF_COST
+            if (isFiniteCost(gv)) {
+              const candG = costAdd(gv, edge.cost)
+              if (costLt(candG, revU[a] ?? INF_COST)) {
+                revU[a] = candG
+                changed = true
+                relaxationsPerformed += 1n
+              }
+            }
+          }
+        }
+        if (!changed) {
+          converged = true
+          break
+        }
+      }
+    }
+
+    // Verify exact 1-Lipschitz Bellman fixed-point invariant on every edge
+    let edgeViolations = 0n
+    for (const edge of compiled) {
+      const fwdU = this.forwardPotentials[edge.u]
+      const fwdV = this.forwardPotentials[edge.v]
+      const revU = this.reversePotentials[edge.u]
+      const revV = this.reversePotentials[edge.v]
+      if (fwdU === undefined || fwdV === undefined || revU === undefined || revV === undefined) {
+        continue
+      }
+      for (let a = 0; a < k; a += 1) {
+        const fu = fwdU[a] ?? INF_COST
+        const fv = fwdV[a] ?? INF_COST
+        if (!costLe(fv, costAdd(fu, edge.cost))) {
+          edgeViolations += 1n
+        }
+        const gu = revU[a] ?? INF_COST
+        const gv = revV[a] ?? INF_COST
+        if (!costLe(gu, costAdd(gv, edge.cost))) {
+          edgeViolations += 1n
+        }
+      }
+      for (const cyc of this.cyclicCoords) {
+        const uKey = this.states[edge.u]
+        const vKey = this.states[edge.v]
+        if (uKey !== undefined && vKey !== undefined) {
+          const dc = cyc.distanceByKey(uKey, vKey)
+          if (isFiniteCost(dc) && !costLe(dc, edge.cost)) {
+            edgeViolations += 1n
+          }
+        }
+      }
+    }
+
+    return {
+      sweepsRun,
+      relaxationsPerformed,
+      converged,
+      isBellmanFixedPoint: edgeViolations === 0n,
+      edgeViolations,
+    }
+  }
+
+  /**
+   * Evaluates the pure-integer Tropical L_inf + cyclic coordinate lower bound:
+   *   d_hat(x, y) = max( max_k (f_k(y) -. f_k(x)), max_k (g_k(x) -. g_k(y)), max_c d_cyc_c(x, y) )
+   */
+  distance(from: string, to: string): DiscreteCost {
+    if (from === to) {
+      return ZERO_COST
+    }
+    let best: DiscreteCost = ZERO_COST
+    const u = this.indexOf.get(from)
+    const v = this.indexOf.get(to)
+
+    if (u !== undefined && v !== undefined) {
+      const fwdU = this.forwardPotentials[u]
+      const fwdV = this.forwardPotentials[v]
+      const revU = this.reversePotentials[u]
+      const revV = this.reversePotentials[v]
+      const k = this.anchorKeys.length
+      if (fwdU !== undefined && fwdV !== undefined && revU !== undefined && revV !== undefined) {
+        for (let a = 0; a < k; a += 1) {
+          const dFwd = costMonus(fwdV[a] ?? INF_COST, fwdU[a] ?? INF_COST)
+          if (costLt(best, dFwd)) {
+            best = dFwd
+          }
+          const dRev = costMonus(revU[a] ?? INF_COST, revV[a] ?? INF_COST)
+          if (costLt(best, dRev)) {
+            best = dRev
+          }
+        }
+      }
+    }
+
+    for (const cyc of this.cyclicCoords) {
+      const dc = cyc.distanceByKey(from, to)
+      if (isFiniteCost(dc) && costLt(best, dc)) {
+        best = dc
+      }
+    }
+
+    return best
+  }
+
+  /** Exports into the canonical minimal-kernel TropicalLandmarkQuasimetric representation. */
+  toLandmarkQuasimetric(): TropicalLandmarkQuasimetric {
+    return new TropicalLandmarkQuasimetric({
+      keys: this.states,
+      anchorKeys: this.anchorKeys,
+      forwardTable: this.forwardPotentials,
+      reverseTable: this.reversePotentials,
+      cyclicCoords: this.cyclicCoords,
+    })
+  }
+
+  clone(): TropicalPotentialQuasimetric {
+    return new TropicalPotentialQuasimetric({
+      states: this.states,
+      anchorKeys: this.anchorKeys,
+      forwardPotentials: this.forwardPotentials,
+      reversePotentials: this.reversePotentials,
+      cyclicCoords: this.cyclicCoords,
+    })
+  }
+
+  /** Exhaustive O(N^3) verification of reflexivity, non-negativity, and directed triangle inequality. */
+  verifyAxioms(states: readonly string[] = this.states): DiscreteQuasimetricAxiomReport {
     const unique = [...new Set(states)].sort()
     const n = unique.length
-    const dMatrix: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0))
+    const dMatrix: DiscreteCost[][] = Array.from({ length: n }, () =>
+      Array.from({ length: n }, () => ZERO_COST),
+    )
 
-    let reflexivityViolations = 0
-    let nonNegativityViolations = 0
-    let triangleViolations = 0
-    let maxTriangleExcess = 0
+    let reflexivityViolations = 0n
+    let nonNegativityViolations = 0n
+    let triangleViolations = 0n
 
     for (let i = 0; i < n; i += 1) {
       const si = unique[i]
@@ -714,11 +856,11 @@ export class AsymmetricQuasimetric {
         }
         const d = this.distance(si, sj)
         rowI[j] = d
-        if (i === j && d !== 0) {
-          reflexivityViolations += 1
+        if (i === j && !costEq(d, ZERO_COST)) {
+          reflexivityViolations += 1n
         }
-        if (!Number.isFinite(d) || d < 0) {
-          nonNegativityViolations += 1
+        if (isFiniteCost(d) && d.value < 0n) {
+          nonNegativityViolations += 1n
         }
       }
     }
@@ -729,701 +871,675 @@ export class AsymmetricQuasimetric {
         continue
       }
       for (let j = 0; j < n; j += 1) {
-        const dIJ = rowI[j] ?? 0
+        const dIJ = rowI[j] ?? INF_COST
         const rowJ = dMatrix[j]
         if (rowJ === undefined) {
           continue
         }
         for (let k = 0; k < n; k += 1) {
-          const dIK = rowI[k] ?? 0
-          const dJK = rowJ[k] ?? 0
-          const excess = dIK - (dIJ + dJK)
-          if (excess > tolerance) {
-            triangleViolations += 1
-            if (excess > maxTriangleExcess) {
-              maxTriangleExcess = excess
-            }
+          const dJK = rowJ[k] ?? INF_COST
+          const dIK = rowI[k] ?? INF_COST
+          if (!costLe(dIK, costAdd(dIJ, dJK))) {
+            triangleViolations += 1n
           }
         }
       }
     }
 
+    const bigN = BigInt(n)
     return {
-      passed: reflexivityViolations === 0 && nonNegativityViolations === 0 && triangleViolations === 0,
-      stateCount: n,
-      totalTriples: n * n * n,
+      passed:
+        reflexivityViolations === 0n &&
+        nonNegativityViolations === 0n &&
+        triangleViolations === 0n,
+      stateCount: bigN,
+      totalTriples: bigN * bigN * bigN,
       reflexivityViolations,
       nonNegativityViolations,
       triangleViolations,
-      maxTriangleExcess,
     }
   }
 
-  /** Internal parameter accessors for deterministic training. */
-  getInternalTabularMap(): Map<string, Float64Array> {
-    return this.tabular
-  }
+  /** Audits strict admissibility d_hat(u, v) <= d*(u, v) and exactness against an exact oracle. */
+  verifyAdmissibility(exact: ExactDiscreteQuasimetric): AdmissibilityAuditReport {
+    const states = exact.states
+    const n = states.length
+    let totalPairsChecked = 0n
+    let finitePairsChecked = 0n
+    let exactMatches = 0n
+    let violations = 0n
+    let maxGap: DiscreteCost = ZERO_COST
+    let sumFiniteGap = 0n
 
-  getInternalWeightsFor(sampleState: string): { weights: Float64Array; featureDim: number } | null {
-    if (this.featureExtractor === undefined) {
-      return null
+    for (let i = 0; i < n; i += 1) {
+      const u = states[i]
+      if (u === undefined) {
+        continue
+      }
+      for (let j = 0; j < n; j += 1) {
+        const v = states[j]
+        if (v === undefined) {
+          continue
+        }
+        totalPairsChecked += 1n
+        const est = this.distance(u, v)
+        const truth = exact.distance(u, v)
+        if (!costLe(est, truth)) {
+          violations += 1n
+        }
+        if (costEq(est, truth)) {
+          exactMatches += 1n
+        }
+        if (isFiniteCost(truth)) {
+          finitePairsChecked += 1n
+          const gap = isFiniteCost(est)
+            ? costMonus(truth, est)
+            : INF_COST
+          maxGap = costMax(maxGap, gap)
+          if (isFiniteCost(gap)) {
+            sumFiniteGap += gap.value
+          }
+        }
+      }
     }
-    const phi = this.featureExtractor(sampleState)
-    const weights = this.ensureWeights(phi)
-    return { weights, featureDim: phi.length }
-  }
 
-  extractFeatures(state: string): readonly number[] | null {
-    if (this.featureExtractor === undefined) {
-      return null
+    const meanFiniteGap =
+      finitePairsChecked > 0n ? makeRatio(sumFiniteGap, finitePairsChecked) : ZERO_RATIO
+
+    return {
+      admissible: violations === 0n,
+      totalPairsChecked,
+      finitePairsChecked,
+      exactMatches,
+      violations,
+      maxGap,
+      meanFiniteGap,
     }
-    return this.featureExtractor(state)
   }
 
-  ensureTabularState(state: string): Float64Array {
-    return this.getOrCreateTabular(state)
+  /** Builds and relaxes a TropicalPotentialQuasimetric to exact integer Bellman-Ford fixed point. */
+  static fromGraph(
+    graph: DirectedWeightedGraphInput,
+    options: TropicalPotentialOptions = {},
+  ): { readonly model: TropicalPotentialQuasimetric; readonly relaxation: BellmanRelaxationReport } {
+    const norm = normalizeGraph(graph)
+    const anchors =
+      options.anchorKeys !== undefined
+        ? options.anchorKeys
+        : selectDeterministicAnchors(graph, options.anchorCount ?? norm.states.length)
+
+    const model = new TropicalPotentialQuasimetric({
+      states: norm.states,
+      anchorKeys: anchors,
+      cyclicCoords: options.cyclicCoords,
+    })
+
+    const edges: WeightedDirectedEdge[] = norm.minEdges.map(e => ({
+      from: norm.states[e.fromIdx] ?? '',
+      to: norm.states[e.toIdx] ?? '',
+      cost: e.cost,
+    }))
+    const relaxation = model.relaxBellmanFixedPoint(edges, options.maxSweeps)
+    return { model, relaxation }
   }
 }
 
-interface HerTrainingPair {
-  readonly from: string
-  readonly to: string
-  readonly upperBoundCost: number
-}
-
-function pairId(from: string, to: string): string {
-  return `${from}->${to}`
-}
-
-function huberGrad(residual: number, delta: number): number {
-  if (residual > delta) {
-    return delta
-  }
-  if (residual < -delta) {
-    return -delta
-  }
-  return residual
+export interface TrainTropicalReport {
+  readonly model: TropicalPotentialQuasimetric
+  readonly relaxation: BellmanRelaxationReport
+  readonly stateCount: bigint
+  readonly uniqueEdgeCount: bigint
+  readonly transitionCount: bigint
 }
 
 /**
- * Deterministic online Bellman + Hindsight Experience Replay (HER) trainer
- * for `AsymmetricQuasimetric`.
- *
- * Extracts direct transitions and hindsight future-goal pairs from trajectories,
- * computes Bellman optimality backups over known reachable transitions using a
- * periodically synchronized target snapshot, and updates latent coordinates via
- * deterministic Adam with dead-coordinate revival.
+ * Trains a TropicalPotentialQuasimetric directly from deterministic trajectory transitions
+ * using exact integer Bellman-Ford min-plus fixed-point relaxation (zero Adam, zero floats).
  */
-export function trainQuasimetricFromTrajectories(
-  trajectories: readonly QuasimetricTrajectory[],
-  options: TrainQuasimetricOptions = {},
-): TrainQuasimetricReport {
-  const model =
-    options.model ??
-    new AsymmetricQuasimetric({
-      embeddingDim: options.embeddingDim ?? 16,
-      initScale: options.initScale ?? 0.25,
-      seed: options.seed ?? 0x517cc1b7,
-      featureExtractor: options.featureExtractor,
-      featureDim: options.featureDim,
-    })
-
-  const epochs = options.epochs ?? 160
-  const learningRate = options.learningRate ?? 0.08
-  const huberDelta = options.huberDelta ?? 8.0
-  const herMaxHorizon = options.herMaxHorizon ?? 12
-  const bellmanSyncInterval = Math.max(1, options.bellmanTargetSyncInterval ?? 4)
-  const bellmanWarmupEpochs = options.bellmanWarmupEpochs ?? 8
-  const weightDecay = options.weightDecay ?? 1e-5
-  const excludePairs = options.excludePairs
-
-  const observedOutgoing = new Map<string, Map<string, number>>()
-  const herBestCost = new Map<string, number>()
-  const herPairLookup = new Map<string, { from: string; to: string }>()
+export function trainTropicalPotentialFromTrajectories(
+  trajectories: readonly DiscreteQuasimetricTrajectory[],
+  options: TropicalPotentialOptions = {},
+): TrainTropicalReport {
   const stateSet = new Set<string>()
-  let transitionCount = 0
+  const edgeMap = new Map<string, WeightedDirectedEdge>()
+  let transitionCount = 0n
 
   for (const traj of trajectories) {
-    const steps = traj.transitions
-    const len = steps.length
-    if (len === 0) {
-      continue
-    }
-
-    // Build prefix state and cumulative cost arrays for exact O(1) HER slice cost
-    const prefixStates: string[] = []
-    const prefixCosts: number[] = [0]
-    const first = steps[0]
-    if (first === undefined) {
-      continue
-    }
-    prefixStates.push(first.from)
-    stateSet.add(first.from)
-
-    for (let t = 0; t < len; t += 1) {
-      const step = steps[t]
-      if (step === undefined) {
-        continue
-      }
-      if (!Number.isFinite(step.cost) || step.cost < 0) {
-        throw new Error(`Trajectory transition cost must be finite and non-negative: ${step.cost}`)
-      }
-      transitionCount += 1
+    for (const step of traj.transitions) {
+      assertValidDiscreteCost(step.cost, `Trajectory transition ${step.from} -> ${step.to}`)
+      transitionCount += 1n
       stateSet.add(step.from)
       stateSet.add(step.to)
-      prefixStates.push(step.to)
-      const prevCum = prefixCosts[prefixCosts.length - 1] ?? 0
-      prefixCosts.push(prevCum + step.cost)
-
-      let outMap = observedOutgoing.get(step.from)
-      if (outMap === undefined) {
-        outMap = new Map<string, number>()
-        observedOutgoing.set(step.from, outMap)
-      }
-      const prevEdge = outMap.get(step.to)
-      if (prevEdge === undefined || step.cost < prevEdge) {
-        outMap.set(step.to, step.cost)
-      }
-    }
-
-    // Extract Hindsight Experience Replay (HER) pairs along each trajectory
-    for (let i = 0; i < len; i += 1) {
-      const startState = prefixStates[i]
-      const startCum = prefixCosts[i]
-      if (startState === undefined || startCum === undefined) {
+      if (!isFiniteCost(step.cost)) {
         continue
       }
-      const maxJ = Math.min(len, i + herMaxHorizon)
-      for (let j = i + 1; j <= maxJ; j += 1) {
-        const goalState = prefixStates[j]
-        const goalCum = prefixCosts[j]
-        if (goalState === undefined || goalCum === undefined || startState === goalState) {
-          continue
-        }
-        const key = pairId(startState, goalState)
-        if (excludePairs !== undefined && excludePairs.has(key)) {
-          continue
-        }
-        const segCost = goalCum - startCum
-        const prevCost = herBestCost.get(key)
-        if (prevCost === undefined || segCost < prevCost) {
-          herBestCost.set(key, segCost)
-          herPairLookup.set(key, { from: startState, to: goalState })
-        }
+      const key = `${step.from}\u001f${step.to}`
+      const prev = edgeMap.get(key)
+      if (prev === undefined || costLt(step.cost, prev.cost)) {
+        edgeMap.set(key, {
+          from: step.from,
+          to: step.to,
+          action: step.action,
+          cost: step.cost,
+        })
       }
     }
   }
 
   const states = [...stateSet].sort()
-  const pairs: HerTrainingPair[] = []
-  for (const [key, cost] of herBestCost.entries()) {
-    const endpoints = herPairLookup.get(key)
-    if (endpoints !== undefined) {
-      pairs.push({ from: endpoints.from, to: endpoints.to, upperBoundCost: cost })
-    }
-  }
-  pairs.sort((a, b) => (a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : a.to > b.to ? 1 : 0))
-
-  if (pairs.length === 0 || states.length === 0) {
-    return {
-      model,
-      epochs: 0,
-      trainingPairCount: 0,
-      transitionCount,
-      stateCount: states.length,
-      initialTrainMae: 0,
-      finalTrainMae: 0,
-      epochMaeHistory: [],
-    }
-  }
-
-  // Deterministic Adam optimizer state
-  const beta1 = 0.9
-  const beta2 = 0.999
-  const adamEps = 1e-8
-  const k = model.embeddingDim
-  const isFeaturized = model.isFeaturized
-
-  let weightRef: Float64Array | null = null
-  let fDim = 0
-  let weightGrad: Float64Array | null = null
-  let weightM: Float64Array | null = null
-  let weightV: Float64Array | null = null
-  const featureCache = new Map<string, readonly number[]>()
-
-  const tabGrad = new Map<string, Float64Array>()
-  const tabM = new Map<string, Float64Array>()
-  const tabV = new Map<string, Float64Array>()
-
-  if (isFeaturized) {
-    const sampleState = states[0]
-    if (sampleState !== undefined) {
-      const info = model.getInternalWeightsFor(sampleState)
-      if (info !== null) {
-        weightRef = info.weights
-        fDim = info.featureDim
-        weightGrad = new Float64Array(weightRef.length)
-        weightM = new Float64Array(weightRef.length)
-        weightV = new Float64Array(weightRef.length)
-      }
-    }
-    for (const s of states) {
-      const phi = model.extractFeatures(s)
-      if (phi !== null) {
-        featureCache.set(s, phi)
-      }
-    }
-  } else {
-    for (const s of states) {
-      model.ensureTabularState(s)
-      tabGrad.set(s, new Float64Array(k))
-      tabM.set(s, new Float64Array(k))
-      tabV.set(s, new Float64Array(k))
-    }
-  }
-
-  const computeTrainMae = (): number => {
-    let errSum = 0
-    for (const p of pairs) {
-      errSum += Math.abs(model.distance(p.from, p.to) - p.upperBoundCost)
-    }
-    return errSum / pairs.length
-  }
-
-  const initialTrainMae = computeTrainMae()
-  const epochMaeHistory: number[] = []
-  let targetModel = model.clone()
-
-  const computeBellmanTarget = (p: HerTrainingPair, useBellman: boolean): number => {
-    let target = p.upperBoundCost
-    if (!useBellman) {
-      return target
-    }
-    const outgoing = observedOutgoing.get(p.from)
-    if (outgoing === undefined) {
-      return target
-    }
-    for (const [nextState, stepCost] of outgoing.entries()) {
-      if (nextState === p.to) {
-        if (stepCost < target) {
-          target = stepCost
-        }
-        continue
-      }
-      // Restrict Bellman backup to transitions whose continuation is HER-known reachable
-      // so unvisited dead ends cannot inject phantom zero targets.
-      if (herBestCost.has(pairId(nextState, p.to))) {
-        const cand = stepCost + targetModel.distance(nextState, p.to)
-        if (cand < target) {
-          target = cand
-        }
-      }
-    }
-    return target
-  }
-
-  const tabMap = model.getInternalTabularMap()
-  const scaleNorm = 1 / pairs.length
-
-  for (let epoch = 1; epoch <= epochs; epoch += 1) {
-    if (epoch > bellmanWarmupEpochs && (epoch - bellmanWarmupEpochs) % bellmanSyncInterval === 1) {
-      targetModel = model.clone()
-    }
-    const useBellman = epoch > bellmanWarmupEpochs
-
-    if (isFeaturized && weightGrad !== null) {
-      weightGrad.fill(0)
-    } else {
-      for (const g of tabGrad.values()) {
-        g.fill(0)
-      }
-    }
-
-    let epochAbsErr = 0
-
-    for (const p of pairs) {
-      const target = computeBellmanTarget(p, useBellman)
-
-      if (isFeaturized && weightRef !== null && weightGrad !== null) {
-        const phiFrom = featureCache.get(p.from)
-        const phiTo = featureCache.get(p.to)
-        if (phiFrom === undefined || phiTo === undefined) {
-          continue
-        }
-
-        let pred = 0
-        let activeCount = 0
-        let bestIdx = 0
-        let bestDiff = Number.NEGATIVE_INFINITY
-        const diffs = new Float64Array(k)
-
-        for (let i = 0; i < k; i += 1) {
-          let diff = 0
-          const rowOffset = i * fDim
-          for (let j = 0; j < fDim; j += 1) {
-            diff += (weightRef[rowOffset + j] ?? 0) * ((phiTo[j] ?? 0) - (phiFrom[j] ?? 0))
-          }
-          diffs[i] = diff
-          if (diff > 0) {
-            pred += diff
-            activeCount += 1
-          }
-          if (diff > bestDiff) {
-            bestDiff = diff
-            bestIdx = i
-          }
-        }
-
-        const residual = pred - target
-        epochAbsErr += Math.abs(residual)
-        const gScalar = huberGrad(residual, huberDelta) * scaleNorm
-
-        if (activeCount > 0) {
-          const perActive = gScalar / Math.sqrt(activeCount)
-          for (let i = 0; i < k; i += 1) {
-            if ((diffs[i] ?? 0) > 0) {
-              const rowOffset = i * fDim
-              for (let j = 0; j < fDim; j += 1) {
-                const deltaPhi = (phiTo[j] ?? 0) - (phiFrom[j] ?? 0)
-                weightGrad[rowOffset + j] = (weightGrad[rowOffset + j] ?? 0) + perActive * deltaPhi
-              }
-            }
-          }
-        } else if (residual < 0) {
-          // Dead-channel revival when prediction collapsed to 0 while target > 0
-          const reviveIdx = bestDiff > -1e-12 ? canonicalCode(pairId(p.from, p.to)) % k : bestIdx
-          const rowOffset = reviveIdx * fDim
-          for (let j = 0; j < fDim; j += 1) {
-            const deltaPhi = (phiTo[j] ?? 0) - (phiFrom[j] ?? 0)
-            weightGrad[rowOffset + j] = (weightGrad[rowOffset + j] ?? 0) + gScalar * deltaPhi
-          }
-        }
-      } else {
-        const fx = tabMap.get(p.from)
-        const fy = tabMap.get(p.to)
-        const gx = tabGrad.get(p.from)
-        const gy = tabGrad.get(p.to)
-        if (fx === undefined || fy === undefined || gx === undefined || gy === undefined) {
-          continue
-        }
-
-        let pred = 0
-        let activeCount = 0
-        let bestIdx = 0
-        let bestDiff = Number.NEGATIVE_INFINITY
-
-        for (let i = 0; i < k; i += 1) {
-          const diff = (fy[i] ?? 0) - (fx[i] ?? 0)
-          if (diff > 0) {
-            pred += diff
-            activeCount += 1
-          }
-          if (diff > bestDiff) {
-            bestDiff = diff
-            bestIdx = i
-          }
-        }
-
-        const residual = pred - target
-        epochAbsErr += Math.abs(residual)
-        const gScalar = huberGrad(residual, huberDelta) * scaleNorm
-
-        if (activeCount > 0) {
-          const perActive = gScalar / Math.sqrt(activeCount)
-          for (let i = 0; i < k; i += 1) {
-            if ((fy[i] ?? 0) - (fx[i] ?? 0) > 0) {
-              gy[i] = (gy[i] ?? 0) + perActive
-              gx[i] = (gx[i] ?? 0) - perActive
-            }
-          }
-        } else if (residual < 0) {
-          const reviveIdx = bestDiff > -1e-12 ? canonicalCode(pairId(p.from, p.to)) % k : bestIdx
-          gy[reviveIdx] = (gy[reviveIdx] ?? 0) + gScalar
-          gx[reviveIdx] = (gx[reviveIdx] ?? 0) - gScalar
-        }
-      }
-    }
-
-    const biasCorr1 = 1 - Math.pow(beta1, epoch)
-    const biasCorr2 = 1 - Math.pow(beta2, epoch)
-    const stepLr = learningRate / (1 + 0.005 * (epoch - 1))
-
-    if (isFeaturized && weightRef !== null && weightGrad !== null && weightM !== null && weightV !== null) {
-      for (let idx = 0; idx < weightRef.length; idx += 1) {
-        const g = (weightGrad[idx] ?? 0) + weightDecay * (weightRef[idx] ?? 0)
-        const mNext = beta1 * (weightM[idx] ?? 0) + (1 - beta1) * g
-        const vNext = beta2 * (weightV[idx] ?? 0) + (1 - beta2) * g * g
-        weightM[idx] = mNext
-        weightV[idx] = vNext
-        const mHat = mNext / biasCorr1
-        const vHat = vNext / biasCorr2
-        weightRef[idx] = (weightRef[idx] ?? 0) - (stepLr * mHat) / (Math.sqrt(vHat) + adamEps)
-      }
-    } else {
-      for (const s of states) {
-        const vec = tabMap.get(s)
-        const grad = tabGrad.get(s)
-        const mVec = tabM.get(s)
-        const vVec = tabV.get(s)
-        if (vec === undefined || grad === undefined || mVec === undefined || vVec === undefined) {
-          continue
-        }
-        for (let i = 0; i < k; i += 1) {
-          const g = (grad[i] ?? 0) + weightDecay * (vec[i] ?? 0)
-          const mNext = beta1 * (mVec[i] ?? 0) + (1 - beta1) * g
-          const vNext = beta2 * (vVec[i] ?? 0) + (1 - beta2) * g * g
-          mVec[i] = mNext
-          vVec[i] = vNext
-          const mHat = mNext / biasCorr1
-          const vHat = vNext / biasCorr2
-          vec[i] = (vec[i] ?? 0) - (stepLr * mHat) / (Math.sqrt(vHat) + adamEps)
-        }
-      }
-    }
-
-    epochMaeHistory.push(epochAbsErr / pairs.length)
-  }
-
-  const finalTrainMae = computeTrainMae()
+  const edges = [...edgeMap.values()]
+  const graph: DirectedWeightedGraph = { states, edges }
+  const { model, relaxation } = TropicalPotentialQuasimetric.fromGraph(graph, options)
 
   return {
     model,
-    epochs,
-    trainingPairCount: pairs.length,
+    relaxation,
+    stateCount: BigInt(states.length),
+    uniqueEdgeCount: BigInt(edges.length),
     transitionCount,
-    stateCount: states.length,
-    initialTrainMae,
-    finalTrainMae,
-    epochMaeHistory,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Exact Discrete L_1 Zero-Curl Obstruction Witness on Directed Cycle C_n
+// ---------------------------------------------------------------------------
+
+function evaluateL1CycleCheck(
+  label: string,
+  cycleLength: bigint,
+  potentials: readonly (readonly bigint[])[],
+): L1PotentialCheck {
+  const n = Number(cycleLength)
+  const k = potentials.length
+  for (const ch of potentials) {
+    if (ch.length !== n) {
+      throw new Error(`Potential channel length ${ch.length} does not match cycle length ${n}`)
+    }
+  }
+
+  const distL1 = (u: number, v: number): bigint => {
+    let total = 0n
+    for (let i = 0; i < k; i += 1) {
+      const ch = potentials[i]
+      if (ch === undefined) {
+        continue
+      }
+      const diff = (ch[v] ?? 0n) - (ch[u] ?? 0n)
+      if (diff > 0n) {
+        total += diff
+      }
+    }
+    return total
+  }
+
+  let sumForward = 0n
+  let sumBackward = 0n
+  let maxErr = 0n
+  const trueBackCost = cycleLength - 1n
+
+  for (let r = 0; r < n; r += 1) {
+    const next = (r + 1) % n
+    const fwd = distL1(r, next)
+    const bwd = distL1(next, r)
+    sumForward += fwd
+    sumBackward += bwd
+    const errFwd = bigintAbs(fwd - 1n)
+    const errBwd = bigintAbs(bwd - trueBackCost)
+    if (errFwd > maxErr) {
+      maxErr = errFwd
+    }
+    if (errBwd > maxErr) {
+      maxErr = errBwd
+    }
+  }
+
+  const minBound = makeRatio(cycleLength - 2n, 2n)
+  const maxEdgeError = makeRatio(maxErr, 1n)
+
+  return {
+    label,
+    dimension: BigInt(k),
+    sumForward,
+    sumBackward,
+    curlResidual: sumForward - sumBackward,
+    maxEdgeError,
+    lowerBoundSatisfied: ratioGe(maxEdgeError, minBound),
   }
 }
 
 /**
- * Computes the exact Successor Representation:
- *   M^pi = (I - gamma * P^pi)^{-1}
- * using Gaussian elimination with partial pivoting on the augmented system [A | I].
+ * Exact discrete proof witness for the Additive L_1 Zero-Curl Obstruction on C_n (n >= 3):
+ *   1. For ANY finite bank of integer potentials f_0..f_{k-1} : Z/nZ -> Z,
+ *      sum_{r=0}^{n-1} d_{L1}(r, r+1) === sum_{r=0}^{n-1} d_{L1}(r+1, r),
+ *      forcing max edge error >= (n - 2)/2 and multiplicative distortion >= n - 1.
+ *   2. By contrast, a single k = 1 CyclicCoordQuasimetric (standalone or fused into
+ *      TropicalPotentialQuasimetric) represents all n^2 ordered distances on C_n
+ *      with 0 error, sum_fwd = n, and sum_bwd = n*(n - 1).
  */
-export function computeSuccessorRepresentation(
-  transitionMatrix: readonly (readonly number[])[],
-  gamma: number,
-): SuccessorRepresentationResult {
-  if (!Number.isFinite(gamma) || gamma < 0 || gamma >= 1) {
-    throw new Error(`Discount factor gamma must lie in [0, 1), received ${gamma}`)
+export function verifyL1ZeroCurlObstruction(
+  cycleLength: bigint,
+  extraPotentials: readonly { readonly label: string; readonly channels: readonly (readonly bigint[])[] }[] = [],
+): L1ZeroCurlObstructionReport {
+  if (cycleLength < 3n) {
+    throw new Error(`Directed cycle asymmetry requires cycleLength >= 3, received ${cycleLength.toString()}`)
   }
-  const n = transitionMatrix.length
-  if (n === 0) {
-    throw new Error('transitionMatrix must be non-empty')
+  const n = Number(cycleLength)
+  if (!Number.isSafeInteger(n) || n > 10_000) {
+    throw new Error(`cycleLength out of finite witness bounds [3, 10000]: ${cycleLength.toString()}`)
   }
 
-  // Validate square row-(sub)stochastic matrix and form A = I - gamma * P
-  const aOrig: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0))
-  const aug: number[][] = Array.from({ length: n }, () => new Array<number>(2 * n).fill(0))
+  const states = Array.from({ length: n }, (_, i) => `c${i}`)
+  const edges: WeightedDirectedEdge[] = Array.from({ length: n }, (_, i) => ({
+    from: `c${i}`,
+    to: `c${(i + 1) % n}`,
+    action: `step_${i}`,
+    cost: finiteCost(1n),
+  }))
+  const exactCycle = computeExactDiscreteQuasimetric({ states, edges })
+
+  let trueForwardCycleSum = 0n
+  let trueBackwardCycleSum = 0n
+  for (let i = 0; i < n; i += 1) {
+    const u = states[i]!
+    const v = states[(i + 1) % n]!
+    const df = exactCycle.distance(u, v)
+    const db = exactCycle.distance(v, u)
+    if (isFiniteCost(df)) {
+      trueForwardCycleSum += df.value
+    }
+    if (isFiniteCost(db)) {
+      trueBackwardCycleSum += db.value
+    }
+  }
+
+  // Deterministic diverse bank of L_1 integer potentials proving telescoping zero-curl
+  const ramp = Array.from({ length: n }, (_, i) => BigInt(i))
+  const weightedRamp = Array.from({ length: n }, (_, i) => BigInt(i * (n - 1)))
+  const sawtooth = Array.from({ length: n }, (_, i) => BigInt((i * 3) % n))
+  const alternating = Array.from({ length: n }, (_, i) => (i % 2 === 0 ? BigInt(n) : 0n))
+  const quadratic = Array.from({ length: n }, (_, i) => BigInt(i * i))
+  const unitSpike = Array.from({ length: n }, (_, i) => (i === 0 ? BigInt(n - 1) : 0n))
+
+  const families: { readonly label: string; readonly channels: readonly (readonly bigint[])[] }[] = [
+    { label: 'linear_ramp_1d', channels: [ramp] },
+    { label: 'scaled_asymmetric_1d', channels: [weightedRamp] },
+    { label: 'multi_channel_3d', channels: [ramp, sawtooth, alternating] },
+    { label: 'high_curvature_4d', channels: [weightedRamp, quadratic, unitSpike, sawtooth] },
+    ...extraPotentials,
+  ]
+
+  const l1Checks = families.map(f => evaluateL1CycleCheck(f.label, cycleLength, f.channels))
+  const allTestedPotentialsZeroCurl = l1Checks.every(c => c.sumForward === c.sumBackward && c.curlResidual === 0n)
+  const allTestedPotentialsViolateErrorBound = l1Checks.every(c => c.lowerBoundSatisfied)
+
+  // Construct exact k = 1 CyclicCoordQuasimetric and fuse into TropicalPotentialQuasimetric (0 anchors)
+  const cyc = buildCyclicCoordForCycle(states)
+  const { model: tropicalFused } = TropicalPotentialQuasimetric.fromGraph(
+    { states, edges },
+    { anchorKeys: [], cyclicCoords: [cyc] },
+  )
+
+  let cyclicForwardCycleSum = 0n
+  let cyclicBackwardCycleSum = 0n
+  let cyclicExactAllPairs = true
+  let tropicalFusedExactAllPairs = true
 
   for (let i = 0; i < n; i += 1) {
-    const row = transitionMatrix[i]
-    const aRow = aOrig[i]
-    const augRow = aug[i]
-    if (row === undefined || row.length !== n || aRow === undefined || augRow === undefined) {
-      throw new Error(`transitionMatrix must be square (${n}x${n})`)
+    const u = states[i]!
+    const next = states[(i + 1) % n]!
+    const cf = cyc.distanceByKey(u, next)
+    const cb = cyc.distanceByKey(next, u)
+    if (isFiniteCost(cf)) {
+      cyclicForwardCycleSum += cf.value
     }
-    let rowSum = 0
-    for (let j = 0; j < n; j += 1) {
-      const pIJ = row[j]
-      if (pIJ === undefined || !Number.isFinite(pIJ) || pIJ < -1e-12) {
-        throw new Error(`transitionMatrix entry (${i}, ${j}) must be finite and non-negative: ${pIJ}`)
-      }
-      rowSum += pIJ
-      const aIJ = (i === j ? 1 : 0) - gamma * pIJ
-      aRow[j] = aIJ
-      augRow[j] = aIJ
-      augRow[n + j] = i === j ? 1 : 0
-    }
-    if (rowSum > 1 + 1e-9) {
-      throw new Error(`transitionMatrix row ${i} sum exceeds 1: ${rowSum}`)
-    }
-  }
-
-  // Gauss-Jordan elimination with partial pivoting
-  const pivotTol = 1e-14
-  for (let col = 0; col < n; col += 1) {
-    let pivotRow = col
-    let maxAbs = Math.abs(aug[col]?.[col] ?? 0)
-    for (let r = col + 1; r < n; r += 1) {
-      const val = Math.abs(aug[r]?.[col] ?? 0)
-      if (val > maxAbs) {
-        maxAbs = val
-        pivotRow = r
-      }
-    }
-    if (maxAbs <= pivotTol) {
-      throw new Error(`Matrix (I - gamma * P) is singular at column ${col} (max pivot=${maxAbs})`)
-    }
-    if (pivotRow !== col) {
-      const tmp = aug[col]
-      const swapped = aug[pivotRow]
-      if (tmp !== undefined && swapped !== undefined) {
-        aug[col] = swapped
-        aug[pivotRow] = tmp
-      }
-    }
-
-    const pRow = aug[col]
-    if (pRow === undefined) {
-      continue
-    }
-    const pivotVal = pRow[col] ?? 1
-    for (let c = col; c < 2 * n; c += 1) {
-      pRow[c] = (pRow[c] ?? 0) / pivotVal
-    }
-
-    for (let r = 0; r < n; r += 1) {
-      if (r === col) {
-        continue
-      }
-      const targetRow = aug[r]
-      if (targetRow === undefined) {
-        continue
-      }
-      const factor = targetRow[col] ?? 0
-      if (factor === 0) {
-        continue
-      }
-      for (let c = col; c < 2 * n; c += 1) {
-        targetRow[c] = (targetRow[c] ?? 0) - factor * (pRow[c] ?? 0)
-      }
-    }
-  }
-
-  const inv: number[][] = Array.from({ length: n }, (_, i) => {
-    const augRow = aug[i]
-    const out = new Array<number>(n)
-    for (let j = 0; j < n; j += 1) {
-      out[j] = augRow?.[n + j] ?? 0
-    }
-    return out
-  })
-
-  // Compute exact max-abs residual ||(I - gamma * P) * M - I||_inf
-  let maxResidual = 0
-  for (let i = 0; i < n; i += 1) {
-    const aRow = aOrig[i]
-    if (aRow === undefined) {
-      continue
+    if (isFiniteCost(cb)) {
+      cyclicBackwardCycleSum += cb.value
     }
     for (let j = 0; j < n; j += 1) {
-      let prod = 0
-      for (let k = 0; k < n; k += 1) {
-        prod += (aRow[k] ?? 0) * (inv[k]?.[j] ?? 0)
+      const v = states[j]!
+      const truth = exactCycle.distance(u, v)
+      if (!costEq(cyc.distanceByKey(u, v), truth)) {
+        cyclicExactAllPairs = false
       }
-      const err = Math.abs(prod - (i === j ? 1 : 0))
-      if (err > maxResidual) {
-        maxResidual = err
+      if (!costEq(tropicalFused.distance(u, v), truth)) {
+        tropicalFusedExactAllPairs = false
       }
     }
   }
 
   return {
-    matrix: inv,
-    gamma,
-    dimension: n,
-    maxResidual,
-    expectedOccupancy: (fromIndex: number, targetIndex: number): number => {
-      if (fromIndex < 0 || fromIndex >= n || targetIndex < 0 || targetIndex >= n) {
-        throw new Error(`State index out of bounds [0, ${n - 1}]: (${fromIndex}, ${targetIndex})`)
+    cycleLength,
+    trueForwardCycleSum,
+    trueBackwardCycleSum,
+    theoreticalMinAdditiveError: makeRatio(cycleLength - 2n, 2n),
+    theoreticalMinMultiplicativeDistortion: makeRatio(cycleLength - 1n, 1n),
+    allTestedPotentialsZeroCurl,
+    allTestedPotentialsViolateErrorBound,
+    l1Checks: Object.freeze(l1Checks),
+    cyclicCoordinateCount: cyc.coordinateCount(),
+    cyclicForwardCycleSum,
+    cyclicBackwardCycleSum,
+    cyclicExactAllPairs,
+    tropicalFusedExactAllPairs,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. DiscreteSuccessorMatrix: Exact Rational (I - gamma * P)^{-1} & BigInt sum_{t=0}^H P^t
+// ---------------------------------------------------------------------------
+
+/**
+ * Exact rational discounted Successor Representation M = (I - gamma * P)^{-1}
+ * computed strictly via exact BigInt Gauss-Jordan elimination over ExactRatio
+ * (literally 0/1 residual, zero floating-point rounding error).
+ */
+export class DiscreteSuccessorMatrix {
+  readonly dimension: number
+  readonly gamma: ExactRatio
+  readonly matrix: readonly (readonly ExactRatio[])[]
+  readonly maxResidual: ExactRatio
+  readonly exactIdentityVerified: boolean
+
+  private constructor(
+    dimension: number,
+    gamma: ExactRatio,
+    matrix: readonly (readonly ExactRatio[])[],
+    maxResidual: ExactRatio,
+  ) {
+    this.dimension = dimension
+    this.gamma = gamma
+    this.matrix = Object.freeze(matrix.map(r => Object.freeze([...r])))
+    this.maxResidual = maxResidual
+    this.exactIdentityVerified = ratioEq(maxResidual, ZERO_RATIO)
+  }
+
+  /**
+   * Computes M = (I - gamma * P)^{-1} exactly over Q for rational 0 <= gamma < 1
+   * and non-negative row-(sub)stochastic rational transition matrix P.
+   */
+  static fromRationalKernel(
+    transitionMatrix: readonly (readonly ExactRatio[])[],
+    gamma: ExactRatio,
+  ): DiscreteSuccessorMatrix {
+    if (!ratioGe(gamma, ZERO_RATIO) || !ratioLt(gamma, ONE_RATIO)) {
+      throw new Error(`Discount factor gamma must lie in [0, 1), received ${ratioFormat(gamma)}`)
+    }
+    const n = transitionMatrix.length
+    if (n === 0) {
+      throw new Error('transitionMatrix must be non-empty')
+    }
+
+    const aOrig: ExactRatio[][] = Array.from({ length: n }, () =>
+      Array.from({ length: n }, () => ZERO_RATIO),
+    )
+    const aug: ExactRatio[][] = Array.from({ length: n }, () =>
+      Array.from({ length: 2 * n }, () => ZERO_RATIO),
+    )
+
+    for (let i = 0; i < n; i += 1) {
+      const row = transitionMatrix[i]
+      const aRow = aOrig[i]
+      const augRow = aug[i]
+      if (row === undefined || row.length !== n || aRow === undefined || augRow === undefined) {
+        throw new Error(`transitionMatrix must be square (${n}x${n})`)
       }
-      return inv[fromIndex]?.[targetIndex] ?? 0
-    },
-    valueUnderRewards: (rewards: readonly number[]): readonly number[] => {
-      if (rewards.length !== n) {
-        throw new Error(`Reward vector length must equal ${n}, received ${rewards.length}`)
+      let rowSum: ExactRatio = ZERO_RATIO
+      for (let j = 0; j < n; j += 1) {
+        const pIJ = row[j]
+        if (pIJ === undefined || !ratioGe(pIJ, ZERO_RATIO)) {
+          throw new Error(`transitionMatrix entry (${i}, ${j}) must be non-negative`)
+        }
+        rowSum = ratioAdd(rowSum, pIJ)
+        const idEntry = i === j ? ONE_RATIO : ZERO_RATIO
+        const aIJ = ratioSub(idEntry, ratioMul(gamma, pIJ))
+        aRow[j] = aIJ
+        augRow[j] = aIJ
+        augRow[n + j] = idEntry
       }
-      const values = new Array<number>(n).fill(0)
-      for (let i = 0; i < n; i += 1) {
-        const mRow = inv[i]
-        if (mRow === undefined) {
+      if (!ratioLe(rowSum, ONE_RATIO)) {
+        throw new Error(`transitionMatrix row ${i} sum exceeds 1: ${ratioFormat(rowSum)}`)
+      }
+    }
+
+    // Exact BigInt Gauss-Jordan elimination over Q (selecting compact non-zero pivot)
+    for (let col = 0; col < n; col += 1) {
+      let pivotRow = -1
+      let bestPivotComplexity = -1n
+      for (let r = col; r < n; r += 1) {
+        const entry = aug[r]?.[col]
+        if (entry === undefined || entry.num === 0n) {
           continue
         }
-        let sum = 0
-        for (let j = 0; j < n; j += 1) {
-          sum += (mRow[j] ?? 0) * (rewards[j] ?? 0)
+        const complexity = bigintAbs(entry.num) + entry.den
+        if (pivotRow === -1 || complexity < bestPivotComplexity) {
+          pivotRow = r
+          bestPivotComplexity = complexity
         }
-        values[i] = sum
       }
-      return values
-    },
-  }
-}
+      if (pivotRow === -1) {
+        throw new Error(`Matrix (I - gamma * P) is singular at column ${col}`)
+      }
+      if (pivotRow !== col) {
+        const tmp = aug[col]
+        const swapped = aug[pivotRow]
+        if (tmp !== undefined && swapped !== undefined) {
+          aug[col] = swapped
+          aug[pivotRow] = tmp
+        }
+      }
 
-/** Allocates a fresh n x n zero-initialized Successor Representation table for TD learning. */
-export function createZeroSuccessorMatrix(dimension: number): number[][] {
-  if (!Number.isInteger(dimension) || dimension < 1) {
-    throw new Error(`dimension must be a positive integer, received ${dimension}`)
-  }
-  return Array.from({ length: dimension }, () => new Array<number>(dimension).fill(0))
-}
+      const pRow = aug[col]
+      if (pRow === undefined) {
+        continue
+      }
+      const pivotVal = pRow[col] ?? ONE_RATIO
+      for (let c = col; c < 2 * n; c += 1) {
+        pRow[c] = ratioDiv(pRow[c] ?? ZERO_RATIO, pivotVal)
+      }
 
-/**
- * Single-step incremental TD(0) update for the Successor Representation:
- *   delta_k = 1[k === fromState] + gamma * M[nextState][k] - M[fromState][k]
- *   M[fromState][k] <- M[fromState][k] + learningRate * delta_k
- *
- * Updates `matrix[fromState]` in place and returns exact TD error norms.
- */
-export function updateSuccessorTD(
-  matrix: number[][],
-  fromState: number,
-  nextState: number | null,
-  gamma: number,
-  learningRate: number,
-): SuccessorTdStepResult {
-  const n = matrix.length
-  if (n === 0) {
-    throw new Error('Successor matrix must be non-empty')
-  }
-  if (!Number.isInteger(fromState) || fromState < 0 || fromState >= n) {
-    throw new Error(`fromState out of bounds [0, ${n - 1}]: ${fromState}`)
-  }
-  if (nextState !== null && (!Number.isInteger(nextState) || nextState < 0 || nextState >= n)) {
-    throw new Error(`nextState out of bounds [0, ${n - 1}]: ${nextState}`)
-  }
-  if (!Number.isFinite(gamma) || gamma < 0 || gamma >= 1) {
-    throw new Error(`gamma must lie in [0, 1), received ${gamma}`)
-  }
-  if (!Number.isFinite(learningRate) || learningRate <= 0 || learningRate > 1) {
-    throw new Error(`learningRate must lie in (0, 1], received ${learningRate}`)
-  }
-
-  const fromRow = matrix[fromState]
-  if (fromRow === undefined || fromRow.length !== n) {
-    throw new Error(`Successor matrix row ${fromState} must have length ${n}`)
-  }
-  const nextRow = nextState !== null ? matrix[nextState] : undefined
-  if (nextState !== null && (nextRow === undefined || nextRow.length !== n)) {
-    throw new Error(`Successor matrix row ${nextState} must have length ${n}`)
-  }
-
-  // Snapshot nextRow when self-looping (nextState === fromState) so updates use pre-step values
-  const bootstrappedRow = nextState === fromState && nextRow !== undefined ? [...nextRow] : nextRow
-
-  let tdErrorLInf = 0
-  let tdErrorSqSum = 0
-
-  for (let k = 0; k < n; k += 1) {
-    const oneHot = k === fromState ? 1 : 0
-    const nextVal = bootstrappedRow !== undefined ? (bootstrappedRow[k] ?? 0) : 0
-    const curVal = fromRow[k] ?? 0
-    const delta = oneHot + gamma * nextVal - curVal
-    fromRow[k] = curVal + learningRate * delta
-    const absDelta = Math.abs(delta)
-    if (absDelta > tdErrorLInf) {
-      tdErrorLInf = absDelta
+      for (let r = 0; r < n; r += 1) {
+        if (r === col) {
+          continue
+        }
+        const targetRow = aug[r]
+        if (targetRow === undefined) {
+          continue
+        }
+        const factor = targetRow[col] ?? ZERO_RATIO
+        if (factor.num === 0n) {
+          continue
+        }
+        for (let c = col; c < 2 * n; c += 1) {
+          targetRow[c] = ratioSub(
+            targetRow[c] ?? ZERO_RATIO,
+            ratioMul(factor, pRow[c] ?? ZERO_RATIO),
+          )
+        }
+      }
     }
-    tdErrorSqSum += delta * delta
+
+    const inv: ExactRatio[][] = Array.from({ length: n }, (_, i) => {
+      const augRow = aug[i]
+      const out: ExactRatio[] = []
+      for (let j = 0; j < n; j += 1) {
+        out.push(augRow?.[n + j] ?? ZERO_RATIO)
+      }
+      return out
+    })
+
+    // Exact residual check ||(I - gamma * P) * M - I||_inf in ExactRatio (must be 0/1)
+    let maxResidual: ExactRatio = ZERO_RATIO
+    for (let i = 0; i < n; i += 1) {
+      const aRow = aOrig[i]
+      if (aRow === undefined) {
+        continue
+      }
+      for (let j = 0; j < n; j += 1) {
+        let prod: ExactRatio = ZERO_RATIO
+        for (let k = 0; k < n; k += 1) {
+          prod = ratioAdd(prod, ratioMul(aRow[k] ?? ZERO_RATIO, inv[k]?.[j] ?? ZERO_RATIO))
+        }
+        const expected = i === j ? ONE_RATIO : ZERO_RATIO
+        const diff = ratioSub(prod, expected)
+        const absDiff = makeRatio(bigintAbs(diff.num), diff.den)
+        if (ratioCmp(absDiff, maxResidual) > 0) {
+          maxResidual = absDiff
+        }
+      }
+    }
+
+    return new DiscreteSuccessorMatrix(n, gamma, inv, maxResidual)
   }
 
-  return {
-    matrix,
-    tdErrorLInf,
-    tdErrorL2: Math.sqrt(tdErrorSqSum),
+  expectedOccupancy(fromIndex: number, targetIndex: number): ExactRatio {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= this.dimension ||
+      targetIndex < 0 ||
+      targetIndex >= this.dimension
+    ) {
+      throw new Error(
+        `State index out of bounds [0, ${this.dimension - 1}]: (${fromIndex}, ${targetIndex})`,
+      )
+    }
+    return this.matrix[fromIndex]?.[targetIndex] ?? ZERO_RATIO
+  }
+
+  /** Exact rational Bellman value vector V = M * r solving V = r + gamma * P * V identically. */
+  valueUnderRewards(rewards: readonly ExactRatio[]): readonly ExactRatio[] {
+    if (rewards.length !== this.dimension) {
+      throw new Error(
+        `Reward vector length must equal ${this.dimension}, received ${rewards.length}`,
+      )
+    }
+    const values: ExactRatio[] = []
+    for (let i = 0; i < this.dimension; i += 1) {
+      const mRow = this.matrix[i]
+      let sum: ExactRatio = ZERO_RATIO
+      if (mRow !== undefined) {
+        for (let j = 0; j < this.dimension; j += 1) {
+          sum = ratioAdd(sum, ratioMul(mRow[j] ?? ZERO_RATIO, rewards[j] ?? ZERO_RATIO))
+        }
+      }
+      values.push(sum)
+    }
+    return Object.freeze(values)
+  }
+
+  /**
+   * Computes exact BigInt finite-horizon path-count occupancy O_H = sum_{t=0}^H A^t
+   * and terminal power A^H in O(n^3 log H) matrix multiplications with zero floats.
+   */
+  static computeFiniteHorizonOccupancy(
+    adjacencyCounts: readonly (readonly bigint[])[],
+    horizon: bigint,
+  ): FiniteHorizonOccupancyMatrix {
+    if (horizon < 0n) {
+      throw new Error(`Horizon must be non-negative, received ${horizon.toString()}`)
+    }
+    const n = adjacencyCounts.length
+    if (n === 0) {
+      throw new Error('adjacencyCounts matrix must be non-empty')
+    }
+    const matA: bigint[][] = Array.from({ length: n }, (_, i) => {
+      const row = adjacencyCounts[i]
+      if (row === undefined || row.length !== n) {
+        throw new Error(`adjacencyCounts must be square (${n}x${n})`)
+      }
+      return row.map((v, j) => {
+        if (v < 0n) {
+          throw new Error(`adjacencyCounts entry (${i}, ${j}) must be non-negative: ${v.toString()}`)
+        }
+        return v
+      })
+    })
+
+    const identity = (): bigint[][] =>
+      Array.from({ length: n }, (_, i) => Array.from({ length: n }, (__, j) => (i === j ? 1n : 0n)))
+
+    const matAdd = (lhs: readonly (readonly bigint[])[], rhs: readonly (readonly bigint[])[]): bigint[][] =>
+      Array.from({ length: n }, (_, i) =>
+        Array.from({ length: n }, (__, j) => (lhs[i]?.[j] ?? 0n) + (rhs[i]?.[j] ?? 0n)),
+      )
+
+    const matMul = (lhs: readonly (readonly bigint[])[], rhs: readonly (readonly bigint[])[]): bigint[][] => {
+      const out: bigint[][] = Array.from({ length: n }, () => Array.from({ length: n }, () => 0n))
+      for (let i = 0; i < n; i += 1) {
+        const outRow = out[i]!
+        const lRow = lhs[i]!
+        for (let k = 0; k < n; k += 1) {
+          const lik = lRow[k] ?? 0n
+          if (lik === 0n) {
+            continue
+          }
+          const rRow = rhs[k]!
+          for (let j = 0; j < n; j += 1) {
+            outRow[j] = (outRow[j] ?? 0n) + lik * (rRow[j] ?? 0n)
+          }
+        }
+      }
+      return out
+    }
+
+    // Returns { power: A^h, sum: sum_{t=0}^h A^t } in O(n^3 log h)
+    const powerAndSum = (h: bigint): { readonly power: bigint[][]; readonly sum: bigint[][] } => {
+      if (h === 0n) {
+        return { power: identity(), sum: identity() }
+      }
+      if ((h & 1n) === 1n) {
+        const half = (h - 1n) >> 1n
+        const sub = powerAndSum(half)
+        const aHalfPlus1 = matMul(sub.power, matA)
+        const sum = matAdd(sub.sum, matMul(aHalfPlus1, sub.sum))
+        const power = matMul(aHalfPlus1, sub.power)
+        return { power, sum }
+      }
+      const prev = powerAndSum(h - 1n)
+      const power = matMul(prev.power, matA)
+      const sum = matAdd(prev.sum, power)
+      return { power, sum }
+    }
+
+    const { power, sum } = powerAndSum(horizon)
+    const frozenOccupancy = Object.freeze(sum.map(r => Object.freeze([...r])))
+    const frozenPower = Object.freeze(power.map(r => Object.freeze([...r])))
+
+    return {
+      dimension: n,
+      horizon,
+      occupancy: frozenOccupancy,
+      terminalPower: frozenPower,
+      pathCount: (fromIndex: number, targetIndex: number): bigint => {
+        if (fromIndex < 0 || fromIndex >= n || targetIndex < 0 || targetIndex >= n) {
+          throw new Error(`State index out of bounds [0, ${n - 1}]: (${fromIndex}, ${targetIndex})`)
+        }
+        return frozenOccupancy[fromIndex]?.[targetIndex] ?? 0n
+      },
+      totalPathsFrom: (fromIndex: number): bigint => {
+        if (fromIndex < 0 || fromIndex >= n) {
+          throw new Error(`State index out of bounds [0, ${n - 1}]: ${fromIndex}`)
+        }
+        let total = 0n
+        for (const c of frozenOccupancy[fromIndex] ?? []) {
+          total += c
+        }
+        return total
+      },
+      valueUnderIntegerRewards: (rewards: readonly bigint[]): readonly bigint[] => {
+        if (rewards.length !== n) {
+          throw new Error(`Reward vector length must equal ${n}, received ${rewards.length}`)
+        }
+        const out: bigint[] = []
+        for (let i = 0; i < n; i += 1) {
+          let acc = 0n
+          const row = frozenOccupancy[i] ?? []
+          for (let j = 0; j < n; j += 1) {
+            acc += (row[j] ?? 0n) * (rewards[j] ?? 0n)
+          }
+          out.push(acc)
+        }
+        return Object.freeze(out)
+      },
+    }
   }
 }

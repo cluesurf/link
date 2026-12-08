@@ -20,6 +20,10 @@
       "types": "./host/code/index.d.ts",
       "import": "./host/code/index.js"
     },
+    "./minimal-kernel": {
+      "types": "./host/code/base/minimal-kernel.d.ts",
+      "import": "./host/code/base/minimal-kernel.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -31,6 +35,50 @@
     "./autonomous-representation": {
       "types": "./host/code/base/autonomous-representation.d.ts",
       "import": "./host/code/base/autonomous-representation.js"
+    },
+    "./quasimetric": {
+      "types": "./host/code/metric/quasimetric.d.ts",
+      "import": "./host/code/metric/quasimetric.js"
+    },
+    "./portfolio": {
+      "types": "./host/code/search/portfolio.d.ts",
+      "import": "./host/code/search/portfolio.js"
+    },
+    "./world-model": {
+      "types": "./host/code/model/world-model.d.ts",
+      "import": "./host/code/model/world-model.js"
+    },
+    "./nine-system": {
+      "types": "./host/code/memory/nine-system.d.ts",
+      "import": "./host/code/memory/nine-system.js"
+    },
+    "./egraph-and-library": {
+      "types": "./host/code/abstract/egraph-and-library.d.ts",
+      "import": "./host/code/abstract/egraph-and-library.js"
+    },
+    "./protected-kernel": {
+      "types": "./host/code/recurse/protected-kernel.d.ts",
+      "import": "./host/code/recurse/protected-kernel.js"
+    },
+    "./benchmarks": {
+      "types": "./host/code/recurse/benchmarks.d.ts",
+      "import": "./host/code/recurse/benchmarks.js"
+    },
+    "./capability-ecology": {
+      "types": "./host/code/ecology/capability-ecology.d.ts",
+      "import": "./host/code/ecology/capability-ecology.js"
+    },
+    "./link-agent": {
+      "types": "./host/code/agent/link-agent.d.ts",
+      "import": "./host/code/agent/link-agent.js"
+    },
+    "./simulation": {
+      "types": "./host/code/agent/simulation.d.ts",
+      "import": "./host/code/agent/simulation.js"
+    },
+    "./multimodal-and-emotion": {
+      "types": "./host/code/agent/multimodal-and-emotion.d.ts",
+      "import": "./host/code/agent/multimodal-and-emotion.js"
     }
   },
   "files": [

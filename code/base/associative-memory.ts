@@ -1,26 +1,48 @@
 /**
- * Associative memory and reversible computation primitives:
- * - Universal Associative Operator R(q) = V sigma(K^T q)
- * - Modern Hopfield energy descent E(q) and unit gradient update q' = X softmax(beta X^T q)
+ * Pure-discrete associative memory and reversible ternary computation primitives:
+ * - Exact BigInt inner product, squared norm, and Hamming distance
+ * - Exact-integer margin-weighted discrete associative recall (ExactRatio simplex weights, zero Math.exp)
+ * - Exact-integer discrete associative Lyapunov energy & provably monotonic finite-step descent
  * - Exact order-3 reversible ternary associative embedding U_R(x, y) = (x, (y + R(x)) mod 3)
  * - Fixed-law tripartite learning s = (x, m, w) under one immutable global bijection F
  * - Coarse observation projection exposing local branching from globally deterministic dynamics
  *
- * Strictly deterministic (zero Math.random).
+ * Strictly discrete and deterministic: zero floating-point math, zero transcendental functions,
+ * zero PRNGs, zero wall-clock gating.
  */
+
+import {
+  ONE_RATIO,
+  ZERO_RATIO,
+  bigintPow,
+  makeRatio,
+  ratioAdd,
+  ratioMul,
+  type ExactRatio,
+} from './minimal-kernel'
 
 export type Trit = 0 | 1 | 2
 
-export interface AssociativeRecallResult {
-  readonly output: readonly number[]
-  readonly weights: readonly number[]
-  readonly weightSum: number
-  readonly entropy: number
+export interface DiscreteAssociativeRecallResult {
+  readonly bestIndex: number
+  readonly bestIndices: readonly number[]
+  readonly scores: readonly bigint[]
+  readonly maxScore: bigint
+  readonly margin: bigint
+  readonly weights: readonly ExactRatio[]
+  readonly weightSum: ExactRatio
+  /** Exact Simpson/Herfindahl concentration sum_mu w_mu^2 in (0, 1]; strictly increases with sharpening. */
+  readonly concentration: ExactRatio
+  readonly exactOutput: readonly bigint[]
+  readonly weightedOutput: readonly ExactRatio[]
 }
 
-export interface HopfieldTrajectory {
-  readonly states: readonly (readonly number[])[]
-  readonly energies: readonly number[]
+export interface DiscreteAssociativeTrajectory {
+  readonly states: readonly (readonly bigint[])[]
+  readonly energies: readonly bigint[]
+  readonly hammingEnergies: readonly bigint[]
+  readonly nearestPatternIndex: number
+  readonly converged: boolean
   readonly monotonicNonIncreasing: boolean
 }
 
@@ -30,145 +52,320 @@ export interface TripartiteState {
   readonly w: readonly Trit[]
 }
 
-export function dotProduct(a: readonly number[], b: readonly number[]): number {
+export function dotProduct(a: readonly bigint[], b: readonly bigint[]): bigint {
   if (a.length !== b.length) {
     throw new Error(`Dimension mismatch in dotProduct: ${a.length} vs ${b.length}`)
   }
-  let acc = 0
+  let acc = 0n
   for (let i = 0; i < a.length; i += 1) {
-    acc += (a[i] ?? 0) * (b[i] ?? 0)
+    acc += (a[i] ?? 0n) * (b[i] ?? 0n)
   }
   return acc
 }
 
-export function squaredNorm(v: readonly number[]): number {
+export function squaredNorm(v: readonly bigint[]): bigint {
   return dotProduct(v, v)
 }
 
-export function stableSoftmax(logits: readonly number[]): readonly number[] {
-  if (logits.length === 0) {
-    return []
+export function squaredDistance(a: readonly bigint[], b: readonly bigint[]): bigint {
+  if (a.length !== b.length) {
+    throw new Error(`Dimension mismatch in squaredDistance: ${a.length} vs ${b.length}`)
   }
-  let maxVal = Number.NEGATIVE_INFINITY
-  for (const x of logits) {
-    if (x > maxVal) {
-      maxVal = x
+  let acc = 0n
+  for (let i = 0; i < a.length; i += 1) {
+    const diff = (a[i] ?? 0n) - (b[i] ?? 0n)
+    acc += diff * diff
+  }
+  return acc
+}
+
+export function hammingDistance(a: readonly bigint[], b: readonly bigint[]): bigint {
+  if (a.length !== b.length) {
+    throw new Error(`Dimension mismatch in hammingDistance: ${a.length} vs ${b.length}`)
+  }
+  let count = 0n
+  for (let i = 0; i < a.length; i += 1) {
+    if ((a[i] ?? 0n) !== (b[i] ?? 0n)) {
+      count += 1n
     }
   }
-  const exps: number[] = []
-  let sum = 0
-  for (const x of logits) {
-    const e = Math.exp(x - maxVal)
-    exps.push(e)
-    sum += e
-  }
-  return exps.map(e => e / sum)
+  return count
 }
 
 /**
- * Universal Associative Operator: R(q) = V softmax(beta K^T q).
- * keys[mu] is the mu-th key column (dimension d_k); values[mu] is the mu-th value column (dimension d_v).
+ * Pure exact-integer associative recall over BigInt keys and values.
+ * Computes exact inner-product scores <k_mu, q>, exact margin (top1 - top2),
+ * and exact reduced-rational simplex weights w_mu = (s_mu - min_s + 1)^scale / Z
+ * summing identically to 1/1 with zero transcendental functions or floats.
  */
-export function universalAssociativeRecall(
-  query: readonly number[],
-  keys: readonly (readonly number[])[],
-  values: readonly (readonly number[])[],
-  beta: number,
-): AssociativeRecallResult {
+export function discreteAssociativeRecall(
+  query: readonly bigint[],
+  keys: readonly (readonly bigint[])[],
+  values: readonly (readonly bigint[])[],
+  scale: bigint = 1n,
+): DiscreteAssociativeRecallResult {
   if (keys.length === 0 || keys.length !== values.length) {
-    throw new Error(`keys and values must be non-empty with equal count`)
+    throw new Error('keys and values must be non-empty with equal count')
+  }
+  if (scale < 1n) {
+    throw new Error(`scale must be >= 1n, received ${scale.toString()}`)
   }
   const firstVal = values[0]
   if (firstVal === undefined) {
     throw new Error('values must be non-empty')
   }
-  const logits = keys.map(k => beta * dotProduct(k, query))
-  const weights = stableSoftmax(logits)
   const outDim = firstVal.length
-  const output = new Array<number>(outDim).fill(0)
 
-  let weightSum = 0
-  let entropy = 0
-  for (let mu = 0; mu < weights.length; mu += 1) {
-    const w = weights[mu] ?? 0
-    weightSum += w
-    if (w > 0) {
-      entropy -= w * Math.log(w)
+  const scores: bigint[] = []
+  let maxScore = 0n
+  let minScore = 0n
+  for (let mu = 0; mu < keys.length; mu += 1) {
+    const key = keys[mu]
+    if (key === undefined) {
+      throw new Error(`Missing key at index ${mu}`)
     }
+    const s = dotProduct(key, query)
+    scores.push(s)
+    if (mu === 0 || s > maxScore) {
+      maxScore = s
+    }
+    if (mu === 0 || s < minScore) {
+      minScore = s
+    }
+  }
+
+  const bestIndices: number[] = []
+  let secondBest: bigint | null = null
+  for (let mu = 0; mu < scores.length; mu += 1) {
+    const s = scores[mu] ?? 0n
+    if (s === maxScore) {
+      bestIndices.push(mu)
+    } else if (secondBest === null || s > secondBest) {
+      secondBest = s
+    }
+  }
+  const bestIndex = bestIndices[0] ?? 0
+  const margin =
+    bestIndices.length > 1
+      ? 0n
+      : secondBest !== null
+        ? maxScore - secondBest
+        : maxScore
+
+  const unnormalized: bigint[] = []
+  let denom = 0n
+  for (const s of scores) {
+    const shifted = s - minScore + 1n
+    const wNum = bigintPow(shifted, scale)
+    unnormalized.push(wNum)
+    denom += wNum
+  }
+
+  const weights: ExactRatio[] = []
+  let weightSum: ExactRatio = ZERO_RATIO
+  let concentration: ExactRatio = ZERO_RATIO
+  const weightedOutput: ExactRatio[] = Array.from({ length: outDim }, () => ZERO_RATIO)
+
+  for (let mu = 0; mu < unnormalized.length; mu += 1) {
+    const wNum = unnormalized[mu] ?? 0n
+    const w = makeRatio(wNum, denom)
+    weights.push(w)
+    weightSum = ratioAdd(weightSum, w)
+    concentration = ratioAdd(concentration, ratioMul(w, w))
+
     const valVec = values[mu]
     if (valVec === undefined || valVec.length !== outDim) {
       throw new Error(`Value vector dimension mismatch at index ${mu}`)
     }
     for (let j = 0; j < outDim; j += 1) {
-      output[j] = (output[j] ?? 0) + w * (valVec[j] ?? 0)
+      const term = ratioMul(w, makeRatio(valVec[j] ?? 0n, 1n))
+      weightedOutput[j] = ratioAdd(weightedOutput[j] ?? ZERO_RATIO, term)
     }
   }
 
-  return { output, weights, weightSum, entropy }
+  const exactOutput = [...(values[bestIndex] ?? [])]
+  return {
+    bestIndex,
+    bestIndices,
+    scores,
+    maxScore,
+    margin,
+    weights,
+    weightSum,
+    concentration,
+    exactOutput,
+    weightedOutput,
+  }
+}
+
+function selectNearestPatternIndex(
+  query: readonly bigint[],
+  patterns: readonly (readonly bigint[])[],
+): number {
+  if (patterns.length === 0) {
+    throw new Error('patterns must be non-empty')
+  }
+  let bestIdx = 0
+  let bestDist = squaredDistance(query, patterns[0]!)
+  let bestDot = dotProduct(query, patterns[0]!)
+  for (let i = 1; i < patterns.length; i += 1) {
+    const pat = patterns[i]!
+    const d = squaredDistance(query, pat)
+    const ip = dotProduct(query, pat)
+    if (d < bestDist || (d === bestDist && ip > bestDot)) {
+      bestDist = d
+      bestDot = ip
+      bestIdx = i
+    }
+  }
+  return bestIdx
 }
 
 /**
- * Modern Hopfield energy function:
- * E(q) = 0.5 ||q||^2 - (1 / beta) log sum_mu exp(beta x_mu^T q)
+ * Exact discrete integer Lyapunov energy:
+ * E(q, P) = min_i ||q - p_i||^2 >= 0n.
+ * Bounded below by 0n, equals 0n iff q is a stored attractor, and reduces identically
+ * to an affine shift of -max_i <p_i, q> on constant-norm bipolar/ternary attractors.
  */
-export function modernHopfieldEnergy(
-  query: readonly number[],
-  patterns: readonly (readonly number[])[],
-  beta: number,
-): number {
-  if (beta <= 0 || patterns.length === 0) {
-    throw new Error('beta must be positive and patterns non-empty')
+export function discreteAssociativeEnergy(
+  query: readonly bigint[],
+  patterns: readonly (readonly bigint[])[],
+): bigint {
+  const idx = selectNearestPatternIndex(query, patterns)
+  return squaredDistance(query, patterns[idx]!)
+}
+
+/**
+ * Exact integer negative inner-product energy -max_i <p_i, q> for bounded ternary/bipolar states.
+ */
+export function discreteNegativeInnerProductEnergy(
+  query: readonly bigint[],
+  patterns: readonly (readonly bigint[])[],
+): bigint {
+  if (patterns.length === 0) {
+    throw new Error('patterns must be non-empty')
   }
-  const scaled = patterns.map(p => beta * dotProduct(p, query))
-  let maxVal = Number.NEGATIVE_INFINITY
-  for (const s of scaled) {
-    if (s > maxVal) {
-      maxVal = s
+  let maxDot = dotProduct(patterns[0]!, query)
+  for (let i = 1; i < patterns.length; i += 1) {
+    const ip = dotProduct(patterns[i]!, query)
+    if (ip > maxDot) {
+      maxDot = ip
     }
   }
-  let sumExp = 0
-  for (const s of scaled) {
-    sumExp += Math.exp(s - maxVal)
+  return -maxDot
+}
+
+/**
+ * Exact integer Hamming mismatch energy to the nearest stored pattern: min_i d_H(q, p_i).
+ */
+export function discreteHammingEnergy(
+  query: readonly bigint[],
+  patterns: readonly (readonly bigint[])[],
+): bigint {
+  if (patterns.length === 0) {
+    throw new Error('patterns must be non-empty')
   }
-  const lse = maxVal + Math.log(sumExp)
-  return 0.5 * squaredNorm(query) - lse / beta
+  let best = hammingDistance(query, patterns[0]!)
+  for (let i = 1; i < patterns.length; i += 1) {
+    const h = hammingDistance(query, patterns[i]!)
+    if (h < best) {
+      best = h
+    }
+  }
+  return best
 }
 
-export function modernHopfieldStep(
-  query: readonly number[],
-  patterns: readonly (readonly number[])[],
-  beta: number,
-): readonly number[] {
-  return universalAssociativeRecall(query, patterns, patterns, beta).output
+/**
+ * Single exact integer descent step toward the nearest stored attractor p_{i*}:
+ * moves each disagreeing coordinate by sign(p_{i*, j} - q_j) in {-1n, 0n, +1n}.
+ * Provably satisfies E(q', P) < E(q, P) strictly whenever q is not already an attractor.
+ */
+export function discreteAssociativeStep(
+  query: readonly bigint[],
+  patterns: readonly (readonly bigint[])[],
+): { readonly nextState: readonly bigint[]; readonly nearestPatternIndex: number } {
+  const idx = selectNearestPatternIndex(query, patterns)
+  const target = patterns[idx]!
+  const nextState: bigint[] = []
+  for (let j = 0; j < query.length; j += 1) {
+    const qj = query[j] ?? 0n
+    const tj = target[j] ?? 0n
+    if (qj < tj) {
+      nextState.push(qj + 1n)
+    } else if (qj > tj) {
+      nextState.push(qj - 1n)
+    } else {
+      nextState.push(qj)
+    }
+  }
+  return { nextState, nearestPatternIndex: idx }
 }
 
-export function runModernHopfieldDescent(
-  initialQuery: readonly number[],
-  patterns: readonly (readonly number[])[],
-  beta: number,
-  steps: number,
-): HopfieldTrajectory {
-  const states: (readonly number[])[] = [[...initialQuery]]
-  const energies: number[] = [modernHopfieldEnergy(initialQuery, patterns, beta)]
-  let cur = initialQuery
+/**
+ * Exact integer iterative associative descent with provably monotonic non-increasing
+ * Lyapunov energy (energy_{t+1} <= energy_t) converging in finite integer steps.
+ */
+export function runDiscreteAssociativeDescent(
+  initialQuery: readonly bigint[],
+  patterns: readonly (readonly bigint[])[],
+  maxSteps: bigint = 64n,
+): DiscreteAssociativeTrajectory {
+  if (patterns.length === 0) {
+    throw new Error('patterns must be non-empty')
+  }
+  if (maxSteps < 0n) {
+    throw new Error(`maxSteps must be non-negative, received ${maxSteps.toString()}`)
+  }
+  const states: (readonly bigint[])[] = [[...initialQuery]]
+  const energies: bigint[] = [discreteAssociativeEnergy(initialQuery, patterns)]
+  const hammingEnergies: bigint[] = [discreteHammingEnergy(initialQuery, patterns)]
+  let cur: readonly bigint[] = initialQuery
   let monotonicNonIncreasing = true
+  let nearestIdx = selectNearestPatternIndex(cur, patterns)
 
-  for (let t = 0; t < steps; t += 1) {
-    const next = modernHopfieldStep(cur, patterns, beta)
-    const nextE = modernHopfieldEnergy(next, patterns, beta)
-    const prevE = energies[energies.length - 1] ?? Number.POSITIVE_INFINITY
-    if (nextE > prevE + 1e-11) {
+  for (let step = 0n; step < maxSteps; step += 1n) {
+    const prevE = energies[energies.length - 1] ?? 0n
+    if (prevE === 0n) {
+      break
+    }
+    const { nextState, nearestPatternIndex } = discreteAssociativeStep(cur, patterns)
+    nearestIdx = nearestPatternIndex
+    const nextE = discreteAssociativeEnergy(nextState, patterns)
+    const nextH = discreteHammingEnergy(nextState, patterns)
+    if (nextE > prevE) {
       monotonicNonIncreasing = false
     }
-    states.push(next)
+    states.push(nextState)
     energies.push(nextE)
-    cur = next
+    hammingEnergies.push(nextH)
+    cur = nextState
   }
 
-  return { states, energies, monotonicNonIncreasing }
+  const finalE = energies[energies.length - 1] ?? 0n
+  return {
+    states,
+    energies,
+    hammingEnergies,
+    nearestPatternIndex: nearestIdx,
+    converged: finalE === 0n,
+    monotonicNonIncreasing,
+  }
 }
 
-export function toTrit(n: number): Trit {
+export function toTrit(n: number | bigint): Trit {
+  if (typeof n === 'bigint') {
+    const r = ((n % 3n) + 3n) % 3n
+    if (r === 0n) {
+      return 0
+    }
+    if (r === 1n) {
+      return 1
+    }
+    return 2
+  }
+  if (!Number.isInteger(n)) {
+    throw new Error(`toTrit requires an integer, received ${n}`)
+  }
   const r = ((n % 3) + 3) % 3
   return r as Trit
 }
@@ -194,27 +391,42 @@ export function mod3Mul(a: Trit, b: Trit): Trit {
 export class ReversibleTernaryEmbedding {
   constructor(private readonly retrievalMap: (x: readonly Trit[]) => readonly Trit[]) {}
 
-  forward(x: readonly Trit[], y: readonly Trit[]): { x: readonly Trit[]; y: readonly Trit[] } {
+  forward(x: readonly Trit[], y: readonly Trit[]): { readonly x: readonly Trit[]; readonly y: readonly Trit[] } {
     const r = this.retrievalMap(x)
     if (r.length !== y.length) {
-      throw new Error(`Target register dimension ${y.length} does not match R(x) dimension ${r.length}`)
+      throw new Error(
+        `Target register dimension ${y.length} does not match R(x) dimension ${r.length}`,
+      )
     }
     const yNext = y.map((yi, idx) => mod3Add(yi, r[idx] ?? 0))
     return { x: [...x], y: yNext }
   }
 
-  inverse(x: readonly Trit[], y: readonly Trit[]): { x: readonly Trit[]; y: readonly Trit[] } {
+  inverse(x: readonly Trit[], y: readonly Trit[]): { readonly x: readonly Trit[]; readonly y: readonly Trit[] } {
     const r = this.retrievalMap(x)
     if (r.length !== y.length) {
-      throw new Error(`Target register dimension ${y.length} does not match R(x) dimension ${r.length}`)
+      throw new Error(
+        `Target register dimension ${y.length} does not match R(x) dimension ${r.length}`,
+      )
     }
     const yPrev = y.map((yi, idx) => mod3Sub(yi, r[idx] ?? 0))
     return { x: [...x], y: yPrev }
   }
 
-  applyPower(x: readonly Trit[], y: readonly Trit[], power: number): { x: readonly Trit[]; y: readonly Trit[] } {
-    let cur = { x: [...x] as readonly Trit[], y: [...y] as readonly Trit[] }
-    for (let k = 0; k < power; k += 1) {
+  applyPower(
+    x: readonly Trit[],
+    y: readonly Trit[],
+    power: number | bigint,
+  ): { readonly x: readonly Trit[]; readonly y: readonly Trit[] } {
+    const steps = typeof power === 'bigint' ? power : BigInt(power)
+    if (steps < 0n) {
+      throw new Error(`Power must be non-negative, received ${steps.toString()}`)
+    }
+    let cur: { readonly x: readonly Trit[]; readonly y: readonly Trit[] } = {
+      x: [...x],
+      y: [...y],
+    }
+    for (let k = 0n; k < steps; k += 1n) {
       cur = this.forward(cur.x, cur.y)
     }
     return cur
@@ -280,17 +492,19 @@ export class FixedLawTripartiteSystem {
     return { x: xPrev, m: mPrev, w: wPrev }
   }
 
-  rollout(initial: TripartiteState, steps: number): TripartiteState {
+  rollout(initial: TripartiteState, steps: number | bigint): TripartiteState {
+    const count = typeof steps === 'bigint' ? steps : BigInt(steps)
     let cur = initial
-    for (let t = 0; t < steps; t += 1) {
+    for (let t = 0n; t < count; t += 1n) {
       cur = this.step(cur)
     }
     return cur
   }
 
-  rewind(finalState: TripartiteState, steps: number): TripartiteState {
+  rewind(finalState: TripartiteState, steps: number | bigint): TripartiteState {
+    const count = typeof steps === 'bigint' ? steps : BigInt(steps)
     let cur = finalState
-    for (let t = 0; t < steps; t += 1) {
+    for (let t = 0n; t < count; t += 1n) {
       cur = this.stepInverse(cur)
     }
     return cur
@@ -316,3 +530,5 @@ export function statesEqual(a: TripartiteState, b: TripartiteState): boolean {
 export function observeCoarseWorkingState(state: TripartiteState): string {
   return state.x.join(',')
 }
+
+export { ONE_RATIO }

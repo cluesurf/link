@@ -88,7 +88,7 @@ Reusing a static `F_eval` across adaptive proposals leaks bits even when candida
 
 | Milestone | Target System | Concrete Deliverable |
 | --- | --- | --- |
-| **Foundation** | Base v2 formal core | Constructive Lean `4.35.0` proofs (`0 Classical.choice`), pure-discrete TS base, multi-threaded Rust + validated 2D-dispatched WGSL kernels, and honest equal-budget benchmarks |
+| **Foundation** | Base v2 formal base | Constructive Lean `4.35.0` proofs (`0 Classical.choice`), pure-discrete TS base, multi-threaded Rust + validated 2D-dispatched WGSL kernels, and equal-budget benchmarks |
 | **Native GPU Engine** | Rust `wgpu` crate | Cross-platform Metal/Vulkan/DX12/WebGPU runtime executing `[N][K]` forward/reverse landmarks, sparse CSR Spohn ranked beliefs, and tiled Bitmask Pareto with bit-exact CPU parity at `N = 10^5..10^6` |
 | **Code and Proof AI** | `Link-Coder` and `Link-Prover` | Real `V_0`/`V_1` oracles (`lake`, `cargo`, `tsc`, test suites) wired into AST `P_DSL` CEGAR, bounded integer E-Graphs, and 2-competitive Ski-Rental combinators + content-addressed `.link` bundles |
 | **Multimodal Control** | `Link-Sense` | Discrete integer vision, audio, and UI `Event` streams wired into factored equivariant quotients, Spohn ranked beliefs, contingent active sensing, and the Two Kernel Control Laws |

@@ -101,7 +101,7 @@ interface CombinatorEntry {
   readonly id: string
   readonly params: readonly string[]       // parameterized / recursive slots
   readonly bodyIr: readonly string[]       // pure data-encoded AST IR
-  readonly execCost: bigint                // honest primitive execution cost
+  readonly execCost: bigint                // exact primitive execution cost
   readonly kraftBits: bigint               // integer prefix-free Kraft length
   readonly uses: bigint                    // verified empirical use count
   readonly seenTasks: bigint               // total corpus tasks seen (for p_use)
@@ -176,7 +176,7 @@ Self-application lifts the identical discrete machinery onto `S_meta` with zero 
 3. **Deterministic Co-Evolution (`G(θ)`)**: Enumerates independently admissible challenges from bounded grid `Θ_B` (zero random seeds) into `F_train`, selecting separating challenges (`0 < passCount(P) < |ℱ_front|`) minimizing exact integer imbalance `|2 · passCount(P) − |ℱ_front||`. Held-out `F_eval` remains strictly untouched.
 4. **Exact Integer `do`-Ablation Audit**: Before archiving any discovered capability `k`, runs controlled knockout `Δ_ko = solved(do(k = 1)) − solved(do(k = 0))` and unseen-domain knock-in `Δ_xfer`, discarding spurious passengers (`Δ_ko ≤ 0`).
 
-## 6. Honest Equal-Budget Baselines and Formal Invariants
+## 6. Equal-Budget Baselines and Formal Invariants
 
 Every experimental evaluation compares `LinkAgent` against domain-agnostic, equal-budget baselines given identical training budgets and identical step meters:
 

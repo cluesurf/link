@@ -50,7 +50,7 @@ Intelligence growth is tracked across five measurable discrete compressions:
 
 ## 4. Machine-Checked Formal Invariants
 
-Core mathematical guarantees are verified in pure constructive Lean `4.35.0` (`0 sorry`, `0 Classical.choice`, `0` custom axioms) under `code/proof/Link/`:
+Foundational mathematical guarantees are verified in pure constructive Lean `4.35.0` (`0 sorry`, `0 Classical.choice`, `0` custom axioms) under `code/proof/Link/`:
 
 1. Exact Lawvere-Yoneda `Cost.monus` adjunction, `L_1` Zero-Curl Obstruction, and Tropical `L_∞` universality plus the `C_n` `k · ⌊D⌋ ≥ n` lower bound.
 2. Spohn cost-ranked belief non-collapse, `Pow(S)` recovery at `{0, ∞}`, contingent policy tree soundness, and the Adversarial Determinism Minimax Obstruction.

@@ -22,7 +22,7 @@ with five exact discrete fields:
 
 ### Definition 2 (Capability Library and Acyclic Composition Closure)
 
-A capability library `K` is a finite set of verified capabilities forming an acyclic dependency DAG obeying the exact integer prefix-free Kraft constraint `Σ_{e ∈ K} 2^{W_bits − ℓ(e)} + 2^{W_bits − ℓ(⊥)} ≤ 2^{W_bits}`. A composite capability `k_c` invokes verified constituents while preserving honest primitive execution cost (`C_exec` sums constituent primitive work) and shortening search depth and description length `DL_K`.
+A capability library `K` is a finite set of verified capabilities forming an acyclic dependency DAG obeying the exact integer prefix-free Kraft constraint `Σ_{e ∈ K} 2^{W_bits − ℓ(e)} + 2^{W_bits − ℓ(⊥)} ≤ 2^{W_bits}`. A composite capability `k_c` invokes verified constituents while preserving true primitive execution cost (`C_exec` sums constituent primitive work) and shortening search depth and description length `DL_K`.
 
 ### Definition 3 (Resource-Bounded Discovery Reach)
 

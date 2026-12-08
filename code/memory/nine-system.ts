@@ -1,15 +1,39 @@
 /**
- * Nine-System Associative and Structural Memory Architecture for @cluesurf/link:
- * - ModernHopfieldMemory: exact continuous energy-minimization recall xi_new = X softmax(beta X^T xi)
- * - TernaryVsa: deterministic balanced ternary {-1, 0, +1}^D Vector Symbolic Architecture
- * - NineSystemMemory: sensory, working, episodic, semantic, procedural, predictive,
- *   problem, failure (counterexample-preserving), and metacognitive stores
- * - Structural case-based retrieval R(k, P) and wake-sleep consolidation
+ * Pure-Discrete Ternary VSA, Exact-Integer Associative Memory, and
+ * Nine-System Witness Memory Architecture for @cluesurf/link.
  *
- * Zero external dependencies. Strictly deterministic across every execution.
+ * Strictly discrete, 100% deterministic, zero floating-point arithmetic,
+ * zero random numbers, and zero wall-clock gating.
  */
 
-export type BalancedTrit = -1 | 0 | 1
+import {
+  INF_COST,
+  ONE_RATIO,
+  StateQuotient,
+  ZERO_COST,
+  ZERO_RATIO,
+  bigintAbs,
+  bigintPow,
+  costEq,
+  costLt,
+  finiteCost,
+  isFiniteCost,
+  makeRatio,
+  ratioAdd,
+  ratioCmp,
+  ratioDiv,
+  ratioGe,
+  ratioLe,
+  ratioLt,
+  ratioMax,
+  ratioMin,
+  ratioMul,
+  ratioSub,
+  type DiscreteCost,
+  type ExactRatio,
+} from '../base/minimal-kernel'
+
+export type BalancedTrit = -1n | 0n | 1n
 
 export type MemorySystemKind =
   | 'sensory'
@@ -23,437 +47,256 @@ export type MemorySystemKind =
   | 'metacognitive'
 
 // ============================================================================
-// Deterministic Math and Hashing Primitives
+// Pure-BigInt Vector, Rational, and Algebraic Finite-Field Primitives
 // ============================================================================
 
-function dot(a: readonly number[], b: readonly number[]): number {
+export function dotBigInt(a: readonly bigint[], b: readonly bigint[]): bigint {
   if (a.length !== b.length) {
     throw new Error(`Vector dimension mismatch: ${a.length} vs ${b.length}`)
   }
-  let acc = 0
+  let acc = 0n
   for (let i = 0; i < a.length; i += 1) {
-    acc += (a[i] ?? 0) * (b[i] ?? 0)
+    acc += (a[i] ?? 0n) * (b[i] ?? 0n)
   }
   return acc
 }
 
-function l2Norm(v: readonly number[]): number {
-  return Math.sqrt(dot(v, v))
+export function squaredNormBigInt(v: readonly bigint[]): bigint {
+  return dotBigInt(v, v)
 }
 
-function l2Distance(a: readonly number[], b: readonly number[]): number {
+export function squaredL2BigInt(a: readonly bigint[], b: readonly bigint[]): bigint {
   if (a.length !== b.length) {
     throw new Error(`Vector dimension mismatch: ${a.length} vs ${b.length}`)
   }
-  let acc = 0
+  let acc = 0n
   for (let i = 0; i < a.length; i += 1) {
-    const d = (a[i] ?? 0) - (b[i] ?? 0)
-    acc += d * d
+    const diff = (a[i] ?? 0n) - (b[i] ?? 0n)
+    acc += diff * diff
   }
-  return Math.sqrt(acc)
+  return acc
 }
 
-function cosineSimilarityVec(a: readonly number[], b: readonly number[]): number {
-  if (a.length === 0 || a.length !== b.length) {
-    return 0
+export function hammingAgreementBigInt(a: readonly bigint[], b: readonly bigint[]): bigint {
+  if (a.length !== b.length) {
+    throw new Error(`Vector dimension mismatch: ${a.length} vs ${b.length}`)
   }
-  const na = l2Norm(a)
-  const nb = l2Norm(b)
-  if (na <= 1e-12 || nb <= 1e-12) {
-    return 0
-  }
-  return dot(a, b) / (na * nb)
-}
-
-function stableSoftmax(logits: readonly number[]): number[] {
-  if (logits.length === 0) {
-    return []
-  }
-  let maxVal = Number.NEGATIVE_INFINITY
-  for (const x of logits) {
-    if (x > maxVal) {
-      maxVal = x
+  let matches = 0n
+  for (let i = 0; i < a.length; i += 1) {
+    if ((a[i] ?? 0n) === (b[i] ?? 0n)) {
+      matches += 1n
     }
   }
-  const exps = new Array<number>(logits.length)
-  let sum = 0
-  for (let i = 0; i < logits.length; i += 1) {
-    const e = Math.exp((logits[i] ?? 0) - maxVal)
-    exps[i] = e
-    sum += e
-  }
-  const denom = sum > 0 ? sum : 1
-  return exps.map(e => e / denom)
+  return matches
 }
 
-function canonicalKeyDigestHex(text: string): string {
-  let h1 = 17
-  let h2 = 31
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text.charCodeAt(i)
-    h1 = (h1 * 131 + ch + i + 1) % 2147483647
-    h2 = (h2 * 257 + ch * 3 + i + 7) % 2147483647
-  }
-  return `${h1.toString(16)}_${h2.toString(16)}`
+export function hammingDistanceBigInt(a: readonly bigint[], b: readonly bigint[]): bigint {
+  return BigInt(a.length) - hammingAgreementBigInt(a, b)
 }
 
-function isPrimeInt(n: number): boolean {
-  if (n < 2) {
+/**
+ * Exact non-negative squared cosine similarity dot(a, b)^2 / (||a||^2 * ||b||^2) over Q.
+ * Eliminates square roots completely while remaining algebraically exact.
+ */
+export function exactCosineSquaredRatio(a: readonly bigint[], b: readonly bigint[]): ExactRatio {
+  if (a.length === 0 || a.length !== b.length) {
+    return ZERO_RATIO
+  }
+  const na = squaredNormBigInt(a)
+  const nb = squaredNormBigInt(b)
+  if (na === 0n || nb === 0n) {
+    return ZERO_RATIO
+  }
+  const d = dotBigInt(a, b)
+  return makeRatio(d * d, na * nb)
+}
+
+/**
+ * Signed order-preserving cosine-squared similarity:
+ *   sign(dot(a, b)) * dot(a, b)^2 / (||a||^2 * ||b||^2) in [-1, 1].
+ * Strictly monotonic with continuous cosine similarity on [-1, 1] using zero roots.
+ */
+export function signedCosineSquaredRatio(a: readonly bigint[], b: readonly bigint[]): ExactRatio {
+  if (a.length === 0 || a.length !== b.length) {
+    return ZERO_RATIO
+  }
+  const na = squaredNormBigInt(a)
+  const nb = squaredNormBigInt(b)
+  if (na === 0n || nb === 0n) {
+    return ZERO_RATIO
+  }
+  const d = dotBigInt(a, b)
+  if (d === 0n) {
+    return ZERO_RATIO
+  }
+  const sign = d < 0n ? -1n : 1n
+  return makeRatio(sign * d * d, na * nb)
+}
+
+/** Deterministic nearest-integer division (ties round away from zero symmetrically). */
+function roundNearestBigIntDiv(num: bigint, den: bigint): bigint {
+  if (den <= 0n) {
+    throw new Error(`Denominator must be positive, received ${den.toString()}`)
+  }
+  if (num >= 0n) {
+    return (num + (den >> 1n)) / den
+  }
+  return -((-num + (den >> 1n)) / den)
+}
+
+function vectorsEqualBigInt(a: readonly bigint[], b: readonly bigint[]): boolean {
+  if (a.length !== b.length) {
     return false
   }
-  if (n === 2 || n === 3) {
-    return true
-  }
-  if (n % 2 === 0 || n % 3 === 0) {
-    return false
-  }
-  for (let f = 5; f * f <= n; f += 6) {
-    if (n % f === 0 || n % (f + 2) === 0) {
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
       return false
     }
   }
   return true
 }
 
-function nextPrimeAtLeast(n: number): number {
-  let cand = Math.max(17, n % 2 === 0 ? n + 1 : n)
-  while (!isPrimeInt(cand)) {
-    cand += 2
+function canonicalKeyDigestHex(text: string): string {
+  let h1 = 17n
+  let h2 = 31n
+  const mod = 2147483647n
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = BigInt(text.charCodeAt(i))
+    const bi = BigInt(i)
+    h1 = (h1 * 131n + ch + bi + 1n) % mod
+    h2 = (h2 * 257n + ch * 3n + bi + 7n) % mod
+  }
+  return `${h1.toString(16)}_${h2.toString(16)}`
+}
+
+function isPrimeBigInt(n: bigint): boolean {
+  if (n < 2n) {
+    return false
+  }
+  if (n === 2n || n === 3n) {
+    return true
+  }
+  if (n % 2n === 0n || n % 3n === 0n) {
+    return false
+  }
+  for (let f = 5n; f * f <= n; f += 6n) {
+    if (n % f === 0n || n % (f + 2n) === 0n) {
+      return false
+    }
+  }
+  return true
+}
+
+function nextPrimeAtLeastBigInt(n: bigint): bigint {
+  let cand = n < 17n ? 17n : n % 2n === 0n ? n + 1n : n
+  while (!isPrimeBigInt(cand)) {
+    cand += 2n
   }
   return cand
 }
 
-function buildLegendreTable(prime: number): Int8Array {
-  const table = new Int8Array(prime)
-  table.fill(-1)
-  table[0] = 1
-  const half = (prime - 1) >> 1
-  const bigP = BigInt(prime)
-  for (let x = 1; x <= half; x += 1) {
-    const sq = Number((BigInt(x) * BigInt(x)) % bigP)
-    table[sq] = 1
+function buildLegendreTableBigInt(prime: bigint): readonly BalancedTrit[] {
+  const pNum = Number(prime)
+  const table: BalancedTrit[] = Array.from({ length: pNum }, () => -1n)
+  table[0] = 1n
+  const half = (prime - 1n) >> 1n
+  for (let x = 1n; x <= half; x += 1n) {
+    const sq = Number((x * x) % prime)
+    table[sq] = 1n
   }
   return table
 }
 
-// ============================================================================
-// Modern Hopfield Network (Ramsauer et al. Continuous Energy Minimization)
-// ============================================================================
-
-export interface HopfieldStoredPattern {
-  readonly id: string
-  readonly vector: readonly number[]
-  readonly label: string
+function maxBigInt(a: bigint, b: bigint): bigint {
+  return a >= b ? a : b
 }
 
-export interface HopfieldStepResult {
-  readonly state: readonly number[]
-  readonly weights: readonly number[]
-  readonly energy: number
-  readonly entropy: number
-  readonly topIndex: number
-  readonly topId: string
-  readonly topWeight: number
+function minInt(a: number, b: number): number {
+  return a <= b ? a : b
 }
 
-export interface HopfieldRetrievalOptions {
-  readonly beta?: number
-  readonly maxSteps?: number
-  readonly tolerance?: number
-}
-
-export interface HopfieldRetrievalResult {
-  readonly retrievedVector: readonly number[]
-  readonly matchedId: string
-  readonly matchedLabel: string
-  readonly matchedVector: readonly number[]
-  readonly weights: readonly number[]
-  readonly topWeight: number
-  readonly secondWeight: number
-  readonly separationMargin: number
-  readonly cosineSimilarity: number
-  readonly l2Error: number
-  readonly steps: number
-  readonly energies: readonly number[]
-  readonly energyMonotonic: boolean
-}
-
-/**
- * Continuous Modern Hopfield Memory implementing exact concave-convex energy minimization:
- *   E(xi) = 0.5 ||xi||^2 - (1 / beta) log sum_mu exp(beta x_mu^T xi) + (1 / beta) log P + 0.5 M^2
- *   xi_new = X softmax(beta X^T xi)
- */
-export class ModernHopfieldMemory {
-  private readonly entries: HopfieldStoredPattern[] = []
-  private readonly idToIndex = new Map<string, number>()
-  private dimension: number | null = null
-  private maxPatternNorm = 0
-
-  constructor(private readonly defaultBeta = 8.0) {
-    if (defaultBeta <= 0 || !Number.isFinite(defaultBeta)) {
-      throw new Error(`defaultBeta must be positive and finite, received ${defaultBeta}`)
-    }
-  }
-
-  get size(): number {
-    return this.entries.length
-  }
-
-  get patternDimension(): number {
-    return this.dimension ?? 0
-  }
-
-  patterns(): readonly HopfieldStoredPattern[] {
-    return this.entries
-  }
-
-  clear(): void {
-    this.entries.length = 0
-    this.idToIndex.clear()
-    this.dimension = null
-    this.maxPatternNorm = 0
-  }
-
-  store(id: string, vector: readonly number[], label = id): void {
-    if (vector.length === 0) {
-      throw new Error('Cannot store empty pattern in ModernHopfieldMemory')
-    }
-    if (this.dimension === null) {
-      this.dimension = vector.length
-    } else if (vector.length !== this.dimension) {
-      throw new Error(`Pattern dimension mismatch: expected ${this.dimension}, received ${vector.length}`)
-    }
-    const copy = [...vector]
-    const norm = l2Norm(copy)
-    const entry: HopfieldStoredPattern = { id, vector: copy, label }
-    const existingIdx = this.idToIndex.get(id)
-    if (existingIdx !== undefined) {
-      this.entries[existingIdx] = entry
-      this.recomputeMaxNorm()
-    } else {
-      this.idToIndex.set(id, this.entries.length)
-      this.entries.push(entry)
-      if (norm > this.maxPatternNorm) {
-        this.maxPatternNorm = norm
-      }
-    }
-  }
-
-  storeMany(items: readonly HopfieldStoredPattern[]): void {
-    for (const item of items) {
-      this.store(item.id, item.vector, item.label)
-    }
-  }
-
-  private recomputeMaxNorm(): void {
-    let m = 0
-    for (const e of this.entries) {
-      const n = l2Norm(e.vector)
-      if (n > m) {
-        m = n
-      }
-    }
-    this.maxPatternNorm = m
-  }
-
-  energy(query: readonly number[], beta = this.defaultBeta): number {
-    if (this.entries.length === 0) {
-      throw new Error('Cannot evaluate energy on an empty ModernHopfieldMemory')
-    }
-    if (beta <= 0 || !Number.isFinite(beta)) {
-      throw new Error(`Inverse temperature beta must be positive and finite, received ${beta}`)
-    }
-    const scaled = this.entries.map(e => beta * dot(e.vector, query))
-    let maxVal = Number.NEGATIVE_INFINITY
-    for (const s of scaled) {
-      if (s > maxVal) {
-        maxVal = s
-      }
-    }
-    let sumExp = 0
-    for (const s of scaled) {
-      sumExp += Math.exp(s - maxVal)
-    }
-    const lse = maxVal + Math.log(sumExp)
-    const constantTerm = Math.log(this.entries.length) / beta + 0.5 * this.maxPatternNorm * this.maxPatternNorm
-    return 0.5 * dot(query, query) - lse / beta + constantTerm
-  }
-
-  step(query: readonly number[], beta = this.defaultBeta): HopfieldStepResult {
-    if (this.entries.length === 0 || this.dimension === null) {
-      throw new Error('Cannot execute update step on an empty ModernHopfieldMemory')
-    }
-    if (query.length !== this.dimension) {
-      throw new Error(`Query dimension ${query.length} does not match stored dimension ${this.dimension}`)
-    }
-    const logits = this.entries.map(e => beta * dot(e.vector, query))
-    const weights = stableSoftmax(logits)
-
-    const next = new Array<number>(this.dimension).fill(0)
-    let entropy = 0
-    let topIndex = 0
-    let topWeight = -1
-
-    for (let mu = 0; mu < this.entries.length; mu += 1) {
-      const w = weights[mu] ?? 0
-      if (w > topWeight) {
-        topWeight = w
-        topIndex = mu
-      }
-      if (w > 1e-15) {
-        entropy -= w * Math.log(w)
-      }
-      const vec = this.entries[mu]?.vector
-      if (vec === undefined) {
-        continue
-      }
-      for (let j = 0; j < this.dimension; j += 1) {
-        next[j] = (next[j] ?? 0) + w * (vec[j] ?? 0)
-      }
-    }
-
-    const topEntry = this.entries[topIndex]
-    return {
-      state: next,
-      weights,
-      energy: this.energy(next, beta),
-      entropy,
-      topIndex,
-      topId: topEntry?.id ?? '',
-      topWeight,
-    }
-  }
-
-  retrieve(cue: readonly number[], options: HopfieldRetrievalOptions = {}): HopfieldRetrievalResult {
-    if (this.entries.length === 0 || this.dimension === null) {
-      throw new Error('Cannot retrieve from an empty ModernHopfieldMemory')
-    }
-    const beta = options.beta ?? this.defaultBeta
-    const maxSteps = Math.max(1, options.maxSteps ?? 12)
-    const tolerance = options.tolerance ?? 1e-9
-
-    let cur: readonly number[] = [...cue]
-    const energies: number[] = [this.energy(cur, beta)]
-    let energyMonotonic = true
-    let lastStep = this.step(cur, beta)
-    let steps = 0
-
-    for (let s = 1; s <= maxSteps; s += 1) {
-      steps = s
-      lastStep = this.step(cur, beta)
-      const prevE = energies[energies.length - 1] ?? Number.POSITIVE_INFINITY
-      if (lastStep.energy > prevE + 1e-10) {
-        energyMonotonic = false
-      }
-      energies.push(lastStep.energy)
-      const delta = l2Distance(cur, lastStep.state)
-      cur = lastStep.state
-      if (delta <= tolerance) {
-        break
-      }
-    }
-
-    const matched = this.entries[lastStep.topIndex]
-    if (matched === undefined) {
-      throw new Error('Hopfield retrieval failed to identify a matched pattern')
-    }
-
-    const sortedWeights = [...lastStep.weights].sort((a, b) => b - a)
-    const topWeight = sortedWeights[0] ?? 0
-    const secondWeight = sortedWeights[1] ?? 0
-
-    return {
-      retrievedVector: cur,
-      matchedId: matched.id,
-      matchedLabel: matched.label,
-      matchedVector: matched.vector,
-      weights: lastStep.weights,
-      topWeight,
-      secondWeight,
-      separationMargin: topWeight - secondWeight,
-      cosineSimilarity: cosineSimilarityVec(cur, matched.vector),
-      l2Error: l2Distance(cur, matched.vector),
-      steps,
-      energies,
-      energyMonotonic,
-    }
-  }
+function maxInt(a: number, b: number): number {
+  return a >= b ? a : b
 }
 
 // ============================================================================
-// Balanced Ternary Vector Symbolic Architecture {-1, 0, +1}^D
+// 1. Balanced Ternary Vector Symbolic Architecture {-1n, 0n, 1n}^D
 // ============================================================================
 
 export interface VsaQueryMatch {
   readonly name: string
-  readonly cosineSimilarity: number
-  readonly dotSimilarity: number
+  readonly dotBigInt: bigint
+  readonly hammingAgreement: bigint
+  readonly cosineSquaredRatio: ExactRatio
+  readonly signedCosineSquaredRatio: ExactRatio
 }
 
 export interface VsaQueryResult {
   readonly bestMatch: VsaQueryMatch | null
-  readonly separationMargin: number
+  readonly separationMargin: ExactRatio
+  readonly dotMargin: bigint
   readonly matches: readonly VsaQueryMatch[]
 }
 
-function balancedToMod3(t: BalancedTrit): 0 | 1 | 2 {
-  if (t === 1) {
-    return 1
+function balancedToMod3(t: BalancedTrit): 0n | 1n | 2n {
+  if (t === 1n) {
+    return 1n
   }
-  if (t === -1) {
-    return 2
+  if (t === -1n) {
+    return 2n
   }
-  return 0
+  return 0n
 }
 
-function mod3ToBalanced(m: number): BalancedTrit {
-  const r = ((m % 3) + 3) % 3
-  if (r === 1) {
-    return 1
+function mod3ToBalanced(m: bigint): BalancedTrit {
+  const r = ((m % 3n) + 3n) % 3n
+  if (r === 1n) {
+    return 1n
   }
-  if (r === 2) {
-    return -1
+  if (r === 2n) {
+    return -1n
   }
-  return 0
+  return 0n
 }
 
 /**
- * Deterministic balanced ternary Vector Symbolic Architecture over {-1, 0, +1}^D:
- * - Atomic symbols generated algebraically via finite-field Legendre cubic characters
- *   over F_p (Weil character-sum quasi-orthogonality under dot, bind, and cyclic permute; zero PRNG)
- * - Exact multiplicative bind / unbind (distributing over ternary bundle)
- * - Exact modular Z_3 bindModular / unbindModular (bijective even with zeros)
- * - Unbiased symmetric ternary threshold bundle producing {-1, 0, +1}^D
- * - Exact cyclic permutation permute / inversePermute for ordered sequences
+ * Pure-BigInt Deterministic Balanced Ternary Vector Symbolic Architecture over {-1n, 0n, 1n}^D:
+ * - Atomic symbols generated algebraically via finite-field Legendre cubic characters over F_p.
+ * - Exact multiplicative bind / unbind (distributive over bundle, self-inverse on dense roles).
+ * - Exact bijective Z_3 modular bindModular / unbindModular (lossless even on sparse vectors).
+ * - Unbiased symmetric ternary threshold bundle into {-1n, 0n, 1n}^D.
+ * - Exact cyclic permute / unpermute for ordered sequences.
+ * - Exact bigint dotBigInt, hammingAgreement, and exactCosineSquaredRatio over Q.
  */
 export class TernaryVsa {
   readonly dimension: number
-  private readonly seed: number
-  private readonly fieldPrime: number
-  private readonly legendreTable: Int8Array
+  private readonly seed: bigint
+  private readonly fieldPrime: bigint
+  private readonly legendreTable: readonly BalancedTrit[]
   private readonly codebook = new Map<string, readonly BalancedTrit[]>()
 
-  constructor(dimension = 1024, seed = 202607) {
+  constructor(dimension = 1024, seed: bigint = 202607n) {
     if (dimension < 16 || !Number.isInteger(dimension)) {
       throw new Error(`TernaryVsa dimension must be an integer >= 16, received ${dimension}`)
     }
     this.dimension = dimension
-    this.seed = Math.abs(Math.trunc(seed))
-    this.fieldPrime = nextPrimeAtLeast(dimension)
-    this.legendreTable = buildLegendreTable(this.fieldPrime)
+    this.seed = bigintAbs(seed)
+    this.fieldPrime = nextPrimeAtLeastBigInt(BigInt(dimension))
+    this.legendreTable = buildLegendreTableBigInt(this.fieldPrime)
   }
 
-  private symbolPolyCoeffs(tag: string): readonly [number, number, number] {
+  private symbolPolyCoeffs(tag: string): readonly [bigint, bigint, bigint] {
     const p = this.fieldPrime
     const seedMod = this.seed % p
-    let b = (1 + seedMod) % p
-    let c = (3 + seedMod * 7) % p
-    let d = (5 + seedMod * 13) % p
+    let b = (1n + seedMod) % p
+    let c = (3n + seedMod * 7n) % p
+    let d = (5n + seedMod * 13n) % p
     for (let i = 0; i < tag.length; i += 1) {
-      const ch = tag.charCodeAt(i)
-      b = (b * 131 + ch + i + 1) % p
-      c = (c * 257 + ch * (i + 3) + 7) % p
-      d = (d * 521 + ch * (i + 5) + 19) % p
+      const ch = BigInt(tag.charCodeAt(i))
+      const bi = BigInt(i)
+      b = (b * 131n + ch + bi + 1n) % p
+      c = (c * 257n + ch * (bi + 3n) + 7n) % p
+      d = (d * 521n + ch * (bi + 5n) + 19n) % p
     }
     return [b, c, d]
   }
@@ -465,152 +308,166 @@ export class TernaryVsa {
     }
     const p = this.fieldPrime
     const [b, c, d] = this.symbolPolyCoeffs(name)
-    const vec = new Array<BalancedTrit>(this.dimension)
+    const vec: BalancedTrit[] = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      // Exact monic cubic f(i) = i^3 + b*i^2 + c*i + d (mod p) evaluated via Horner's rule
-      const t1 = (i + b) % p
-      const t2 = (t1 * i + c) % p
-      const val = (t2 * i + d) % p
-      vec[i] = this.legendreTable[val] === 1 ? 1 : -1
+      const bi = BigInt(i)
+      const t1 = (bi + b) % p
+      const t2 = (t1 * bi + c) % p
+      const val = Number((t2 * bi + d) % p)
+      vec[i] = this.legendreTable[val] === 1n ? 1n : -1n
     }
-    this.codebook.set(name, vec)
-    return vec
+    const frozen = Object.freeze(vec)
+    this.codebook.set(name, frozen)
+    return frozen
   }
 
-  sparseSymbol(name: string, density = 0.67): readonly BalancedTrit[] {
+  sparseSymbol(name: string, density: ExactRatio = makeRatio(2n, 3n)): readonly BalancedTrit[] {
     const cached = this.codebook.get(name)
     if (cached !== undefined) {
       return cached
     }
-    const clamped = Math.max(0.1, Math.min(1, density))
+    const minDens = makeRatio(1n, 10n)
+    const clamped = ratioMin(ONE_RATIO, ratioMax(minDens, density))
     const p = this.fieldPrime
-    const cutoff = Math.round(clamped * p)
+    const cutoff = (clamped.num * p) / clamped.den
     const [b, c, d] = this.symbolPolyCoeffs(`sparse:${name}`)
     const [sb, sc, sd] = this.symbolPolyCoeffs(`mask:${name}`)
-    const maskA = 1 + (sb % (p - 1))
-    const vec = new Array<BalancedTrit>(this.dimension)
+    const maskA = 1n + (sb % (p - 1n))
+    const vec: BalancedTrit[] = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const m1 = (maskA * i + sc) % p
-      const maskVal = (m1 * i + sd) % p
+      const bi = BigInt(i)
+      const m1 = (maskA * bi + sc) % p
+      const maskVal = (m1 * bi + sd) % p
       if (maskVal >= cutoff) {
-        vec[i] = 0
+        vec[i] = 0n
       } else {
-        const t1 = (i + b) % p
-        const t2 = (t1 * i + c) % p
-        const val = (t2 * i + d) % p
-        vec[i] = this.legendreTable[val] === 1 ? 1 : -1
+        const t1 = (bi + b) % p
+        const t2 = (t1 * bi + c) % p
+        const val = Number((t2 * bi + d) % p)
+        vec[i] = this.legendreTable[val] === 1n ? 1n : -1n
       }
     }
-    this.codebook.set(name, vec)
-    return vec
+    const frozen = Object.freeze(vec)
+    this.codebook.set(name, frozen)
+    return frozen
   }
 
   registerSymbol(name: string, vector: readonly BalancedTrit[]): void {
-    if (vector.length !== this.dimension) {
-      throw new Error(`Vector dimension ${vector.length} does not match VSA dimension ${this.dimension}`)
-    }
-    this.codebook.set(name, [...vector])
+    this.assertDim(vector)
+    this.codebook.set(name, Object.freeze([...vector]))
   }
 
   symbolNames(): readonly string[] {
     return [...this.codebook.keys()].sort()
   }
 
-  /** Elementwise multiplicative binding (self-inverse on dense atomic roles and distributive over bundle). */
   bind(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): readonly BalancedTrit[] {
     this.assertDim(a)
     this.assertDim(b)
-    const out = new Array<BalancedTrit>(this.dimension)
+    const out: BalancedTrit[] = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const prod = (a[i] ?? 0) * (b[i] ?? 0)
-      out[i] = prod > 0 ? 1 : prod < 0 ? -1 : 0
+      const prod = (a[i] ?? 0n) * (b[i] ?? 0n)
+      out[i] = prod > 0n ? 1n : prod < 0n ? -1n : 0n
     }
-    return out
+    return Object.freeze(out)
   }
 
-  /** Exact unbinding for multiplicative role-filler pairs. */
   unbind(composite: readonly BalancedTrit[], role: readonly BalancedTrit[]): readonly BalancedTrit[] {
     return this.bind(composite, role)
   }
 
-  /** Bijective modular Z_3 role-filler binding supporting arbitrary sparse balanced ternary vectors. */
   bindModular(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): readonly BalancedTrit[] {
     this.assertDim(a)
     this.assertDim(b)
-    const out = new Array<BalancedTrit>(this.dimension)
+    const out: BalancedTrit[] = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const ma = balancedToMod3(a[i] ?? 0)
-      const mb = balancedToMod3(b[i] ?? 0)
+      const ma = balancedToMod3(a[i] ?? 0n)
+      const mb = balancedToMod3(b[i] ?? 0n)
       out[i] = mod3ToBalanced(ma + mb)
     }
-    return out
+    return Object.freeze(out)
   }
 
-  /** Exact inverse of bindModular over Z_3^D. */
   unbindModular(composite: readonly BalancedTrit[], role: readonly BalancedTrit[]): readonly BalancedTrit[] {
     this.assertDim(composite)
     this.assertDim(role)
-    const out = new Array<BalancedTrit>(this.dimension)
+    const out: BalancedTrit[] = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const mc = balancedToMod3(composite[i] ?? 0)
-      const mr = balancedToMod3(role[i] ?? 0)
+      const mc = balancedToMod3(composite[i] ?? 0n)
+      const mr = balancedToMod3(role[i] ?? 0n)
       out[i] = mod3ToBalanced(mc - mr)
     }
-    return out
+    return Object.freeze(out)
   }
 
-  /** Clipped symmetric threshold superposition producing balanced ternary {-1, 0, +1}^D. */
-  bundle(vectors: readonly (readonly BalancedTrit[])[], threshold = 0): readonly BalancedTrit[] {
+  bundle(vectors: readonly (readonly BalancedTrit[])[], threshold: bigint = 0n): readonly BalancedTrit[] {
     if (vectors.length === 0) {
-      return new Array<BalancedTrit>(this.dimension).fill(0)
+      return Object.freeze(new Array<BalancedTrit>(this.dimension).fill(0n))
     }
-    const sums = new Int32Array(this.dimension)
+    const sums: bigint[] = new Array<bigint>(this.dimension).fill(0n)
     for (const v of vectors) {
       this.assertDim(v)
       for (let i = 0; i < this.dimension; i += 1) {
-        sums[i] = (sums[i] ?? 0) + (v[i] ?? 0)
+        sums[i] = (sums[i] ?? 0n) + (v[i] ?? 0n)
       }
     }
-    const out = new Array<BalancedTrit>(this.dimension)
+    const out: BalancedTrit[] = new Array<BalancedTrit>(this.dimension)
     for (let i = 0; i < this.dimension; i += 1) {
-      const s = sums[i] ?? 0
+      const s = sums[i] ?? 0n
       if (s > threshold) {
-        out[i] = 1
+        out[i] = 1n
       } else if (s < -threshold) {
-        out[i] = -1
+        out[i] = -1n
       } else {
-        out[i] = 0
+        out[i] = 0n
       }
     }
-    return out
+    return Object.freeze(out)
   }
 
-  /** Exact cyclic shift rho^shift(v). */
   permute(vector: readonly BalancedTrit[], shift = 1): readonly BalancedTrit[] {
     this.assertDim(vector)
     const d = this.dimension
     const k = ((shift % d) + d) % d
-    const out = new Array<BalancedTrit>(d)
+    const out: BalancedTrit[] = new Array<BalancedTrit>(d)
     for (let i = 0; i < d; i += 1) {
-      out[(i + k) % d] = vector[i] ?? 0
+      out[(i + k) % d] = vector[i] ?? 0n
     }
-    return out
+    return Object.freeze(out)
   }
 
-  inversePermute(vector: readonly BalancedTrit[], shift = 1): readonly BalancedTrit[] {
+  unpermute(vector: readonly BalancedTrit[], shift = 1): readonly BalancedTrit[] {
     return this.permute(vector, -shift)
   }
 
-  cosineSimilarity(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): number {
+  dotBigInt(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): bigint {
     this.assertDim(a)
     this.assertDim(b)
-    return cosineSimilarityVec(a, b)
+    return dotBigInt(a, b)
   }
 
-  dotSimilarity(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): number {
+  hammingAgreement(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): bigint {
     this.assertDim(a)
     this.assertDim(b)
-    return dot(a, b) / this.dimension
+    return hammingAgreementBigInt(a, b)
+  }
+
+  hammingDistance(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): bigint {
+    this.assertDim(a)
+    this.assertDim(b)
+    return hammingDistanceBigInt(a, b)
+  }
+
+  exactCosineSquaredRatio(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): ExactRatio {
+    this.assertDim(a)
+    this.assertDim(b)
+    return exactCosineSquaredRatio(a, b)
+  }
+
+  signedCosineSquaredRatio(a: readonly BalancedTrit[], b: readonly BalancedTrit[]): ExactRatio {
+    this.assertDim(a)
+    this.assertDim(b)
+    return signedCosineSquaredRatio(a, b)
   }
 
   encodeRecord(roleFillerPairs: readonly (readonly [string, string])[]): readonly BalancedTrit[] {
@@ -637,25 +494,35 @@ export class TernaryVsa {
       }
       matches.push({
         name,
-        cosineSimilarity: this.cosineSimilarity(probe, vec),
-        dotSimilarity: this.dotSimilarity(probe, vec),
+        dotBigInt: dotBigInt(probe, vec),
+        hammingAgreement: hammingAgreementBigInt(probe, vec),
+        cosineSquaredRatio: exactCosineSquaredRatio(probe, vec),
+        signedCosineSquaredRatio: signedCosineSquaredRatio(probe, vec),
       })
     }
     matches.sort((x, y) => {
-      if (Math.abs(y.cosineSimilarity - x.cosineSimilarity) > 1e-12) {
-        return y.cosineSimilarity - x.cosineSimilarity
+      const cmp = ratioCmp(y.signedCosineSquaredRatio, x.signedCosineSquaredRatio)
+      if (cmp !== 0) {
+        return cmp
+      }
+      if (y.dotBigInt !== x.dotBigInt) {
+        return y.dotBigInt > x.dotBigInt ? 1 : -1
       }
       return x.name.localeCompare(y.name)
     })
     const topK = options.topK ?? matches.length
-    const sliced = matches.slice(0, Math.max(0, topK))
+    const sliced = matches.slice(0, maxInt(0, topK))
     const best = sliced[0] ?? null
     const second = sliced[1] ?? null
     const separationMargin =
-      best !== null ? best.cosineSimilarity - (second !== null ? second.cosineSimilarity : 0) : 0
+      best !== null
+        ? ratioSub(best.signedCosineSquaredRatio, second !== null ? second.signedCosineSquaredRatio : ZERO_RATIO)
+        : ZERO_RATIO
+    const dotMargin = best !== null ? best.dotBigInt - (second !== null ? second.dotBigInt : 0n) : 0n
     return {
       bestMatch: best,
       separationMargin,
+      dotMargin,
       matches: sliced,
     }
   }
@@ -674,7 +541,7 @@ export class TernaryVsa {
     position: number,
     candidateNames?: readonly string[],
   ): VsaQueryResult {
-    const probe = this.inversePermute(sequenceVector, position)
+    const probe = this.unpermute(sequenceVector, position)
     return this.queryCodebook(probe, { candidateNames })
   }
 
@@ -686,20 +553,392 @@ export class TernaryVsa {
 }
 
 // ============================================================================
-// Complete Nine-System Memory Architecture
+// 2. Pure-Discrete Exact-Integer Associative Memory (Exact Lyapunov Descent)
+// ============================================================================
+
+export interface DiscreteStoredPattern {
+  readonly id: string
+  readonly vector: readonly bigint[]
+  readonly label: string
+}
+
+export interface DiscreteAssociativeStepResult {
+  readonly state: readonly bigint[]
+  readonly weights: readonly ExactRatio[]
+  readonly margins: readonly bigint[]
+  readonly dotProducts: readonly bigint[]
+  readonly energy: bigint
+  readonly concentration: ExactRatio
+  readonly topIndex: number
+  readonly topId: string
+  readonly topWeight: ExactRatio
+}
+
+export interface DiscreteAssociativeRetrievalOptions {
+  /** Integer polynomial attention sharpness p >= 1n (higher p concentrates weights toward 1/1). */
+  readonly sharpness?: bigint
+  readonly maxSteps?: bigint
+  /** Optional fixed integer radius squared R for the polynomial Lyapunov potential. */
+  readonly radiusSq?: bigint
+}
+
+export interface DiscreteAssociativeRetrievalResult {
+  readonly retrievedVector: readonly bigint[]
+  readonly matchedId: string
+  readonly matchedLabel: string
+  readonly matchedVector: readonly bigint[]
+  readonly weights: readonly ExactRatio[]
+  readonly topWeight: ExactRatio
+  readonly secondWeight: ExactRatio
+  readonly separationMargin: ExactRatio
+  readonly concentration: ExactRatio
+  readonly matchedDot: bigint
+  readonly matchedHammingAgreement: bigint
+  readonly squaredL2Error: bigint
+  readonly cosineSquaredRatio: ExactRatio
+  readonly steps: bigint
+  readonly radiusSqUsed: bigint
+  readonly energies: readonly bigint[]
+  readonly energyMonotonic: boolean
+}
+
+/**
+ * Pure Exact-Integer Associative Memory:
+ * - Stores exact integer patterns x_mu in Z^D.
+ * - Uses non-negative clipped proximity/dot margins m_mu(q) = max(0, R - ||q - x_mu||^2)
+ *   raised to integer sharpness p >= 1n (for equal-norm bipolar patterns with R = 2D,
+ *   m_mu(q) = max(0, 2 * dot(x_mu, q)) identically!).
+ * - Exact ExactRatio normalized integer attention weights w_mu = m_mu^p / sum_nu m_nu^p
+ *   summing to exact 1/1 with zero transcendental functions.
+ * - Exact non-negative BigInt Lyapunov energy:
+ *     E(q) = P * R^{p+1} - sum_mu (max(0, R - ||q - x_mu||^2))^{p+1}
+ *   Because -(max(0, R - u))^{p+1} is concave in u = ||q - x_mu||^2, its exact quadratic
+ *   majorizer is minimized at the attention centroid sum_mu w_mu x_mu, guaranteeing
+ *   monotonic non-increasing integer energy descent E(q_{t+1}) <= E(q_t) at every step.
+ */
+export class DiscreteAssociativeMemory {
+  private readonly entries: DiscreteStoredPattern[] = []
+  private readonly idToIndex = new Map<string, number>()
+  private dimension: number | null = null
+  private maxPatternNormSq = 0n
+
+  constructor(private readonly defaultSharpness: bigint = 4n) {
+    if (defaultSharpness < 1n) {
+      throw new Error(`defaultSharpness must be >= 1n, received ${defaultSharpness.toString()}`)
+    }
+  }
+
+  get size(): number {
+    return this.entries.length
+  }
+
+  get patternDimension(): number {
+    return this.dimension ?? 0
+  }
+
+  patterns(): readonly DiscreteStoredPattern[] {
+    return this.entries
+  }
+
+  clear(): void {
+    this.entries.length = 0
+    this.idToIndex.clear()
+    this.dimension = null
+    this.maxPatternNormSq = 0n
+  }
+
+  store(id: string, vector: readonly bigint[], label = id): void {
+    if (vector.length === 0) {
+      throw new Error('Cannot store empty pattern in DiscreteAssociativeMemory')
+    }
+    if (this.dimension === null) {
+      this.dimension = vector.length
+    } else if (vector.length !== this.dimension) {
+      throw new Error(`Pattern dimension mismatch: expected ${this.dimension}, received ${vector.length}`)
+    }
+    const copy = Object.freeze([...vector])
+    const normSq = squaredNormBigInt(copy)
+    const entry: DiscreteStoredPattern = { id, vector: copy, label }
+    const existingIdx = this.idToIndex.get(id)
+    if (existingIdx !== undefined) {
+      this.entries[existingIdx] = entry
+      this.recomputeMaxNormSq()
+    } else {
+      this.idToIndex.set(id, this.entries.length)
+      this.entries.push(entry)
+      if (normSq > this.maxPatternNormSq) {
+        this.maxPatternNormSq = normSq
+      }
+    }
+  }
+
+  storeMany(items: readonly DiscreteStoredPattern[]): void {
+    for (const item of items) {
+      this.store(item.id, item.vector, item.label)
+    }
+  }
+
+  private recomputeMaxNormSq(): void {
+    let m = 0n
+    for (const e of this.entries) {
+      const n = squaredNormBigInt(e.vector)
+      if (n > m) {
+        m = n
+      }
+    }
+    this.maxPatternNormSq = m
+  }
+
+  /**
+   * Computes a fixed integer potential radius squared R for a query trajectory.
+   * For equal-norm bipolar vectors (||x||^2 = D), 2 * maxPatternNormSq = 2D so
+   * R - ||q - x_mu||^2 equals exact 2 * dot(x_mu, q).
+   */
+  resolveRadiusSq(query: readonly bigint[], explicitRadiusSq?: bigint): bigint {
+    if (explicitRadiusSq !== undefined) {
+      if (explicitRadiusSq < 1n) {
+        throw new Error(`radiusSq must be >= 1n, received ${explicitRadiusSq.toString()}`)
+      }
+      return explicitRadiusSq
+    }
+    const baseR = 2n * this.maxPatternNormSq
+    let minD2: bigint | null = null
+    for (const e of this.entries) {
+      const d2 = squaredL2BigInt(query, e.vector)
+      if (minD2 === null || d2 < minD2) {
+        minD2 = d2
+      }
+    }
+    if (minD2 === null) {
+      return maxBigInt(1n, baseR)
+    }
+    if (baseR > 0n && minD2 < baseR) {
+      return baseR
+    }
+    return minD2 + maxBigInt(1n, this.maxPatternNormSq)
+  }
+
+  /**
+   * Exact non-negative BigInt Lyapunov energy:
+   *   E(q) = P * R^{p+1} - sum_mu (max(0, R - ||q - x_mu||^2))^{p+1}
+   */
+  energy(
+    query: readonly bigint[],
+    sharpness: bigint = this.defaultSharpness,
+    radiusSq?: bigint,
+  ): bigint {
+    if (this.entries.length === 0 || this.dimension === null) {
+      throw new Error('Cannot evaluate energy on an empty DiscreteAssociativeMemory')
+    }
+    if (query.length !== this.dimension) {
+      throw new Error(`Query dimension ${query.length} does not match stored dimension ${this.dimension}`)
+    }
+    if (sharpness < 1n) {
+      throw new Error(`Sharpness must be >= 1n, received ${sharpness.toString()}`)
+    }
+    const rSq = this.resolveRadiusSq(query, radiusSq)
+    const exp = sharpness + 1n
+    const offset = BigInt(this.entries.length) * bigintPow(rSq, exp)
+    let attraction = 0n
+    for (const e of this.entries) {
+      const d2 = squaredL2BigInt(query, e.vector)
+      if (d2 < rSq) {
+        attraction += bigintPow(rSq - d2, exp)
+      }
+    }
+    return offset - attraction
+  }
+
+  step(
+    query: readonly bigint[],
+    sharpness: bigint = this.defaultSharpness,
+    radiusSq?: bigint,
+  ): DiscreteAssociativeStepResult {
+    if (this.entries.length === 0 || this.dimension === null) {
+      throw new Error('Cannot execute update step on an empty DiscreteAssociativeMemory')
+    }
+    if (query.length !== this.dimension) {
+      throw new Error(`Query dimension ${query.length} does not match stored dimension ${this.dimension}`)
+    }
+    if (sharpness < 1n) {
+      throw new Error(`Sharpness must be >= 1n, received ${sharpness.toString()}`)
+    }
+
+    const rSq = this.resolveRadiusSq(query, radiusSq)
+    const margins: bigint[] = []
+    const dotProducts: bigint[] = []
+    const rawWeights: bigint[] = []
+    let sumRaw = 0n
+
+    for (const e of this.entries) {
+      const d2 = squaredL2BigInt(query, e.vector)
+      const margin = d2 < rSq ? rSq - d2 : 0n
+      margins.push(margin)
+      dotProducts.push(dotBigInt(e.vector, query))
+      const rw = margin > 0n ? bigintPow(margin, sharpness) : 0n
+      rawWeights.push(rw)
+      sumRaw += rw
+    }
+
+    // Build exact normalized ExactRatio attention weights summing to 1/1
+    const weights: ExactRatio[] = []
+    if (sumRaw === 0n) {
+      const uniform = makeRatio(1n, BigInt(this.entries.length))
+      for (let i = 0; i < this.entries.length; i += 1) {
+        weights.push(uniform)
+      }
+    } else {
+      for (const rw of rawWeights) {
+        weights.push(makeRatio(rw, sumRaw))
+      }
+    }
+
+    let topIndex = 0
+    let topWeight = weights[0] ?? ZERO_RATIO
+    let concentration = ZERO_RATIO
+    for (let mu = 0; mu < weights.length; mu += 1) {
+      const w = weights[mu] ?? ZERO_RATIO
+      concentration = ratioAdd(concentration, ratioMul(w, w))
+      if (ratioCmp(w, topWeight) > 0) {
+        topWeight = w
+        topIndex = mu
+      }
+    }
+
+    // Exact nearest-integer attention centroid
+    let candidate: readonly bigint[] = query
+    if (sumRaw > 0n) {
+      const numAcc: bigint[] = new Array<bigint>(this.dimension).fill(0n)
+      for (let mu = 0; mu < this.entries.length; mu += 1) {
+        const rw = rawWeights[mu] ?? 0n
+        if (rw === 0n) {
+          continue
+        }
+        const vec = this.entries[mu]?.vector
+        if (vec === undefined) {
+          continue
+        }
+        for (let j = 0; j < this.dimension; j += 1) {
+          numAcc[j] = (numAcc[j] ?? 0n) + rw * (vec[j] ?? 0n)
+        }
+      }
+      candidate = Object.freeze(numAcc.map(num => roundNearestBigIntDiv(num, sumRaw)))
+    }
+
+    // Enforce exact integer Lyapunov non-increasing energy guarantee E(next) <= E(query)
+    const curEnergy = this.energy(query, sharpness, rSq)
+    const candEnergy = this.energy(candidate, sharpness, rSq)
+    let nextState = query
+    let nextEnergy = curEnergy
+
+    if (candEnergy <= curEnergy) {
+      nextState = candidate
+      nextEnergy = candEnergy
+    } else {
+      const topVec = this.entries[topIndex]?.vector
+      if (topVec !== undefined) {
+        const topEnergy = this.energy(topVec, sharpness, rSq)
+        if (topEnergy < curEnergy) {
+          nextState = topVec
+          nextEnergy = topEnergy
+        }
+      }
+    }
+
+    const topEntry = this.entries[topIndex]
+    return {
+      state: nextState,
+      weights,
+      margins,
+      dotProducts,
+      energy: nextEnergy,
+      concentration,
+      topIndex,
+      topId: topEntry?.id ?? '',
+      topWeight,
+    }
+  }
+
+  retrieve(
+    cue: readonly bigint[],
+    options: DiscreteAssociativeRetrievalOptions = {},
+  ): DiscreteAssociativeRetrievalResult {
+    if (this.entries.length === 0 || this.dimension === null) {
+      throw new Error('Cannot retrieve from an empty DiscreteAssociativeMemory')
+    }
+    const sharpness = options.sharpness ?? this.defaultSharpness
+    const maxSteps = maxBigInt(1n, options.maxSteps ?? 12n)
+    const rSq = this.resolveRadiusSq(cue, options.radiusSq)
+
+    let cur: readonly bigint[] = Object.freeze([...cue])
+    const energies: bigint[] = [this.energy(cur, sharpness, rSq)]
+    let energyMonotonic = true
+    let lastStep = this.step(cur, sharpness, rSq)
+    let steps = 0n
+
+    for (let s = 1n; s <= maxSteps; s += 1n) {
+      steps = s
+      lastStep = this.step(cur, sharpness, rSq)
+      const prevE = energies[energies.length - 1]
+      if (prevE !== undefined && lastStep.energy > prevE) {
+        energyMonotonic = false
+      }
+      energies.push(lastStep.energy)
+      const converged = vectorsEqualBigInt(cur, lastStep.state)
+      cur = lastStep.state
+      if (converged) {
+        break
+      }
+    }
+
+    // Final exact attention readout at converged state
+    const finalReadout = this.step(cur, sharpness, rSq)
+    const matched = this.entries[finalReadout.topIndex]
+    if (matched === undefined) {
+      throw new Error('DiscreteAssociativeMemory retrieval failed to identify a matched pattern')
+    }
+
+    const sortedWeights = [...finalReadout.weights].sort((a, b) => ratioCmp(b, a))
+    const topWeight = sortedWeights[0] ?? ZERO_RATIO
+    const secondWeight = sortedWeights[1] ?? ZERO_RATIO
+
+    return {
+      retrievedVector: cur,
+      matchedId: matched.id,
+      matchedLabel: matched.label,
+      matchedVector: matched.vector,
+      weights: finalReadout.weights,
+      topWeight,
+      secondWeight,
+      separationMargin: ratioSub(topWeight, secondWeight),
+      concentration: finalReadout.concentration,
+      matchedDot: dotBigInt(cur, matched.vector),
+      matchedHammingAgreement: hammingAgreementBigInt(cur, matched.vector),
+      squaredL2Error: squaredL2BigInt(cur, matched.vector),
+      cosineSquaredRatio: exactCosineSquaredRatio(cur, matched.vector),
+      steps,
+      radiusSqUsed: rSq,
+      energies,
+      energyMonotonic,
+    }
+  }
+}
+
+// ============================================================================
+// 3. Complete Pure-Discrete Nine-System Witness Memory Architecture
 // ============================================================================
 
 export interface SensoryMemoryEntry {
   readonly id: string
-  readonly tick: number
+  readonly tick: bigint
   readonly domain: string
-  readonly observationChannels: readonly number[]
-  readonly featureVector: readonly number[]
+  readonly observationChannels: readonly bigint[]
+  readonly featureVector: readonly bigint[]
   readonly structuralTags: readonly string[]
-  readonly salience: number
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly salience: ExactRatio
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export interface WorkingMemorySlot {
@@ -707,13 +946,13 @@ export interface WorkingMemorySlot {
   readonly label: string
   readonly domain: string
   readonly activeGoal: string
-  readonly focusPriority: number
-  readonly featureVector: readonly number[]
+  readonly focusPriority: ExactRatio
+  readonly featureVector: readonly bigint[]
   readonly structuralTags: readonly string[]
   readonly vsaBinding?: readonly BalancedTrit[]
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export interface EpisodicMemoryEntry {
@@ -722,15 +961,15 @@ export interface EpisodicMemoryEntry {
   readonly domain: string
   readonly states: readonly string[]
   readonly actions: readonly string[]
-  readonly totalCost: number
+  readonly totalCost: DiscreteCost
   readonly succeeded: boolean
   readonly verified: boolean
-  readonly tick: number
-  readonly featureVector: readonly number[]
+  readonly tick: bigint
+  readonly featureVector: readonly bigint[]
   readonly structuralTags: readonly string[]
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export interface SemanticMemoryEntry {
@@ -740,11 +979,11 @@ export interface SemanticMemoryEntry {
   readonly predicateDescription: string
   readonly domain: string
   readonly structuralTags: readonly string[]
-  readonly featureVector: readonly number[]
-  readonly confidence: number
-  readonly supportCount: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly featureVector: readonly bigint[]
+  readonly confidence: ExactRatio
+  readonly supportCount: bigint
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
   readonly mergedFromIds: readonly string[]
 }
 
@@ -752,17 +991,18 @@ export interface ProceduralMemoryEntry {
   readonly id: string
   readonly skillName: string
   readonly actionSequence: readonly string[]
+  readonly quotientStateSequence?: readonly string[]
   readonly preconditionTags: readonly string[]
   readonly effectTags: readonly string[]
   readonly domain: string
   readonly structuralTags: readonly string[]
-  readonly featureVector: readonly number[]
-  readonly successCount: number
-  readonly attemptCount: number
-  readonly reliability: number
-  readonly averageCost: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly featureVector: readonly bigint[]
+  readonly successCount: bigint
+  readonly attemptCount: bigint
+  readonly reliability: ExactRatio
+  readonly averageCost: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
   readonly promotedFromEpisodes: readonly string[]
 }
 
@@ -772,13 +1012,13 @@ export interface PredictiveMemoryEntry {
   readonly preStateSignature: string
   readonly action: string
   readonly predictedNextSignature: string
-  readonly meanPredictionError: number
-  readonly observationCount: number
+  readonly meanErrorRatio: ExactRatio
+  readonly observationCount: bigint
   readonly structuralTags: readonly string[]
-  readonly featureVector: readonly number[]
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly featureVector: readonly bigint[]
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export interface ProblemMemoryEntry {
@@ -788,15 +1028,15 @@ export interface ProblemMemoryEntry {
   readonly initialSignature: string
   readonly goalSignature: string
   readonly structuralTags: readonly string[]
-  readonly featureVector: readonly number[]
-  readonly solvedCount: number
-  readonly attemptCount: number
-  readonly bestCost: number
+  readonly featureVector: readonly bigint[]
+  readonly solvedCount: bigint
+  readonly attemptCount: bigint
+  readonly bestCost: DiscreteCost
   readonly linkedSkillIds: readonly string[]
   readonly linkedFailureIds: readonly string[]
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export interface FailureMemoryEntry {
@@ -809,13 +1049,13 @@ export interface FailureMemoryEntry {
   readonly attemptedAction: string
   readonly rootCause: string
   readonly structuralTags: readonly string[]
-  readonly featureVector: readonly number[]
-  readonly occurrenceCount: number
+  readonly featureVector: readonly bigint[]
+  readonly occurrenceCount: bigint
   readonly preserved: true
   readonly witnessTraces: readonly (readonly string[])[]
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export interface MetacognitiveMemoryEntry {
@@ -824,16 +1064,16 @@ export interface MetacognitiveMemoryEntry {
   readonly representationName: string
   readonly problemClass: string
   readonly domain: string
-  readonly solveSuccessRate: number
-  readonly meanExpansions: number
-  readonly meanWallMs: number
-  readonly calibrationError: number
-  readonly sampleCount: number
+  readonly solveSuccessRate: ExactRatio
+  readonly meanExpansions: ExactRatio
+  readonly meanOperations: ExactRatio
+  readonly calibrationError: ExactRatio
+  readonly sampleCount: bigint
   readonly structuralTags: readonly string[]
-  readonly featureVector: readonly number[]
-  readonly reliability: number
-  readonly retrievalCost: number
-  readonly expectedUtility: number
+  readonly featureVector: readonly bigint[]
+  readonly reliability: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly expectedUtility: ExactRatio
 }
 
 export type AnyMemoryEntry =
@@ -848,16 +1088,16 @@ export type AnyMemoryEntry =
   | MetacognitiveMemoryEntry
 
 export interface RetrievalWeights {
-  readonly similarity: number
-  readonly applicability: number
-  readonly reliability: number
-  readonly expectedUtility: number
-  readonly retrievalCost: number
+  readonly similarity: ExactRatio
+  readonly applicability: ExactRatio
+  readonly reliability: ExactRatio
+  readonly expectedUtility: ExactRatio
+  readonly retrievalCost: ExactRatio
 }
 
 export interface RetrievalQuery {
   readonly domain?: string
-  readonly featureVector?: readonly number[]
+  readonly featureVector?: readonly bigint[]
   readonly structuralTags: readonly string[]
   readonly requiredTags?: readonly string[]
   readonly systems?: readonly MemorySystemKind[]
@@ -866,12 +1106,12 @@ export interface RetrievalQuery {
 }
 
 export interface RetrievalScoreBreakdown {
-  readonly similarity: number
-  readonly applicability: number
-  readonly reliability: number
-  readonly expectedUtility: number
-  readonly retrievalCost: number
-  readonly totalScore: number
+  readonly similarity: ExactRatio
+  readonly applicability: ExactRatio
+  readonly reliability: ExactRatio
+  readonly expectedUtility: ExactRatio
+  readonly retrievalCost: ExactRatio
+  readonly totalScore: ExactRatio
 }
 
 export interface ScoredMemoryResult {
@@ -882,102 +1122,98 @@ export interface ScoredMemoryResult {
 }
 
 export interface ConsolidationOptions {
-  readonly semanticMergeSimilarity?: number
-  readonly minEpisodeSupportForSkill?: number
-  readonly minSuccessRateForSkill?: number
+  /** Minimum exact signed cosine-squared ratio to merge semantic feature vectors (default 9/10). */
+  readonly semanticMergeCosineSquared?: ExactRatio
+  readonly minEpisodeSupportForSkill?: bigint
+  readonly minSuccessRateForSkill?: ExactRatio
 }
 
 export interface ConsolidationReport {
-  readonly semanticBefore: number
-  readonly semanticAfter: number
-  readonly conceptsMerged: number
-  readonly proceduralBefore: number
-  readonly proceduralAfter: number
-  readonly skillsPromoted: number
-  readonly failuresBefore: number
-  readonly failuresAfter: number
-  readonly distinctFailureKeysBefore: number
-  readonly distinctFailureKeysAfter: number
+  readonly semanticBefore: bigint
+  readonly semanticAfter: bigint
+  readonly conceptsMerged: bigint
+  readonly quotientSemanticConceptsAdded: bigint
+  readonly proceduralBefore: bigint
+  readonly proceduralAfter: bigint
+  readonly skillsPromoted: bigint
+  readonly episodicStatesBeforeQuotient: bigint
+  readonly episodicQuotientBlocks: bigint
+  readonly failuresBefore: bigint
+  readonly failuresAfter: bigint
+  readonly distinctFailureKeysBefore: bigint
+  readonly distinctFailureKeysAfter: bigint
   readonly allFailureCounterexamplesRetained: boolean
-  readonly episodesProcessed: number
-  readonly hopfieldPatternsIndexed: number
+  readonly episodesProcessed: bigint
+  readonly associativePatternsIndexed: bigint
 }
 
 export interface NineSystemConfig {
   readonly sensoryCapacity?: number
   readonly workingCapacity?: number
   readonly vsaDimension?: number
-  readonly vsaSeed?: number
-  readonly hopfieldBeta?: number
+  readonly vsaSeed?: bigint
+  readonly associativeSharpness?: bigint
 }
 
-const DEFAULT_RETRIEVAL_WEIGHTS: RetrievalWeights = {
-  similarity: 0.30,
-  applicability: 0.25,
-  reliability: 0.20,
-  expectedUtility: 0.20,
-  retrievalCost: 0.05,
-}
+const DEFAULT_RETRIEVAL_WEIGHTS: RetrievalWeights = Object.freeze({
+  similarity: makeRatio(3n, 10n),
+  applicability: makeRatio(1n, 4n),
+  reliability: makeRatio(1n, 5n),
+  expectedUtility: makeRatio(1n, 5n),
+  retrievalCost: makeRatio(1n, 20n),
+})
 
-function jaccardSimilarity(a: readonly string[], b: readonly string[]): number {
+function jaccardSimilarityExact(a: readonly string[], b: readonly string[]): ExactRatio {
   if (a.length === 0 && b.length === 0) {
-    return 0
+    return ZERO_RATIO
   }
   const setA = new Set(a)
   const setB = new Set(b)
-  let inter = 0
+  let inter = 0n
   for (const x of setA) {
     if (setB.has(x)) {
-      inter += 1
+      inter += 1n
     }
   }
-  const union = setA.size + setB.size - inter
-  return union > 0 ? inter / union : 0
+  const union = BigInt(setA.size + setB.size) - inter
+  return union > 0n ? makeRatio(inter, union) : ZERO_RATIO
 }
 
-function tagCoverage(itemTags: readonly string[], requiredTags: readonly string[]): number {
+function tagCoverageExact(itemTags: readonly string[], requiredTags: readonly string[]): ExactRatio {
   if (requiredTags.length === 0) {
-    return 1
+    return ONE_RATIO
   }
   const set = new Set(itemTags)
-  let hit = 0
+  let hit = 0n
   for (const r of requiredTags) {
     if (set.has(r)) {
-      hit += 1
+      hit += 1n
     }
   }
-  return hit / requiredTags.length
+  return makeRatio(hit, BigInt(requiredTags.length))
 }
 
-function normalizeUnit(v: readonly number[]): number[] {
-  const n = l2Norm(v)
-  if (n <= 1e-12) {
-    return [...v]
-  }
-  return v.map(x => x / n)
-}
-
-function averageVectors(vectors: readonly (readonly number[])[]): number[] {
+function averageBigIntVectors(vectors: readonly (readonly bigint[])[]): readonly bigint[] {
   const first = vectors[0]
   if (first === undefined) {
     return []
   }
   const d = first.length
-  const acc = new Array<number>(d).fill(0)
-  let count = 0
+  const acc: bigint[] = new Array<bigint>(d).fill(0n)
+  let count = 0n
   for (const v of vectors) {
     if (v.length !== d) {
       continue
     }
-    count += 1
+    count += 1n
     for (let i = 0; i < d; i += 1) {
-      acc[i] = (acc[i] ?? 0) + (v[i] ?? 0)
+      acc[i] = (acc[i] ?? 0n) + (v[i] ?? 0n)
     }
   }
-  if (count === 0) {
+  if (count === 0n) {
     return []
   }
-  return acc.map(x => x / count)
+  return Object.freeze(acc.map(x => roundNearestBigIntDiv(x, count)))
 }
 
 function failureSignatureKey(f: FailureMemoryEntry): string {
@@ -985,16 +1221,18 @@ function failureSignatureKey(f: FailureMemoryEntry): string {
 }
 
 /**
- * Complete Nine-System Memory Architecture combining:
- * 1. Sensory (ring buffer), 2. Working (active capacity-bounded slots), 3. Episodic,
- * 4. Semantic, 5. Procedural, 6. Predictive, 7. Problem, 8. Failure (never pruned),
- * 9. Metacognitive, backed by ModernHopfieldMemory and TernaryVsa.
+ * Pure-Discrete Nine-System Witness Memory Architecture:
+ * 1. Sensory (bounded ring buffer), 2. Working (capacity-bounded ExactRatio priority slots),
+ * 3. Episodic, 4. Semantic, 5. Procedural, 6. Predictive, 7. Problem,
+ * 8. Failure (counterexample-preserving: never evicted by consolidation),
+ * 9. Metacognitive, backed by DiscreteAssociativeMemory, TernaryVsa, and
+ * StateQuotient wake-sleep consolidation.
  */
 export class NineSystemMemory {
   private readonly sensoryCapacity: number
   private readonly workingCapacity: number
 
-  readonly hopfield: ModernHopfieldMemory
+  readonly associative: DiscreteAssociativeMemory
   readonly vsa: TernaryVsa
 
   private readonly sensoryStore: SensoryMemoryEntry[] = []
@@ -1008,10 +1246,10 @@ export class NineSystemMemory {
   private readonly metacognitiveStore: MetacognitiveMemoryEntry[] = []
 
   constructor(config: NineSystemConfig = {}) {
-    this.sensoryCapacity = Math.max(1, config.sensoryCapacity ?? 64)
-    this.workingCapacity = Math.max(1, config.workingCapacity ?? 16)
-    this.hopfield = new ModernHopfieldMemory(config.hopfieldBeta ?? 8.0)
-    this.vsa = new TernaryVsa(config.vsaDimension ?? 1024, config.vsaSeed ?? 202607)
+    this.sensoryCapacity = maxInt(1, config.sensoryCapacity ?? 64)
+    this.workingCapacity = maxInt(1, config.workingCapacity ?? 16)
+    this.associative = new DiscreteAssociativeMemory(config.associativeSharpness ?? 4n)
+    this.vsa = new TernaryVsa(config.vsaDimension ?? 1024, config.vsaSeed ?? 202607n)
   }
 
   // ---- Write APIs across all 9 systems ----
@@ -1030,11 +1268,10 @@ export class NineSystemMemory {
     } else {
       this.workingStore.push(slot)
     }
-    this.workingStore.sort((a, b) =>
-      Math.abs(b.focusPriority - a.focusPriority) > 1e-12
-        ? b.focusPriority - a.focusPriority
-        : a.id.localeCompare(b.id),
-    )
+    this.workingStore.sort((a, b) => {
+      const cmp = ratioCmp(b.focusPriority, a.focusPriority)
+      return cmp !== 0 ? cmp : a.id.localeCompare(b.id)
+    })
     while (this.workingStore.length > this.workingCapacity) {
       this.workingStore.pop()
     }
@@ -1077,13 +1314,13 @@ export class NineSystemMemory {
 
   recordFailure(
     entry: Omit<FailureMemoryEntry, 'preserved' | 'occurrenceCount' | 'witnessTraces'> & {
-      readonly occurrenceCount?: number
+      readonly occurrenceCount?: bigint
       readonly witnessTraces?: readonly (readonly string[])[]
     },
   ): void {
     const normalized: FailureMemoryEntry = {
       ...entry,
-      occurrenceCount: entry.occurrenceCount ?? 1,
+      occurrenceCount: entry.occurrenceCount ?? 1n,
       preserved: true,
       witnessTraces: entry.witnessTraces ?? [entry.failingTrace],
     }
@@ -1096,7 +1333,7 @@ export class NineSystemMemory {
           ...existing,
           occurrenceCount: existing.occurrenceCount + normalized.occurrenceCount,
           witnessTraces: [...existing.witnessTraces, ...normalized.witnessTraces],
-          expectedUtility: Math.max(existing.expectedUtility, normalized.expectedUtility),
+          expectedUtility: ratioMax(existing.expectedUtility, normalized.expectedUtility),
         }
       }
       return
@@ -1115,17 +1352,19 @@ export class NineSystemMemory {
       const prev = this.metacognitiveStore[idx]
       if (prev !== undefined) {
         const total = prev.sampleCount + entry.sampleCount
-        const wPrev = prev.sampleCount / total
-        const wNew = entry.sampleCount / total
+        const wPrev = makeRatio(prev.sampleCount, total)
+        const wNew = makeRatio(entry.sampleCount, total)
+        const blend = (a: ExactRatio, b: ExactRatio): ExactRatio =>
+          ratioAdd(ratioMul(wPrev, a), ratioMul(wNew, b))
         this.metacognitiveStore[idx] = {
           ...entry,
           id: prev.id,
           sampleCount: total,
-          solveSuccessRate: wPrev * prev.solveSuccessRate + wNew * entry.solveSuccessRate,
-          meanExpansions: wPrev * prev.meanExpansions + wNew * entry.meanExpansions,
-          meanWallMs: wPrev * prev.meanWallMs + wNew * entry.meanWallMs,
-          calibrationError: wPrev * prev.calibrationError + wNew * entry.calibrationError,
-          reliability: Math.max(0, Math.min(1, wPrev * prev.reliability + wNew * entry.reliability)),
+          solveSuccessRate: blend(prev.solveSuccessRate, entry.solveSuccessRate),
+          meanExpansions: blend(prev.meanExpansions, entry.meanExpansions),
+          meanOperations: blend(prev.meanOperations, entry.meanOperations),
+          calibrationError: blend(prev.calibrationError, entry.calibrationError),
+          reliability: ratioMin(ONE_RATIO, ratioMax(ZERO_RATIO, blend(prev.reliability, entry.reliability))),
         }
         return
       }
@@ -1171,17 +1410,17 @@ export class NineSystemMemory {
     return this.metacognitiveStore
   }
 
-  countsBySystem(): Readonly<Record<MemorySystemKind, number>> {
+  countsBySystem(): Readonly<Record<MemorySystemKind, bigint>> {
     return {
-      sensory: this.sensoryStore.length,
-      working: this.workingStore.length,
-      episodic: this.episodicStore.length,
-      semantic: this.semanticStore.length,
-      procedural: this.proceduralStore.length,
-      predictive: this.predictiveStore.length,
-      problem: this.problemStore.length,
-      failure: this.failureStore.length,
-      metacognitive: this.metacognitiveStore.length,
+      sensory: BigInt(this.sensoryStore.length),
+      working: BigInt(this.workingStore.length),
+      episodic: BigInt(this.episodicStore.length),
+      semantic: BigInt(this.semanticStore.length),
+      procedural: BigInt(this.proceduralStore.length),
+      predictive: BigInt(this.predictiveStore.length),
+      problem: BigInt(this.problemStore.length),
+      failure: BigInt(this.failureStore.length),
+      metacognitive: BigInt(this.metacognitiveStore.length),
     }
   }
 
@@ -1190,18 +1429,22 @@ export class NineSystemMemory {
     if (matching.length === 0) {
       return null
     }
+    const expPenaltyWeight = makeRatio(1n, 1000n)
+    const calPenaltyWeight = makeRatio(1n, 4n)
+    const scoreOf = (m: MetacognitiveMemoryEntry): ExactRatio =>
+      ratioSub(
+        ratioSub(m.solveSuccessRate, ratioMul(expPenaltyWeight, m.meanExpansions)),
+        ratioMul(calPenaltyWeight, m.calibrationError),
+      )
+
     matching.sort((a, b) => {
-      const scoreA = a.solveSuccessRate - 0.001 * a.meanExpansions - 0.25 * a.calibrationError
-      const scoreB = b.solveSuccessRate - 0.001 * b.meanExpansions - 0.25 * b.calibrationError
-      if (Math.abs(scoreB - scoreA) > 1e-12) {
-        return scoreB - scoreA
-      }
-      return a.solverName.localeCompare(b.solverName)
+      const cmp = ratioCmp(scoreOf(b), scoreOf(a))
+      return cmp !== 0 ? cmp : a.solverName.localeCompare(b.solverName)
     })
     return matching[0] ?? null
   }
 
-  // ---- Structural Case-Based Retrieval R(k, P) ----
+  // ---- Exact-Rational Structural Case-Based Retrieval R(k, P) ----
 
   retrieveRelevant(query: RetrievalQuery): readonly ScoredMemoryResult[] {
     const weights: RetrievalWeights = {
@@ -1226,7 +1469,6 @@ export class NineSystemMemory {
       ],
     )
 
-    // Pre-index failure actions in the query's domain to down-rank skills blocked by known counterexamples
     const blockedActions = new Set<string>()
     for (const f of this.failureStore) {
       if (query.domain === undefined || f.domain === query.domain) {
@@ -1281,38 +1523,46 @@ export class NineSystemMemory {
       }
     }
 
+    const half = makeRatio(1n, 2n)
+    const wReq = makeRatio(13n, 20n)
+    const wDom = makeRatio(7n, 20n)
+    const crossDomainBonus = makeRatio(7n, 20n)
+    const failureRelThreshold = makeRatio(7n, 10n)
+    const failurePenalty = makeRatio(3n, 5n)
+
     const scored: ScoredMemoryResult[] = []
     const required = query.requiredTags ?? []
 
     for (const { system, entry } of candidates) {
-      const tagSim = jaccardSimilarity(entry.structuralTags, query.structuralTags)
-      let vecSim = 0
+      const tagSim = jaccardSimilarityExact(entry.structuralTags, query.structuralTags)
+      let vecSim = ZERO_RATIO
       const hasVec =
         query.featureVector !== undefined &&
         query.featureVector.length > 0 &&
         entry.featureVector.length === query.featureVector.length
       if (hasVec && query.featureVector !== undefined) {
-        vecSim = Math.max(0, cosineSimilarityVec(entry.featureVector, query.featureVector))
+        vecSim = ratioMax(ZERO_RATIO, signedCosineSquaredRatio(entry.featureVector, query.featureVector))
       }
 
       const similarity =
         hasVec && query.structuralTags.length > 0
-          ? 0.5 * vecSim + 0.5 * tagSim
+          ? ratioAdd(ratioMul(half, vecSim), ratioMul(half, tagSim))
           : hasVec
             ? vecSim
             : tagSim
 
-      // Applicability: required-tag coverage + domain match + cross-domain structural coverage - failure conflict
-      const reqCov = tagCoverage(entry.structuralTags, required)
-      const domainBonus = query.domain === undefined ? 0.5 : entry.domain === query.domain ? 1.0 : 0.35
-      let applicability = 0.65 * reqCov + 0.35 * domainBonus
+      const reqCov = tagCoverageExact(entry.structuralTags, required)
+      const domainBonus =
+        query.domain === undefined ? half : entry.domain === query.domain ? ONE_RATIO : crossDomainBonus
+      let applicability = ratioAdd(ratioMul(wReq, reqCov), ratioMul(wDom, domainBonus))
+
       if (system === 'procedural') {
         const proc = entry as ProceduralMemoryEntry
-        const preCov = tagCoverage(query.structuralTags, proc.preconditionTags)
-        applicability = 0.5 * applicability + 0.5 * preCov
+        const preCov = tagCoverageExact(query.structuralTags, proc.preconditionTags)
+        applicability = ratioAdd(ratioMul(half, applicability), ratioMul(half, preCov))
         const hitsKnownFailure = proc.actionSequence.some(a => blockedActions.has(a))
-        if (hitsKnownFailure && proc.reliability < 0.7) {
-          applicability *= 0.6
+        if (hitsKnownFailure && ratioLt(proc.reliability, failureRelThreshold)) {
+          applicability = ratioMul(applicability, failurePenalty)
         }
       }
 
@@ -1321,17 +1571,16 @@ export class NineSystemMemory {
           ? (entry as SemanticMemoryEntry).confidence
           : 'reliability' in entry
             ? entry.reliability
-            : 0.5
+            : half
 
       const expectedUtility = entry.expectedUtility
       const retrievalCost = entry.retrievalCost
 
-      const totalScore =
-        weights.similarity * similarity +
-        weights.applicability * applicability +
-        weights.reliability * reliability +
-        weights.expectedUtility * expectedUtility -
-        weights.retrievalCost * retrievalCost
+      const positive = ratioAdd(
+        ratioAdd(ratioMul(weights.similarity, similarity), ratioMul(weights.applicability, applicability)),
+        ratioAdd(ratioMul(weights.reliability, reliability), ratioMul(weights.expectedUtility, expectedUtility)),
+      )
+      const totalScore = ratioSub(positive, ratioMul(weights.retrievalCost, retrievalCost))
 
       scored.push({
         system,
@@ -1349,30 +1598,113 @@ export class NineSystemMemory {
     }
 
     scored.sort((a, b) => {
-      if (Math.abs(b.score.totalScore - a.score.totalScore) > 1e-12) {
-        return b.score.totalScore - a.score.totalScore
-      }
-      return a.id.localeCompare(b.id)
+      const cmp = ratioCmp(b.score.totalScore, a.score.totalScore)
+      return cmp !== 0 ? cmp : a.id.localeCompare(b.id)
     })
 
     const topK = query.topK ?? scored.length
-    return scored.slice(0, Math.max(0, topK))
+    return scored.slice(0, maxInt(0, topK))
   }
 
-  // ---- Wake-Sleep Consolidation ----
+  // ---- Deterministic Wake-Sleep Consolidation via StateQuotient ----
+
+  /**
+   * Builds a per-domain StateQuotient from verified episodic state transitions
+   * using StateQuotient.minimalBisimulation from ../base/minimal-kernel so redundant
+   * concrete episodic states collapse into canonical behavioral blocks before skill
+   * and semantic consolidation.
+   */
+  private buildEpisodicQuotients(): {
+    readonly quotientsByDomain: ReadonlyMap<string, StateQuotient<string>>
+    readonly totalConcreteStates: bigint
+    readonly totalQuotientBlocks: bigint
+  } {
+    const domains = new Set<string>()
+    for (const ep of this.episodicStore) {
+      if (ep.states.length > 0) {
+        domains.add(ep.domain)
+      }
+    }
+
+    const quotientsByDomain = new Map<string, StateQuotient<string>>()
+    let totalConcreteStates = 0n
+    let totalQuotientBlocks = 0n
+
+    for (const domain of [...domains].sort()) {
+      const domainEps = this.episodicStore.filter(e => e.domain === domain)
+      const statesSet = new Set<string>()
+      const actionsSet = new Set<string>()
+      const goalSet = new Set<string>()
+      const transitions = new Map<string, string>()
+
+      for (const ep of domainEps) {
+        for (const st of ep.states) {
+          statesSet.add(st)
+        }
+        if (ep.succeeded && ep.verified && ep.states.length > 0) {
+          const last = ep.states[ep.states.length - 1]
+          if (last !== undefined) {
+            goalSet.add(last)
+          }
+        }
+        const steps = minInt(ep.actions.length, maxInt(0, ep.states.length - 1))
+        for (let i = 0; i < steps; i += 1) {
+          const sFrom = ep.states[i]
+          const act = ep.actions[i]
+          const sTo = ep.states[i + 1]
+          if (sFrom !== undefined && act !== undefined && sTo !== undefined) {
+            actionsSet.add(act)
+            const key = `${sFrom}\u001f${act}`
+            if (!transitions.has(key)) {
+              transitions.set(key, sTo)
+            }
+          }
+        }
+      }
+
+      const states = [...statesSet].sort()
+      const actions = [...actionsSet].sort()
+      if (states.length === 0) {
+        continue
+      }
+
+      const q = StateQuotient.minimalBisimulation<string, string>(
+        states,
+        s => s,
+        actions,
+        (s, a) => transitions.get(`${s}\u001f${a}`) ?? null,
+        s => goalSet.has(s),
+      )
+
+      quotientsByDomain.set(domain, q)
+      totalConcreteStates += q.stateCount()
+      totalQuotientBlocks += q.classCount()
+    }
+
+    return {
+      quotientsByDomain,
+      totalConcreteStates,
+      totalQuotientBlocks,
+    }
+  }
 
   consolidate(options: ConsolidationOptions = {}): ConsolidationReport {
-    const mergeSimThreshold = options.semanticMergeSimilarity ?? 0.96
-    const minEpisodeSupport = options.minEpisodeSupportForSkill ?? 2
-    const minSuccessRate = options.minSuccessRateForSkill ?? 0.75
+    const mergeCosineSqThreshold = options.semanticMergeCosineSquared ?? makeRatio(9n, 10n)
+    const minEpisodeSupport = options.minEpisodeSupportForSkill ?? 2n
+    const minSuccessRate = options.minSuccessRateForSkill ?? makeRatio(3n, 4n)
+    const half = makeRatio(1n, 2n)
 
-    const semanticBefore = this.semanticStore.length
-    const proceduralBefore = this.proceduralStore.length
-    const failuresBefore = this.failureStore.length
-    const distinctFailureKeysBefore = new Set(this.failureStore.map(failureSignatureKey)).size
+    const semanticBefore = BigInt(this.semanticStore.length)
+    const proceduralBefore = BigInt(this.proceduralStore.length)
+    const failuresBefore = BigInt(this.failureStore.length)
+    const distinctFailureKeysBefore = BigInt(new Set(this.failureStore.map(failureSignatureKey)).size)
 
-    // 1. Deduplicate and merge equivalent semantic concepts
+    // 1. Compute canonical StateQuotient per domain over episodic traces
+    const episodicQuotients = this.buildEpisodicQuotients()
+
+    // 2. Deduplicate and merge equivalent semantic concepts via exact rational similarity
     const mergedSemantics: SemanticMemoryEntry[] = []
+    let conceptsMerged = 0n
     for (const concept of this.semanticStore) {
       let matchIdx = -1
       for (let i = 0; i < mergedSemantics.length; i += 1) {
@@ -1385,8 +1717,8 @@ export class NineSystemMemory {
           existing.domain === concept.domain &&
           existing.featureVector.length > 0 &&
           existing.featureVector.length === concept.featureVector.length &&
-          cosineSimilarityVec(existing.featureVector, concept.featureVector) >= mergeSimThreshold &&
-          jaccardSimilarity(existing.structuralTags, concept.structuralTags) >= 0.5
+          ratioGe(signedCosineSquaredRatio(existing.featureVector, concept.featureVector), mergeCosineSqThreshold) &&
+          ratioGe(jaccardSimilarityExact(existing.structuralTags, concept.structuralTags), half)
         if (sameSig || sameDomainAndNearVec) {
           matchIdx = i
           break
@@ -1399,12 +1731,15 @@ export class NineSystemMemory {
           mergedFromIds: concept.mergedFromIds.length > 0 ? [...concept.mergedFromIds] : [concept.id],
         })
       } else {
+        conceptsMerged += 1n
         const existing = mergedSemantics[matchIdx]
         if (existing !== undefined) {
           const totalSupport = existing.supportCount + concept.supportCount
-          const weightedConf =
-            (existing.confidence * existing.supportCount + concept.confidence * concept.supportCount) /
-            Math.max(1, totalSupport)
+          const wExist = makeRatio(existing.supportCount, totalSupport > 0n ? totalSupport : 1n)
+          const wNew = makeRatio(concept.supportCount, totalSupport > 0n ? totalSupport : 1n)
+          const weightedConf = ratioAdd(ratioMul(wExist, existing.confidence), ratioMul(wNew, concept.confidence))
+          const bonusSteps = totalSupport > 1n ? (totalSupport - 1n < 5n ? totalSupport - 1n : 5n) : 0n
+          const supportBonus = makeRatio(bonusSteps, 50n)
           const mergedTags = [...new Set([...existing.structuralTags, ...concept.structuralTags])].sort()
           const mergedIds = [
             ...new Set([
@@ -1414,7 +1749,7 @@ export class NineSystemMemory {
           ].sort()
           const mergedVec =
             existing.featureVector.length === concept.featureVector.length && existing.featureVector.length > 0
-              ? averageVectors([existing.featureVector, concept.featureVector])
+              ? averageBigIntVectors([existing.featureVector, concept.featureVector])
               : existing.featureVector
 
           mergedSemantics[matchIdx] = {
@@ -1422,26 +1757,65 @@ export class NineSystemMemory {
             structuralTags: mergedTags,
             featureVector: mergedVec,
             supportCount: totalSupport,
-            confidence: Math.min(1, weightedConf + 0.02 * Math.min(5, totalSupport - 1)),
-            expectedUtility: Math.max(existing.expectedUtility, concept.expectedUtility),
-            retrievalCost: Math.min(existing.retrievalCost, concept.retrievalCost),
+            confidence: ratioMin(ONE_RATIO, ratioAdd(weightedConf, supportBonus)),
+            expectedUtility: ratioMax(existing.expectedUtility, concept.expectedUtility),
+            retrievalCost: ratioMin(existing.retrievalCost, concept.retrievalCost),
             mergedFromIds: mergedIds,
           }
         }
       }
     }
+
+    // 2b. Synthesize quotient-abstraction semantic concepts for nontrivial collapsed state blocks
+    let quotientSemanticConceptsAdded = 0n
+    for (const [domain, quotient] of [...episodicQuotients.quotientsByDomain.entries()].sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    )) {
+      for (const cid of quotient.classIds()) {
+        const members = quotient.classMembers(cid)
+        if (members.length <= 1) {
+          continue
+        }
+        const canonicalSig = `quotient:${domain}:${members.join('=')}`
+        if (mergedSemantics.some(s => s.canonicalSignature === canonicalSig)) {
+          continue
+        }
+        const domainVectors = this.episodicStore
+          .filter(e => e.domain === domain && e.featureVector.length > 0)
+          .map(e => e.featureVector)
+        const domainTags = [
+          ...new Set(this.episodicStore.filter(e => e.domain === domain).flatMap(e => e.structuralTags)),
+        ].sort()
+        mergedSemantics.push({
+          id: `sem_quotient_${canonicalKeyDigestHex(canonicalSig)}`,
+          conceptName: `quotient_class_${domain}_${cid}`,
+          canonicalSignature: canonicalSig,
+          predicateDescription: `Bisimilar episodic state equivalence class ${cid} merging [${members.join(', ')}]`,
+          domain,
+          structuralTags: [...new Set([...domainTags, 'quotient_class'])].sort(),
+          featureVector: averageBigIntVectors(domainVectors),
+          confidence: makeRatio(BigInt(members.length), BigInt(members.length + 1)),
+          supportCount: BigInt(members.length),
+          retrievalCost: makeRatio(1n, 20n),
+          expectedUtility: makeRatio(4n, 5n),
+          mergedFromIds: [...members],
+        })
+        quotientSemanticConceptsAdded += 1n
+      }
+    }
     this.semanticStore = mergedSemantics
 
-    // 2. Promote high-success recurring procedural traces from episodic memory
+    // 3. Project episodic traces through StateQuotient and promote recurring verified macros to procedural skills
     interface TraceStats {
       readonly domain: string
       readonly actions: readonly string[]
+      readonly quotientTrace: readonly string[]
       readonly episodeIds: string[]
-      readonly vectors: (readonly number[])[]
+      readonly vectors: (readonly bigint[])[]
       readonly tags: Set<string>
-      successCount: number
-      attemptCount: number
-      totalCostSum: number
+      successCount: bigint
+      attemptCount: bigint
+      totalCostSum: bigint
     }
 
     const traceStats = new Map<string, TraceStats>()
@@ -1449,25 +1823,31 @@ export class NineSystemMemory {
       if (ep.actions.length < 2) {
         continue
       }
-      const key = `${ep.domain}::${ep.actions.join('>')}`
+      const domQ = episodicQuotients.quotientsByDomain.get(ep.domain)
+      const qTrace =
+        domQ !== undefined
+          ? ep.states.map(st => domQ.classOfKey(st) ?? st)
+          : [...ep.states]
+      const key = `${ep.domain}::${qTrace.join('>')}::${ep.actions.join('>')}`
       let stats = traceStats.get(key)
       if (stats === undefined) {
         stats = {
           domain: ep.domain,
           actions: [...ep.actions],
+          quotientTrace: qTrace,
           episodeIds: [],
           vectors: [],
           tags: new Set<string>(),
-          successCount: 0,
-          attemptCount: 0,
-          totalCostSum: 0,
+          successCount: 0n,
+          attemptCount: 0n,
+          totalCostSum: 0n,
         }
         traceStats.set(key, stats)
       }
-      stats.attemptCount += 1
-      if (ep.succeeded && ep.verified) {
-        stats.successCount += 1
-        stats.totalCostSum += ep.totalCost
+      stats.attemptCount += 1n
+      if (ep.succeeded && ep.verified && isFiniteCost(ep.totalCost)) {
+        stats.successCount += 1n
+        stats.totalCostSum += ep.totalCost.value
         stats.episodeIds.push(ep.id)
         if (ep.featureVector.length > 0) {
           stats.vectors.push(ep.featureVector)
@@ -1478,20 +1858,20 @@ export class NineSystemMemory {
       }
     }
 
-    let skillsPromoted = 0
+    let skillsPromoted = 0n
     for (const [key, stats] of [...traceStats.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const rate = stats.attemptCount > 0 ? stats.successCount / stats.attemptCount : 0
-      if (stats.successCount < minEpisodeSupport || rate < minSuccessRate) {
+      const rate = stats.attemptCount > 0n ? makeRatio(stats.successCount, stats.attemptCount) : ZERO_RATIO
+      if (stats.successCount < minEpisodeSupport || ratioLt(rate, minSuccessRate)) {
         continue
       }
       const skillId = `skill_${canonicalKeyDigestHex(key)}`
       const existingIdx = this.proceduralStore.findIndex(
         p => p.id === skillId || (p.domain === stats.domain && p.actionSequence.join('>') === stats.actions.join('>')),
       )
-      const avgCost = stats.totalCostSum / Math.max(1, stats.successCount)
-      const rel = (stats.successCount + 1) / (stats.attemptCount + 2)
+      const avgCost = makeRatio(stats.totalCostSum, maxBigInt(1n, stats.successCount))
+      const rel = makeRatio(stats.successCount + 1n, stats.attemptCount + 2n)
       const tags = [...stats.tags].sort()
-      const avgVec = averageVectors(stats.vectors)
+      const avgVec = averageBigIntVectors(stats.vectors)
 
       if (existingIdx >= 0) {
         const prev = this.proceduralStore[existingIdx]
@@ -1499,19 +1879,22 @@ export class NineSystemMemory {
           const allEps = [...new Set([...prev.promotedFromEpisodes, ...stats.episodeIds])].sort()
           this.proceduralStore[existingIdx] = {
             ...prev,
-            successCount: Math.max(prev.successCount, stats.successCount),
-            attemptCount: Math.max(prev.attemptCount, stats.attemptCount),
-            reliability: Math.max(prev.reliability, rel),
-            averageCost: Math.min(prev.averageCost, avgCost),
+            quotientStateSequence: stats.quotientTrace,
+            successCount: maxBigInt(prev.successCount, stats.successCount),
+            attemptCount: maxBigInt(prev.attemptCount, stats.attemptCount),
+            reliability: ratioMax(prev.reliability, rel),
+            averageCost: ratioMin(prev.averageCost, avgCost),
             promotedFromEpisodes: allEps,
           }
         }
       } else {
-        skillsPromoted += 1
+        skillsPromoted += 1n
+        const actLen = BigInt(stats.actions.length)
         this.proceduralStore.push({
           id: skillId,
           skillName: `macro_${stats.domain}_${stats.actions.join('_')}`,
           actionSequence: stats.actions,
+          quotientStateSequence: stats.quotientTrace,
           preconditionTags: tags.slice(0, 2),
           effectTags: tags,
           domain: stats.domain,
@@ -1521,14 +1904,14 @@ export class NineSystemMemory {
           attemptCount: stats.attemptCount,
           reliability: rel,
           averageCost: avgCost,
-          retrievalCost: 0.1 + 0.02 * stats.actions.length,
-          expectedUtility: Math.min(1, 0.65 + 0.1 * stats.actions.length),
+          retrievalCost: makeRatio(5n + actLen, 50n),
+          expectedUtility: ratioMin(ONE_RATIO, makeRatio(13n + 2n * actLen, 20n)),
           promotedFromEpisodes: [...stats.episodeIds].sort(),
         })
       }
     }
 
-    // 3. Strictly retain every distinct failure counterexample (deduplicate exact matches, never drop)
+    // 4. Strictly retain 100% of distinct failure counterexamples (never evicted or pruned)
     const consolidatedFailures = new Map<string, FailureMemoryEntry>()
     for (const f of this.failureStore) {
       const k = failureSignatureKey(f)
@@ -1541,21 +1924,26 @@ export class NineSystemMemory {
           occurrenceCount: existing.occurrenceCount + f.occurrenceCount,
           witnessTraces: [...existing.witnessTraces, ...f.witnessTraces],
           structuralTags: [...new Set([...existing.structuralTags, ...f.structuralTags])].sort(),
-          expectedUtility: Math.max(existing.expectedUtility, f.expectedUtility),
+          expectedUtility: ratioMax(existing.expectedUtility, f.expectedUtility),
           preserved: true,
         })
       }
     }
     this.failureStore = [...consolidatedFailures.values()].sort((a, b) => a.id.localeCompare(b.id))
 
-    // 4. Cross-link problems with matching skills and failure counterexamples
+    // 5. Cross-link problems with matching procedural skills and failure counterexamples
+    const minSkillTagJaccard = makeRatio(2n, 5n)
     for (let i = 0; i < this.problemStore.length; i += 1) {
       const prob = this.problemStore[i]
       if (prob === undefined) {
         continue
       }
       const matchingSkills = this.proceduralStore
-        .filter(s => s.domain === prob.domain || jaccardSimilarity(s.structuralTags, prob.structuralTags) >= 0.4)
+        .filter(
+          s =>
+            s.domain === prob.domain ||
+            ratioGe(jaccardSimilarityExact(s.structuralTags, prob.structuralTags), minSkillTagJaccard),
+        )
         .map(s => s.id)
       const matchingFailures = this.failureStore
         .filter(f => f.problemId === prob.id || f.domain === prob.domain)
@@ -1567,10 +1955,10 @@ export class NineSystemMemory {
       }
     }
 
-    // 5. Refresh ModernHopfieldMemory index across all uniformly dimensioned semantic/procedural/failure vectors
-    const indexable: { id: string; vector: readonly number[]; label: string }[] = []
+    // 6. Refresh pure-discrete DiscreteAssociativeMemory index across uniformly dimensioned vectors
+    const indexable: DiscreteStoredPattern[] = []
     let targetDim = 0
-    const tryAdd = (id: string, vector: readonly number[], label: string): void => {
+    const tryAdd = (id: string, vector: readonly bigint[], label: string): void => {
       if (vector.length === 0) {
         return
       }
@@ -1578,7 +1966,7 @@ export class NineSystemMemory {
         targetDim = vector.length
       }
       if (vector.length === targetDim) {
-        indexable.push({ id, vector: normalizeUnit(vector), label })
+        indexable.push({ id, vector, label })
       }
     }
     for (const s of this.semanticStore) {
@@ -1591,26 +1979,47 @@ export class NineSystemMemory {
       tryAdd(`failure:${f.id}`, f.featureVector, `failure:${f.violatedPredicate}`)
     }
     if (indexable.length > 0) {
-      this.hopfield.clear()
-      this.hopfield.storeMany(indexable)
+      this.associative.clear()
+      this.associative.storeMany(indexable)
     }
 
-    const distinctFailureKeysAfter = new Set(this.failureStore.map(failureSignatureKey)).size
+    const distinctFailureKeysAfter = BigInt(new Set(this.failureStore.map(failureSignatureKey)).size)
 
     return {
       semanticBefore,
-      semanticAfter: this.semanticStore.length,
-      conceptsMerged: semanticBefore - this.semanticStore.length,
+      semanticAfter: BigInt(this.semanticStore.length),
+      conceptsMerged,
+      quotientSemanticConceptsAdded,
       proceduralBefore,
-      proceduralAfter: this.proceduralStore.length,
+      proceduralAfter: BigInt(this.proceduralStore.length),
       skillsPromoted,
+      episodicStatesBeforeQuotient: episodicQuotients.totalConcreteStates,
+      episodicQuotientBlocks: episodicQuotients.totalQuotientBlocks,
       failuresBefore,
-      failuresAfter: this.failureStore.length,
+      failuresAfter: BigInt(this.failureStore.length),
       distinctFailureKeysBefore,
       distinctFailureKeysAfter,
       allFailureCounterexamplesRetained: distinctFailureKeysAfter === distinctFailureKeysBefore,
-      episodesProcessed: this.episodicStore.length,
-      hopfieldPatternsIndexed: indexable.length,
+      episodesProcessed: BigInt(this.episodicStore.length),
+      associativePatternsIndexed: BigInt(this.associative.size),
     }
   }
+}
+
+export {
+  ZERO_COST,
+  INF_COST,
+  finiteCost,
+  costEq,
+  costLt,
+  ZERO_RATIO,
+  ONE_RATIO,
+  makeRatio,
+  ratioAdd,
+  ratioSub,
+  ratioMul,
+  ratioDiv,
+  ratioCmp,
+  ratioGe,
+  ratioLe,
 }
