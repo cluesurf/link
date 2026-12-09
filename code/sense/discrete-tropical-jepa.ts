@@ -4015,13 +4015,12 @@ export class JepaLazyUnpackBridge {
     const scaleUnit = 1n << this.scaleBits
     const k = evalCount > 0n ? evalCount : 1n
     const lg = exactLog2Scaled(k, this.scaleBits)
-    // Exact Basel Kraft-convergent anytime sequential penalty: 2*log2(k) + 2 bits
-    // satisfies sum_{k=1..inf} 2^{-(2*log2(k) + 2)} = (pi^2 / 6) / 4 < 0.42 < 0.5.
-    return (lg << 1n) + (scaleUnit << 1n)
+    // Exact Basel Kraft-convergent anytime sequential penalty: 2*log2(k) + 4 bits
+    // satisfies sum_{k=1..inf} 2^{-(2*log2(k) + 4)} = pi^2 / 96 <= 0.103 (exact Ville anytime bound).
+    return (lg << 1n) + (scaleUnit << 2n)
   }
 
   private evaluateProbationOnGrownRing(
-    bKey: string,
     coarseCode: bigint,
     actionKey: string,
     shape: readonly bigint[],
@@ -4062,7 +4061,6 @@ export class JepaLazyUnpackBridge {
     let totalContras = 0n
     let minBucket = BigInt(matchedCount)
     let totalDetSurprise = 0n
-    let totalNullBits = 0n
     for (const samples of branchSamples.values()) {
       const s = scoreFeatureKeyDiscrimination(samples, this.scaleBits)
       totalContras += s.pairContradictions
@@ -4070,22 +4068,11 @@ export class JepaLazyUnpackBridge {
         minBucket = s.minBucketCount
       }
       totalDetSurprise += s.exactDetSurpriseScaled
-      totalNullBits += s.nullMultinomialBitsScaled
     }
     if (totalContras !== 0n || minBucket < 2n) {
       return false
     }
-    const counterMap = prob.isPair ? this.bucketPairEvalCount : this.bucketSingleEvalCount
-    const nextEval = (counterMap.get(bKey) ?? 0n) + 1n
-    const seqPen = this.computeAnytimeSeqPenaltyScaled(nextEval)
-    const needed = prob.initSearchPenBits + seqPen + prob.commitMarginBits
-    if (totalNullBits >= needed) {
-      counterMap.set(bKey, nextEval)
-      if (totalDetSurprise >= needed) {
-        return true
-      }
-    }
-    return false
+    return totalDetSurprise >= prob.requiredTotalBits
   }
 
   /**
@@ -4707,7 +4694,7 @@ export class JepaLazyUnpackBridge {
       return table
     }
 
-    const singleCommitMargin = scaleUnit // +1 bit on top of Basel +2 bits (total Kraft sum < 0.21)
+    const singleCommitMargin = 0n // Basel anytime penalty already carries +5 bits (Ville alpha <= 0.052)
     const singlePartialMargin = scaleUnit << 1n
 
     // Minimum possible search penalty for Stage 2 to decide whether this evaluation is non-vacuous
@@ -4800,7 +4787,6 @@ export class JepaLazyUnpackBridge {
       }
     }
 
-    let pendingSingleProbation: BucketProbationCandidate | null = null
     if (bestZeroSingle !== null && bestZeroSingle.cand.exactDetSurpriseScaled >= bestZeroSingle.searchPen) {
       const evalK = ensureSingleEvalCount()
       const seqPen = this.computeAnytimeSeqPenaltyScaled(evalK)
@@ -5134,14 +5120,31 @@ export class JepaLazyUnpackBridge {
         readonly rawCount: number
       }
 
+      const isPairCandActiveEligible = (p: PairPoolCandidate): boolean =>
+        p.activeDistinctCount >= 2 &&
+        p.activeDistinctCount < activeLen &&
+        (activeLen >= 4 ? p.activeDistinctCount * 2 <= activeLen : true)
+
+      const isPairCandFullEligible = (p: PairPoolCandidate): boolean =>
+        p.fullDistinctCount >= 2 &&
+        p.fullDistinctCount < mLen &&
+        (mLen >= 4 ? p.fullDistinctCount * 2 <= mLen : true)
+
       const scorePairFull = (a: number, b: number): ScoredPairChoice | null => {
         const ca = boundedPairPool[a]!
         const cb = boundedPairPool[b]!
-        const condScored = scoreOnContradictingBranches(
-          w => `${ca.valuesByMatch[w]!.toString()},${cb.valuesByMatch[w]!.toString()}`,
-        )
-        let standaloneScored = condScored
-        if (hasExisting) {
+        const condEligible = isPairCandActiveEligible(ca) && isPairCandActiveEligible(cb)
+        const fullEligible = hasExisting && isPairCandFullEligible(ca) && isPairCandFullEligible(cb)
+        if (!condEligible && !fullEligible) {
+          return null
+        }
+        const condScored = condEligible
+          ? scoreOnContradictingBranches(
+              w => `${ca.valuesByMatch[w]!.toString()},${cb.valuesByMatch[w]!.toString()}`,
+            )
+          : null
+        let standaloneScored: FeatureDiscriminationScore | null = null
+        if (fullEligible) {
           const standaloneSamples = new Array<{ readonly key: string; readonly outcome: bigint }>(mLen)
           for (let w = 0; w < mLen; w += 1) {
             standaloneSamples[w] = {
@@ -5152,13 +5155,17 @@ export class JepaLazyUnpackBridge {
           standaloneScored = scoreFeatureKeyDiscrimination(standaloneSamples, this.scaleBits)
         }
         const useStandalone =
-          hasExisting &&
+          standaloneScored !== null &&
           standaloneScored.pairContradictions === 0n &&
           standaloneScored.mdlGainScaled > 0n &&
-          standaloneScored.exactDetSurpriseScaled > condScored.exactDetSurpriseScaled &&
-          standaloneScored.distinctValueCount <= condScored.distinctValueCount
+          (condScored === null ||
+            (standaloneScored.exactDetSurpriseScaled > condScored.exactDetSurpriseScaled &&
+              standaloneScored.distinctValueCount <= condScored.distinctValueCount))
 
         const activeScored = useStandalone ? standaloneScored : condScored
+        if (activeScored === null) {
+          return null
+        }
         const rawCount =
           (ca.mode === 'raw_coord' ? 1 : 0) + (cb.mode === 'raw_coord' ? 1 : 0)
         const requiredPairMdl = rawCount === 2 ? scaleUnit : scaleUnit << 1n
@@ -5205,15 +5212,23 @@ export class JepaLazyUnpackBridge {
         return 0
       }
 
-      const pairCommitMargin = 0n // Kraft anytime penalty already carries +1 bit (sum < 0.81)
+      const pairCommitMargin = 0n // Basel anytime penalty already carries +5 bits (Ville alpha <= 0.052)
       const pairPartialMargin = scaleUnit << 1n
       const poolLen = boundedPairPool.length
 
       // Determine minimum possible pair search penalty for non-vacuous eval accounting
       let minPairSearchPen: bigint | null = null
       for (let a = 0; a < poolLen && a < 8; a += 1) {
+        const ca = boundedPairPool[a]!
+        if (!isPairCandActiveEligible(ca)) {
+          continue
+        }
         for (let b = a + 1; b < poolLen && b < 8; b += 1) {
-          const p = activePairSearchPenalty(boundedPairPool[a]!, boundedPairPool[b]!)
+          const cb = boundedPairPool[b]!
+          if (!isPairCandActiveEligible(cb)) {
+            continue
+          }
+          const p = activePairSearchPenalty(ca, cb)
           if (minPairSearchPen === null || p < minPairSearchPen) {
             minPairSearchPen = p
           }
@@ -5247,13 +5262,23 @@ export class JepaLazyUnpackBridge {
 
       for (let a = 0; a < poolLen; a += 1) {
         const ca = boundedPairPool[a]!
+        const aActOk = isPairCandActiveEligible(ca)
+        const aFullOk = hasExisting && isPairCandFullEligible(ca)
+        if (!aActOk && !aFullOk) {
+          continue
+        }
         for (let b = a + 1; b < poolLen; b += 1) {
           const cb = boundedPairPool[b]!
           if (ca.featureId === cb.featureId) {
             continue
           }
-          const zeroAct = checkZeroContraActiveFast(ca, cb)
-          const zeroFull = !zeroAct && hasExisting ? checkZeroContraFullFast(ca, cb) : false
+          const condOk = aActOk && isPairCandActiveEligible(cb)
+          const fullOk = aFullOk && isPairCandFullEligible(cb)
+          if (!condOk && !fullOk) {
+            continue
+          }
+          const zeroAct = condOk ? checkZeroContraActiveFast(ca, cb) : false
+          const zeroFull = !zeroAct && fullOk ? checkZeroContraFullFast(ca, cb) : false
           if (!zeroAct && !zeroFull) {
             continue
           }
@@ -5381,17 +5406,13 @@ export class JepaLazyUnpackBridge {
         }
       }
 
-      // Priority 3 & 4: Install prequential probation for zero-contradiction k = 1 (preferred) or k = 2
-      if (pendingSingleProbation !== null) {
-        this.bucketProbation.set(bKey, pendingSingleProbation)
-        return null
-      }
+      // Priority 3: Install prequential probation for zero-contradiction k = 2
       if (pendingPairProbation !== null) {
         this.bucketProbation.set(bKey, pendingPairProbation)
         return null
       }
 
-      // Priority 5: Partial-contradiction k = 2 commit ONLY if G_enum beats full anytime threshold
+      // Priority 4: Partial-contradiction k = 2 commit ONLY if G_enum beats full anytime threshold
       if (bestPartialPair !== null) {
         const evalK = ensurePairEvalCount()
         const seqPen = this.computeAnytimeSeqPenaltyScaled(evalK)
@@ -5404,9 +5425,6 @@ export class JepaLazyUnpackBridge {
           }
         }
       }
-    } else if (pendingSingleProbation !== null) {
-      this.bucketProbation.set(bKey, pendingSingleProbation)
-      return null
     }
 
     // Priority 6: Partial-contradiction k = 1 commit ONLY if G_enum beats full anytime threshold
@@ -5608,12 +5626,15 @@ export class JepaLazyUnpackBridge {
             activeProb.freshOutcomeCounts.values(),
             this.scaleBits,
           )
+          const minFreshConfirmationBits = (1n << this.scaleBits) << 1n
           const promotedByFresh =
+            freshSurprise >= minFreshConfirmationBits &&
             activeProb.initSurpriseBits + freshSurprise >= activeProb.requiredTotalBits
           const promotedByGrownRing =
             !promotedByFresh &&
+            freshSurprise >= minFreshConfirmationBits &&
             activeProb.initWindowCount < this.streamBus.maxRingWindows &&
-            this.evaluateProbationOnGrownRing(bKey, coarseCode, actionKey, frame.shape, activeProb)
+            this.evaluateProbationOnGrownRing(coarseCode, actionKey, frame.shape, activeProb)
           if (promotedByFresh || promotedByGrownRing) {
             discovered = {
               features: activeProb.features,

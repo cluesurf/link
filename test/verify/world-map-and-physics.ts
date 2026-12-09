@@ -1172,6 +1172,110 @@ function checkAdversarialHybridPhysicsDirectionsRestingAndAntiMemorization(): vo
     regimeObservables: [0n, 1n, 1n, 0n, 0n],
   })
   assert.equal(disjHo.replayError, 0n)
+
+  // 9. Pre-regime overshoot clamp preserved even when another regime rescues an impending floor impact
+  const clampRescueStates: (readonly bigint[])[] = [[17n], [17n]]
+  const clampRescueRegimes: bigint[] = [0n]
+  for (let t = 1; t < 28; t += 1) {
+    const xCurr = clampRescueStates[t]![0]!
+    const vIn = xCurr - clampRescueStates[t - 1]![0]!
+    const r = t === 4 || (t >= 11 && t <= 13) || (t >= 21 && t <= 23) ? 1n : 0n
+    clampRescueRegimes.push(r)
+    const vOut = r === 1n ? 4n : xCurr <= 0n && vIn < 0n ? 2n : vIn - 2n
+    let xNext = xCurr + vOut
+    if (r === 0n && xNext < 0n) {
+      xNext = 0n
+    }
+    clampRescueStates.push([xNext])
+  }
+  clampRescueRegimes.push(0n)
+  const clampRescueLaw = disc.discover([
+    { streamId: 'clamp_with_rescue', states: clampRescueStates, regimeObservables: clampRescueRegimes },
+  ])
+  assert.equal(clampRescueLaw.channelLaws[0]!.clampMin, 0n)
+  assert.equal(clampRescueLaw.trainingReplayError, 0n)
+  assert.equal(clampRescueLaw.lawCompressed, true)
+  assert.equal(clampRescueLaw.generalizable, true)
+  const clampRescueHo = disc.replayTrajectory(clampRescueLaw, {
+    streamId: 'clamp_with_rescue_ho',
+    states: [[11n], [5n], [0n], [2n], [6n], [10n]],
+    regimeObservables: [0n, 0n, 0n, 1n, 1n, 0n],
+  })
+  assert.equal(clampRescueHo.replayError, 0n)
+
+  // 10. Multi-regime memorization & 0-DOF 2-point affine regime fits MUST fail closed
+  const fakeLargeStates: (readonly bigint[])[] = [[0n], [10n]]
+  const fakeLargeRegimes: bigint[] = [0n]
+  const fakeLargeJumps = new Map<number, readonly [bigint, bigint]>([
+    [3, [1n, 731n]], [4, [1n, 731n]],
+    [8, [2n, -913n]], [9, [2n, -913n]],
+    [13, [3n, 1247n]], [14, [3n, 1247n]],
+    [18, [4n, -619n]], [19, [4n, -619n]],
+    [23, [5n, 883n]], [24, [5n, 883n]],
+  ])
+  for (let t = 1; t < 26; t += 1) {
+    const xCurr = fakeLargeStates[t]![0]!
+    const vIn = xCurr - fakeLargeStates[t - 1]![0]!
+    const hit = fakeLargeJumps.get(t)
+    if (hit !== undefined) {
+      fakeLargeRegimes.push(hit[0])
+      fakeLargeStates.push([xCurr + hit[1]])
+    } else {
+      fakeLargeRegimes.push(0n)
+      fakeLargeStates.push([xCurr + vIn])
+    }
+  }
+  fakeLargeRegimes.push(0n)
+  const fakeLargeLaw = disc.discover([
+    { streamId: 'fake_5_regimes_large', states: fakeLargeStates, regimeObservables: fakeLargeRegimes },
+  ])
+  assert.equal(fakeLargeLaw.channelLaws[0]!.boundaryRules.length, 0)
+  assert.equal(fakeLargeLaw.lawCompressed, false)
+  assert.equal(fakeLargeLaw.generalizable, false)
+
+  const fakeAffineStates: (readonly bigint[])[] = [[0n], [10n]]
+  const fakeAffineRegimes: bigint[] = [0n]
+  const fakeAffineJumps = new Map<number, readonly [bigint, bigint]>([
+    [3, [1n, 1111n]], [4, [1n, -2222n]],
+    [8, [2n, 3333n]], [9, [2n, -4444n]],
+    [13, [3n, 5555n]], [14, [3n, -6666n]],
+    [18, [4n, 7777n]], [19, [4n, -8888n]],
+    [23, [5n, 9999n]], [24, [5n, -1234n]],
+  ])
+  for (let t = 1; t < 28; t += 1) {
+    const xCurr = fakeAffineStates[t]![0]!
+    const vIn = xCurr - fakeAffineStates[t - 1]![0]!
+    const hit = fakeAffineJumps.get(t)
+    if (hit !== undefined) {
+      fakeAffineRegimes.push(hit[0])
+      fakeAffineStates.push([xCurr + hit[1]])
+    } else {
+      fakeAffineRegimes.push(0n)
+      fakeAffineStates.push([xCurr + vIn])
+    }
+  }
+  fakeAffineRegimes.push(0n)
+  const fakeAffineLaw = disc.discover([
+    { streamId: 'fake_5_regimes_affine', states: fakeAffineStates, regimeObservables: fakeAffineRegimes },
+  ])
+  assert.equal(fakeAffineLaw.channelLaws[0]!.boundaryRules.length, 0)
+  assert.equal(fakeAffineLaw.lawCompressed, false)
+  assert.equal(fakeAffineLaw.generalizable, false)
+
+  // 11. Two-wall single-bounce corridor recovers both global extrema cleanly
+  const twoWallStates: (readonly bigint[])[] = [
+    [2n], [4n], [6n], [8n], [10n], [8n], [6n], [4n], [2n], [0n], [2n], [4n], [6n],
+  ]
+  const twoWallLaw = disc.discover([{ streamId: 'two_wall_single_bounce', states: twoWallStates }])
+  assert.equal(twoWallLaw.trainingReplayError, 0n)
+  assert.equal(twoWallLaw.lawCompressed, true)
+  assert.equal(twoWallLaw.generalizable, true)
+  assert.equal(twoWallLaw.channelLaws[0]!.boundaryRules.length, 2)
+  const twoWallHo = disc.replayTrajectory(twoWallLaw, {
+    streamId: 'two_wall_ho',
+    states: [[6n], [8n], [10n], [8n], [6n], [4n], [2n], [0n], [2n], [4n], [6n], [8n], [10n], [8n]],
+  })
+  assert.equal(twoWallHo.replayError, 0n)
 }
 
 function checkAdversarialWorldMapConstructorValidation(): void {

@@ -1187,6 +1187,170 @@ function checkLazyUnpackXorUnsolvableNegativeLargeAndIncremental(): void {
     RangeError,
     'Evaluating feature coord === shape[ax] on smaller grid must throw RangeError',
   )
+
+  // 10. Long-horizon (T = 120) anytime sequential-peeking pure-noise rejection across lattice sizes & outcome cardinalities
+  const longNoiseCases: readonly {
+    readonly label: string
+    readonly shape: readonly bigint[]
+    readonly nSites: number
+    readonly ring: number
+    readonly outCard: bigint
+    readonly seeds: readonly bigint[]
+  }[] = [
+    { label: '10x10_2out_ring24', shape: [10n, 10n], nSites: 100, ring: 24, outCard: 2n, seeds: [101n, 106n] },
+    { label: '10x10_3out_ring24', shape: [10n, 10n], nSites: 100, ring: 24, outCard: 3n, seeds: [301n, 305n] },
+    { label: '4x4_2out_ring12', shape: [4n, 4n], nSites: 16, ring: 12, outCard: 2n, seeds: [301n, 305n] },
+    { label: '3x2_2out_ring24', shape: [3n, 2n], nSites: 6, ring: 24, outCard: 2n, seeds: [301n, 305n] },
+  ]
+  for (let ci = 0; ci < longNoiseCases.length; ci += 1) {
+    const cfg = longNoiseCases[ci]!
+    const nSites = cfg.nSites
+    for (let si = 0; si < cfg.seeds.length; si += 1) {
+      const seed = cfg.seeds[si]!
+      const bLong = new JepaLazyUnpackBridge({
+        coarseEncoderConfig: {
+          liftingLevels: 2,
+          quantizationStep: 128n,
+          includeCoarseAmplitude: true,
+          includeCensusFeatures: false,
+        },
+        windowTicks: 1n,
+        maxRingWindows: cfg.ring,
+        maxRingEvents: 8192,
+      })
+      for (let t = 0; t < 120; t += 1) {
+        const vals = new Array<bigint>(nSites)
+        for (let i = 0; i < nSites; i += 1) {
+          vals[i] = mixDiscrete(seed * 997n + 62n, BigInt(t), BigInt(i), 2n) - 1n
+        }
+        const outIdx = mixDiscrete(seed * 7919n + 123n, BigInt(t), 9999n, cfg.outCard)
+        bLong.observeStep(
+          makeSimpleFrame(BigInt(t), 7n, cfg.shape, vals, 1n),
+          10n * (outIdx + 1n),
+          '1:1',
+        )
+      }
+      assert.equal(
+        bLong.getStats().unpackCount,
+        0n,
+        `Long-horizon pure noise (${cfg.label}, seed=${seed.toString()}) must produce 0n false unpacks`,
+      )
+      assert.equal(bLong.unpackedCoordinates.length, 0)
+    }
+  }
+
+  // 11. Skewed-prior 10x10 XOR recovery (3:1 outcome skew on ring = 24 binary noise)
+  const skewBridge = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 2,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 24,
+    maxRingEvents: 8192,
+  })
+  const skewSeq: readonly (readonly [bigint, bigint])[] = [
+    [0n, 0n], [1n, 1n], [0n, 0n], [0n, 1n], [1n, 1n], [0n, 0n], [1n, 1n], [1n, 0n],
+  ]
+  const mkSkewGrid = (t: number, a: bigint, b: bigint): DiscretePatchFrame => {
+    const vals = new Array<bigint>(100)
+    for (let i = 0; i < 100; i += 1) {
+      vals[i] = mixDiscrete(482n, BigInt(t), BigInt(i), 2n) - 1n
+    }
+    vals[87] = a * 2n
+    vals[99] = b * 2n
+    return makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n)
+  }
+  for (let t = 0; t < 40; t += 1) {
+    const [a, b] = skewSeq[t % skewSeq.length]!
+    skewBridge.observeStep(mkSkewGrid(t, a, b), (a ^ b) === 0n ? 10n : 20n, '1:1')
+  }
+  assert.equal(skewBridge.getStats().unpackCount, 1n)
+  assert.equal(skewBridge.getStats().postSplitContradictions, 0n)
+  assert.deepEqual(
+    skewBridge.unpackedCoordinates.map(u => u.featureId).sort(),
+    ['raw_coord:7:8,7', 'raw_coord:7:9,9'],
+  )
+  for (let k = 0; k < testPairs.length; k += 1) {
+    const [a, b] = testPairs[k]!
+    assert.equal(skewBridge.predictOutcome(mkSkewGrid(500 + k, a, b), '1:1'), (a ^ b) === 0n ? 10n : 20n)
+  }
+
+  // 12. Sequential branch-split k = 1 -> k = 1 inside 48-valued noise (isolates contradicting sub-branch cleanly)
+  const branchBridge = new JepaLazyUnpackBridge({
+    coarseEncoderConfig: {
+      liftingLevels: 2,
+      quantizationStep: 128n,
+      includeCoarseAmplitude: true,
+      includeCensusFeatures: false,
+    },
+    windowTicks: 1n,
+    maxRingWindows: 24,
+    maxRingEvents: 8192,
+  })
+  const mkBranchGrid = (t: number, a: bigint, b: bigint): DiscretePatchFrame => {
+    const vals = new Array<bigint>(100)
+    for (let i = 0; i < 100; i += 1) {
+      const pair = BigInt(i >> 1)
+      const pol = (i & 1) === 0 ? 1n : -1n
+      vals[i] = (mixDiscrete(777n, BigInt(t), pair, 48n) + 1n) * pol
+    }
+    vals[22] = a * 2n
+    vals[77] = b * 2n
+    return makeSimpleFrame(BigInt(t), 7n, [10n, 10n], vals, 1n)
+  }
+  for (let t = 0; t < 24; t += 1) {
+    const a = BigInt(t % 2)
+    const b = BigInt((t >> 1) % 2)
+    branchBridge.observeStep(mkBranchGrid(t, a, b), a === 0n ? 10n : 20n, '1:1')
+  }
+  assert.deepEqual(branchBridge.unpackedCoordinates.map(u => u.featureId), ['raw_coord:7:2,2'])
+  for (let t = 24; t < 60; t += 1) {
+    const a = BigInt(t % 2)
+    const b = BigInt((t >> 1) % 2)
+    const out = a === 0n ? 10n : b === 0n ? 20n : 30n
+    branchBridge.observeStep(mkBranchGrid(t, a, b), out, '1:1')
+  }
+  assert.equal(branchBridge.getStats().unpackCount, 2n)
+  assert.deepEqual(
+    branchBridge.unpackedCoordinates.map(u => u.featureId),
+    ['raw_coord:7:2,2', 'raw_coord:7:7,7'],
+  )
+  for (let q = 0; q < 20; q += 1) {
+    const a = BigInt(q % 2)
+    const b = BigInt((q >> 1) % 2)
+    const exp = a === 0n ? 10n : b === 0n ? 20n : 30n
+    assert.equal(branchBridge.predictOutcome(mkBranchGrid(500 + q, a, b), '1:1'), exp)
+  }
+
+  // 13. Aged-out contradiction clears pending-unpack state once ring buffer becomes consistent
+  const staleBridge = new JepaLazyUnpackBridge({
+    windowTicks: 1n,
+    maxRingWindows: 6,
+    maxRingEvents: 256,
+  })
+  staleBridge.observeStep(makeSimpleFrame(0n, 1n, [4n], [0n, 0n, 0n, 0n], 1n), 10n, 'a')
+  const firstConflict = staleBridge.observeStep(
+    makeSimpleFrame(1n, 1n, [4n], [0n, 0n, 0n, 0n], 1n),
+    20n,
+    'a',
+  )
+  assert.equal(firstConflict.unsolvableContradiction, true)
+  for (let t = 2; t < 12; t += 1) {
+    const stepRes = staleBridge.observeStep(
+      makeSimpleFrame(BigInt(t), 1n, [4n], [0n, 0n, 0n, 0n], 1n),
+      10n,
+      'a',
+    )
+    if (t >= 8) {
+      assert.equal(stepRes.contradictionDetected, false)
+      assert.equal(stepRes.unpackTriggered, false)
+      assert.equal(stepRes.unsolvableContradiction, false)
+    }
+  }
+  assert.equal(staleBridge.getStats().unpackCount, 0n)
 }
 
 function runNegativeControlMutants(): { readonly killed: number; readonly total: number } {
