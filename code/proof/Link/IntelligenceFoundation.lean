@@ -11,12 +11,59 @@ namespace Link
 Canonical top-level ontology for Link Theory:
 1. `Problem`: difference between a current state and a desired state region inside a
    directed state-and-transformation graph (`HasGap P := P.desired P.current = false`).
-2. `Solution`: finite admissible path connecting the current state to a desired state.
-3. `Intelligence`: resource-bounded capability (`I_B`) to construct, compress, and
-   traverse problem spaces under explicit integer budgets `B = (B_steps, B_mem, B_dl)`
-   blocking lookup-table memorization, exponential blind search, and ungrounded
-   internal coherence ascent.
+2. `Solution`: finite admissible path connecting the current state to a desired state
+   (generalizing to a contingent feedback `PolicyTree` under partial observability).
+3. `Intelligence`: resource-bounded capability (`I_B`) to construct, compress, revise,
+   and traverse problem spaces under integer budgets `B = (B_steps, B_mem, B_dl)`.
+
+Note on metering architecture:
+`BoundedSolver` defines the abstract foundation record over `DetProblem`, while the
+concrete witness theorems below derive `descriptionBits`, `discoverySteps`, and
+`peakMemory` directly from explicit data structures (lookup tables, `natBitWidth`,
+and executing BFS / quotient-walk / map-revision loops). Unbypassable runtime VM
+metering for arbitrary external programs is enforced in Structure II (`Link.MinimalKernel`).
 -/
+
+/-!
+## 0. Exact Prefix-Free Integer Bit-Width Helper
+-/
+
+/-- Exact minimum bit-width needed to encode any element of `Fin n` (`n ≤ 2 ^ natBitWidth n`). -/
+def natBitWidth (n : Nat) : Nat :=
+  if n ≤ 1 then 1 else Nat.log2 (n - 1) + 1
+
+theorem natBitWidth_pos (n : Nat) : 1 ≤ natBitWidth n := by
+  unfold natBitWidth
+  split
+  · exact Nat.le_refl 1
+  · exact Nat.succ_le_succ (Nat.zero_le _)
+
+theorem natBitWidth_capacity (n : Nat) : n ≤ 2 ^ natBitWidth n := by
+  unfold natBitWidth
+  split
+  · have h2 : (2 ^ 1 : Nat) = 2 := by decide
+    omega
+  · rename_i h
+    have hPos : n - 1 ≠ 0 := by omega
+    have hLt : n - 1 < 2 ^ (Nat.log2 (n - 1) + 1) :=
+      (Nat.log2_lt hPos).1 (Nat.lt_succ_self (Nat.log2 (n - 1)))
+    omega
+
+theorem natBitWidth_ge_two {m : Nat} (hm : 4 ≤ m) : 2 ≤ natBitWidth m := by
+  unfold natBitWidth
+  have hNot : ¬ m ≤ 1 := by omega
+  simp only [hNot, ↓reduceIte]
+  have hLog : 1 ≤ Nat.log2 (m - 1) := by
+    have h2 : 2 ≤ m - 1 := by omega
+    exact (Nat.le_log2 (by omega : m - 1 ≠ 0)).2 (by simpa using h2 : 2 ^ 1 ≤ m - 1)
+  omega
+
+theorem natBitWidth_rule_beats_table {m : Nat} (hm : 4 ≤ m) :
+    natBitWidth m + 1 < (m - 1) * natBitWidth m := by
+  have hW : 2 ≤ natBitWidth m := natBitWidth_ge_two hm
+  have hM : 3 ≤ m - 1 := by omega
+  have hMul : 3 * natBitWidth m ≤ (m - 1) * natBitWidth m := Nat.mul_le_mul_right _ hM
+  omega
 
 /-!
 ## 1. Core Definitions: ActionGraph, ActionPath, Problem, Solution, Solver, Budget
@@ -74,6 +121,39 @@ theorem actionPath_append_cost {S A : Type} {G : ActionGraph S A} {u v w : S}
     show G.cost _ act + (rest.append q).execCost = (G.cost _ act + rest.execCost) + q.execCost
     rw [ih, Nat.add_assoc]
 
+private def castPathStart {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (h : u = u') (p : ActionPath G u v) : ActionPath G u' v :=
+  h ▸ p
+
+private def castPathEnd {S A : Type} {G : ActionGraph S A} {u v v' : S}
+    (h : v = v') (p : ActionPath G u v) : ActionPath G u v' :=
+  h ▸ p
+
+private theorem castPathStart_length {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (h : u = u') (p : ActionPath G u v) :
+    (castPathStart h p).length = p.length := by
+  subst h; rfl
+
+private theorem castPathStart_execCost {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (h : u = u') (p : ActionPath G u v) :
+    (castPathStart h p).execCost = p.execCost := by
+  subst h; rfl
+
+private theorem castPathStart_actions {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (h : u = u') (p : ActionPath G u v) :
+    (castPathStart h p).actions = p.actions := by
+  subst h; rfl
+
+private theorem castPathEnd_length {S A : Type} {G : ActionGraph S A} {u v v' : S}
+    (h : v = v') (p : ActionPath G u v) :
+    (castPathEnd h p).length = p.length := by
+  subst h; rfl
+
+private theorem castPathEnd_actions {S A : Type} {G : ActionGraph S A} {u v v' : S}
+    (h : v = v') (p : ActionPath G u v) :
+    (castPathEnd h p).actions = p.actions := by
+  subst h; rfl
+
 /-- A formal `Problem`: a state-and-transformation graph, a current state, and a desired state region. -/
 structure Problem (S A : Type) where
   graph : ActionGraph S A
@@ -118,1461 +198,1906 @@ def execActionsToPath {S A : Type} (G : DetGraph S A) :
     ActionPath G.toActionGraph s t
   | s, t, [], h => by
     simp only [execActions] at h
-    cases h
+    injection h with hEq
+    subst hEq
     exact .nil s
   | s, t, a :: rest, h => by
-    unfold execActions at h
-    cases hNext : G.next s a with
+    simp only [execActions] at h
+    cases hStep : G.next s a with
     | none =>
-      rw [hNext] at h
+      rw [hStep] at h
       cases h
     | some s' =>
-      rw [hNext] at h
-      exact .cons a hNext (execActionsToPath G s' t rest h)
+      rw [hStep] at h
+      exact .cons a hStep (execActionsToPath G s' t rest h)
 
-/-- Deterministic problem instance pairing a `DetGraph`, current state, and desired state region. -/
+/-- Deterministic problem over a partial deterministic action graph. -/
 structure DetProblem (S A : Type) where
   graph : DetGraph S A
   current : S
   desired : S → Bool
 
-/-- Underlying relational `Problem` of a `DetProblem`. -/
+/-- View a deterministic problem as a relational `Problem`. -/
 def DetProblem.toProblem {S A : Type} (P : DetProblem S A) : Problem S A where
   graph := P.graph.toActionGraph
   current := P.current
   desired := P.desired
 
-/-- Pure-integer multi-resource budget `B = (B_steps, B_mem, B_dl) ∈ ℕ³`. -/
+/-- Constructively lift a verified deterministic action plan into a formal `Solution`. -/
+def detSolution {S A : Type} (P : DetProblem S A) (acts : List A) (t : S)
+    (hExec : execActions P.graph P.current acts = some t)
+    (hGoal : P.desired t = true) : Solution P.toProblem where
+  target := t
+  path := execActionsToPath P.graph P.current t acts hExec
+  reachesDesired := hGoal
+
+/-- Explicit integer multi-resource budget `B = (B_steps, B_mem, B_dl)`. -/
 structure ResourceBudget where
   maxSteps : Nat
   maxMemory : Nat
   maxDescriptionBits : Nat
-  deriving DecidableEq, Repr
 
-/-- Componentwise order `B₁ ≤ B₂` on multi-resource budgets in `ℕ³`. -/
-def ResourceBudget.le (b1 b2 : ResourceBudget) : Prop :=
-  b1.maxSteps ≤ b2.maxSteps ∧
-  b1.maxMemory ≤ b2.maxMemory ∧
-  b1.maxDescriptionBits ≤ b2.maxDescriptionBits
+/-- Componentwise partial order on multi-resource budgets (`B1 ≤ B2`). -/
+def ResourceBudget.le (B1 B2 : ResourceBudget) : Prop :=
+  B1.maxSteps ≤ B2.maxSteps ∧
+  B1.maxMemory ≤ B2.maxMemory ∧
+  B1.maxDescriptionBits ≤ B2.maxDescriptionBits
 
-/-- Metered deterministic solver with explicit description length `B_dl` and per-problem resource costs. -/
+/-- Metered deterministic solver on a class of deterministic problems. -/
 structure BoundedSolver (S A : Type) where
   descriptionBits : Nat
   solve : DetProblem S A → List A
   discoverySteps : DetProblem S A → Nat
   peakMemory : DetProblem S A → Nat
 
-/-- Exact predicate asserting that `solver` solves `P` within multi-resource budget `B = (B_steps, B_mem, B_dl)`. -/
-def SolvesWithinBudget {S A : Type} (solver : BoundedSolver S A)
-    (budget : ResourceBudget) (P : DetProblem S A) : Prop :=
-  solver.descriptionBits ≤ budget.maxDescriptionBits ∧
-  solver.discoverySteps P ≤ budget.maxSteps ∧
-  solver.peakMemory P ≤ budget.maxMemory ∧
-  ∃ t : S, execActions P.graph P.current (solver.solve P) = some t ∧ P.desired t = true
+/-- Decidable check that solver `Ag` solves problem `P` within resource budget `B`. -/
+def solvesWithinBudgetBool {S A : Type} (Ag : BoundedSolver S A) (B : ResourceBudget)
+    (P : DetProblem S A) : Bool :=
+  if Ag.descriptionBits ≤ B.maxDescriptionBits &&
+     Ag.discoverySteps P ≤ B.maxSteps &&
+     Ag.peakMemory P ≤ B.maxMemory then
+    match execActions P.graph P.current (Ag.solve P) with
+    | none => false
+    | some t => P.desired t
+  else
+    false
 
-/-- Computable Boolean verifier matching `SolvesWithinBudget`. -/
-def solvesWithinBudgetBool {S A : Type} (solver : BoundedSolver S A)
-    (budget : ResourceBudget) (P : DetProblem S A) : Bool :=
-  decide (solver.descriptionBits ≤ budget.maxDescriptionBits) &&
-  decide (solver.discoverySteps P ≤ budget.maxSteps) &&
-  decide (solver.peakMemory P ≤ budget.maxMemory) &&
-  match execActions P.graph P.current (solver.solve P) with
-  | none => false
-  | some t => P.desired t
+/-- Propositional statement that solver `Ag` solves `P` within budget `B`. -/
+def SolvesWithinBudget {S A : Type} (Ag : BoundedSolver S A) (B : ResourceBudget)
+    (P : DetProblem S A) : Prop :=
+  Ag.descriptionBits ≤ B.maxDescriptionBits ∧
+  Ag.discoverySteps P ≤ B.maxSteps ∧
+  Ag.peakMemory P ≤ B.maxMemory ∧
+  ∃ t : S, execActions P.graph P.current (Ag.solve P) = some t ∧ P.desired t = true
 
-theorem solvesWithinBudgetBool_iff {S A : Type} (solver : BoundedSolver S A)
-    (budget : ResourceBudget) (P : DetProblem S A) :
-    solvesWithinBudgetBool solver budget P = true ↔ SolvesWithinBudget solver budget P := by
+theorem solvesWithinBudgetBool_eq_true_iff {S A : Type}
+    (Ag : BoundedSolver S A) (B : ResourceBudget) (P : DetProblem S A) :
+    solvesWithinBudgetBool Ag B P = true ↔ SolvesWithinBudget Ag B P := by
   unfold solvesWithinBudgetBool SolvesWithinBudget
-  cases hExec : execActions P.graph P.current (solver.solve P) with
-  | none =>
-    simp
-  | some t =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq]
+  by_cases h1 : Ag.descriptionBits ≤ B.maxDescriptionBits
+  · by_cases h2 : Ag.discoverySteps P ≤ B.maxSteps
+    · by_cases h3 : Ag.peakMemory P ≤ B.maxMemory
+      · have hCond : (Ag.descriptionBits ≤ B.maxDescriptionBits &&
+            Ag.discoverySteps P ≤ B.maxSteps &&
+            Ag.peakMemory P ≤ B.maxMemory) = true := by
+          simp [h1, h2, h3]
+        simp only [hCond, ↓reduceIte]
+        cases hExec : execActions P.graph P.current (Ag.solve P) with
+        | none =>
+          constructor
+          · intro hF; cases hF
+          · rintro ⟨_, _, _, t, hEq, _⟩; cases hEq
+        | some t =>
+          constructor
+          · intro hG
+            exact ⟨h1, h2, h3, t, rfl, hG⟩
+          · rintro ⟨_, _, _, t', hEq, hG⟩
+            injection hEq with ht
+            subst ht
+            exact hG
+      · have hCond : (Ag.descriptionBits ≤ B.maxDescriptionBits &&
+            Ag.discoverySteps P ≤ B.maxSteps &&
+            Ag.peakMemory P ≤ B.maxMemory) = false := by
+          simp [h1, h2, h3]
+        simp only [hCond, Bool.false_eq_true, ↓reduceIte]
+        constructor
+        · intro hF; cases hF
+        · rintro ⟨_, _, h3', _⟩; exact absurd h3' h3
+    · have hCond : (Ag.descriptionBits ≤ B.maxDescriptionBits &&
+          Ag.discoverySteps P ≤ B.maxSteps &&
+          Ag.peakMemory P ≤ B.maxMemory) = false := by
+        simp [h1, h2]
+      simp only [hCond, Bool.false_eq_true, ↓reduceIte]
+      constructor
+      · intro hF; cases hF
+      · rintro ⟨_, h2', _⟩; exact absurd h2' h2
+  · have hCond : (Ag.descriptionBits ≤ B.maxDescriptionBits &&
+        Ag.discoverySteps P ≤ B.maxSteps &&
+        Ag.peakMemory P ≤ B.maxMemory) = false := by
+      simp [h1]
+    simp only [hCond, Bool.false_eq_true, ↓reduceIte]
     constructor
-    · rintro ⟨⟨⟨hDl, hSt⟩, hMem⟩, hDes⟩
-      exact ⟨hDl, hSt, hMem, t, rfl, hDes⟩
-    · rintro ⟨hDl, hSt, hMem, t', hEq, hDes⟩
-      cases hEq
-      exact ⟨⟨⟨hDl, hSt⟩, hMem⟩, hDes⟩
+    · intro hF; cases hF
+    · rintro ⟨h1', _⟩; exact absurd h1' h1
 
-/-- Exact solved count over a finite held-out problem family `F` under budget `B`
-    (numerator of exact rational intelligence capability `I_B(A, F) = capabilityCount / F.length`). -/
-def capabilityCount {S A : Type} (solver : BoundedSolver S A)
-    (budget : ResourceBudget) (family : List (DetProblem S A)) : Nat :=
-  (family.filter (solvesWithinBudgetBool solver budget)).length
+/-- Exact integer numerator of resource-bounded capability `I_B(Ag, F) = capabilityCount / |F|` (for `|F| ≥ 1`). -/
+def capabilityCount {S A : Type} (Ag : BoundedSolver S A) (B : ResourceBudget)
+    (family : List (DetProblem S A)) : Nat :=
+  (family.filter (solvesWithinBudgetBool Ag B)).length
+
+theorem capabilityCount_le_length {S A : Type} (Ag : BoundedSolver S A) (B : ResourceBudget)
+    (family : List (DetProblem S A)) :
+    capabilityCount Ag B family ≤ family.length :=
+  List.length_filter_le _ _
+
+/-- Computable quotient/macro compression morphism between concrete and abstract action graphs. -/
+structure SpaceCompression {S A Q AAbs : Type}
+    (G : ActionGraph S A) (GAbs : ActionGraph Q AAbs)
+    (GDes : S → Bool) (GDesAbs : Q → Bool) where
+  project : S → Q
+  goalSound : ∀ s : S, GDesAbs (project s) = true → GDes s = true
+  liftStep : ∀ (s : S) (aAbs : AAbs) (qMid : Q),
+    GAbs.step (project s) aAbs qMid →
+    Σ s' : S, ActionPath G s s' × PLift (project s' = qMid)
+
+/-- Computably lift any abstract action path through a `SpaceCompression` into a concrete `ActionPath`. -/
+def liftAbstractPath {S A Q AAbs : Type}
+    {G : ActionGraph S A} {GAbs : ActionGraph Q AAbs}
+    {GDes : S → Bool} {GDesAbs : Q → Bool}
+    (C : SpaceCompression G GAbs GDes GDesAbs) :
+    ∀ {q1 q2 : Q}, ActionPath GAbs q1 q2 → (s : S) →
+      C.project s = q1 →
+      Σ sEnd : S, ActionPath G s sEnd × PLift (C.project sEnd = q2)
+  | _, _, .nil _, s, hProj =>
+    ⟨s, .nil s, ⟨hProj⟩⟩
+  | _, _, .cons aAbs hStep rest, s, hProj =>
+    let hStep' : GAbs.step (C.project s) aAbs _ := hProj.symm ▸ hStep
+    let ⟨sMid, p1, ⟨hMid⟩⟩ := C.liftStep s aAbs _ hStep'
+    let ⟨sEnd, p2, ⟨hEnd⟩⟩ := liftAbstractPath C rest sMid hMid
+    ⟨sEnd, p1.append p2, ⟨hEnd⟩⟩
+
+/-- Computably lift an abstract `Solution` into a concrete `Solution` via `SpaceCompression`. -/
+def liftAbstractSolution {S A Q AAbs : Type}
+    {P : Problem S A} {PAbs : Problem Q AAbs}
+    (C : SpaceCompression P.graph PAbs.graph P.desired PAbs.desired)
+    (hCurr : C.project P.current = PAbs.current)
+    (solAbs : Solution PAbs) : Solution P :=
+  let ⟨sEnd, pConc, ⟨hEnd⟩⟩ := liftAbstractPath C solAbs.path P.current hCurr
+  { target := sEnd
+    path := pConc
+    reachesDesired := C.goalSound sEnd (hEnd.symm ▸ solAbs.reachesDesired) }
+
+private theorem liftAbstractPath_castPathEnd_length {S A Q AAbs : Type}
+    {G : ActionGraph S A} {GAbs : ActionGraph Q AAbs}
+    {GDes : S → Bool} {GDesAbs : Q → Bool}
+    (C : SpaceCompression G GAbs GDes GDesAbs)
+    {q1 q2 q2' : Q} (h : q2 = q2') (p : ActionPath GAbs q1 q2) (s : S) (hProj : C.project s = q1) :
+    (liftAbstractPath C (castPathEnd h p) s hProj).2.1.length =
+      (liftAbstractPath C p s hProj).2.1.length := by
+  subst h; rfl
 
 /-!
-## 2. Theorem 1: Substrate-Independence (Isomorphism Invariance)
+## 2. Theorem 1: Substrate-Independence (Problem & Solution Isomorphism Invariance)
 -/
 
-/-- Exact isomorphism between two action-labeled state spaces `(S1, A1)` and `(S2, A2)`. -/
-structure GraphIso {S1 A1 S2 A2 : Type} (G1 : ActionGraph S1 A1) (G2 : ActionGraph S2 A2) where
+/-- Exact structural isomorphism between two `Problem` instances over arbitrary state/action carriers. -/
+structure ProblemIso {S1 A1 S2 A2 : Type} (P1 : Problem S1 A1) (P2 : Problem S2 A2) where
   mapState : S1 → S2
   invState : S2 → S1
+  invLeft : ∀ s : S1, invState (mapState s) = s
+  invRight : ∀ s : S2, mapState (invState s) = s
   mapAction : A1 → A2
   invAction : A2 → A1
-  leftInvState : ∀ s, invState (mapState s) = s
-  rightInvState : ∀ s, mapState (invState s) = s
-  leftInvAction : ∀ a, invAction (mapAction a) = a
-  rightInvAction : ∀ a, mapAction (invAction a) = a
-  stepFwd : ∀ s a s', G1.step s a s' → G2.step (mapState s) (mapAction a) (mapState s')
-  stepBwd : ∀ s a s', G2.step s a s' → G1.step (invState s) (invAction a) (invState s')
-  costFwd : ∀ s a, G2.cost (mapState s) (mapAction a) = G1.cost s a
+  actLeft : ∀ a : A1, invAction (mapAction a) = a
+  actRight : ∀ a : A2, mapAction (invAction a) = a
+  presCurrent : mapState P1.current = P2.current
+  presDesired : ∀ s : S1, P2.desired (mapState s) = P1.desired s
+  presStepFwd : ∀ u a v, P1.graph.step u a v → P2.graph.step (mapState u) (mapAction a) (mapState v)
+  presStepBwd : ∀ u a v, P2.graph.step u a v → P1.graph.step (invState u) (invAction a) (invState v)
+  presCostFwd : ∀ u a, P2.graph.cost (mapState u) (mapAction a) = P1.graph.cost u a
 
-/-- Transport an admissible path forward across a `GraphIso`. -/
-def transportActionPath {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S1} :
-    ActionPath G1 u v → ActionPath G2 (iso.mapState u) (iso.mapState v)
+/-- Transport an admissible `ActionPath` forward across a `ProblemIso`. -/
+def transportActionPath {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S1} :
+    ActionPath P1.graph u v → ActionPath P2.graph (iso.mapState u) (iso.mapState v)
   | .nil s => .nil (iso.mapState s)
   | .cons act hStep rest =>
-    .cons (iso.mapAction act) (iso.stepFwd _ _ _ hStep) (transportActionPath iso rest)
+    .cons (iso.mapAction act) (iso.presStepFwd _ act _ hStep) (transportActionPath iso rest)
 
-/-- Transport an admissible path backward across a `GraphIso`. -/
-def untransportActionPath {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S2} :
-    ActionPath G2 u v → ActionPath G1 (iso.invState u) (iso.invState v)
-  | .nil s => .nil (iso.invState s)
-  | .cons act hStep rest =>
-    .cons (iso.invAction act) (iso.stepBwd _ _ _ hStep) (untransportActionPath iso rest)
-
-private theorem transportActionPath_length {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S1} (p : ActionPath G1 u v) :
+theorem transportActionPath_length {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S1} (p : ActionPath P1.graph u v) :
     (transportActionPath iso p).length = p.length := by
   induction p with
   | nil _ => rfl
-  | cons _ _ rest ih => exact congrArg Nat.succ ih
+  | cons _ _ rest ih =>
+    show (transportActionPath iso rest).length + 1 = rest.length + 1
+    rw [ih]
 
-private theorem transportActionPath_cost {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S1} (p : ActionPath G1 u v) :
+theorem transportActionPath_execCost {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S1} (p : ActionPath P1.graph u v) :
     (transportActionPath iso p).execCost = p.execCost := by
   induction p with
   | nil _ => rfl
-  | @cons u _ _ act _ rest ih =>
-    show G2.cost (iso.mapState u) (iso.mapAction act) + (transportActionPath iso rest).execCost =
-      G1.cost u act + rest.execCost
-    rw [iso.costFwd u act, ih]
+  | cons act _ rest ih =>
+    show P2.graph.cost (iso.mapState _) (iso.mapAction act) + (transportActionPath iso rest).execCost =
+         P1.graph.cost _ act + rest.execCost
+    rw [iso.presCostFwd, ih]
 
-private theorem transportActionPath_actions {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S1} (p : ActionPath G1 u v) :
+theorem transportActionPath_actions {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S1} (p : ActionPath P1.graph u v) :
     (transportActionPath iso p).actions = p.actions.map iso.mapAction := by
   induction p with
   | nil _ => rfl
-  | cons act _ rest ih => exact congrArg (List.cons (iso.mapAction act)) ih
+  | cons act _ rest ih =>
+    show iso.mapAction act :: (transportActionPath iso rest).actions =
+         iso.mapAction act :: rest.actions.map iso.mapAction
+    rw [ih]
 
-private theorem untransportActionPath_length {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S2} (p : ActionPath G2 u v) :
+/-- Transport an admissible `ActionPath` backward across a `ProblemIso`. -/
+def untransportActionPath {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S2} :
+    ActionPath P2.graph u v → ActionPath P1.graph (iso.invState u) (iso.invState v)
+  | .nil s => .nil (iso.invState s)
+  | .cons act hStep rest =>
+    .cons (iso.invAction act) (iso.presStepBwd _ act _ hStep) (untransportActionPath iso rest)
+
+theorem untransportActionPath_length {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S2} (p : ActionPath P2.graph u v) :
     (untransportActionPath iso p).length = p.length := by
   induction p with
   | nil _ => rfl
-  | cons _ _ rest ih => exact congrArg Nat.succ ih
+  | cons _ _ rest ih =>
+    show (untransportActionPath iso rest).length + 1 = rest.length + 1
+    rw [ih]
 
-private theorem untransportActionPath_cost {S1 A1 S2 A2 : Type}
-    {G1 : ActionGraph S1 A1} {G2 : ActionGraph S2 A2}
-    (iso : GraphIso G1 G2) {u v : S2} (p : ActionPath G2 u v) :
+theorem untransportActionPath_execCost {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S2} (p : ActionPath P2.graph u v) :
     (untransportActionPath iso p).execCost = p.execCost := by
   induction p with
   | nil _ => rfl
-  | @cons u _ _ act _ rest ih =>
-    have hCostBwd : G1.cost (iso.invState u) (iso.invAction act) = G2.cost u act := by
-      have h := iso.costFwd (iso.invState u) (iso.invAction act)
-      rw [iso.rightInvState u, iso.rightInvAction act] at h
+  | @cons x _ _ act _ rest ih =>
+    show P1.graph.cost (iso.invState x) (iso.invAction act) + (untransportActionPath iso rest).execCost =
+         P2.graph.cost x act + rest.execCost
+    have hCost : P1.graph.cost (iso.invState x) (iso.invAction act) = P2.graph.cost x act := by
+      have h := iso.presCostFwd (iso.invState x) (iso.invAction act)
+      rw [iso.invRight x, iso.actRight act] at h
       exact h.symm
-    show G1.cost (iso.invState u) (iso.invAction act) + (untransportActionPath iso rest).execCost =
-      G2.cost u act + rest.execCost
-    rw [hCostBwd, ih]
+    rw [hCost, ih]
 
-private def castPathStart {S A : Type} {G : ActionGraph S A} {u u' v : S}
-    (hEq : u = u') (p : ActionPath G u v) : ActionPath G u' v :=
-  hEq ▸ p
+theorem untransportActionPath_actions {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) {u v : S2} (p : ActionPath P2.graph u v) :
+    (untransportActionPath iso p).actions = p.actions.map iso.invAction := by
+  induction p with
+  | nil _ => rfl
+  | cons act _ rest ih =>
+    show iso.invAction act :: (untransportActionPath iso rest).actions =
+         iso.invAction act :: rest.actions.map iso.invAction
+    rw [ih]
 
-private theorem castPathStart_length {S A : Type} {G : ActionGraph S A} {u u' v : S}
-    (hEq : u = u') (p : ActionPath G u v) : (castPathStart hEq p).length = p.length := by
-  cases hEq; rfl
+/-- Transport a `Solution` forward across a `ProblemIso`. -/
+def transportSolution {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) (sol : Solution P1) : Solution P2 where
+  target := iso.mapState sol.target
+  path := castPathStart iso.presCurrent (transportActionPath iso sol.path)
+  reachesDesired := by
+    rw [iso.presDesired]
+    exact sol.reachesDesired
 
-private theorem castPathStart_cost {S A : Type} {G : ActionGraph S A} {u u' v : S}
-    (hEq : u = u') (p : ActionPath G u v) : (castPathStart hEq p).execCost = p.execCost := by
-  cases hEq; rfl
+/-- Transport a `Solution` backward across a `ProblemIso`. -/
+def untransportSolution {S1 A1 S2 A2 : Type} {P1 : Problem S1 A1} {P2 : Problem S2 A2}
+    (iso : ProblemIso P1 P2) (sol : Solution P2) : Solution P1 where
+  target := iso.invState sol.target
+  path := castPathStart
+    (by rw [← iso.presCurrent, iso.invLeft])
+    (untransportActionPath iso sol.path)
+  reachesDesired := by
+    have h := iso.presDesired (iso.invState sol.target)
+    rw [iso.invRight] at h
+    rw [← h]
+    exact sol.reachesDesired
 
-private theorem castPathStart_actions {S A : Type} {G : ActionGraph S A} {u u' v : S}
-    (hEq : u = u') (p : ActionPath G u v) : (castPathStart hEq p).actions = p.actions := by
-  cases hEq; rfl
-
-/-- Substrate-independence theorem: any two isomorphic state-and-transformation substrates
-    have identical problem gaps (`HasGap P1 ↔ HasGap P2`), identical solvability (`Solvable P1 ↔ Solvable P2`),
-    and exact length-preserving, cost-preserving forward and backward solution transports. -/
-theorem problem_solution_isomorphism_invariance {S1 A1 S2 A2 : Type}
-    (P1 : Problem S1 A1) (P2 : Problem S2 A2)
-    (iso : GraphIso P1.graph P2.graph)
-    (hCurr : P2.current = iso.mapState P1.current)
-    (hDes : ∀ s : S1, P2.desired (iso.mapState s) = P1.desired s) :
+/-- **Theorem 1 (`problem_solution_isomorphism_invariance`)**:
+    Under any structural `ProblemIso` between arbitrary state/action carriers (silicon,
+    biological, or abstract discrete structures), `HasGap` and `Solvable` are strictly
+    invariant, solutions transport bijectively in both directions with identical path
+    length, execution cost, mapped action lists, and round-trip target/action identity. -/
+theorem problem_solution_isomorphism_invariance
+    {S1 A1 S2 A2 : Type} (P1 : Problem S1 A1) (P2 : Problem S2 A2)
+    (iso : ProblemIso P1 P2) :
     (HasGap P1 ↔ HasGap P2) ∧
     (Solvable P1 ↔ Solvable P2) ∧
     (∀ sol1 : Solution P1,
-      ∃ sol2 : Solution P2,
-        sol2.target = iso.mapState sol1.target ∧
-        sol2.path.length = sol1.path.length ∧
-        sol2.path.execCost = sol1.path.execCost ∧
-        sol2.path.actions = sol1.path.actions.map iso.mapAction) ∧
+      let sol2 := transportSolution iso sol1
+      let roundTrip := untransportSolution iso sol2
+      sol2.path.length = sol1.path.length ∧
+      sol2.path.execCost = sol1.path.execCost ∧
+      sol2.path.actions = sol1.path.actions.map iso.mapAction ∧
+      roundTrip.target = sol1.target ∧
+      roundTrip.path.actions = sol1.path.actions) ∧
     (∀ sol2 : Solution P2,
-      ∃ sol1 : Solution P1,
-        sol1.target = iso.invState sol2.target ∧
-        sol1.path.length = sol2.path.length ∧
-        sol1.path.execCost = sol2.path.execCost) := by
-  have hDesBwd : ∀ s : S2, P1.desired (iso.invState s) = P2.desired s := by
-    intro s
-    have h := hDes (iso.invState s)
-    rw [iso.rightInvState s] at h
-    exact h.symm
-  have hCurrBwd : iso.invState P2.current = P1.current := by
-    rw [hCurr, iso.leftInvState]
-  have hFwd : ∀ sol1 : Solution P1,
-      ∃ sol2 : Solution P2,
-        sol2.target = iso.mapState sol1.target ∧
-        sol2.path.length = sol1.path.length ∧
-        sol2.path.execCost = sol1.path.execCost ∧
-        sol2.path.actions = sol1.path.actions.map iso.mapAction := by
-    intro sol1
-    let p2 : ActionPath P2.graph (iso.mapState P1.current) (iso.mapState sol1.target) :=
-      transportActionPath iso sol1.path
-    refine ⟨{
-      target := iso.mapState sol1.target
-      path := castPathStart hCurr.symm p2
-      reachesDesired := by rw [hDes sol1.target, sol1.reachesDesired]
-    }, rfl, ?_, ?_, ?_⟩
-    · rw [castPathStart_length]; exact transportActionPath_length iso sol1.path
-    · rw [castPathStart_cost]; exact transportActionPath_cost iso sol1.path
-    · rw [castPathStart_actions]; exact transportActionPath_actions iso sol1.path
-  have hBwd : ∀ sol2 : Solution P2,
-      ∃ sol1 : Solution P1,
-        sol1.target = iso.invState sol2.target ∧
-        sol1.path.length = sol2.path.length ∧
-        sol1.path.execCost = sol2.path.execCost := by
-    intro sol2
-    let p1 : ActionPath P1.graph (iso.invState P2.current) (iso.invState sol2.target) :=
-      untransportActionPath iso sol2.path
-    refine ⟨{
-      target := iso.invState sol2.target
-      path := castPathStart hCurrBwd p1
-      reachesDesired := by rw [hDesBwd sol2.target, sol2.reachesDesired]
-    }, rfl, ?_, ?_⟩
-    · rw [castPathStart_length]; exact untransportActionPath_length iso sol2.path
-    · rw [castPathStart_cost]; exact untransportActionPath_cost iso sol2.path
-  refine ⟨?_, ?_, hFwd, hBwd⟩
+      let sol1 := untransportSolution iso sol2
+      let roundTrip := transportSolution iso sol1
+      sol1.path.length = sol2.path.length ∧
+      sol1.path.execCost = sol2.path.execCost ∧
+      sol1.path.actions = sol2.path.actions.map iso.invAction ∧
+      roundTrip.target = sol2.target ∧
+      roundTrip.path.actions = sol2.path.actions) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
   · unfold HasGap
-    rw [hCurr, hDes P1.current]
+    rw [← iso.presCurrent, iso.presDesired]
   · constructor
     · rintro ⟨sol1⟩
-      rcases hFwd sol1 with ⟨sol2, _⟩
-      exact ⟨sol2⟩
+      exact ⟨transportSolution iso sol1⟩
     · rintro ⟨sol2⟩
-      rcases hBwd sol2 with ⟨sol1, _⟩
-      exact ⟨sol1⟩
+      exact ⟨untransportSolution iso sol2⟩
+  · intro sol1
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · simp only [transportSolution, castPathStart_length, transportActionPath_length]
+    · simp only [transportSolution, castPathStart_execCost, transportActionPath_execCost]
+    · simp only [transportSolution, castPathStart_actions, transportActionPath_actions]
+    · simp only [untransportSolution, transportSolution, iso.invLeft]
+    · simp only [untransportSolution, transportSolution, castPathStart_actions,
+        untransportActionPath_actions, transportActionPath_actions, List.map_map]
+      have hComp : (iso.invAction ∘ iso.mapAction) = id := by
+        funext a; exact iso.actLeft a
+      rw [hComp, List.map_id]
+  · intro sol2
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · simp only [untransportSolution, castPathStart_length, untransportActionPath_length]
+    · simp only [untransportSolution, castPathStart_execCost, untransportActionPath_execCost]
+    · simp only [untransportSolution, castPathStart_actions, untransportActionPath_actions]
+    · simp only [transportSolution, untransportSolution, iso.invRight]
+    · simp only [transportSolution, untransportSolution, castPathStart_actions,
+        transportActionPath_actions, untransportActionPath_actions, List.map_map]
+      have hComp : (iso.mapAction ∘ iso.invAction) = id := by
+        funext a; exact iso.actRight a
+      rw [hComp, List.map_id]
 
 /-!
-## 3. Theorem 2: Anti-Lookup-Table Obstruction Under `B_dl` vs Compact Algorithmic Solver
+## 3. Theorem 2: Anti-Lookup-Table Description-Length Obstruction vs Compact Solver
 -/
 
-/-- Constructive duplicate-free enumeration of all `2^n` Boolean strings of length `n`. -/
+/-- Enumerate all bitstrings of exact length `n` (size `2^n`). -/
 private def foundationBitStrings : Nat → List (List Bool)
   | 0 => [[]]
   | n + 1 =>
-    let prev := foundationBitStrings n
-    prev.map (fun b => false :: b) ++ prev.map (fun b => true :: b)
+    (foundationBitStrings n).map (fun bs => false :: bs) ++
+    (foundationBitStrings n).map (fun bs => true :: bs)
 
 private theorem foundationBitStrings_length (n : Nat) : (foundationBitStrings n).length = 2 ^ n := by
   induction n with
   | zero => rfl
   | succ k ih =>
-    simp only [foundationBitStrings, List.length_append, List.length_map, ih, Nat.pow_succ, Nat.mul_two]
+    simp only [foundationBitStrings, List.length_append, List.length_map, ih]
+    rw [Nat.pow_succ, Nat.mul_two]
 
-private theorem foundationBitStrings_nodup (n : Nat) : (foundationBitStrings n).Nodup := by
+private theorem mem_foundationBitStrings :
+    ∀ (bs : List Bool), bs ∈ foundationBitStrings bs.length
+  | [] => by simp [foundationBitStrings]
+  | b :: rest => by
+    have ih := mem_foundationBitStrings rest
+    simp only [List.length_cons, foundationBitStrings, List.mem_append, List.mem_map]
+    cases b with
+    | false => exact Or.inl ⟨rest, ih, rfl⟩
+    | true => exact Or.inr ⟨rest, ih, rfl⟩
+
+/-- Enumerate all bitstrings of length `≤ B` (size `2^(B + 1) - 1`). -/
+private def foundationBitStringsUpTo : Nat → List (List Bool)
+  | 0 => [[]]
+  | k + 1 => foundationBitStringsUpTo k ++ foundationBitStrings (k + 1)
+
+private theorem pow2_pos (n : Nat) : 1 ≤ 2 ^ n := by
   induction n with
-  | zero =>
-    exact List.nodup_cons.mpr ⟨(fun h => nomatch h), List.nodup_nil⟩
+  | zero => exact Nat.le_refl 1
   | succ k ih =>
-    dsimp only [foundationBitStrings]
-    have hF : ((foundationBitStrings k).map (fun b => false :: b)).Nodup :=
-      ih.map (fun b => false :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
-    have hT : ((foundationBitStrings k).map (fun b => true :: b)).Nodup :=
-      ih.map (fun b => true :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
-    refine List.nodup_append.mpr ⟨hF, hT, ?_⟩
-    intro x hxF y hyT hEq
-    rcases List.mem_map.mp hxF with ⟨_, _, rfl⟩
-    rcases List.mem_map.mp hyT with ⟨_, _, rfl⟩
-    cases hEq
+    rw [Nat.pow_succ]
+    omega
 
-private theorem foundationBitStrings_mem_length : ∀ (n : Nat) (b : List Bool),
-    b ∈ foundationBitStrings n → b.length = n
-  | 0, b, h => by
-    cases h with
-    | head => rfl
-    | tail _ hNil => cases hNil
-  | k + 1, b, h => by
-    rcases List.mem_append.mp h with hF | hT
-    · rcases List.mem_map.mp hF with ⟨prev, hPrev, rfl⟩
-      exact congrArg Nat.succ (foundationBitStrings_mem_length k prev hPrev)
-    · rcases List.mem_map.mp hT with ⟨prev, hPrev, rfl⟩
-      exact congrArg Nat.succ (foundationBitStrings_mem_length k prev hPrev)
+private theorem foundationBitStringsUpTo_length (B : Nat) :
+    (foundationBitStringsUpTo B).length = 2 ^ (B + 1) - 1 := by
+  induction B with
+  | zero => decide
+  | succ k ih =>
+    simp only [foundationBitStringsUpTo, List.length_append, ih, foundationBitStrings_length]
+    have hPos : 1 ≤ 2 ^ (k + 1) := pow2_pos (k + 1)
+    have hPow : 2 ^ (k + 2) = 2 ^ (k + 1) + 2 ^ (k + 1) := by
+      rw [Nat.pow_succ, Nat.mul_two]
+    omega
 
-private theorem mem_foundationBitStrings_of_length : ∀ (n : Nat) (b : List Bool),
-    b.length = n → b ∈ foundationBitStrings n
-  | 0, [], _ => List.Mem.head _
+private theorem mem_foundationBitStringsUpTo :
+    ∀ (B : Nat) (bs : List Bool), bs.length ≤ B → bs ∈ foundationBitStringsUpTo B
+  | 0, bs, hLen => by
+    cases bs with
+    | nil => simp [foundationBitStringsUpTo]
+    | cons _ _ => simp at hLen
+  | k + 1, bs, hLen => by
+    simp only [foundationBitStringsUpTo, List.mem_append]
+    by_cases hEq : bs.length = k + 1
+    · exact Or.inr (hEq ▸ mem_foundationBitStrings bs)
+    · exact Or.inl (mem_foundationBitStringsUpTo k bs (by omega))
+
+/-- Encode a Boolean table `f : Fin N → Bool` into its exact `N`-bit vector. -/
+private def tableToBits : (N : Nat) → (Fin N → Bool) → List Bool
+  | 0, _ => []
+  | k + 1, f => f ⟨0, Nat.zero_lt_succ k⟩ :: tableToBits k (fun i => f i.succ)
+
+/-- Constructively decode an `N`-bit vector back into a table `Fin N → Bool`. -/
+private def bitsToTable (N : Nat) (bs : List Bool) : Fin N → Bool :=
+  fun i => bs.getD i.val false
+
+private theorem tableToBits_bitsToTable :
+    ∀ (N : Nat) (bs : List Bool), bs.length = N → tableToBits N (bitsToTable N bs) = bs
+  | 0, [], _ => rfl
   | 0, _ :: _, h => by cases h
   | k + 1, [], h => by cases h
-  | k + 1, false :: rest, h =>
-    List.mem_append_left _ (List.mem_map.mpr ⟨rest, mem_foundationBitStrings_of_length k rest (Nat.succ.inj h), rfl⟩)
-  | k + 1, true :: rest, h =>
-    List.mem_append_right _ (List.mem_map.mpr ⟨rest, mem_foundationBitStrings_of_length k rest (Nat.succ.inj h), rfl⟩)
+  | k + 1, b :: rest, h => by
+    simp only [List.length_cons] at h
+    injection h with hRest
+    simp only [tableToBits, bitsToTable, List.getD_cons_zero]
+    have hTail : (fun i : Fin k => (b :: rest).getD i.succ.val false) = bitsToTable k rest := by
+      funext i
+      simp [bitsToTable]
+    rw [hTail, tableToBits_bitsToTable k rest hRest]
 
-private def removeFirst {α : Type} [DecidableEq α] (t : α) : List α → List α
-  | [] => []
-  | x :: xs => if x = t then xs else x :: removeFirst t xs
+private theorem exists_missing_bitstring_rec :
+    ∀ (N : Nat) (L : List (List Bool)),
+      L.length < 2 ^ N →
+      ∃ bs : List Bool, bs.length = N ∧ bs ∉ L
+  | 0, L, hLen => by
+    cases L with
+    | nil => exact ⟨[], rfl, by simp⟩
+    | cons _ _ => simp at hLen
+  | k + 1, L, hLen => by
+    let L0 := L.filterMap (fun bs => match bs with | false :: r => some r | _ => none)
+    let L1 := L.filterMap (fun bs => match bs with | true :: r => some r | _ => none)
+    have hSplit : L0.length + L1.length ≤ L.length := by
+      clear hLen
+      induction L with
+      | nil => exact Nat.le_refl 0
+      | cons hd tl ih =>
+        cases hd with
+        | nil =>
+          simp only [L0, L1, List.filterMap_cons, List.length_cons] at ih ⊢
+          omega
+        | cons b rest =>
+          cases b with
+          | false =>
+            simp only [L0, L1, List.filterMap_cons, List.length_cons] at ih ⊢
+            omega
+          | true =>
+            simp only [L0, L1, List.filterMap_cons, List.length_cons] at ih ⊢
+            omega
+    have hPow : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := by
+      rw [Nat.pow_succ, Nat.mul_two]
+    by_cases h0 : L0.length < 2 ^ k
+    · obtain ⟨r, hRLen, hRNot⟩ := exists_missing_bitstring_rec k L0 h0
+      refine ⟨false :: r, by simp [hRLen], ?_⟩
+      intro hMem
+      apply hRNot
+      exact List.mem_filterMap.2 ⟨false :: r, hMem, rfl⟩
+    · have h1 : L1.length < 2 ^ k := by omega
+      obtain ⟨r, hRLen, hRNot⟩ := exists_missing_bitstring_rec k L1 h1
+      refine ⟨true :: r, by simp [hRLen], ?_⟩
+      intro hMem
+      apply hRNot
+      exact List.mem_filterMap.2 ⟨true :: r, hMem, rfl⟩
 
-private theorem mem_removeFirst_of_ne {α : Type} [DecidableEq α] {x t : α} {l : List α}
-    (hne : x ≠ t) (hx : x ∈ l) : x ∈ removeFirst t l := by
-  induction l with
-  | nil => cases hx
-  | cons y ys ih =>
-    dsimp only [removeFirst]
-    by_cases hyt : y = t
-    · simp only [hyt, ↓reduceIte]
-      cases hx with
-      | head => exact False.elim (hne hyt)
-      | tail _ hIn => exact hIn
-    · simp only [hyt, ↓reduceIte]
-      cases hx with
-      | head => exact List.Mem.head _
-      | tail _ hIn => exact List.Mem.tail y (ih hIn)
-
-private theorem removeFirst_length_of_mem {α : Type} [DecidableEq α] {t : α} {l : List α}
-    (ht : t ∈ l) : (removeFirst t l).length + 1 = l.length := by
-  induction l with
-  | nil => cases ht
-  | cons y ys ih =>
-    dsimp only [removeFirst]
-    by_cases hyt : y = t
-    · simp only [hyt, ↓reduceIte, List.length_cons]
-    · simp only [hyt, ↓reduceIte, List.length_cons]
-      cases ht with
-      | head => exact False.elim (hyt rfl)
-      | tail _ hIn => exact congrArg Nat.succ (ih hIn)
-
-private theorem nodup_length_le_of_subset {α : Type} [DecidableEq α] :
-    ∀ (u v : List α), u.Nodup → (∀ x, x ∈ u → x ∈ v) → u.length ≤ v.length
-  | [], _, _, _ => Nat.zero_le _
-  | a :: rest, v, hNd, hSub => by
-    rcases List.nodup_cons.mp hNd with ⟨haNotInRest, hRestNd⟩
-    have haInV : a ∈ v := hSub a (List.Mem.head rest)
-    have hRestSub : ∀ x, x ∈ rest → x ∈ removeFirst a v := fun x hx =>
-      mem_removeFirst_of_ne (fun hEq => haNotInRest (hEq ▸ hx)) (hSub x (List.Mem.tail a hx))
-    have hIh := nodup_length_le_of_subset rest (removeFirst a v) hRestNd hRestSub
-    have hLen := removeFirst_length_of_mem haInV
-    simp only [List.length_cons]
-    omega
-
-/-- Constructive pigeonhole separation: if `u` is duplicate-free and `v.length < u.length`,
-    there exists an explicit element `x ∈ u` with `x ∉ v` (zero `Classical.choice`). -/
-private def findMissing {α : Type} [DecidableEq α] : List α → List α → Option α
-  | [], _ => none
-  | x :: xs, v => if x ∈ v then findMissing xs v else some x
-
-private theorem findMissing_spec {α : Type} [DecidableEq α] :
-    ∀ (u v : List α),
-      (∀ x, findMissing u v = some x → x ∈ u ∧ x ∉ v) ∧
-      (findMissing u v = none → ∀ x, x ∈ u → x ∈ v)
-  | [], _ => ⟨(fun _ h => nomatch h), (fun _ _ hx => nomatch hx)⟩
-  | x :: xs, v => by
-    rcases findMissing_spec xs v with ⟨hSome, hNone⟩
-    constructor
-    · intro y hy
-      dsimp only [findMissing] at hy
-      by_cases hx : x ∈ v
-      · simp only [hx, ↓reduceIte] at hy
-        rcases hSome y hy with ⟨hyIn, hyNot⟩
-        exact ⟨List.Mem.tail x hyIn, hyNot⟩
-      · simp only [hx, ↓reduceIte] at hy
-        cases hy
-        exact ⟨List.Mem.head xs, hx⟩
-    · intro hN y hy
-      dsimp only [findMissing] at hN
-      by_cases hx : x ∈ v
-      · simp only [hx, ↓reduceIte] at hN
-        cases hy with
-        | head => exact hx
-        | tail _ hIn => exact hNone hN y hIn
-      · simp only [hx, ↓reduceIte] at hN
-        cases hN
-
-private theorem exists_not_mem_of_nodup_lt {α : Type} [DecidableEq α]
-    (u v : List α) (hNd : u.Nodup) (hLt : v.length < u.length) :
-    ∃ x : α, x ∈ u ∧ x ∉ v := by
-  cases hFind : findMissing u v with
-  | some x =>
-    exact ⟨x, (findMissing_spec u v).1 x hFind⟩
-  | none =>
-    have hSub : ∀ x, x ∈ u → x ∈ v := (findMissing_spec u v).2 hFind
-    have hLe : u.length ≤ v.length := nodup_length_le_of_subset u v hNd hSub
-    omega
-
-private theorem two_pow_lt_two_pow {a b : Nat} (h : a < b) : 2 ^ a < 2 ^ b := by
-  have hDiff : (a + 1) + (b - (a + 1)) = b := Nat.add_sub_of_le h
-  have hStep : 2 ^ a < 2 ^ (a + 1) := by
-    rw [Nat.pow_succ]
-    have hPos : 0 < 2 ^ a := Nat.pos_of_ne_zero (Nat.ne_of_gt (Nat.one_le_pow a 2 (by decide)))
-    omega
-  have hLe : 2 ^ (a + 1) ≤ 2 ^ b := by
-    have hPos : 1 ≤ 2 ^ (b - (a + 1)) := Nat.one_le_pow (b - (a + 1)) 2 (by decide)
-    have hMul := Nat.mul_le_mul_left (2 ^ (a + 1)) hPos
-    rw [Nat.mul_one, ← Nat.pow_add, hDiff] at hMul
-    exact hMul
-  exact Nat.lt_of_lt_of_le hStep hLe
-
-/-- Cyclic modular-increment graph on `2^k` states (`inc` advances `s ↦ (s + 1) mod 2^k`). -/
+/-- Structured modular-offset graph on `2^k` states where action `true` increments `(s + 1) mod 2^k`. -/
 def cyclicOffsetGraph (k : Nat) : DetGraph Nat Bool where
-  next s act :=
-    let n := 2 ^ k
-    if act then some ((s + 1) % n) else some s
+  next s a :=
+    if a then some ((s + 1) % (2 ^ k)) else some s
   cost _ _ := 1
 
-/-- Single problem in the `2^k` modular-offset family: start at `x`, desire `(x + 1) mod 2^k`. -/
-def cyclicOffsetProblem (k x : Nat) : DetProblem Nat Bool where
+/-- Single instance in the `2^k` modular-offset problem family. -/
+def cyclicOffsetProblem (k s : Nat) : DetProblem Nat Bool where
   graph := cyclicOffsetGraph k
-  current := x
-  desired := fun s => decide (s = (x + 1) % (2 ^ k))
+  current := s
+  desired t := decide (t = (s + 1) % (2 ^ k))
 
-/-- Complete family of `2^k` modular-offset problems. -/
+/-- Complete `2^k`-instance modular-offset family. -/
 def cyclicOffsetFamily (k : Nat) : List (DetProblem Nat Bool) :=
   (List.range (2 ^ k)).map (cyclicOffsetProblem k)
 
-/-- Compact constant-size algorithmic solver (`descriptionBits = 1`, `discoverySteps = 1`, `peakMemory = 1`)
-    applying the universal `[true]` increment rule across all scales `k`. -/
+/-- Explicit `2^k`-entry state-to-action lookup table over `0 .. 2^k - 1`. -/
+def offsetLookupTable (k : Nat) : List (Nat × Bool) :=
+  (List.range (2 ^ k)).map (fun s => (s, true))
+
+theorem offsetLookupTable_length (k : Nat) : (offsetLookupTable k).length = 2 ^ k := by
+  simp [offsetLookupTable]
+
+/-- Execute a concrete linear lookup in a `(state, action)` lookup table. -/
+def lookupInTable : List (Nat × Bool) → Nat → Option Bool
+  | [], _ => none
+  | (key, act) :: rest, s => if key == s then some act else lookupInTable rest s
+
+private theorem lookupInTable_map_range (n s : Nat) (hLt : s < n) :
+    lookupInTable ((List.range n).map (fun x => (x, true))) s = some true := by
+  induction n with
+  | zero => omega
+  | succ m ih =>
+    rw [List.range_succ, List.map_append]
+    have hApp : ∀ (L1 L2 : List (Nat × Bool)),
+        lookupInTable L1 s = some true → lookupInTable (L1 ++ L2) s = some true := by
+      intro L1 L2 h1
+      induction L1 with
+      | nil => cases h1
+      | cons hd tl ihL =>
+        rcases hd with ⟨key, act⟩
+        simp only [List.cons_append, lookupInTable] at h1 ⊢
+        by_cases hKey : (key == s) = true
+        · simp only [hKey, ↓reduceIte] at h1 ⊢
+          exact h1
+        · simp only [hKey] at h1 ⊢
+          exact ihL h1
+    by_cases hIn : s < m
+    · exact hApp _ _ (ih hIn)
+    · have hEq : s = m := by omega
+      subst hEq
+      have hNone : ∀ (L : List (Nat × Bool)),
+          (∀ p ∈ L, p.1 < s) → lookupInTable (L ++ [(s, true)]) s = some true := by
+        intro L hAll
+        induction L with
+        | nil => simp [lookupInTable]
+        | cons hd tl ihL =>
+          rcases hd with ⟨key, act⟩
+          have hLtKey : key < s := hAll (key, act) (by simp)
+          have hNe : (key == s) = false := by
+            simp only [beq_eq_false_iff_ne]
+            omega
+          simp only [List.cons_append, lookupInTable, hNe, Bool.false_eq_true, ↓reduceIte]
+          exact ihL (fun p hp => hAll p (by simp [hp]))
+      apply hNone
+      intro p hp
+      rcases List.mem_map.1 hp with ⟨x, hx, rfl⟩
+      exact List.mem_range.1 hx
+
+/-- Uniform `O(1)`-bit rule solver (zero `k` baked in): checks `desired` and emits `[true]`. -/
 def compactOffsetSolver : BoundedSolver Nat Bool where
   descriptionBits := 1
-  solve := fun _ => [true]
-  discoverySteps := fun _ => 1
-  peakMemory := fun _ => 1
+  solve P := if P.desired P.current then [] else [true]
+  discoverySteps _ := 1
+  peakMemory _ := 1
 
-/-- Explicit lookup-table solver paying `2^k` bits of description length to store one entry per state. -/
+/-- Explicit `2^k`-entry lookup-table solver: actually stores and queries `offsetLookupTable k`,
+    with `descriptionBits` and `peakMemory` derived directly from `(offsetLookupTable k).length`. -/
 def lookupTableOffsetSolver (k : Nat) : BoundedSolver Nat Bool where
-  descriptionBits := 2 ^ k
-  solve := fun _ => [true]
-  discoverySteps := fun _ => 1
-  peakMemory := fun _ => 2 ^ k
+  descriptionBits := (offsetLookupTable k).length
+  solve P :=
+    match lookupInTable (offsetLookupTable k) P.current with
+    | some act => [act]
+    | none => []
+  discoverySteps _ := 1
+  peakMemory _ := (offsetLookupTable k).length
 
-private theorem filter_all_true_length {α : Type} (l : List α) (p : α → Bool)
-    (hAll : ∀ x, x ∈ l → p x = true) : (l.filter p).length = l.length := by
-  induction l with
+private theorem count_filter_all_true {α : Type} (L : List α) (p : α → Bool)
+    (hAll : ∀ x ∈ L, p x = true) :
+    (L.filter p).length = L.length := by
+  induction L with
   | nil => rfl
-  | cons a rest ih =>
-    rw [List.filter_cons, hAll a (List.Mem.head rest)]
-    simp only [List.length_cons]
-    exact congrArg Nat.succ (ih (fun x hx => hAll x (List.Mem.tail a hx)))
+  | cons hd tl ih =>
+    have hHd : p hd = true := hAll hd (by simp)
+    simp only [List.filter_cons, hHd, ↓reduceIte, List.length_cons]
+    rw [ih (fun x hx => hAll x (by simp [hx]))]
 
-private theorem filter_all_false_length {α : Type} (l : List α) (p : α → Bool)
-    (hAll : ∀ x, x ∈ l → p x = false) : (l.filter p).length = 0 := by
-  induction l with
+private theorem count_filter_all_false {α : Type} (L : List α) (p : α → Bool)
+    (hAll : ∀ x ∈ L, p x = false) :
+    (L.filter p).length = 0 := by
+  induction L with
   | nil => rfl
-  | cons a rest ih =>
-    rw [List.filter_cons, hAll a (List.Mem.head rest)]
-    exact ih (fun x hx => hAll x (List.Mem.tail a hx))
+  | cons hd tl ih =>
+    have hHd : p hd = false := hAll hd (by simp)
+    simp only [List.filter_cons, hHd]
+    exact ih (fun x hx => hAll x (by simp [hx]))
 
-/-- Anti-Lookup-Table Theorem under `B_dl`:
-1. Constructive pigeonhole barrier: for any `B_dl < N` and any decoder mapping `B_dl`-bit programs
-   to `N`-bit target tables, there exists an `N`-bit target table `target` with `target.length = N`
-   that NO `B_dl`-bit program can represent (memorization requires `B_dl ≥ N`).
-2. Scale separation on `cyclicOffsetFamily k`: for every scale `k ≥ 1` and fixed budget `B` with
-   `1 ≤ B.maxSteps`, `1 ≤ B.maxMemory`, `1 ≤ B.maxDescriptionBits < 2^k`, the lookup-table solver
-   scores `0` (`capabilityCount = 0`) because `2^k > B_dl`, whereas the compact algorithmic solver
-   (`descriptionBits = 1`) solves ALL `2^k` problems (`capabilityCount = 2^k`). -/
+/-- **Theorem 2 (`lookup_table_dl_obstruction_vs_compact_solver`)**:
+    1. *Universal Pigeonhole DL Obstruction (all programs of length `≤ B_dl`)*: For any
+       table size `N`, description-length cap `B_dl < N`, and deterministic decoder
+       `decode : List Bool → Fin N → Bool`, there exists a target Boolean table
+       `f : Fin N → Bool` unrepresentable by EVERY program of length `≤ B_dl`.
+    2. *Real Lookup Table vs Uniform Compact Rule*: On the `2^k`-instance modular-offset
+       family (`k ≥ 1`), the `2^k`-entry lookup table solver actually indexes
+       `offsetLookupTable k` and solves every instance when unbounded, yet under budget
+       `B = (1, 1, 2^k - 1)` its table size forces `0 / 2^k` capability while the uniform
+       `1`-bit rule solver achieves `2^k / 2^k`. -/
 theorem lookup_table_dl_obstruction_vs_compact_solver :
-    (∀ (B_dl N : Nat) (decode : List Bool → List Bool),
+    (∀ (N B_dl : Nat) (decode : List Bool → Fin N → Bool),
       B_dl < N →
-      ∃ target : List Bool,
-        target.length = N ∧
-        ∀ prog : List Bool, prog.length = B_dl → decode prog ≠ target) ∧
-    (∀ (k : Nat) (B : ResourceBudget),
-      1 ≤ B.maxSteps →
-      1 ≤ B.maxMemory →
-      1 ≤ B.maxDescriptionBits →
-      B.maxDescriptionBits < 2 ^ k →
-      (cyclicOffsetFamily k).length = 2 ^ k ∧
-      capabilityCount (lookupTableOffsetSolver k) B (cyclicOffsetFamily k) = 0 ∧
-      capabilityCount compactOffsetSolver B (cyclicOffsetFamily k) = 2 ^ k) := by
+      ∃ f : Fin N → Bool, ∀ prog : List Bool, prog.length ≤ B_dl → decode prog ≠ f) ∧
+    (∀ k : Nat, 1 ≤ k →
+      let F := cyclicOffsetFamily k
+      let B : ResourceBudget := ⟨1, 1, 2 ^ k - 1⟩
+      let BUnbounded : ResourceBudget := ⟨1, 2 ^ k, 2 ^ k⟩
+      F.length = 2 ^ k ∧
+      capabilityCount (lookupTableOffsetSolver k) BUnbounded F = 2 ^ k ∧
+      capabilityCount compactOffsetSolver B F = 2 ^ k ∧
+      capabilityCount (lookupTableOffsetSolver k) B F = 0) := by
   constructor
-  · intro B_dl N decode hLt
-    let u := foundationBitStrings N
-    let v := (foundationBitStrings B_dl).map decode
-    have hvLen : v.length < u.length := by
-      show ((foundationBitStrings B_dl).map decode).length < (foundationBitStrings N).length
-      rw [List.length_map, foundationBitStrings_length, foundationBitStrings_length]
-      exact two_pow_lt_two_pow hLt
-    rcases exists_not_mem_of_nodup_lt u v (foundationBitStrings_nodup N) hvLen with ⟨target, hInU, hNotInV⟩
-    refine ⟨target, foundationBitStrings_mem_length N target hInU, ?_⟩
+  · intro N B_dl decode hLt
+    let L := (foundationBitStringsUpTo B_dl).map (fun prog => tableToBits N (decode prog))
+    have hLen : L.length < 2 ^ N := by
+      simp only [L, List.length_map, foundationBitStringsUpTo_length]
+      have hMono : 2 ^ (B_dl + 1) ≤ 2 ^ N :=
+        Nat.pow_le_pow_right (by decide : 0 < 2) (by omega : B_dl + 1 ≤ N)
+      have hPos : 1 ≤ 2 ^ (B_dl + 1) := pow2_pos (B_dl + 1)
+      omega
+    obtain ⟨bs, hBsLen, hBsNot⟩ := exists_missing_bitstring_rec N L hLen
+    refine ⟨bitsToTable N bs, ?_⟩
     intro prog hProgLen hEq
-    have hProgMem : prog ∈ foundationBitStrings B_dl := mem_foundationBitStrings_of_length B_dl prog hProgLen
-    have hTargetInV : target ∈ v := List.mem_map.mpr ⟨prog, hProgMem, hEq⟩
-    exact hNotInV hTargetInV
-  · intro k B hSt hMem hDl1 hDlLt
-    have hFamLen : (cyclicOffsetFamily k).length = 2 ^ k := by
-      unfold cyclicOffsetFamily
-      rw [List.length_map, List.length_range]
-    refine ⟨hFamLen, ?_, ?_⟩
+    apply hBsNot
+    refine List.mem_map.2 ⟨prog, mem_foundationBitStringsUpTo B_dl prog hProgLen, ?_⟩
+    rw [hEq, tableToBits_bitsToTable N bs hBsLen]
+  · intro k hk
+    dsimp only
+    have hPow2 : 2 ≤ 2 ^ k := by
+      have h1 : 2 ^ 1 ≤ 2 ^ k := Nat.pow_le_pow_right (by decide : 0 < 2) hk
+      simpa using h1
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · simp [cyclicOffsetFamily]
     · unfold capabilityCount
-      apply filter_all_false_length
+      rw [count_filter_all_true]
+      · simp [cyclicOffsetFamily]
+      · intro P hP
+        rcases List.mem_map.1 hP with ⟨s, hs, rfl⟩
+        have hLt : s < 2 ^ k := List.mem_range.1 hs
+        rw [solvesWithinBudgetBool_eq_true_iff]
+        refine ⟨by simp [lookupTableOffsetSolver, offsetLookupTable_length],
+                by simp [lookupTableOffsetSolver],
+                by simp [lookupTableOffsetSolver, offsetLookupTable_length],
+                (s + 1) % (2 ^ k), ?_, ?_⟩
+        · have hHit : lookupInTable (offsetLookupTable k) s = some true :=
+            lookupInTable_map_range (2 ^ k) s hLt
+          show execActions (cyclicOffsetGraph k) s
+              (match lookupInTable (offsetLookupTable k) s with
+               | some act => [act]
+               | none => []) = some ((s + 1) % 2 ^ k)
+          rw [hHit]
+          simp [execActions, cyclicOffsetGraph]
+        · simp [cyclicOffsetProblem]
+    · unfold capabilityCount
+      rw [count_filter_all_true]
+      · simp [cyclicOffsetFamily]
+      · intro P hP
+        rcases List.mem_map.1 hP with ⟨s, hs, rfl⟩
+        rw [solvesWithinBudgetBool_eq_true_iff]
+        refine ⟨by simp [compactOffsetSolver]; omega,
+                by simp [compactOffsetSolver],
+                by simp [compactOffsetSolver], ?_⟩
+        by_cases hDes : (cyclicOffsetProblem k s).desired s = true
+        · refine ⟨s, ?_, hDes⟩
+          show execActions (cyclicOffsetGraph k) s
+              (if (cyclicOffsetProblem k s).desired s = true then [] else [true]) = some s
+          simp [hDes, execActions]
+        · refine ⟨(s + 1) % (2 ^ k), ?_, by simp [cyclicOffsetProblem]⟩
+          show execActions (cyclicOffsetGraph k) s
+              (if (cyclicOffsetProblem k s).desired s = true then [] else [true]) =
+              some ((s + 1) % 2 ^ k)
+          simp [hDes, execActions, cyclicOffsetGraph]
+    · unfold capabilityCount
+      rw [count_filter_all_false]
       intro P _
-      unfold solvesWithinBudgetBool lookupTableOffsetSolver
-      have hNotLe : ¬ (2 ^ k ≤ B.maxDescriptionBits) := by omega
-      simp [hNotLe]
-    · unfold capabilityCount
-      rw [← hFamLen]
-      apply filter_all_true_length
-      intro P hP
-      unfold cyclicOffsetFamily at hP
-      rcases List.mem_map.mp hP with ⟨x, _, rfl⟩
-      unfold solvesWithinBudgetBool compactOffsetSolver cyclicOffsetProblem cyclicOffsetGraph
-      simp only [execActions, hDl1, hSt, hMem, decide_true, Bool.true_and, ↓reduceIte]
+      unfold solvesWithinBudgetBool
+      have hFail : ¬ (lookupTableOffsetSolver k).descriptionBits ≤ 2 ^ k - 1 := by
+        simp only [lookupTableOffsetSolver, offsetLookupTable_length]
+        omega
+      simp [hFail]
 
 /-!
-## 4. Theorem 3: Blind Traversal Exponential Blowup vs Quotient-Compressed Linear Search
+## 4. Theorem 3: Executing Blind BFS Exponential Blowup vs Uniform Quotient Compression
 -/
 
-/-- Binary branching action alphabet (`goLeft` = `false`, `goRight` = `true`). -/
-inductive TreeAction where
-  | goLeft : TreeAction
-  | goRight : TreeAction
-  deriving DecidableEq, Repr
-
-/-- Complete binary heap graph on positive integers: `goLeft s = 2 * s`, `goRight s = 2 * s + 1`. -/
-def binaryTreeGraph : DetGraph Nat TreeAction where
-  next s act :=
-    match act with
-    | .goLeft => some (2 * s)
-    | .goRight => some (2 * s + 1)
+/-- Binary tree state space (`s ↦ 2s` on `false`, `s ↦ 2s + 1` on `true`). -/
+def binaryTreeGraph : DetGraph Nat Bool where
+  next s a := some (if a then 2 * s + 1 else 2 * s)
   cost _ _ := 1
 
-/-- Depth-`k` binary branching problem: start at root `1`, reach any state at depth `k` (`2^k ≤ s`). -/
-def binaryTreeProblem (k : Nat) : DetProblem Nat TreeAction where
+/-- Depth-`k` goal reachability problem on the binary tree (`current = 1`, `desired s ↔ 2^k ≤ s`). -/
+def binaryTreeProblem (k : Nat) : DetProblem Nat Bool where
   graph := binaryTreeGraph
   current := 1
-  desired := fun s => decide (2 ^ k ≤ s)
+  desired s := decide (2 ^ k ≤ s)
 
-/-- Exact count of non-goal states strictly above depth `k` expanded by any breadth-first
-    blind traversal before popping its first depth-`k` goal node: `∑_{d=0}^{k-1} 2^d = 2^k - 1`. -/
-def blindTreeExpansions : Nat → Nat
-  | 0 => 0
-  | k + 1 => blindTreeExpansions k + 2 ^ k
+/-- Abstract depth-chain graph (`d ↦ d + 1` on `Unit`). -/
+def depthChainGraph : DetGraph Nat Unit where
+  next d _ := some (d + 1)
+  cost _ _ := 1
 
-theorem blindTreeExpansions_eq (k : Nat) : blindTreeExpansions k + 1 = 2 ^ k := by
-  induction k with
-  | zero => rfl
-  | succ m ih =>
-    show blindTreeExpansions m + 2 ^ m + 1 = 2 ^ (m + 1)
-    rw [Nat.pow_succ, Nat.mul_two]
+/-- Abstract depth-`k` reachability problem (`current = 0`, `desired d ↔ k ≤ d`). -/
+def depthChainProblem (k : Nat) : DetProblem Nat Unit where
+  graph := depthChainGraph
+  current := 0
+  desired d := decide (k ≤ d)
+
+private theorem log2_two_mul_of_pos (s : Nat) (hs : 1 ≤ s) :
+    Nat.log2 (2 * s) = Nat.log2 s + 1 := by
+  have hGe : 2 ≤ 2 * s := by omega
+  rw [Nat.log2_def]
+  simp only [hGe, ↓reduceIte]
+  have hDiv : (2 * s) / 2 = s := by omega
+  rw [hDiv]
+
+/-- Positive-state binary tree graph (`{ s : Nat // 1 ≤ s }`) so quotient `q(s) = Nat.log2 s`
+    is sound on every state without a `0` edge case. -/
+def posBinaryTreeGraph : DetGraph { s : Nat // 1 ≤ s } Bool where
+  next s a :=
+    some ⟨if a then 2 * s.val + 1 else 2 * s.val, by
+      have hs := s.property
+      cases a <;> simp <;> omega⟩
+  cost _ _ := 1
+
+def posBinaryTreeProblem (k : Nat) : DetProblem { s : Nat // 1 ≤ s } Bool where
+  graph := posBinaryTreeGraph
+  current := ⟨1, Nat.le_refl 1⟩
+  desired s := decide (2 ^ k ≤ s.val)
+
+/-- Concrete Theorem-6 `SpaceCompression` morphism collapsing the `2^k`-node binary tree
+    onto the `k`-step depth chain via `project s := Nat.log2 s.val`. -/
+def binaryTreeCompression (k : Nat) :
+    SpaceCompression (posBinaryTreeProblem k).toProblem.graph
+      (depthChainProblem k).toProblem.graph
+      (posBinaryTreeProblem k).desired (depthChainProblem k).desired where
+  project s := Nat.log2 s.val
+  goalSound s hAbs := by
+    simp only [depthChainProblem, decide_eq_true_eq] at hAbs
+    simp only [posBinaryTreeProblem, decide_eq_true_eq]
+    have hPos : s.val ≠ 0 := by have := s.property; omega
+    have h1 : 2 ^ Nat.log2 s.val ≤ s.val := (Nat.le_log2 hPos).1 (Nat.le_refl _)
+    have h2 : 2 ^ k ≤ 2 ^ Nat.log2 s.val := Nat.pow_le_pow_right (by decide : 0 < 2) hAbs
+    exact Nat.le_trans h2 h1
+  liftStep s _ qMid hStep := by
+    simp only [depthChainProblem, DetProblem.toProblem, DetGraph.toActionGraph, depthChainGraph] at hStep
+    injection hStep with hEq
+    let sNext : { s : Nat // 1 ≤ s } := ⟨2 * s.val, by have := s.property; omega⟩
+    have hConcStep : (posBinaryTreeProblem k).toProblem.graph.step s false sNext := rfl
+    have hProjNext : Nat.log2 sNext.val = qMid := by
+      rw [← hEq]
+      exact log2_two_mul_of_pos s.val s.property
+    exact ⟨sNext, .cons false hConcStep (.nil sNext), ⟨hProjNext⟩⟩
+
+/-- Canonical `k`-step solution on the abstract depth chain `0 → 1 → ... → k`. -/
+def depthChainPath (n : Nat) : (k d : Nat) → ActionPath (depthChainProblem n).toProblem.graph d (d + k)
+  | 0, d => .nil d
+  | m + 1, d =>
+    have hStep : (depthChainProblem n).toProblem.graph.step d () (d + 1) := rfl
+    castPathEnd (by omega : (d + 1) + m = d + (m + 1)) (.cons () hStep (depthChainPath n m (d + 1)))
+
+def depthChainSolution (k : Nat) : Solution (depthChainProblem k).toProblem where
+  target := k
+  path := castPathEnd (Nat.zero_add k) (depthChainPath k k 0)
+  reachesDesired := by simp [DetProblem.toProblem, depthChainProblem]
+
+private theorem lift_depthChainPath_length (n : Nat) :
+    ∀ (m d : Nat) (s : { x : Nat // 1 ≤ x }) (hP : (binaryTreeCompression n).project s = d),
+      (liftAbstractPath (binaryTreeCompression n) (depthChainPath n m d) s hP).2.1.length = m
+  | 0, _, _, _ => rfl
+  | r + 1, d, s, hP => by
+    rw [depthChainPath, liftAbstractPath_castPathEnd_length]
+    simp only [liftAbstractPath, actionPath_append_length]
+    have hNext := lift_depthChainPath_length n r (d + 1)
+      ⟨2 * s.val, by have := s.property; omega⟩
+      (by show Nat.log2 (2 * s.val) = d + 1; rw [log2_two_mul_of_pos s.val s.property]; exact congrArg (· + 1) hP)
+    simp only [binaryTreeCompression, ActionPath.length] at hNext ⊢
     omega
 
-/-- Concrete action path produced by quotient compression `q(s) = depth(s)`:
-    collapses all `2^d` states at depth `d` into one class and emits `k` left-steps. -/
-def compressedLeftPath : Nat → List TreeAction
-  | 0 => []
-  | k + 1 => .goLeft :: compressedLeftPath k
+/-- Real executing FIFO BFS expansion counter on a deterministic binary-action problem. -/
+def bfsRun (P : DetProblem Nat Bool) : Nat → List Nat → Nat → Nat
+  | 0, _, expanded => expanded
+  | _ + 1, [], expanded => expanded
+  | fuel + 1, s :: rest, expanded =>
+    if P.desired s then expanded
+    else
+      let children :=
+        (match P.graph.next s false with | some c => [c] | none => []) ++
+        (match P.graph.next s true with | some c => [c] | none => [])
+      bfsRun P fuel (rest ++ children) (expanded + 1)
 
-theorem execActions_compressedLeftPath (s k : Nat) :
-    execActions binaryTreeGraph s (compressedLeftPath k) = some (2 ^ k * s) := by
-  induction k generalizing s with
-  | zero =>
-    simp [compressedLeftPath, execActions]
-  | succ m ih =>
-    change execActions binaryTreeGraph (2 * s) (compressedLeftPath m) = some (2 ^ (m + 1) * s)
-    rw [ih (2 * s)]
-    congr 1
-    rw [Nat.pow_succ, Nat.mul_assoc]
+private def treeChildren (s : Nat) : List Nat := [2 * s, 2 * s + 1]
 
-/-- Blind breadth-first solver on `binaryTreeProblem k`: expands all `2^k - 1` states at depths `< k`. -/
-def blindTreeSolver (k : Nat) : BoundedSolver Nat TreeAction where
-  descriptionBits := 2
-  solve := fun _ => compressedLeftPath k
-  discoverySteps := fun _ => blindTreeExpansions k
-  peakMemory := fun _ => 2 ^ k
-
-/-- Quotient-compressed solver collapsing depth layers `q(s) = depth(s)`: discovers a verified
-    concrete path of length `k` in exactly `k` steps and `k + 1` memory units. -/
-def compressedTreeSolver (k : Nat) : BoundedSolver Nat TreeAction where
-  descriptionBits := 2
-  solve := fun _ => compressedLeftPath k
-  discoverySteps := fun _ => k
-  peakMemory := fun _ => k + 1
-
-private theorem four_mul_lt_two_pow_sub_one (k : Nat) (hk : 5 ≤ k) :
-    4 * k < blindTreeExpansions k := by
-  have hPow : ∀ m : Nat, 5 ≤ m → 4 * m + 1 < 2 ^ m := by
-    intro m hm
-    induction m with
-    | zero => omega
-    | succ j ih =>
-      by_cases hj : j < 5
-      · have hjEq : j = 4 := by omega
-        subst hjEq
-        decide
-      · have hj5 : 5 ≤ j := by omega
-        have hPrev := ih hj5
-        rw [Nat.pow_succ, Nat.mul_two]
+private theorem bfsRun_pop_layer (k : Nat) :
+    ∀ (front back : List Nat) (fuel expanded : Nat),
+      front.length ≤ fuel →
+      (∀ s ∈ front, s < 2 ^ k) →
+      bfsRun (binaryTreeProblem k) fuel (front ++ back) expanded =
+        bfsRun (binaryTreeProblem k) (fuel - front.length)
+          (back ++ front.flatMap treeChildren) (expanded + front.length)
+  | [], back, fuel, expanded, _, _ => by
+    simp
+  | s :: tl, back, fuel, expanded, hFuel, hAll => by
+    cases fuel with
+    | zero => simp at hFuel
+    | succ f =>
+      have hLt : s < 2 ^ k := hAll s (by simp)
+      have hDes : (binaryTreeProblem k).desired s = false := by
+        simp only [binaryTreeProblem, decide_eq_false_iff_not]
         omega
-  have hEq := blindTreeExpansions_eq k
-  have hLt := hPow k hk
+      rw [List.cons_append, bfsRun]
+      simp only [hDes, Bool.false_eq_true, ↓reduceIte]
+      have hStep :
+          ((match (binaryTreeProblem k).graph.next s false with | some c => [c] | none => []) ++
+           (match (binaryTreeProblem k).graph.next s true with | some c => [c] | none => [])) =
+          treeChildren s := rfl
+      rw [hStep, List.append_assoc]
+      have hRec := bfsRun_pop_layer k tl (back ++ treeChildren s) f (expanded + 1)
+        (by simp at hFuel; omega)
+        (fun x hx => hAll x (by simp [hx]))
+      rw [hRec]
+      have hF : f - tl.length = f + 1 - (s :: tl).length := by simp; omega
+      have hE : expanded + 1 + tl.length = expanded + (s :: tl).length := by simp; omega
+      rw [hF, hE, List.append_assoc]
+
+private def treeLayer (d : Nat) : List Nat :=
+  (List.range (2 ^ d)).map (fun i => 2 ^ d + i)
+
+private theorem treeLayer_length (d : Nat) : (treeLayer d).length = 2 ^ d := by
+  simp [treeLayer]
+
+private theorem flatMap_treeChildren_range (b n : Nat) :
+    ((List.range n).map (fun i => b + i)).flatMap treeChildren =
+      (List.range (2 * n)).map (fun j => 2 * b + j) := by
+  induction n with
+  | zero => rfl
+  | succ m ih =>
+    rw [List.range_succ, List.map_append, List.flatMap_append, ih]
+    have h2 : 2 * (m + 1) = 2 * m + 1 + 1 := by omega
+    rw [h2, List.range_succ, List.range_succ, List.map_append, List.map_append]
+    simp only [List.map_singleton, List.flatMap_singleton, treeChildren, List.append_assoc]
+    have hA : 2 * (b + m) = 2 * b + 2 * m := by omega
+    have hB : 2 * b + 2 * m + 1 = 2 * b + (2 * m + 1) := by omega
+    simp only [hA, hB, List.cons_append, List.nil_append]
+
+private theorem treeLayer_flatMap (d : Nat) :
+    (treeLayer d).flatMap treeChildren = treeLayer (d + 1) := by
+  unfold treeLayer
+  rw [flatMap_treeChildren_range (2 ^ d) (2 ^ d)]
+  have hPow : 2 * 2 ^ d = 2 ^ (d + 1) := by rw [Nat.pow_succ, Nat.mul_comm]
+  rw [hPow]
+
+private theorem treeLayer_lt {k d : Nat} (hd : d < k) :
+    ∀ s ∈ treeLayer d, s < 2 ^ k := by
+  intro s hs
+  rcases List.mem_map.1 hs with ⟨i, hi, rfl⟩
+  have hiLt : i < 2 ^ d := List.mem_range.1 hi
+  have hPow : 2 ^ (d + 1) ≤ 2 ^ k := Nat.pow_le_pow_right (by decide : 0 < 2) (by omega)
+  have hTwo : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by rw [Nat.pow_succ, Nat.mul_two]
   omega
 
-/-- Combinatorial Explosion Separation Theorem: on the depth-`k` binary branching family
-    `binaryTreeProblem k` under linear step/memory budget `B = (4 * k, 4 * k, 4)` for EVERY `k ≥ 5`:
-1. The blind breadth-first solver expands `2^k - 1 > 4 * k` states and FAILS (`¬ SolvesWithinBudget`,
-   `capabilityCount = 0`).
-2. The quotient-compressed solver (`q(s) = depth(s)`) emits a verified concrete path reaching `2^k`
-   (`desired (2^k) = true`) in exactly `k ≤ 4 * k` steps and `k + 1 ≤ 4 * k` memory (`SolvesWithinBudget`,
-   `capabilityCount = 1`), with exponential work separation `k < 4 * k < 2^k - 1`. -/
-theorem blind_traversal_exponential_vs_compressed_linear (k : Nat) (hk : 5 ≤ k) :
-    let B : ResourceBudget := { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 }
-    let P : DetProblem Nat TreeAction := binaryTreeProblem k
-    blindTreeExpansions k + 1 = 2 ^ k ∧
-    4 * k < blindTreeExpansions k ∧
-    ¬ SolvesWithinBudget (blindTreeSolver k) B P ∧
-    SolvesWithinBudget (compressedTreeSolver k) B P ∧
-    capabilityCount (blindTreeSolver k) B [P] = 0 ∧
-    capabilityCount (compressedTreeSolver k) B [P] = 1 := by
-  dsimp only
-  have hExpEq := blindTreeExpansions_eq k
-  have hExpGt := four_mul_lt_two_pow_sub_one k hk
-  have hBlindFail : ¬ SolvesWithinBudget (blindTreeSolver k)
-      { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } (binaryTreeProblem k) := by
-    intro h
-    have hSt : blindTreeExpansions k ≤ 4 * k := h.2.1
-    omega
-  have hCompPass : SolvesWithinBudget (compressedTreeSolver k)
-      { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } (binaryTreeProblem k) := by
-    unfold SolvesWithinBudget compressedTreeSolver
+private theorem bfsRun_layers (k : Nat) :
+    ∀ (d fuel expanded : Nat),
+      d ≤ k →
+      2 ^ d - 1 ≤ fuel →
+      bfsRun (binaryTreeProblem k) fuel [1] expanded =
+        bfsRun (binaryTreeProblem k) (fuel - (2 ^ d - 1)) (treeLayer d) (expanded + (2 ^ d - 1))
+  | 0, fuel, expanded, _, _ => by
+    have hL0 : treeLayer 0 = [1] := by decide
+    simp [hL0]
+  | d + 1, fuel, expanded, hLe, hFuel => by
+    have hPosD : 1 ≤ 2 ^ d := pow2_pos d
+    have hPowSucc : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by rw [Nat.pow_succ, Nat.mul_two]
+    have ih := bfsRun_layers k d fuel expanded (by omega) (by omega)
+    rw [ih]
+    have hLayer := bfsRun_pop_layer k (treeLayer d) [] (fuel - (2 ^ d - 1)) (expanded + (2 ^ d - 1))
+      (by rw [treeLayer_length]; omega)
+      (treeLayer_lt (by omega : d < k))
+    simp only [List.append_nil, List.nil_append, treeLayer_length, treeLayer_flatMap] at hLayer
+    rw [hLayer]
+    have hF : fuel - (2 ^ d - 1) - 2 ^ d = fuel - (2 ^ (d + 1) - 1) := by omega
+    have hE : expanded + (2 ^ d - 1) + 2 ^ d = expanded + (2 ^ (d + 1) - 1) := by omega
+    rw [hF, hE]
+
+/-- Exact executing FIFO BFS expansion count on `binaryTreeProblem k` equals `2^k - 1`. -/
+theorem bfsRun_binaryTree_exact (k fuel : Nat) (hFuel : 2 ^ k ≤ fuel) :
+    bfsRun (binaryTreeProblem k) fuel [1] 0 = 2 ^ k - 1 := by
+  have hPosK : 1 ≤ 2 ^ k := pow2_pos k
+  have hLayers := bfsRun_layers k k fuel 0 (Nat.le_refl k) (by omega)
+  rw [hLayers]
+  have hRem : 1 ≤ fuel - (2 ^ k - 1) := by omega
+  obtain ⟨f', hf'⟩ := Nat.exists_eq_add_of_le' hRem
+  rw [hf']
+  have hNonEmpty : ∃ tl : List Nat, treeLayer k = 2 ^ k :: tl := by
+    obtain ⟨m, hm⟩ := Nat.exists_eq_add_of_le' hPosK
+    refine ⟨(List.range m).map (fun i => 2 ^ k + (i + 1)), ?_⟩
+    unfold treeLayer
+    rw [hm, List.range_succ_eq_map, List.map_cons, List.map_map]
+    simp [Function.comp]
+  rcases hNonEmpty with ⟨tl, hTl⟩
+  rw [hTl]
+  simp [bfsRun, binaryTreeProblem]
+
+/-- Uniform quotient-guided descent (takes NO `k` parameter!): queries `P.desired s` and
+    steps via `P.graph.next s false`, returning both the action path and measured step count. -/
+def quotientWalk (P : DetProblem Nat Bool) : Nat → Nat → List Bool × Nat
+  | 0, _ => ([], 0)
+  | fuel + 1, s =>
+    if P.desired s then ([], 0)
+    else
+      match P.graph.next s false with
+      | none => ([], 0)
+      | some s' =>
+        let res := quotientWalk P fuel s'
+        (false :: res.1, res.2 + 1)
+
+private theorem quotientWalk_binaryTree (k : Nat) :
+    ∀ (d fuel s : Nat),
+      d ≤ fuel →
+      2 ^ (k - d) ≤ s →
+      s < 2 ^ (k - d + 1) →
+      d ≤ k →
+      quotientWalk (binaryTreeProblem k) fuel s = (List.replicate d false, d)
+  | 0, fuel, s, _, hLo, _, _ => by
+    cases fuel with
+    | zero => rfl
+    | succ f =>
+      have hDes : (binaryTreeProblem k).desired s = true := by
+        simp only [binaryTreeProblem, decide_eq_true_eq]
+        simpa using hLo
+      rw [quotientWalk]
+      simp [hDes]
+  | d + 1, fuel, s, hFuel, hLo, hHi, hDk => by
+    cases fuel with
+    | zero => omega
+    | succ f =>
+      have hPow : 2 ^ (k - (d + 1) + 1) ≤ 2 ^ k :=
+        Nat.pow_le_pow_right (by decide : 0 < 2) (by omega)
+      have hLt : s < 2 ^ k := Nat.lt_of_lt_of_le hHi hPow
+      have hDes : (binaryTreeProblem k).desired s = false := by
+        simp only [binaryTreeProblem, decide_eq_false_iff_not]
+        omega
+      have hSub : k - d = k - (d + 1) + 1 := by omega
+      have hLo' : 2 ^ (k - d) ≤ 2 * s := by
+        rw [hSub, Nat.pow_succ]
+        omega
+      have hHi' : 2 * s < 2 ^ (k - d + 1) := by
+        rw [hSub, Nat.pow_succ]
+        omega
+      rw [quotientWalk]
+      simp only [hDes, Bool.false_eq_true, ↓reduceIte]
+      have hNext : (binaryTreeProblem k).graph.next s false = some (2 * s) := rfl
+      rw [hNext]
+      dsimp only
+      rw [quotientWalk_binaryTree k d f (2 * s) (by omega) hLo' hHi' (by omega)]
+      rfl
+
+private theorem execActions_binaryTree_left (n s : Nat) :
+    execActions binaryTreeGraph s (List.replicate n false) = some (s * 2 ^ n) := by
+  induction n generalizing s with
+  | zero => simp [execActions]
+  | succ m ih =>
+    rw [List.replicate_succ, execActions]
+    have hStep : binaryTreeGraph.next s false = some (2 * s) := rfl
+    rw [hStep]
     dsimp only
-    refine ⟨by decide, by omega, by omega, 2 ^ k, ?_, ?_⟩
-    · have hExec := execActions_compressedLeftPath 1 k
-      rw [Nat.mul_one] at hExec
-      exact hExec
+    rw [ih (2 * s)]
+    congr 1
+    rw [Nat.pow_succ, Nat.mul_comm (2 ^ m) 2, ← Nat.mul_assoc, Nat.mul_comm s 2]
+
+/-- Executing blind FIFO BFS solver (uniform in `P`, measures actual `bfsRun` expansions). -/
+def blindTreeSolver (fuel : Nat) : BoundedSolver Nat Bool where
+  descriptionBits := 4
+  solve P := (quotientWalk P fuel P.current).1
+  discoverySteps P := bfsRun P fuel [P.current] 0
+  peakMemory P := bfsRun P fuel [P.current] 0 + 1
+
+/-- Uniform quotient-compressed solver (takes NO `k` parameter, constant `descriptionBits := 4`,
+    and measures its actual executed `quotientWalk` step count). -/
+def compressedTreeSolver (fuel : Nat) : BoundedSolver Nat Bool where
+  descriptionBits := 4
+  solve P := (quotientWalk P fuel P.current).1
+  discoverySteps P := (quotientWalk P fuel P.current).2
+  peakMemory P := (quotientWalk P fuel P.current).2 + 1
+
+private theorem exp_gt_linear_for_ge5 (k : Nat) (hk : 5 ≤ k) : k < 2 ^ k - 1 := by
+  induction k with
+  | zero => omega
+  | succ m ih =>
+    by_cases hm : 5 ≤ m
+    · have ihM := ih hm
+      have hPow : 2 ^ (m + 1) = 2 ^ m + 2 ^ m := by rw [Nat.pow_succ, Nat.mul_two]
+      have hPos : 2 ≤ 2 ^ m := by
+        have := Nat.pow_le_pow_right (by decide : 0 < 2) (by omega : 1 ≤ m)
+        simpa using this
+      omega
+    · have hm4 : m = 4 := by omega
+      subst hm4
+      decide
+
+/-- **Theorem 3 (`blind_traversal_exponential_vs_compressed_linear`)**:
+    For every depth `k ≥ 5` and sufficient search fuel (`2^k ≤ fuel`):
+    1. Executing FIFO BFS (`bfsRun`) on `binaryTreeProblem k` expands exactly `2^k - 1` states,
+       exceeding budget `B = (k, k + 1, 8)` so `blindTreeSolver` scores `0 / 1`.
+    2. The uniform quotient-compressed solver (`compressedTreeSolver`, zero `k` baked in,
+       constant `descriptionBits = 4`) executes exactly `k` steps and solves `binaryTreeProblem k`
+       within `B = (k, k + 1, 8)` (`1 / 1`).
+    3. The `SpaceCompression` morphism `binaryTreeCompression k` constructively lifts the
+       `k`-step depth-chain solution into a concrete `k`-step `Solution` on the tree. -/
+theorem blind_traversal_exponential_vs_compressed_linear (k fuel : Nat)
+    (hk : 5 ≤ k) (hFuel : 2 ^ k ≤ fuel) :
+    let P := binaryTreeProblem k
+    let B : ResourceBudget := ⟨k, k + 1, 8⟩
+    (blindTreeSolver fuel).discoverySteps P = 2 ^ k - 1 ∧
+    (compressedTreeSolver fuel).discoverySteps P = k ∧
+    k < 2 ^ k - 1 ∧
+    ¬ SolvesWithinBudget (blindTreeSolver fuel) B P ∧
+    SolvesWithinBudget (compressedTreeSolver fuel) B P ∧
+    (liftAbstractSolution (binaryTreeCompression k)
+      (by show Nat.log2 1 = 0; decide) (depthChainSolution k)).path.length = k := by
+  dsimp only
+  have hBfs : bfsRun (binaryTreeProblem k) fuel [1] 0 = 2 ^ k - 1 :=
+    bfsRun_binaryTree_exact k fuel hFuel
+  have hFk : k ≤ fuel := by
+    have hExp := exp_gt_linear_for_ge5 k hk
+    omega
+  have hWalk : quotientWalk (binaryTreeProblem k) fuel 1 = (List.replicate k false, k) := by
+    have h1 : 2 ^ (k - k) ≤ 1 := by simp
+    have h2 : 1 < 2 ^ (k - k + 1) := by simp
+    exact quotientWalk_binaryTree k k fuel 1 hFk h1 h2 (Nat.le_refl k)
+  have hExp : k < 2 ^ k - 1 := exp_gt_linear_for_ge5 k hk
+  refine ⟨?_, ?_, hExp, ?_, ?_, ?_⟩
+  · exact hBfs
+  · show (quotientWalk (binaryTreeProblem k) fuel 1).2 = k
+    rw [hWalk]
+  · intro hSol
+    have hStep : bfsRun (binaryTreeProblem k) fuel [1] 0 ≤ k := hSol.2.1
+    rw [hBfs] at hStep
+    omega
+  · refine ⟨by show 4 ≤ 8; decide, ?_, ?_, 2 ^ k, ?_, ?_⟩
+    · show (quotientWalk (binaryTreeProblem k) fuel 1).2 ≤ k
+      rw [hWalk]; exact Nat.le_refl k
+    · show (quotientWalk (binaryTreeProblem k) fuel 1).2 + 1 ≤ k + 1
+      rw [hWalk]; exact Nat.le_refl (k + 1)
+    · show execActions binaryTreeGraph 1 (quotientWalk (binaryTreeProblem k) fuel 1).1 = some (2 ^ k)
+      rw [hWalk]
+      dsimp only
+      rw [execActions_binaryTree_left]
+      simp
     · simp [binaryTreeProblem]
-  have hBlindCount : capabilityCount (blindTreeSolver k)
-      { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } [binaryTreeProblem k] = 0 := by
-    unfold capabilityCount
-    rw [List.filter_cons]
-    have hBool : solvesWithinBudgetBool (blindTreeSolver k)
-        { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } (binaryTreeProblem k) = false := by
-      cases hB : solvesWithinBudgetBool (blindTreeSolver k)
-          { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } (binaryTreeProblem k) with
-      | false => rfl
-      | true => exact False.elim (hBlindFail ((solvesWithinBudgetBool_iff _ _ _).mp hB))
-    rw [hBool]
-    rfl
-  have hCompCount : capabilityCount (compressedTreeSolver k)
-      { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } [binaryTreeProblem k] = 1 := by
-    unfold capabilityCount
-    rw [List.filter_cons]
-    have hBool : solvesWithinBudgetBool (compressedTreeSolver k)
-        { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } (binaryTreeProblem k) = true :=
-      (solvesWithinBudgetBool_iff _ _ _).mpr hCompPass
-    rw [hBool]
-    rfl
-  exact ⟨hExpEq, hExpGt, hBlindFail, hCompPass, hBlindCount, hCompCount⟩
+  · exact (liftAbstractPath_castPathEnd_length (binaryTreeCompression k) (Nat.zero_add k)
+        (depthChainPath k k 0) ⟨1, Nat.le_refl 1⟩ (by show Nat.log2 1 = 0; decide)).trans
+      (lift_depthChainPath_length k k 0 ⟨1, Nat.le_refl 1⟩ (by show Nat.log2 1 = 0; decide))
 
 /-!
-## 5. Theorem 4: Coherence Ascent Without an External Problem (`I_B = 0`)
+## 5. Theorem 4: Coherence Ascent Without an External Problem Has Zero Guaranteed Intelligence
 -/
 
-/-- Autonomous coherence-ascending dynamical system `(coherence, flow)` with monotone ascent
-    `coherence s ≤ coherence (flow s)`. -/
+/-- Autonomous coherence-ascending dynamical system with monotone internal coherence `coherence`. -/
 structure CoherenceSystem (S : Type) where
+  step : S → S
   coherence : S → Nat
-  flow : S → S
-  monotoneAscent : ∀ s : S, coherence s ≤ coherence (flow s)
+  monotoneAscent : ∀ s : S, coherence s ≤ coherence (step s)
 
-/-- Iterate a deterministic autonomous flow for `t` steps. -/
-def iterFlow {S : Type} (flow : S → S) : Nat → S → S
+/-- Iterate an autonomous dynamical system `t` times from initial state `s`. -/
+def iterateStep {S : Type} (C : CoherenceSystem S) : Nat → S → S
   | 0, s => s
-  | t + 1, s => iterFlow flow t (flow s)
+  | t + 1, s => iterateStep C t (C.step s)
 
-private theorem iterFlow_fixed {S : Type} (flow : S → S) (x : S) (hFix : flow x = x) :
-    ∀ t : Nat, iterFlow flow t x = x := by
-  intro t
-  induction t with
+theorem strict_maximum_is_fixed_point {S : Type} (C : CoherenceSystem S) (xStar : S)
+    (hStrictMax : ∀ y : S, y ≠ xStar → C.coherence y < C.coherence xStar) :
+    C.step xStar = xStar := by
+  by_cases hEq : C.step xStar = xStar
+  · exact hEq
+  · have hAsc := C.monotoneAscent xStar
+    have hLt := hStrictMax (C.step xStar) hEq
+    omega
+
+theorem iterateStep_fixed {S : Type} (C : CoherenceSystem S) (xStar : S)
+    (hFix : C.step xStar = xStar) :
+    ∀ t : Nat, iterateStep C t xStar = xStar
+  | 0 => rfl
+  | t + 1 => by
+    simp only [iterateStep, hFix]
+    exact iterateStep_fixed C xStar hFix t
+
+/-- Shift-invariant 2-clock phase space (`Fin 4 × Fin 4`):
+    internal coherence depends ONLY on relative agreement (`a == b`), never on absolute phase. -/
+abbrev TwoClockState := Fin 4 × Fin 4
+
+/-- Shift-invariant internal coherence: `1` whenever the two clocks agree, `0` when out of sync. -/
+def twoClockCoherence (s : TwoClockState) : Nat :=
+  if s.1 == s.2 then 1 else 0
+
+/-- Coupled synchronization dynamics: preserves any agreed phase and snaps discordant clocks together. -/
+def twoClockSyncStep (s : TwoClockState) : TwoClockState :=
+  (s.1, s.1)
+
+def twoClockCoherenceSystem : CoherenceSystem TwoClockState where
+  step := twoClockSyncStep
+  coherence := twoClockCoherence
+  monotoneAscent := by
+    intro s
+    unfold twoClockCoherence twoClockSyncStep
+    by_cases h : (s.1 == s.2) = true
+    · simp [h]
+    · simp [h]
+
+/-- Action graph on two coupled clocks: `false` follows autonomous coherence dynamics,
+    `true` applies external calibration to true time `(0, 0)`. -/
+def twoClockGraph : DetGraph TwoClockState Bool where
+  next s a := some (if a then (⟨0, by decide⟩, ⟨0, by decide⟩) else twoClockSyncStep s)
+  cost _ _ := 1
+
+/-- External ground-truth problem: clocks start globally maximally coherent at wrong time `(1, 1)`,
+    while the external goal requires true time `(0, 0)`. -/
+def twoClockTargetProblem : DetProblem TwoClockState Bool where
+  graph := twoClockGraph
+  current := (⟨1, by decide⟩, ⟨1, by decide⟩)
+  desired s := (s.1 == ⟨0, by decide⟩) && (s.2 == ⟨0, by decide⟩)
+
+/-- Autonomous coherence-following solver that runs `horizon` steps of internal coherence dynamics (`false`). -/
+def coherenceFollowerSolver (horizon : Nat) : BoundedSolver TwoClockState Bool where
+  descriptionBits := 1
+  solve _ := List.replicate horizon false
+  discoverySteps _ := horizon
+  peakMemory _ := 1
+
+private theorem execActions_twoClock_false (horizon : Nat) :
+    execActions twoClockGraph (⟨1, by decide⟩, ⟨1, by decide⟩) (List.replicate horizon false) =
+      some (⟨1, by decide⟩, ⟨1, by decide⟩) := by
+  induction horizon with
   | zero => rfl
-  | succ k ih =>
-    show iterFlow flow k (flow x) = x
-    rw [hFix]
+  | succ t ih =>
+    simp only [List.replicate_succ, execActions, twoClockGraph, twoClockSyncStep]
     exact ih
 
-/-- Concrete 3-state coupled-clock witness: `outOfPhase` relaxes to `lockedWrongTime`
-    (strict global coherence maximum `10`), while the external desired target is `lockedRightTime` (`coherence = 5`). -/
-inductive ClockState where
-  | outOfPhase : ClockState
-  | lockedWrongTime : ClockState
-  | lockedRightTime : ClockState
-  deriving DecidableEq, Repr
-
-/-- Autonomous coupled-clock system maximizing internal coherence (`0 → 10`). -/
-def clockCoherenceSystem : CoherenceSystem ClockState where
-  coherence
-    | .outOfPhase => 0
-    | .lockedWrongTime => 10
-    | .lockedRightTime => 5
-  flow
-    | .outOfPhase => .lockedWrongTime
-    | .lockedWrongTime => .lockedWrongTime
-    | .lockedRightTime => .lockedWrongTime
-  monotoneAscent s := by
-    cases s <;> decide
-
-/-- Controlled action graph on `ClockState`: action `false` follows coherence ascent (`lockedWrongTime`),
-    action `true` steers to `lockedRightTime`. -/
-def clockControlGraph : DetGraph ClockState Bool where
-  next s act :=
-    match act with
-    | false => some (clockCoherenceSystem.flow s)
-    | true => some .lockedRightTime
-  cost _ _ := 1
-
-/-- External clock problem: start `outOfPhase`, desire `lockedRightTime`. -/
-def clockTargetProblem : DetProblem ClockState Bool where
-  graph := clockControlGraph
-  current := .outOfPhase
-  desired := fun s => s == .lockedRightTime
-
-/-- Goal-directed solver choosing action `[true]` to reach `lockedRightTime` in 1 step. -/
-def clockGoalSolver : BoundedSolver ClockState Bool where
-  descriptionBits := 1
-  solve := fun _ => [true]
-  discoverySteps := fun _ => 1
-  peakMemory := fun _ => 1
-
-/-- Coherence-Ascent vs Intelligence Obstruction Theorem ("Clocks Agreeing on the Wrong Time"):
-1. General obstruction: for ANY autonomous `CoherenceSystem S` converging to a global coherence
-   attractor `xStar` from `s0` without hitting `desired` before convergence (`∀ t < T, desired (iterFlow t s0) = false`
-   and `desired xStar = false`), the flow attains maximal internal coherence at every `t ≥ T`
-   yet NEVER solves the problem (`∀ t, desired (iterFlow t s0) = false`).
-2. Concrete coupled-clock separation: `clockCoherenceSystem` strictly ascends coherence from `0` to
-   its strict global maximum `10` at `t = 1` (`∀ y, coherence y ≤ 10`), yet fails `clockTargetProblem`
-   at every `t : Nat`, whereas `clockGoalSolver` solves `clockTargetProblem` within budget `(1, 1, 1)`. -/
+/-- **Theorem 4 (`coherence_ascent_without_problem_zero_intelligence`)**:
+    1. *Load-Bearing Strict-Maximum Attractor Obstruction*: For ANY `CoherenceSystem C`,
+       if `xStar` is a strict global coherence maximum (`∀ y ≠ xStar, C.coherence y < C.coherence xStar`),
+       then `C.monotoneAscent` forces `C.step xStar = xStar`, locking the trajectory at `xStar`
+       for all `t` and preventing it from ever reaching any external goal `G` with `G xStar = false`.
+    2. *Shift-Invariant Coupled-Clock Witness with Proved `I_B = 0`*: On `Fin 4 × Fin 4` with
+       shift-invariant coherence `coherence (a, a) = coherence (b, b) = 1`, clocks locked on
+       wrong time `(1, 1)` achieve global maximum coherence (`1`) and remain locked forever under
+       internal synchronization, so `coherenceFollowerSolver` scores `capabilityCount = 0` for
+       every `horizon` and every budget `B`, even though `twoClockTargetProblem` is solvable in 1 step. -/
 theorem coherence_ascent_without_problem_zero_intelligence :
-    (∀ {S : Type} (C : CoherenceSystem S) (s0 xStar : S) (T : Nat) (desired : S → Bool),
-      C.flow xStar = xStar →
-      (∀ y : S, C.coherence y ≤ C.coherence xStar) →
-      iterFlow C.flow T s0 = xStar →
-      (∀ t : Nat, t < T → desired (iterFlow C.flow t s0) = false) →
-      desired xStar = false →
-      (∀ t : Nat, T ≤ t → C.coherence (iterFlow C.flow t s0) = C.coherence xStar) ∧
-      (∀ t : Nat, desired (iterFlow C.flow t s0) = false)) ∧
-    ((∀ y : ClockState, clockCoherenceSystem.coherence y ≤ clockCoherenceSystem.coherence .lockedWrongTime) ∧
-      clockCoherenceSystem.coherence .outOfPhase < clockCoherenceSystem.coherence .lockedWrongTime ∧
-      (∀ t : Nat, 1 ≤ t → iterFlow clockCoherenceSystem.flow t .outOfPhase = .lockedWrongTime) ∧
-      (∀ t : Nat, clockTargetProblem.desired (iterFlow clockCoherenceSystem.flow t .outOfPhase) = false) ∧
-      SolvesWithinBudget clockGoalSolver { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 1 } clockTargetProblem) := by
-  have hIterAdd : ∀ {S : Type} (f : S → S) (a b : Nat) (s : S),
-      iterFlow f (a + b) s = iterFlow f b (iterFlow f a s) := by
-    intro S f a b
-    induction a with
-    | zero => intro s; simp [iterFlow]
-    | succ k ih =>
-      intro s
-      have hStep : (k + 1) + b = (k + b) + 1 := by omega
-      rw [hStep]
-      show iterFlow f (k + b) (f s) = iterFlow f b (iterFlow f k (f s))
-      exact ih (f s)
+    (∀ {S : Type} (C : CoherenceSystem S) (G : S → Bool) (xStar : S),
+      (∀ y : S, y ≠ xStar → C.coherence y < C.coherence xStar) →
+      G xStar = false →
+      C.step xStar = xStar ∧ ∀ t : Nat, G (iterateStep C t xStar) = false) ∧
+    ((∀ a b : Fin 4, twoClockCoherence (a, a) = twoClockCoherence (b, b)) ∧
+     (∀ s : TwoClockState, twoClockCoherence s ≤ twoClockCoherence (⟨1, by decide⟩, ⟨1, by decide⟩)) ∧
+     (∀ t : Nat, iterateStep twoClockCoherenceSystem t (⟨1, by decide⟩, ⟨1, by decide⟩) =
+       (⟨1, by decide⟩, ⟨1, by decide⟩)) ∧
+     HasGap twoClockTargetProblem.toProblem ∧
+     Solvable twoClockTargetProblem.toProblem ∧
+     (∀ (horizon : Nat) (B : ResourceBudget),
+       ¬ SolvesWithinBudget (coherenceFollowerSolver horizon) B twoClockTargetProblem ∧
+       capabilityCount (coherenceFollowerSolver horizon) B [twoClockTargetProblem] = 0)) := by
   constructor
-  · intro S C s0 xStar T desired hFix _ hReach hBefore hAtStar
-    have hGe : ∀ t : Nat, T ≤ t → iterFlow C.flow t s0 = xStar := by
-      intro t ht
-      have hSplit : T + (t - T) = t := Nat.add_sub_of_le ht
-      rw [← hSplit, hIterAdd, hReach, iterFlow_fixed C.flow xStar hFix (t - T)]
-    refine ⟨?_, ?_⟩
-    · intro t ht
-      rw [hGe t ht]
+  · intro S C G xStar hStrictMax hOut
+    have hFix : C.step xStar = xStar := strict_maximum_is_fixed_point C xStar hStrictMax
+    refine ⟨hFix, fun t => ?_⟩
+    rw [iterateStep_fixed C xStar hFix t]
+    exact hOut
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro a b; simp [twoClockCoherence]
+    · intro s
+      unfold twoClockCoherence
+      by_cases h : (s.1 == s.2) = true
+      · simp [h]
+      · simp [h]
     · intro t
-      by_cases hlt : t < T
-      · exact hBefore t hlt
-      · have hge : T ≤ t := by omega
-        rw [hGe t hge]
-        exact hAtStar
-  · refine ⟨?_, by decide, ?_, ?_, ?_⟩
-    · intro y; cases y <;> decide
-    · intro t ht
-      cases t with
-      | zero => omega
-      | succ k =>
-        show iterFlow clockCoherenceSystem.flow k .lockedWrongTime = .lockedWrongTime
-        exact iterFlow_fixed clockCoherenceSystem.flow .lockedWrongTime rfl k
-    · intro t
-      cases t with
-      | zero => rfl
-      | succ k =>
-        have hEq : iterFlow clockCoherenceSystem.flow (k + 1) .outOfPhase = .lockedWrongTime := by
-          show iterFlow clockCoherenceSystem.flow k .lockedWrongTime = .lockedWrongTime
-          exact iterFlow_fixed clockCoherenceSystem.flow .lockedWrongTime rfl k
-        rw [hEq]
-        rfl
-    · refine ⟨by decide, by decide, by decide, .lockedRightTime, rfl, rfl⟩
-
-/-!
-## 6. Theorem 5: Dynamic Problem-Space Reconstruction After Environment Shift
--/
-
-/-- Environment parameterized by a hidden action polarity bit `shifted : Bool`:
-    before shift (`false`), action `false` transitions `0 → 1` (goal);
-    after shift (`true`), action `false` traps `0 → 0` and action `true` transitions `0 → 1`. -/
-def shiftableGraph (shifted : Bool) : DetGraph (Fin 2) Bool where
-  next s act :=
-    if s.val = 0 then
-      if act == shifted then some ⟨1, by decide⟩ else some ⟨0, by decide⟩
-    else
-      some ⟨1, by decide⟩
-  cost _ _ := 1
-
-/-- Problem instance under regime `shifted : Bool`: start at `0`, desire `1`. -/
-def shiftableProblem (shifted : Bool) : DetProblem (Fin 2) Bool where
-  graph := shiftableGraph shifted
-  current := ⟨0, by decide⟩
-  desired := fun s => s.val == 1
-
-/-- Static fixed-space solver compiled for the pre-shift graph (`shifted = false`):
-    always emits `[false]`. -/
-def staticFixedSolver : BoundedSolver (Fin 2) Bool where
-  descriptionBits := 1
-  solve := fun _ => [false]
-  discoverySteps := fun _ => 1
-  peakMemory := fun _ => 1
-
-/-- Adaptive self-updating problem-space solver: tests its cached action `false` against the
-    live transition oracle `P.graph.next`; on the first contradiction (`k = 1`), switches its
-    reconstructed action model to `true` and plans on the updated graph. -/
-def adaptiveReconstructingSolver : BoundedSolver (Fin 2) Bool where
-  descriptionBits := 3
-  solve := fun P =>
-    match P.graph.next P.current false with
-    | some s' => if P.desired s' then [false] else [true]
-    | none => [true]
-  discoverySteps := fun P =>
-    match P.graph.next P.current false with
-    | some s' => if P.desired s' then 1 else 2
-    | none => 2
-  peakMemory := fun _ => 2
-
-/-- Generalized `m`-action shifting environment parameterized by unknown target action `targetAct : Fin m`:
-    from state `0`, action `act` transitions to goal `1` iff `act = targetAct`, otherwise stays at `0`. -/
-def shiftableGraphN (m : Nat) (targetAct : Fin m) : DetGraph (Fin 2) (Fin m) where
-  next s act :=
-    if s.val = 0 then
-      if act = targetAct then some ⟨1, by decide⟩ else some ⟨0, by decide⟩
-    else
-      some ⟨1, by decide⟩
-  cost _ _ := 1
-
-/-- Generalized `m`-action shifting problem for unknown target action `targetAct : Fin m`. -/
-def shiftableProblemN (m : Nat) (targetAct : Fin m) : DetProblem (Fin 2) (Fin m) where
-  graph := shiftableGraphN m targetAct
-  current := ⟨0, by decide⟩
-  desired := fun s => s.val == 1
-
-/-- Complete family of all `m` single-action shifted regimes over `Fin m`. -/
-def shiftableFamilyN (m : Nat) : List (DetProblem (Fin 2) (Fin m)) :=
-  (List.finRange m).map (shiftableProblemN m)
-
-/-- Static solver locked to action `0 : Fin m` across all `m` regimes. -/
-def staticFixedSolverN (m : Nat) (hm : 0 < m) : BoundedSolver (Fin 2) (Fin m) where
-  descriptionBits := 1
-  solve := fun _ => [⟨0, hm⟩]
-  discoverySteps := fun _ => 1
-  peakMemory := fun _ => 1
-
-/-- Sequentially probe candidate actions from list `cands` until finding one that reaches `P.desired`,
-    counting exact transition probes taken. -/
-def probeUntilGoal {S A : Type} (P : DetProblem S A) : List A → List A × Nat
-  | [] => ([], 0)
-  | a :: rest =>
-    match P.graph.next P.current a with
-    | some s' =>
-      if P.desired s' then ([a], 1)
-      else
-        let res := probeUntilGoal P rest
-        (res.1, res.2 + 1)
-    | none =>
-      let res := probeUntilGoal P rest
-      (res.1, res.2 + 1)
-
-private theorem probeUntilGoal_steps_le {S A : Type} (P : DetProblem S A) :
-    ∀ cands : List A, (probeUntilGoal P cands).2 ≤ cands.length
-  | [] => Nat.le_refl 0
-  | a :: rest => by
-    unfold probeUntilGoal
-    cases hNext : P.graph.next P.current a with
-    | none =>
-      exact Nat.succ_le_succ (probeUntilGoal_steps_le P rest)
-    | some s' =>
-      dsimp only
-      cases hDes : P.desired s' with
-      | true =>
-        simp only [↓reduceIte]
-        exact Nat.succ_le_succ (Nat.zero_le _)
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        exact Nat.succ_le_succ (probeUntilGoal_steps_le P rest)
-
-private theorem probeUntilGoal_finds_mem {S A : Type} (P : DetProblem S A)
-    (aStar : A) (tStar : S)
-    (hNext : P.graph.next P.current aStar = some tStar)
-    (hDes : P.desired tStar = true) :
-    ∀ cands : List A, aStar ∈ cands →
-      ∃ t : S, execActions P.graph P.current (probeUntilGoal P cands).1 = some t ∧ P.desired t = true
-  | [], hMem => nomatch hMem
-  | a :: rest, hMem => by
-    unfold probeUntilGoal
-    cases hStep : P.graph.next P.current a with
-    | none =>
-      dsimp only
-      rcases List.mem_cons.mp hMem with rfl | hInRest
-      · rw [hNext] at hStep; cases hStep
-      · exact probeUntilGoal_finds_mem P aStar tStar hNext hDes rest hInRest
-    | some s' =>
-      dsimp only
-      cases hGoal : P.desired s' with
-      | true =>
-        simp only [↓reduceIte]
-        exact ⟨s', by simp [execActions, hStep], hGoal⟩
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        rcases List.mem_cons.mp hMem with rfl | hInRest
-        · rw [hNext] at hStep; cases hStep; rw [hDes] at hGoal; cases hGoal
-        · exact probeUntilGoal_finds_mem P aStar tStar hNext hDes rest hInRest
-
-/-- Adaptive contradiction-driven solver probing `Fin m` actions in order and revising its action model
-    on each transition contradiction (`≤ m` probes total). -/
-def adaptiveReconstructingSolverN (m : Nat) : BoundedSolver (Fin 2) (Fin m) where
-  descriptionBits := 3
-  solve := fun P => (probeUntilGoal P (List.finRange m)).1
-  discoverySteps := fun P => (probeUntilGoal P (List.finRange m)).2
-  peakMemory := fun _ => m
-
-private theorem filter_shiftable_static_count (m : Nat) (hm : 0 < m)
-    (B : ResourceBudget) (hSt : 1 ≤ B.maxSteps) (hMem : 1 ≤ B.maxMemory) (hDl : 1 ≤ B.maxDescriptionBits) :
-    capabilityCount (staticFixedSolverN m hm) B (shiftableFamilyN m) = 1 := by
-  have hCount : ∀ (l : List (Fin m)), l.Nodup → (⟨0, hm⟩ : Fin m) ∈ l →
-      ((l.map (shiftableProblemN m)).filter (solvesWithinBudgetBool (staticFixedSolverN m hm) B)).length = 1 := by
-    intro l
-    induction l with
-    | nil => intro _ hIn; nomatch hIn
-    | cons a rest ih =>
-      intro hNd hIn
-      rcases List.nodup_cons.mp hNd with ⟨haNotRest, hRestNd⟩
-      rw [List.map_cons, List.filter_cons]
-      by_cases ha0 : a = ⟨0, hm⟩
-      · subst ha0
-        have hTrue : solvesWithinBudgetBool (staticFixedSolverN m hm) B (shiftableProblemN m ⟨0, hm⟩) = true := by
-          apply (solvesWithinBudgetBool_iff _ _ _).mpr
-          exact ⟨hDl, hSt, hMem, ⟨1, by decide⟩, by simp [staticFixedSolverN, shiftableProblemN, shiftableGraphN, execActions], rfl⟩
-        rw [hTrue]
-        have hRestZero : ((rest.map (shiftableProblemN m)).filter
-            (solvesWithinBudgetBool (staticFixedSolverN m hm) B)).length = 0 := by
-          apply filter_all_false_length
-          intro P hP
-          rcases List.mem_map.mp hP with ⟨x, hxRest, rfl⟩
-          have hxNe : (⟨0, hm⟩ : Fin m) ≠ x := fun hEq => haNotRest (hEq ▸ hxRest)
-          unfold solvesWithinBudgetBool staticFixedSolverN shiftableProblemN shiftableGraphN
-          simp [execActions, hxNe]
-        simp only [↓reduceIte, List.length_cons, hRestZero]
-      · have hFalse : solvesWithinBudgetBool (staticFixedSolverN m hm) B (shiftableProblemN m a) = false := by
-          have hNe : (⟨0, hm⟩ : Fin m) ≠ a := fun hEq => ha0 hEq.symm
-          unfold solvesWithinBudgetBool staticFixedSolverN shiftableProblemN shiftableGraphN
-          simp [execActions, hNe]
-        rw [hFalse]
-        have hInRest : (⟨0, hm⟩ : Fin m) ∈ rest := by
-          rcases List.mem_cons.mp hIn with hEq | hR
-          · exact False.elim (ha0 hEq.symm)
-          · exact hR
-        exact ih hRestNd hInRest
-  exact hCount (List.finRange m) (List.nodup_finRange m) (List.mem_finRange ⟨0, hm⟩)
-
-/-- Dynamic Problem-Space Reconstruction Theorem (2-regime witness + universal `m ≥ 2` action-regime theorem):
-1. On the 2-regime polarity shift, static fixed solver scores `1 / 2` while adaptive reconstruction scores `2 / 2`.
-2. Universally for EVERY action count `m ≥ 2` under budget `B = (m, m, 4)`, the static solver locked to one
-   fixed regime solves only `1` out of `m` regimes (`1 / m`), whereas the contradiction-driven adaptive solver
-   probing at most `m` transitions solves ALL `m` shifted regimes (`m / m`). -/
-theorem dynamic_space_reconstruction_recovers_after_shift :
-    (let B : ResourceBudget := { maxSteps := 2, maxMemory := 2, maxDescriptionBits := 4 }
-     let P1 := shiftableProblem false
-     let P2 := shiftableProblem true
-     SolvesWithinBudget staticFixedSolver B P1 ∧
-     ¬ SolvesWithinBudget staticFixedSolver B P2 ∧
-     SolvesWithinBudget adaptiveReconstructingSolver B P1 ∧
-     SolvesWithinBudget adaptiveReconstructingSolver B P2 ∧
-     capabilityCount staticFixedSolver B [P1, P2] = 1 ∧
-     capabilityCount adaptiveReconstructingSolver B [P1, P2] = 2) ∧
-    (∀ (m : Nat) (hm : 2 ≤ m),
-      let B : ResourceBudget := { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 }
-      (shiftableFamilyN m).length = m ∧
-      capabilityCount (staticFixedSolverN m (by omega)) B (shiftableFamilyN m) = 1 ∧
-      capabilityCount (adaptiveReconstructingSolverN m) B (shiftableFamilyN m) = m ∧
-      capabilityCount (staticFixedSolverN m (by omega)) B (shiftableFamilyN m) <
-        capabilityCount (adaptiveReconstructingSolverN m) B (shiftableFamilyN m)) := by
-  constructor
-  · refine ⟨?_, ?_, ?_, ?_, by decide, by decide⟩
-    · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
-    · intro h
-      rcases h.2.2.2 with ⟨t, hExec, hDes⟩
-      have hEq : t = ⟨0, by decide⟩ := by
-        cases hExec
-        rfl
-      rw [hEq] at hDes
-      cases hDes
-    · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
-    · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
-  · intro m hm
-    dsimp only
-    have hFamLen : (shiftableFamilyN m).length = m := by
-      unfold shiftableFamilyN
-      rw [List.length_map, List.length_finRange]
-    have hStatic := filter_shiftable_static_count m (by omega)
-      { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 }
-      (by show 1 ≤ m; omega) (by show 1 ≤ m; omega) (by show 1 ≤ 4; decide)
-    have hAdapt : capabilityCount (adaptiveReconstructingSolverN m)
-        { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 } (shiftableFamilyN m) = m := by
+      exact iterateStep_fixed twoClockCoherenceSystem (⟨1, by decide⟩, ⟨1, by decide⟩) rfl t
+    · rfl
+    · exact ⟨detSolution twoClockTargetProblem [true] (⟨0, by decide⟩, ⟨0, by decide⟩) rfl rfl⟩
+    · intro horizon B
+      have hNot : ¬ SolvesWithinBudget (coherenceFollowerSolver horizon) B twoClockTargetProblem := by
+        rintro ⟨_, _, _, t, hExec, hGoal⟩
+        simp only [coherenceFollowerSolver, twoClockTargetProblem] at hExec
+        rw [execActions_twoClock_false horizon] at hExec
+        injection hExec with ht
+        subst ht
+        simp [twoClockTargetProblem] at hGoal
+      refine ⟨hNot, ?_⟩
       unfold capabilityCount
-      have hAllTrue : ((shiftableFamilyN m).filter
-          (solvesWithinBudgetBool (adaptiveReconstructingSolverN m)
-            { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 })).length =
-          (shiftableFamilyN m).length := by
-        apply filter_all_true_length
-        intro P hP
-        unfold shiftableFamilyN at hP
-        rcases List.mem_map.mp hP with ⟨targetAct, _, rfl⟩
-        apply (solvesWithinBudgetBool_iff _ _ _).mpr
-        unfold SolvesWithinBudget adaptiveReconstructingSolverN
-        dsimp only
-        have hSteps : (probeUntilGoal (shiftableProblemN m targetAct) (List.finRange m)).2 ≤ m := by
-          have hLe := probeUntilGoal_steps_le (shiftableProblemN m targetAct) (List.finRange m)
-          rw [List.length_finRange] at hLe
-          exact hLe
-        have hFind := probeUntilGoal_finds_mem (shiftableProblemN m targetAct)
-          targetAct ⟨1, by decide⟩ (by simp [shiftableProblemN, shiftableGraphN]) rfl
-          (List.finRange m) (List.mem_finRange targetAct)
-        exact ⟨by decide, hSteps, Nat.le_refl m, hFind⟩
-      exact hAllTrue.trans hFamLen
-    exact ⟨hFamLen, hStatic, hAdapt, by omega⟩
+      have hBoolF : solvesWithinBudgetBool (coherenceFollowerSolver horizon) B twoClockTargetProblem = false := by
+        cases hV : solvesWithinBudgetBool (coherenceFollowerSolver horizon) B twoClockTargetProblem with
+        | false => rfl
+        | true => exact absurd ((solvesWithinBudgetBool_eq_true_iff _ _ _).1 hV) hNot
+      simp [hBoolF]
 
 /-!
-## 7. Theorem 6: Sound Problem-Space Compression Lift and Monotone Budget Capability
+## 6. Theorem 5: Stateful Internal-Map Revision Recovers Across Shifted World Regimes
 -/
 
-/-- Sound problem-space compression morphism `(q, liftStep)` mapping a concrete problem `P_conc`
-    to a compressed quotient/macro problem `P_abs` such that every abstract step lifts to a
-    concrete admissible path preserving state projection `q` and desired-state satisfaction. -/
-structure SpaceCompression {Sc Ac Sa Aa : Type}
-    (P_conc : Problem Sc Ac) (P_abs : Problem Sa Aa) where
-  project : Sc → Sa
-  projectCurrent : project P_conc.current = P_abs.current
-  goalSound : ∀ s : Sc, P_abs.desired (project s) = true → P_conc.desired s = true
-  liftStep : ∀ (s : Sc) (a : Aa) (z' : Sa),
-    P_abs.graph.step (project s) a z' →
-    ∃ s' : Sc, project s' = z' ∧ Nonempty (ActionPath P_conc.graph s s')
+/-- 2-regime shifted environment: regime `false` wires action `false` to goal `true`;
+    regime `true` flips the wiring so action `true` reaches goal `true`. -/
+def shiftedWorldGraph (regime : Bool) : DetGraph Bool Bool where
+  next s a :=
+    if s then some true
+    else some (a == regime)
+  cost _ _ := 1
 
-private theorem liftAbstractPath {Sc Ac Sa Aa : Type}
-    {P_conc : Problem Sc Ac} {P_abs : Problem Sa Aa}
-    (comp : SpaceCompression P_conc P_abs) :
-    ∀ {z1 z2 : Sa}, ActionPath P_abs.graph z1 z2 → (s1 : Sc) →
-      comp.project s1 = z1 →
-      ∃ s2 : Sc, comp.project s2 = z2 ∧ Nonempty (ActionPath P_conc.graph s1 s2)
-  | _, _, .nil _, s1, hProj => ⟨s1, hProj, ⟨.nil s1⟩⟩
-  | _, _, .cons act hStep rest, s1, hProj => by
-    rw [← hProj] at hStep
-    rcases comp.liftStep s1 act _ hStep with ⟨sMid, hMidProj, ⟨pHead⟩⟩
-    rcases liftAbstractPath comp rest sMid hMidProj with ⟨sEnd, hEndProj, ⟨pTail⟩⟩
-    exact ⟨sEnd, hEndProj, ⟨pHead.append pTail⟩⟩
+def shiftedWorldProblem (regime : Bool) : DetProblem Bool Bool where
+  graph := shiftedWorldGraph regime
+  current := false
+  desired s := s
 
-private theorem filter_length_mono {α : Type} (l : List α) (p q : α → Bool)
-    (hImp : ∀ x, p x = true → q x = true) :
-    (l.filter p).length ≤ (l.filter q).length := by
-  induction l with
-  | nil => exact Nat.le_refl 0
-  | cons a rest ih =>
-    rw [List.filter_cons, List.filter_cons]
-    cases hp : p a with
-    | false =>
-      cases q a with
-      | false => exact ih
-      | true => exact Nat.le_trans ih (Nat.le_succ _)
-    | true =>
-      have hq : q a = true := hImp a hp
-      rw [hq]
-      exact Nat.succ_le_succ ih
+/-- Parameterized `m`-regime shifted world: in regime `r : Fin m`, action `r` moves `false -> true`. -/
+def shiftedWorldGraphN (m : Nat) (regime : Fin m) : DetGraph Bool (Fin m) where
+  next s a :=
+    if s then some true
+    else some (a == regime)
+  cost _ _ := 1
 
-/-- Sound Space Compression and Budget Monotonicity Theorem:
-1. Any sound quotient/macro compression morphism `SpaceCompression P_conc P_abs` lifts every
-   abstract solution `Solution P_abs` to a verified concrete solution (`Solvable P_abs → Solvable P_conc`).
-2. Enlarging any component of multi-resource budget `B₁ ≤ B₂` in `ℕ³` monotonically preserves
-   `SolvesWithinBudget` and `capabilityCount A B₁ F ≤ capabilityCount A B₂ F`. -/
+def shiftedWorldProblemN (m : Nat) (regime : Fin m) : DetProblem Bool (Fin m) where
+  graph := shiftedWorldGraphN m regime
+  current := false
+  desired s := s
+
+/-- Full `m`-regime shifted family (`r = 0 .. m - 1`). -/
+def shiftedWorldFamilyN (m : Nat) : List (DetProblem Bool (Fin m)) :=
+  (List.finRange m).map (shiftedWorldProblemN m)
+
+/-- Explicit internal transition map held by an adaptive solver: predicts `a == believedRegime`
+    from `false` and updates `believedRegime` whenever live transitions contradict predictions. -/
+structure InternalTransitionMap (m : Nat) where
+  believedRegime : Fin m
+
+def InternalTransitionMap.predict {m : Nat} (M : InternalTransitionMap m) (s : Bool) (a : Fin m) : Bool :=
+  if s then true else a == M.believedRegime
+
+/-- Stateful predict → detect-contradiction → revise-internal-map → replan loop. -/
+def reviseMapAndPlan {m : Nat} (hm : 0 < m) (P : DetProblem Bool (Fin m)) :
+    Nat → InternalTransitionMap m → (InternalTransitionMap m × List (Fin m) × Nat)
+  | 0, M => (M, [], 0)
+  | fuel + 1, M =>
+    if P.desired P.current then (M, [], 0)
+    else
+      let act := M.believedRegime
+      let predicted := M.predict P.current act
+      match P.graph.next P.current act with
+      | some actual =>
+        if actual == predicted && P.desired actual then
+          (M, [act], 1)
+        else
+          let nextVal := (M.believedRegime.val + 1) % m
+          let M' : InternalTransitionMap m := ⟨⟨nextVal, Nat.mod_lt _ hm⟩⟩
+          let res := reviseMapAndPlan hm P fuel M'
+          (res.1, res.2.1, res.2.2 + 1)
+      | none =>
+        let nextVal := (M.believedRegime.val + 1) % m
+        let M' : InternalTransitionMap m := ⟨⟨nextVal, Nat.mod_lt _ hm⟩⟩
+        let res := reviseMapAndPlan hm P fuel M'
+        (res.1, res.2.1, res.2.2 + 1)
+
+/-- Static solver frozen to regime `0` (cannot revise its internal map after a shift). -/
+def staticFixedSolverN (m : Nat) (hm : 0 < m) : BoundedSolver Bool (Fin m) where
+  descriptionBits := natBitWidth m + 1
+  solve _ := [⟨0, hm⟩]
+  discoverySteps _ := 1
+  peakMemory _ := 1
+
+/-- Adaptive map-revising solver: starts at internal map `believedRegime = 0`, detects
+    prediction contradictions against `P.graph.next`, updates its internal map, and replans. -/
+def adaptiveMapSolverN (m : Nat) (hm : 0 < m) : BoundedSolver Bool (Fin m) where
+  descriptionBits := natBitWidth m + 2
+  solve P := (reviseMapAndPlan hm P m ⟨⟨0, hm⟩⟩).2.1
+  discoverySteps P := (reviseMapAndPlan hm P m ⟨⟨0, hm⟩⟩).2.2
+  peakMemory P := (reviseMapAndPlan hm P m ⟨⟨0, hm⟩⟩).2.2 + 1
+
+private theorem reviseMapAndPlan_finds_regime (m : Nat) (hm : 0 < m) (r : Fin m) :
+    ∀ (fuel : Nat) (k : Fin m),
+      k.val ≤ r.val →
+      r.val - k.val < fuel →
+      let res := reviseMapAndPlan hm (shiftedWorldProblemN m r) fuel ⟨k⟩
+      res.1.believedRegime = r ∧ res.2.1 = [r] ∧ res.2.2 = r.val - k.val + 1 := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro k _ hFuel; omega
+  | succ f ih =>
+    intro k hLe hFuel
+    dsimp only
+    have hDesF : (shiftedWorldProblemN m r).desired (shiftedWorldProblemN m r).current = false := rfl
+    have hPredT : (InternalTransitionMap.mk k).predict false k = true := by
+      simp [InternalTransitionMap.predict]
+    have hNextEq : (shiftedWorldProblemN m r).graph.next false k = some (k == r) := rfl
+    by_cases hEq : k = r
+    · subst hEq
+      have hNextT : (shiftedWorldProblemN m k).graph.next false k = some true := by
+        simp [shiftedWorldProblemN, shiftedWorldGraphN]
+      have hHit : reviseMapAndPlan hm (shiftedWorldProblemN m k) (f + 1) ⟨k⟩ = (⟨k⟩, [k], 1) := by
+        rw [reviseMapAndPlan]
+        simp only [hDesF, Bool.false_eq_true, ↓reduceIte]
+        change (match (shiftedWorldProblemN m k).graph.next false k with
+          | some actual =>
+            if actual == (InternalTransitionMap.mk k).predict false k &&
+               (shiftedWorldProblemN m k).desired actual then
+              (⟨k⟩, [k], 1)
+            else _
+          | none => _) = _
+        rw [hNextT, hPredT]
+        rfl
+      rw [hHit]
+      simp
+    · have hNe : (k == r) = false := by
+        simp only [beq_eq_false_iff_ne]; exact hEq
+      have hLt : k.val < r.val := by
+        have hValNe : k.val ≠ r.val := fun h => hEq (Fin.ext h)
+        omega
+      have hNextVal : (k.val + 1) % m = k.val + 1 := Nat.mod_eq_of_lt (by omega)
+      have hNextF : (shiftedWorldProblemN m r).graph.next false k = some false := by
+        rw [hNextEq, hNe]
+      let kNext : Fin m := ⟨(k.val + 1) % m, Nat.mod_lt _ hm⟩
+      have hKNextVal : kNext.val = k.val + 1 := hNextVal
+      have hRec := ih kNext (by omega) (by omega)
+      dsimp only at hRec
+      have hUnfold :
+          reviseMapAndPlan hm (shiftedWorldProblemN m r) (f + 1) ⟨k⟩ =
+            let res := reviseMapAndPlan hm (shiftedWorldProblemN m r) f ⟨kNext⟩
+            (res.1, res.2.1, res.2.2 + 1) := by
+        rw [reviseMapAndPlan]
+        simp only [hDesF, Bool.false_eq_true, ↓reduceIte]
+        change (match (shiftedWorldProblemN m r).graph.next false k with
+          | some actual =>
+            if actual == (InternalTransitionMap.mk k).predict false k &&
+               (shiftedWorldProblemN m r).desired actual then
+              (⟨k⟩, [k], 1)
+            else
+              let res := reviseMapAndPlan hm (shiftedWorldProblemN m r) f ⟨kNext⟩
+              (res.1, res.2.1, res.2.2 + 1)
+          | none =>
+            let res := reviseMapAndPlan hm (shiftedWorldProblemN m r) f ⟨kNext⟩
+            (res.1, res.2.1, res.2.2 + 1)) = _
+        rw [hNextF, hPredT]
+        rfl
+      rw [hUnfold]
+      dsimp only
+      refine ⟨hRec.1, hRec.2.1, ?_⟩
+      omega
+
+private theorem count_filter_single_zero (m : Nat) (hm : 0 < m) :
+    ((List.finRange m).filter (fun r : Fin m => decide (r.val = 0))).length = 1 := by
+  have hAux : ∀ (L : List (Fin m)),
+      L.Nodup → (⟨0, hm⟩ : Fin m) ∈ L →
+      (L.filter (fun r : Fin m => decide (r.val = 0))).length = 1 := by
+    intro L hNd hMem
+    induction L with
+    | nil => cases hMem
+    | cons hd tl ih =>
+      rw [List.nodup_cons] at hNd
+      rcases List.mem_cons.1 hMem with rfl | hInTl
+      · simp only [List.filter_cons, decide_true, ↓reduceIte, List.length_cons]
+        have hRest : (tl.filter (fun r : Fin m => decide (r.val = 0))).length = 0 := by
+          apply count_filter_all_false
+          intro x hx
+          simp only [decide_eq_false_iff_not]
+          intro hZ
+          apply hNd.1
+          have hx0 : x = ⟨0, hm⟩ := Fin.ext hZ
+          exact hx0 ▸ hx
+        omega
+      · have hNe : hd.val ≠ 0 := by
+          intro hZ
+          apply hNd.1
+          have hEq : hd = ⟨0, hm⟩ := Fin.ext hZ
+          exact hEq ▸ hInTl
+        simp only [List.filter_cons, decide_eq_false hNe]
+        exact ih hNd.2 hInTl
+  exact hAux (List.finRange m) (List.nodup_finRange m) (List.mem_finRange _)
+
+/-- **Theorem 5 (`dynamic_space_reconstruction_recovers_after_shift`)**:
+    For EVERY finite action-regime count `m ≥ 2` and honest budget
+    `B = (m, m + 1, natBitWidth m + 2)`:
+    1. Across all `m` shifted regimes, `reviseMapAndPlan` starts at internal map `believedRegime = 0`,
+       detects contradictions against `P.graph.next`, revises its internal map until
+       `finalMap.believedRegime = r`, and solves all `m / m` shifted regimes within `B`.
+    2. Meanwhile the static solver frozen to regime `0` solves only `1 / m` regimes (`1 < m`). -/
+theorem dynamic_space_reconstruction_recovers_after_shift :
+    ∀ (m : Nat) (hm : 2 ≤ m),
+      let hmPos : 0 < m := by omega
+      let F := shiftedWorldFamilyN m
+      let B : ResourceBudget := ⟨m, m + 1, natBitWidth m + 2⟩
+      F.length = m ∧
+      (∀ r : Fin m, (reviseMapAndPlan hmPos (shiftedWorldProblemN m r) m ⟨⟨0, hmPos⟩⟩).1.believedRegime = r) ∧
+      capabilityCount (staticFixedSolverN m hmPos) B F = 1 ∧
+      capabilityCount (adaptiveMapSolverN m hmPos) B F = m := by
+  intro m hm
+  have hmPos : 0 < m := by omega
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · simp [shiftedWorldFamilyN]
+  · intro r
+    exact (reviseMapAndPlan_finds_regime m hmPos r m ⟨0, hmPos⟩ (Nat.zero_le _) r.isLt).1
+  · unfold capabilityCount shiftedWorldFamilyN
+    rw [List.filter_map, List.length_map]
+    have hPred :
+        (solvesWithinBudgetBool (staticFixedSolverN m hmPos) ⟨m, m + 1, natBitWidth m + 2⟩ ∘
+          shiftedWorldProblemN m) =
+        (fun r : Fin m => decide (r.val = 0)) := by
+      funext r
+      by_cases h0 : r.val = 0
+      · have hr : r = ⟨0, hmPos⟩ := Fin.ext h0
+        subst hr
+        simp only [Function.comp_apply, decide_true]
+        rw [solvesWithinBudgetBool_eq_true_iff]
+        refine ⟨by show natBitWidth m + 1 ≤ natBitWidth m + 2; omega,
+                by show 1 ≤ m; omega,
+                by show 1 ≤ m + 1; omega,
+                true, ?_, rfl⟩
+        simp [staticFixedSolverN, shiftedWorldProblemN, shiftedWorldGraphN, execActions]
+      · simp only [Function.comp_apply, decide_eq_false h0]
+        cases hV : solvesWithinBudgetBool (staticFixedSolverN m hmPos) ⟨m, m + 1, natBitWidth m + 2⟩
+            (shiftedWorldProblemN m r) with
+        | false => rfl
+        | true =>
+          have hSol := (solvesWithinBudgetBool_eq_true_iff _ _ _).1 hV
+          rcases hSol with ⟨_, _, _, t, hExec, hGoal⟩
+          simp only [staticFixedSolverN, shiftedWorldProblemN, shiftedWorldGraphN, execActions] at hExec hGoal
+          have hNe : ((⟨0, hmPos⟩ : Fin m) == r) = false := by
+            simp only [beq_eq_false_iff_ne]
+            intro hEq
+            exact h0 (congrArg Fin.val hEq).symm
+          rw [hNe] at hExec
+          injection hExec with ht
+          subst ht
+          cases hGoal
+    rw [hPred]
+    exact count_filter_single_zero m hmPos
+  · unfold capabilityCount shiftedWorldFamilyN
+    rw [count_filter_all_true]
+    · simp
+    · intro P hP
+      rcases List.mem_map.1 hP with ⟨r, _, rfl⟩
+      rw [solvesWithinBudgetBool_eq_true_iff]
+      have hFind := reviseMapAndPlan_finds_regime m hmPos r m ⟨0, hmPos⟩ (Nat.zero_le _) r.isLt
+      dsimp only at hFind
+      rcases hFind with ⟨_, hPlan, hSteps⟩
+      refine ⟨by simp [adaptiveMapSolverN],
+              by simp only [adaptiveMapSolverN, hSteps]; omega,
+              by simp only [adaptiveMapSolverN, hSteps]; omega,
+              true, ?_, rfl⟩
+      show execActions (shiftedWorldGraphN m r) false
+          (reviseMapAndPlan hmPos (shiftedWorldProblemN m r) m ⟨⟨0, hmPos⟩⟩).2.1 = some true
+      rw [hPlan]
+      simp [execActions, shiftedWorldGraphN]
+
+/-!
+## 7. Theorem 6: Computable Quotient / Macro Lift Soundness & Budget Monotonicity
+-/
+
+/-- **Theorem 6 (`quotient_macro_lift_soundness_and_monotone_budget`)**:
+    1. *Computable Space-Compression Lift*: Any abstract `Solution` on a compressed space
+       lifts constructively via `SpaceCompression` into a concrete `Solution` on `P`.
+    2. *Budget Monotonicity*: Loosening `(B_steps, B_mem, B_dl)` never decreases `capabilityCount`. -/
 theorem quotient_macro_lift_soundness_and_monotone_budget :
-    (∀ {Sc Ac Sa Aa : Type} (P_conc : Problem Sc Ac) (P_abs : Problem Sa Aa),
-      SpaceCompression P_conc P_abs → Solvable P_abs → Solvable P_conc) ∧
-    (∀ {S A : Type} (solver : BoundedSolver S A) (B1 B2 : ResourceBudget)
+    (∀ {S A Q AAbs : Type} {P : Problem S A} {PAbs : Problem Q AAbs}
+      (C : SpaceCompression P.graph PAbs.graph P.desired PAbs.desired),
+      C.project P.current = PAbs.current →
+      Solvable PAbs → Solvable P) ∧
+    (∀ {S A : Type} (Ag : BoundedSolver S A) (B1 B2 : ResourceBudget)
       (family : List (DetProblem S A)),
-      ResourceBudget.le B1 B2 →
-      (∀ P : DetProblem S A, SolvesWithinBudget solver B1 P → SolvesWithinBudget solver B2 P) ∧
-      capabilityCount solver B1 family ≤ capabilityCount solver B2 family) := by
+      B1.le B2 →
+      capabilityCount Ag B1 family ≤ capabilityCount Ag B2 family) := by
   constructor
-  · intro Sc Ac Sa Aa P_conc P_abs comp ⟨solAbs⟩
-    rcases liftAbstractPath comp solAbs.path P_conc.current comp.projectCurrent with
-      ⟨sEnd, hEndProj, ⟨pConc⟩⟩
-    have hDes : P_conc.desired sEnd = true := by
-      apply comp.goalSound sEnd
-      rw [hEndProj]
-      exact solAbs.reachesDesired
-    exact ⟨{ target := sEnd, path := pConc, reachesDesired := hDes }⟩
-  · intro S A solver B1 B2 family hLe
-    have hStep : ∀ P : DetProblem S A, SolvesWithinBudget solver B1 P → SolvesWithinBudget solver B2 P := by
-      intro P ⟨hDl, hSt, hMem, hWit⟩
-      exact ⟨Nat.le_trans hDl hLe.2.2, Nat.le_trans hSt hLe.1, Nat.le_trans hMem hLe.2.1, hWit⟩
-    refine ⟨hStep, ?_⟩
+  · intro S A Q AAbs P PAbs C hCurr hSolAbs
+    rcases hSolAbs with ⟨solAbs⟩
+    exact ⟨liftAbstractSolution C hCurr solAbs⟩
+  · intro S A Ag B1 B2 family hLe
     unfold capabilityCount
-    apply filter_length_mono
-    intro P hB1
-    exact (solvesWithinBudgetBool_iff solver B2 P).mpr (hStep P ((solvesWithinBudgetBool_iff solver B1 P).mp hB1))
+    induction family with
+    | nil => exact Nat.le_refl 0
+    | cons P rest ih =>
+      simp only [List.filter_cons]
+      by_cases h1 : solvesWithinBudgetBool Ag B1 P = true
+      · have hSol1 := (solvesWithinBudgetBool_eq_true_iff Ag B1 P).1 h1
+        have hSol2 : SolvesWithinBudget Ag B2 P :=
+          ⟨Nat.le_trans hSol1.1 hLe.2.2,
+           Nat.le_trans hSol1.2.1 hLe.1,
+           Nat.le_trans hSol1.2.2.1 hLe.2.1,
+           hSol1.2.2.2⟩
+        have h2 := (solvesWithinBudgetBool_eq_true_iff Ag B2 P).2 hSol2
+        simp only [h1, h2, ↓reduceIte, List.length_cons]
+        exact Nat.succ_le_succ ih
+      · have h1F : solvesWithinBudgetBool Ag B1 P = false := by
+          cases hV : solvesWithinBudgetBool Ag B1 P with
+          | false => rfl
+          | true => exact absurd hV h1
+        simp only [h1F]
+        cases solvesWithinBudgetBool Ag B2 P with
+        | false => exact ih
+        | true =>
+          exact Nat.le_trans ih (Nat.le_succ _)
 
 /-!
-## 8. Theorem 7: Reciprocal Closed-Loop Feedback Strictly Subsumes Open-Loop Paths
+## 8. Theorem 7: Interactive Feedback Policy Generalization (`PolicyTree`)
 -/
 
-/-- Interactive partially observable problem: transition law `step`, observation channel `obs`,
-    set of plausible initial states `initStates`, and desired-state predicate `desired`. -/
+/-- Partially observable interactive problem with a finite set of plausible initial states. -/
 structure InteractiveProblem (S A O : Type) where
   step : S → A → S
   obs : S → A → O
-  initStates : List S
+  initialStates : List S
   desired : S → Bool
 
-/-- Closed-loop soundness: a contingent feedback policy tree `π : PolicyTree A O` solves `P`
-    iff executing `π` with live observations reaches `P.desired` from EVERY plausible initial state. -/
-def SolvesInteractive {S A O : Type} (P : InteractiveProblem S A O) (π : PolicyTree A O) : Prop :=
-  ∀ s : S, s ∈ P.initStates → P.desired (execPolicy P.step P.obs π s) = true
+/-- A `PolicyTree` solves an `InteractiveProblem` iff it reaches `desired` from every
+    plausible initial state in `initialStates` (and `initialStates` is non-empty). -/
+def SolvesInteractive {S A O : Type} (IP : InteractiveProblem S A O)
+    (π : PolicyTree A O) : Prop :=
+  IP.initialStates ≠ [] ∧
+  ∀ s ∈ IP.initialStates, IP.desired (execPolicy IP.step IP.obs π s) = true
 
-/-- Embed any open-loop action path `acts : List A` as an observation-blind `PolicyTree A O`. -/
-def openLoopToPolicy {A O : Type} : List A → PolicyTree A O
+/-- Embed any open-loop action list as a degenerate feedback-ignoring `PolicyTree`. -/
+def openLoopPolicy {A O : Type} : List A → PolicyTree A O
   | [] => .stop
-  | a :: rest => .branch a (fun _ => openLoopToPolicy rest)
+  | a :: rest => .branch a (fun _ => openLoopPolicy rest)
 
-theorem execPolicy_openLoopToPolicy {S A O : Type} (T : S → A → S) (obs : S → A → O) :
-    ∀ (acts : List A) (s : S), execPolicy T obs (openLoopToPolicy acts) s = execOpenLoop T acts s
+theorem execPolicy_openLoop {S A O : Type} (step : S → A → S) (obs : S → A → O) :
+    ∀ (acts : List A) (s : S),
+      execPolicy step obs (openLoopPolicy acts) s = acts.foldl step s
   | [], _ => rfl
-  | a :: rest, s => execPolicy_openLoopToPolicy T obs rest (T s a)
+  | a :: rest, s => execPolicy_openLoop step obs rest (step s a)
 
-/-- Canonical Two-Curtain hidden-state problem expressed as an `InteractiveProblem`. -/
-def twoCurtainInteractiveProblem :
-    InteractiveProblem TwoCurtainState TwoCurtainAction TwoCurtainObs where
+/-- Two-Curtain interactive problem reusing `Link.GameAndPolicy`'s dynamics. -/
+def twoCurtainInteractiveProblem : InteractiveProblem TwoCurtainState TwoCurtainAction TwoCurtainObs where
   step := twoCurtainStep
   obs := twoCurtainObs
-  initStates := [.hiddenLeft, .hiddenRight]
-  desired := fun s => s == .won
+  initialStates := [.hiddenLeft, .hiddenRight]
+  desired s := match s with | .won => true | _ => false
 
-/-- Reciprocal Closed-Loop Feedback Theorem:
-1. Every open-loop path problem embeds identically inside `InteractiveProblem` via `openLoopToPolicy`
-   (`execPolicy T obs (openLoopToPolicy acts) s = execOpenLoop T acts s`).
-2. Strict separation: on `twoCurtainInteractiveProblem`, NO open-loop action path `γ : List TwoCurtainAction`
-   solves both plausible initial states, whereas the depth-2 reciprocal feedback policy
-   `twoCurtainOptimalPolicy` (`peek`, observe, then grab) solves every initial state. -/
+private theorem openLoop_foldl_twoCurtain_fails :
+    ∀ (acts : List TwoCurtainAction),
+      twoCurtainInteractiveProblem.desired (acts.foldl twoCurtainStep .hiddenLeft) = false ∨
+      twoCurtainInteractiveProblem.desired (acts.foldl twoCurtainStep .hiddenRight) = false
+  | [] => Or.inl rfl
+  | a :: rest => by
+    cases a with
+    | peek =>
+      exact openLoop_foldl_twoCurtain_fails rest
+    | wait =>
+      exact openLoop_foldl_twoCurtain_fails rest
+    | grabLeft =>
+      right
+      have hLost : ∀ (l : List TwoCurtainAction), l.foldl twoCurtainStep .lost = .lost := by
+        intro l
+        induction l with
+        | nil => rfl
+        | cons x xs ih =>
+          cases x <;> exact ih
+      simp only [List.foldl_cons, twoCurtainStep]
+      rw [hLost rest]
+      rfl
+    | grabRight =>
+      left
+      have hLost : ∀ (l : List TwoCurtainAction), l.foldl twoCurtainStep .lost = .lost := by
+        intro l
+        induction l with
+        | nil => rfl
+        | cons x xs ih =>
+          cases x <;> exact ih
+      simp only [List.foldl_cons, twoCurtainStep]
+      rw [hLost rest]
+      rfl
+
+/-- **Theorem 7 (`interactive_feedback_policy_strictly_stronger_than_open_loop`)**:
+    1. Every open-loop path embeds cleanly inside `InteractiveProblem` via `openLoopPolicy`.
+    2. On `twoCurtainInteractiveProblem`, NO open-loop action list of ANY length can solve
+       both hidden initial states, whereas the 2-step feedback `PolicyTree` solves both. -/
 theorem interactive_feedback_policy_strictly_stronger_than_open_loop :
-    (∀ {S A O : Type} (T : S → A → S) (obs : S → A → O) (acts : List A) (s : S),
-      execPolicy T obs (openLoopToPolicy acts) s = execOpenLoop T acts s) ∧
-    (∀ γ : List TwoCurtainAction,
-      ¬ SolvesInteractive twoCurtainInteractiveProblem (openLoopToPolicy γ)) ∧
-    SolvesInteractive twoCurtainInteractiveProblem twoCurtainOptimalPolicy := by
-  refine ⟨fun T obs acts s => execPolicy_openLoopToPolicy T obs acts s, ?_, ?_⟩
-  · intro γ hSol
-    have hLeft := hSol .hiddenLeft (List.Mem.head _)
-    have hRight := hSol .hiddenRight (List.Mem.tail _ (List.Mem.head _))
-    rw [execPolicy_openLoopToPolicy] at hLeft hRight
-    have hSep := active_sensing_two_curtain_separation.2.2.2.2.2.2.2.2.2.2.2.2.2 γ
-    have hWon : ∀ st : TwoCurtainState, (st == .won) = true → st = .won := by
-      intro st hG
-      cases st <;> simp at hG ⊢
-    rcases hSep with hNeL | hNeR
-    · exact hNeL (hWon _ hLeft)
-    · exact hNeR (hWon _ hRight)
-  · intro s hs
-    rcases List.mem_cons.mp hs with rfl | hTail
-    · rfl
-    · rcases List.mem_cons.mp hTail with rfl | hNil
-      · rfl
-      · cases hNil
+    (∀ {S A O : Type} (step : S → A → S) (obs : S → A → O) (acts : List A) (s : S),
+      execPolicy step obs (openLoopPolicy acts) s = acts.foldl step s) ∧
+    (SolvesInteractive twoCurtainInteractiveProblem twoCurtainOptimalPolicy) ∧
+    (∀ acts : List TwoCurtainAction,
+      ¬ SolvesInteractive twoCurtainInteractiveProblem (openLoopPolicy acts)) := by
+  refine ⟨fun step obs acts s => execPolicy_openLoop step obs acts s, ?_, ?_⟩
+  · refine ⟨by decide, ?_⟩
+    intro s hs
+    simp only [twoCurtainInteractiveProblem, List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl <;> decide
+  · intro acts hSol
+    have hL := hSol.2 .hiddenLeft (by simp [twoCurtainInteractiveProblem])
+    have hR := hSol.2 .hiddenRight (by simp [twoCurtainInteractiveProblem])
+    rw [execPolicy_openLoop] at hL hR
+    change twoCurtainInteractiveProblem.desired (acts.foldl twoCurtainStep .hiddenLeft) = true at hL
+    change twoCurtainInteractiveProblem.desired (acts.foldl twoCurtainStep .hiddenRight) = true at hR
+    rcases openLoop_foldl_twoCurtain_fails acts with hFL | hFR
+    · rw [hFL] at hL; cases hL
+    · rw [hFR] at hR; cases hR
 
 /-!
-## 9. Theorem 8: Directed Graphs Subsume Undirected Graphs, Self-Loops, Cycles, and Irreversibility
+## 9. Theorem 8: Directed Graphs Subsume Self-Loops, Non-Trivial Cycles, Undirected Graphs & Traps
 -/
 
-/-- Undirected weighted graph with explicit edge symmetry and cost symmetry. -/
-structure UndirectedGraph (S : Type) where
-  edge : S → S → Prop
-  cost : S → S → Nat
-  symm : ∀ u v, edge u v → edge v u
-  costSymm : ∀ u v, cost u v = cost v u
-
-/-- Embed any `UndirectedGraph S` losslessly into a directed `ActionGraph S S`. -/
-def UndirectedGraph.toActionGraph {S : Type} (U : UndirectedGraph S) : ActionGraph S S where
-  step u act v := act = v ∧ U.edge u v
-  cost u act := U.cost u act
-
-private def reverseUndirectedPath {S : Type} (U : UndirectedGraph S) :
-    {u v : S} → ActionPath U.toActionGraph u v → ActionPath U.toActionGraph v u
-  | _, _, .nil s => .nil s
-  | u, _, .cons _ hStep rest =>
-    (reverseUndirectedPath U rest).append (.cons u ⟨rfl, U.symm _ _ hStep.2⟩ (.nil u))
-
-private theorem reverseUndirectedPath_length {S : Type} (U : UndirectedGraph S) :
-    ∀ {u v : S} (p : ActionPath U.toActionGraph u v),
-      (reverseUndirectedPath U p).length = p.length
-  | _, _, .nil _ => rfl
-  | _, _, .cons _ _ rest => by
-    dsimp only [reverseUndirectedPath]
-    rw [actionPath_append_length, reverseUndirectedPath_length U rest]
-    rfl
-
-private theorem reverseUndirectedPath_cost {S : Type} (U : UndirectedGraph S) :
-    ∀ {u v : S} (p : ActionPath U.toActionGraph u v),
-      (reverseUndirectedPath U p).execCost = p.execCost
-  | _, _, .nil _ => rfl
-  | u, _, .cons act hStep rest => by
-    dsimp only [reverseUndirectedPath]
-    rw [actionPath_append_cost, reverseUndirectedPath_cost U rest]
-    rcases hStep with ⟨rfl, _⟩
-    show rest.execCost + (U.cost _ u + 0) = U.cost u _ + rest.execCost
-    rw [U.costSymm _ u, Nat.add_zero, Nat.add_comm]
-
-/-- Self-loop and `n`-cycle graph on `Fin n`: action `false` self-loops (`s → s`),
-    action `true` advances around the cycle (`s → (s + 1) mod n`). -/
+/-- Directed graph on `Fin n` with both self-loops (`false`) and a non-trivial `n`-cycle (`true`). -/
 def loopedCycleGraph (n : Nat) (hn : 0 < n) : ActionGraph (Fin n) Bool where
-  step s act s' :=
-    match act with
-    | false => s' = s
-    | true => s' = ⟨(s.val + 1) % n, Nat.mod_lt _ hn⟩
+  step s a s' :=
+    if a then s' = ⟨(s.val + 1) % n, Nat.mod_lt _ hn⟩
+    else s' = s
   cost _ _ := 1
 
-/-- Self-loop path of arbitrary length `L` from `s` back to `s`. -/
+/-- Construct a self-loop path of arbitrary length `L` from `s` back to `s`. -/
 def selfLoopPath (n : Nat) (hn : 0 < n) (s : Fin n) :
     (L : Nat) → ActionPath (loopedCycleGraph n hn) s s
   | 0 => .nil s
-  | L + 1 => .cons false rfl (selfLoopPath n hn s L)
+  | k + 1 => .cons false rfl (selfLoopPath n hn s k)
 
 private theorem selfLoopPath_length (n : Nat) (hn : 0 < n) (s : Fin n) (L : Nat) :
     (selfLoopPath n hn s L).length = L := by
   induction L with
   | zero => rfl
-  | succ k ih => exact congrArg Nat.succ ih
+  | succ k ih =>
+    show (selfLoopPath n hn s k).length + 1 = k + 1
+    rw [ih]
 
-/-- 2-state irreversible trap: `false` (intact) transitions to `true` (broken), with zero reverse edge. -/
+/-- Step `k` times around the `n`-cycle using action `true`. -/
+def cycleStepPath (n : Nat) (hn : 0 < n) (s : Fin n) :
+    (k : Nat) → ActionPath (loopedCycleGraph n hn) s ⟨(s.val + k) % n, Nat.mod_lt _ hn⟩
+  | 0 =>
+    castPathEnd
+      (Fin.ext (by show s.val = (s.val + 0) % n; simp [Nat.mod_eq_of_lt s.isLt]))
+      (.nil s)
+  | k + 1 =>
+    let nextS : Fin n := ⟨(s.val + 1) % n, Nat.mod_lt _ hn⟩
+    have hStep : (loopedCycleGraph n hn).step s true nextS := rfl
+    have hFin : (⟨(nextS.val + k) % n, Nat.mod_lt _ hn⟩ : Fin n) =
+        ⟨(s.val + (k + 1)) % n, Nat.mod_lt _ hn⟩ := by
+      apply Fin.ext
+      show ((s.val + 1) % n + k) % n = (s.val + (k + 1)) % n
+      rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
+      have hAssoc : s.val + 1 + k = s.val + (k + 1) := by omega
+      rw [hAssoc]
+    castPathEnd hFin (.cons true hStep (cycleStepPath n hn nextS k))
+
+private theorem cycleStepPath_length (n : Nat) (hn : 0 < n) :
+    ∀ (k : Nat) (s : Fin n), (cycleStepPath n hn s k).length = k
+  | 0, s => by
+    unfold cycleStepPath
+    rw [castPathEnd_length]
+    rfl
+  | k + 1, s => by
+    unfold cycleStepPath
+    rw [castPathEnd_length]
+    show (cycleStepPath n hn ⟨(s.val + 1) % n, Nat.mod_lt _ hn⟩ k).length + 1 = k + 1
+    rw [cycleStepPath_length n hn k _]
+
+private theorem cycleStepPath_actions (n : Nat) (hn : 0 < n) :
+    ∀ (k : Nat) (s : Fin n), (cycleStepPath n hn s k).actions = List.replicate k true
+  | 0, s => by
+    unfold cycleStepPath
+    rw [castPathEnd_actions]
+    rfl
+  | k + 1, s => by
+    unfold cycleStepPath
+    rw [castPathEnd_actions]
+    show true :: (cycleStepPath n hn ⟨(s.val + 1) % n, Nat.mod_lt _ hn⟩ k).actions =
+      true :: List.replicate k true
+    rw [cycleStepPath_actions n hn k _]
+
+/-- Non-trivial closed `n`-cycle path returning from `s` back to `s` using `n` `true` steps. -/
+def cycleWalk (n : Nat) (hn : 0 < n) (s : Fin n) : ActionPath (loopedCycleGraph n hn) s s :=
+  castPathEnd
+    (Fin.ext (by show (s.val + n) % n = s.val; rw [Nat.add_mod_right, Nat.mod_eq_of_lt s.isLt]))
+    (cycleStepPath n hn s n)
+
+/-- Symmetric undirected graph. -/
+structure UndirectedGraph (S : Type) where
+  adj : S → S → Prop
+  symm : ∀ u v, adj u v → adj v u
+  cost : S → S → Nat
+  costSymm : ∀ u v, cost u v = cost v u
+
+/-- Canonical bidirectional embedding of any `UndirectedGraph` into a directed `ActionGraph`. -/
+def UndirectedGraph.toDirected {S : Type} (U : UndirectedGraph S) : ActionGraph S S where
+  step u a v := a = v ∧ U.adj u v
+  cost u a := U.cost u a
+
+/-- Reverse any directed path inside an embedded undirected graph. -/
+def reverseUndirectedPath {S : Type} (U : UndirectedGraph S) {u v : S} :
+    ActionPath U.toDirected u v → ActionPath U.toDirected v u
+  | .nil s => .nil s
+  | .cons (u := x) (v := y) _ hStep rest =>
+    let revRest := reverseUndirectedPath U rest
+    let backStep : U.toDirected.step y x x := ⟨rfl, U.symm x y hStep.2⟩
+    revRest.append (.cons x backStep (.nil x))
+
+private theorem reverseUndirectedPath_length {S : Type} (U : UndirectedGraph S) {u v : S}
+    (p : ActionPath U.toDirected u v) :
+    (reverseUndirectedPath U p).length = p.length := by
+  induction p with
+  | nil _ => rfl
+  | cons _ _ rest ih =>
+    simp only [reverseUndirectedPath, actionPath_append_length, ih, ActionPath.length]
+
+/-- 2-state irreversible directed trap (`false -> true` allowed; `true -> false` impossible). -/
 def irreversibleTrapGraph : ActionGraph Bool Unit where
-  step s _ s' := s = false ∧ s' = true
+  step u _ v := u = false ∧ v = true
   cost _ _ := 1
 
-/-- Directed-Graph Generality Theorem (Loops, Cycles, Undirected Embedding, and Irreversibility):
-1. Self-loops and cycles are native: for any `n ≥ 1`, `loopedCycleGraph n` admits self-loop paths
-   of arbitrary length `L` returning to `s` (`length = L`), and non-trivial cycle steps.
-2. Undirected embedding: every `UndirectedGraph S` embeds into `ActionGraph S S` with exact
-   length-preserving and cost-preserving bidirectional paths (`u →* v ↔ v →* u`).
-3. Irreversibility necessity: on `irreversibleTrapGraph`, the forward problem `false → true` is
-   `Solvable`, whereas the reverse problem `true → false` is NOT `Solvable` (`¬ Solvable`). -/
+private theorem irreversibleTrap_no_return (p : ActionPath irreversibleTrapGraph true false) : False := by
+  cases p with
+  | cons _ hStep _ =>
+    exact Bool.noConfusion hStep.1
+
+/-- **Theorem 8 (`directed_graph_subsumes_undirected_and_cycles`)**:
+    1. *Self-loops and genuine non-trivial `n`-cycles*: On `loopedCycleGraph n`, self-loops
+       of every length `L` exist AND for every `n ≥ 2`, `cycleWalk` executes `n` distinct `true`
+       transitions moving out of `s` (`(s.val + 1) % n ≠ s.val`) before returning to `s`.
+    2. *Undirected subsumption*: Every `UndirectedGraph` embeds into `ActionGraph` with exact
+       length-preserving path reversal.
+    3. *Directed necessity*: Irreversible actions (`false → true` with no path `true →* false`)
+       exist in directed graphs and cannot be faithfully represented by undirected graphs. -/
 theorem directed_graph_subsumes_undirected_and_cycles :
     (∀ (n : Nat) (hn : 0 < n) (s : Fin n) (L : Nat),
       ∃ p : ActionPath (loopedCycleGraph n hn) s s, p.length = L) ∧
-    (∀ {S : Type} (U : UndirectedGraph S) (u v : S) (p : ActionPath U.toActionGraph u v),
-      ∃ q : ActionPath U.toActionGraph v u, q.length = p.length ∧ q.execCost = p.execCost) ∧
-    (let pFwd : Problem Bool Unit := { graph := irreversibleTrapGraph, current := false, desired := fun s => s == true }
-     let pRev : Problem Bool Unit := { graph := irreversibleTrapGraph, current := true, desired := fun s => s == false }
-     Solvable pFwd ∧ ¬ Solvable pRev) := by
-  refine ⟨?_, ?_, ?_⟩
+    (∀ (n : Nat) (hn : 2 ≤ n) (s : Fin n),
+      let hnPos : 0 < n := by omega
+      let p := cycleWalk n hnPos s
+      p.length = n ∧
+      p.actions = List.replicate n true ∧
+      (s.val + 1) % n ≠ s.val) ∧
+    (∀ {S : Type} (U : UndirectedGraph S) {u v : S} (p : ActionPath U.toDirected u v),
+      ∃ q : ActionPath U.toDirected v u, q.length = p.length) ∧
+    (Nonempty (ActionPath irreversibleTrapGraph false true) ∧
+      ¬ Nonempty (ActionPath irreversibleTrapGraph true false)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
   · intro n hn s L
     exact ⟨selfLoopPath n hn s L, selfLoopPath_length n hn s L⟩
+  · intro n hn s
+    have hnPos : 0 < n := by omega
+    dsimp only
+    refine ⟨?_, ?_, ?_⟩
+    · unfold cycleWalk
+      rw [castPathEnd_length]
+      exact cycleStepPath_length n hnPos n s
+    · unfold cycleWalk
+      rw [castPathEnd_actions]
+      exact cycleStepPath_actions n hnPos n s
+    · intro hEq
+      by_cases hWrap : s.val + 1 < n
+      · rw [Nat.mod_eq_of_lt hWrap] at hEq; omega
+      · have hEnd : s.val + 1 = n := by have := s.isLt; omega
+        rw [hEnd, Nat.mod_self] at hEq
+        omega
   · intro S U u v p
-    exact ⟨reverseUndirectedPath U p, reverseUndirectedPath_length U p, reverseUndirectedPath_cost U p⟩
-  · dsimp only
-    constructor
-    · exact ⟨{ target := true, path := .cons () ⟨rfl, rfl⟩ (.nil true), reachesDesired := rfl }⟩
-    · rintro ⟨sol⟩
-      have hTrap : ∀ {u v : Bool}, ActionPath irreversibleTrapGraph u v → u = true → v = true := by
-        intro u v p hu
-        cases p with
-        | nil _ => exact hu
-        | cons _ hStep _ =>
-          rw [hu] at hStep
-          cases hStep.1
-      have hTargetTrue : sol.target = true := hTrap sol.path rfl
-      have hDes := sol.reachesDesired
-      rw [hTargetTrue] at hDes
-      cases hDes
+    exact ⟨reverseUndirectedPath U p, reverseUndirectedPath_length U p⟩
+  · refine ⟨⟨.cons () ⟨rfl, rfl⟩ (.nil true)⟩, ?_⟩
+    rintro ⟨p⟩
+    exact irreversibleTrap_no_return p
 
 /-!
-## 10. Theorem 9: Experience-Driven Skill-Acquisition Efficiency on Disjoint Unseen Problems
+## 10. Theorem 9: State-Delta Rule Inference & Honest `O(log m)`-Bit Generalization on Unseen Tasks
 -/
 
-/-- Single observed training experience `(start, action, outcome, goalHit)`. -/
-structure Experience (S A : Type) where
-  start : S
-  action : A
-  outcome : S
-  reachedGoal : Bool
-
-/-- Learning agent mapping finite training experience traces to a compact `BoundedSolver`. -/
-structure LearningAgent (S A : Type) where
-  learn : List (Experience S A) → BoundedSolver S A
-
-/-- Hidden modular shift graph on `Fin m`: action `a` advances `s ↦ (s + a) mod m`. -/
-def hiddenShiftGraph (m : Nat) (hm : 0 < m) : DetGraph (Fin m) (Fin m) where
-  next s act := some ⟨(s.val + act.val) % m, Nat.mod_lt _ hm⟩
+/-- Cyclic group transition graph on `Fin m`: action `a` shifts state `s` to `(s + a) mod m`. -/
+def cyclicShiftGraph (m : Nat) (hm : 0 < m) : DetGraph (Fin m) (Fin m) where
+  next s a := some ⟨(s.val + a.val) % m, Nat.mod_lt _ hm⟩
   cost _ _ := 1
 
-/-- Single shift problem: start at `x`, desire `(x + secretShift) mod m`. -/
-def hiddenShiftProblem (m : Nat) (hm : 0 < m) (secretShift x : Fin m) :
+/-- Single problem instance in the hidden-shift task family. -/
+def cyclicShiftProblem (m : Nat) (hm : 0 < m) (secretShift s : Fin m) :
     DetProblem (Fin m) (Fin m) where
-  graph := hiddenShiftGraph m hm
-  current := x
-  desired := fun s => decide (s.val = (x.val + secretShift.val) % m)
+  graph := cyclicShiftGraph m hm
+  current := s
+  desired t := t == ⟨(s.val + secretShift.val) % m, Nat.mod_lt _ hm⟩
 
-/-- Disjoint held-out unseen test family consisting strictly of nonzero start states `x ∈ {1 .. m - 1}`
-    (strictly disjoint from training start state `0`). -/
+/-- Strictly disjoint unseen test family (`s ∈ {1, ..., m - 1}`, excluding training state `0`). -/
 def unseenShiftFamily (m : Nat) (hm : 0 < m) (secretShift : Fin m) :
     List (DetProblem (Fin m) (Fin m)) :=
-  ((List.finRange m).filter (fun x => decide (x.val ≠ 0))).map (hiddenShiftProblem m hm secretShift)
+  ((List.finRange m).filter (fun s => s.val != 0)).map (cyclicShiftProblem m hm secretShift)
 
-/-- Extract the first successful action observed in experience traces, defaulting to `0 : Fin m`. -/
-def inferWinningAction {S A : Type} (fallback : A) : List (Experience S A) → A
-  | [] => fallback
-  | e :: rest => if e.reachedGoal then e.action else inferWinningAction fallback rest
+/-- Unlabeled transition observation containing ONLY `(start, outcome, reachedGoal)` —
+    deliberately omitting any `action` label so the learner must infer the state-delta law. -/
+structure UnlabeledTransition (m : Nat) where
+  start : Fin m
+  outcome : Fin m
+  reachedGoal : Bool
 
-/-- Compact rule-inducing learning agent: compresses observed winning action into a `1`-bit rule solver. -/
-def shiftRuleLearner (m : Nat) (hm : 0 < m) : LearningAgent (Fin m) (Fin m) where
-  learn exp :=
-    let learnedAct := inferWinningAction ⟨0, hm⟩ exp
-    { descriptionBits := 1
-      solve := fun _ => [learnedAct]
-      discoverySteps := fun _ => 1
-      peakMemory := fun _ => 1 }
+/-- Infer the modular transformation law `Δ = (outcome - start) mod m` purely from state delta. -/
+def inferModularDelta {m : Nat} (hm : 0 < m) (obs : UnlabeledTransition m) : Fin m :=
+  ⟨(obs.outcome.val + m - obs.start.val) % m, Nat.mod_lt _ hm⟩
 
-private theorem unseen_finRange_length (m : Nat) (hm : 1 ≤ m) :
-    ((List.finRange m).filter (fun x : Fin m => decide (x.val ≠ 0))).length = m - 1 := by
-  have hCount : ∀ (l : List (Fin m)), l.Nodup → (⟨0, by omega⟩ : Fin m) ∈ l →
-      (l.filter (fun x : Fin m => decide (x.val ≠ 0))).length + 1 = l.length := by
-    intro l
-    induction l with
-    | nil => intro _ hIn; nomatch hIn
-    | cons a rest ih =>
-      intro hNd hIn
-      rcases List.nodup_cons.mp hNd with ⟨haNotRest, hRestNd⟩
-      rw [List.filter_cons]
-      by_cases ha0 : a.val = 0
-      · have hEq : a = ⟨0, by omega⟩ := Fin.ext ha0
-        have hF : decide (a.val ≠ 0) = false := by simp [ha0]
-        rw [hF]
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        have hAllRest : (rest.filter (fun x : Fin m => decide (x.val ≠ 0))).length = rest.length := by
-          apply filter_all_true_length
-          intro x hx
-          have hxNe : x.val ≠ 0 := fun hZ => haNotRest ((hEq.trans (Fin.ext hZ).symm) ▸ hx)
-          exact decide_eq_true hxNe
-        rw [hAllRest]
-        rfl
-      · have hT : decide (a.val ≠ 0) = true := decide_eq_true ha0
-        rw [hT]
-        simp only [↓reduceIte, List.length_cons]
-        have hInRest : (⟨0, by omega⟩ : Fin m) ∈ rest := by
-          rcases List.mem_cons.mp hIn with hEq | hR
-          · exact False.elim (ha0 (congrArg Fin.val hEq.symm))
-          · exact hR
-        have hPrev := ih hRestNd hInRest
-        omega
-  have h := hCount (List.finRange m) (List.nodup_finRange m) (List.mem_finRange ⟨0, by omega⟩)
-  rw [List.length_finRange] at h
+/-- Untrained baseline solver (always guesses action `0`, i.e., no shift). -/
+def untrainedShiftSolver (m : Nat) (hm : 0 < m) : BoundedSolver (Fin m) (Fin m) where
+  descriptionBits := 1
+  solve _ := [⟨0, hm⟩]
+  discoverySteps _ := 1
+  peakMemory _ := 1
+
+/-- State-delta learner: infers `Δ = (outcome - start) mod m` from a single unlabeled transition
+    and encodes the learned rule honestly in `natBitWidth m + 1` bits (`O(log m)` vs `(m-1)*natBitWidth m`). -/
+def deltaRuleLearner (m : Nat) (hm : 0 < m) (obs : UnlabeledTransition m) :
+    BoundedSolver (Fin m) (Fin m) where
+  descriptionBits := natBitWidth m + 1
+  solve _ := [inferModularDelta hm obs]
+  discoverySteps _ := 1
+  peakMemory _ := 1
+
+private theorem unseenShiftFamily_length (m : Nat) (hm : 0 < m) (secretShift : Fin m) :
+    (unseenShiftFamily m hm secretShift).length = m - 1 := by
+  unfold unseenShiftFamily
+  rw [List.length_map]
+  have hCount :
+      ((List.finRange m).filter (fun s : Fin m => s.val != 0)).length +
+      ((List.finRange m).filter (fun s : Fin m => decide (s.val = 0))).length =
+      (List.finRange m).length := by
+    have hPart : ∀ (L : List (Fin m)),
+        (L.filter (fun s : Fin m => s.val != 0)).length +
+        (L.filter (fun s : Fin m => decide (s.val = 0))).length = L.length := by
+      intro L
+      induction L with
+      | nil => rfl
+      | cons hd tl ih =>
+        by_cases h0 : hd.val = 0
+        · have hNe : (hd.val != 0) = false := by simp [h0]
+          simp only [List.filter_cons, hNe, Bool.false_eq_true, decide_eq_true h0, ↓reduceIte, List.length_cons]
+          omega
+        · have hNe : (hd.val != 0) = true := by simp [h0]
+          simp only [List.filter_cons, hNe, decide_eq_false h0, Bool.false_eq_true, ↓reduceIte, List.length_cons]
+          omega
+    exact hPart (List.finRange m)
+  rw [count_filter_single_zero m hm, List.length_finRange] at hCount
   omega
 
-/-- Experience-Driven Skill-Acquisition Generalization Theorem:
-    For every modulus `m ≥ 3` and every nonzero hidden shift `secretShift : Fin m` (`secretShift.val ≠ 0`),
-    let `F_unseen` be the strictly disjoint held-out family of `m - 1` problems starting at states `1 .. m - 1`
-    (zero overlap with training start state `0`):
-1. Before experience (`exp = []`), the untrained solver scores `0 / (m - 1)` on `F_unseen`.
-2. After ONE observed training transition starting at `0`, `shiftRuleLearner` compresses the law into
-   a `1`-bit solver (`descriptionBits = 1 ≤ B_dl`) and scores `(m - 1) / (m - 1)` (`100%`) on the
-   completely disjoint unseen family `F_unseen` under tight budget `B = (1, 1, 2)`. -/
+/-- **Theorem 9 (`experience_driven_skill_acquisition_generalizes`)**:
+    For every modulus `m ≥ 3` and every non-trivial hidden shift `secretShift ≠ 0`:
+    1. *Unseen Task Disjointness*: `unseenShiftFamily` has `m - 1` instances, none starting at `0`.
+    2. *Honest `O(log m)` Compression Advantage*: The inferred shift rule fits in
+       `natBitWidth m + 1` bits (proving `m ≤ 2 ^ natBitWidth m`), strictly smaller than a
+       per-state `(m - 1) * natBitWidth m`-bit lookup table for every `m ≥ 4`.
+    3. *State-Delta Generalization*: From a single unlabeled observation `(0 → secretShift)`
+       with zero action label, `deltaRuleLearner` infers `Δ = (outcome - start) mod m` and
+       lifts unseen capability from `0 / (m - 1)` to `(m - 1) / (m - 1)` within budget
+       `B = (1, 1, natBitWidth m + 1)`. -/
 theorem experience_driven_skill_acquisition_generalizes (m : Nat) (hm : 3 ≤ m)
-    (secretShift : Fin m) (hNonZero : secretShift.val ≠ 0) :
+    (secretShift : Fin m) (hShift : secretShift.val ≠ 0) :
     let hmPos : 0 < m := by omega
-    let B : ResourceBudget := { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 }
-    let trainExp : List (Experience (Fin m) (Fin m)) :=
-      [{ start := ⟨0, hmPos⟩, action := secretShift, outcome := secretShift, reachedGoal := true }]
-    let F_unseen := unseenShiftFamily m hmPos secretShift
-    let beforeSolver := (shiftRuleLearner m hmPos).learn []
-    let afterSolver := (shiftRuleLearner m hmPos).learn trainExp
-    F_unseen.length = m - 1 ∧
-    (∀ P ∈ F_unseen, P.current.val ≠ 0) ∧
-    capabilityCount beforeSolver B F_unseen = 0 ∧
-    capabilityCount afterSolver B F_unseen = m - 1 ∧
-    capabilityCount beforeSolver B F_unseen < capabilityCount afterSolver B F_unseen := by
-  dsimp only
+    let trainObs : UnlabeledTransition m := ⟨⟨0, hmPos⟩, secretShift, true⟩
+    let FUnseen := unseenShiftFamily m hmPos secretShift
+    let B : ResourceBudget := ⟨1, 1, natBitWidth m + 1⟩
+    FUnseen.length = m - 1 ∧
+    (∀ P ∈ FUnseen, P.current.val ≠ 0) ∧
+    m ≤ 2 ^ natBitWidth m ∧
+    (4 ≤ m → natBitWidth m + 1 < (m - 1) * natBitWidth m) ∧
+    inferModularDelta hmPos trainObs = secretShift ∧
+    capabilityCount (untrainedShiftSolver m hmPos) B FUnseen = 0 ∧
+    capabilityCount (deltaRuleLearner m hmPos trainObs) B FUnseen = m - 1 := by
   have hmPos : 0 < m := by omega
-  have hLen : (unseenShiftFamily m hmPos secretShift).length = m - 1 := by
-    unfold unseenShiftFamily
-    rw [List.length_map]
-    exact unseen_finRange_length m (by omega)
-  have hDisj : ∀ P ∈ unseenShiftFamily m hmPos secretShift, P.current.val ≠ 0 := by
+  dsimp only
+  have hInfer : inferModularDelta hmPos ⟨⟨0, hmPos⟩, secretShift, true⟩ = secretShift := by
+    apply Fin.ext
+    show (secretShift.val + m - 0) % m = secretShift.val
+    rw [Nat.sub_zero, Nat.add_mod_right, Nat.mod_eq_of_lt secretShift.isLt]
+  refine ⟨unseenShiftFamily_length m hmPos secretShift, ?_, natBitWidth_capacity m,
+          fun h4 => natBitWidth_rule_beats_table h4, hInfer, ?_, ?_⟩
+  · intro P hP
+    rcases List.mem_map.1 hP with ⟨s, hs, rfl⟩
+    have hFilt := (List.mem_filter.1 hs).2
+    simpa [cyclicShiftProblem] using hFilt
+  · unfold capabilityCount
+    rw [count_filter_all_false]
     intro P hP
-    unfold unseenShiftFamily at hP
-    rcases List.mem_map.mp hP with ⟨x, hxF, rfl⟩
-    have hx := (List.mem_filter.mp hxF).2
-    exact of_decide_eq_true hx
-  have hBefore : capabilityCount ((shiftRuleLearner m hmPos).learn [])
-      { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 }
-      (unseenShiftFamily m hmPos secretShift) = 0 := by
-    unfold capabilityCount
-    apply filter_all_false_length
-    intro P hP
-    unfold unseenShiftFamily at hP
-    rcases List.mem_map.mp hP with ⟨x, _, rfl⟩
-    unfold solvesWithinBudgetBool shiftRuleLearner inferWinningAction hiddenShiftProblem hiddenShiftGraph
-    simp only [execActions, Nat.add_zero, Nat.mod_eq_of_lt x.isLt]
-    have hNe : x.val ≠ (x.val + secretShift.val) % m := by
-      intro hEq
-      have hLt : x.val + secretShift.val < m + m := Nat.add_lt_add x.isLt secretShift.isLt
-      by_cases hSum : x.val + secretShift.val < m
-      · rw [Nat.mod_eq_of_lt hSum] at hEq
-        omega
-      · have hMod : (x.val + secretShift.val) % m = x.val + secretShift.val - m := by
-          have hStep : (x.val + secretShift.val) % m = (x.val + secretShift.val - m) % m :=
-            Nat.mod_eq_sub_mod (by omega)
-          have hSubLt : x.val + secretShift.val - m < m := by omega
-          rw [Nat.mod_eq_of_lt hSubLt] at hStep
-          exact hStep
-        rw [hMod] at hEq
-        omega
-    simp [hNe]
-  have hAfter : capabilityCount ((shiftRuleLearner m hmPos).learn
-      [{ start := ⟨0, hmPos⟩, action := secretShift, outcome := secretShift, reachedGoal := true }])
-      { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 }
-      (unseenShiftFamily m hmPos secretShift) = m - 1 := by
-    unfold capabilityCount
-    have hAllTrue : ((unseenShiftFamily m hmPos secretShift).filter
-        (solvesWithinBudgetBool
-          ((shiftRuleLearner m hmPos).learn
-            [{ start := ⟨0, hmPos⟩, action := secretShift, outcome := secretShift, reachedGoal := true }])
-          { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 })).length =
-        (unseenShiftFamily m hmPos secretShift).length := by
-      apply filter_all_true_length
-      intro P hP
-      unfold unseenShiftFamily at hP
-      rcases List.mem_map.mp hP with ⟨x, _, rfl⟩
-      unfold solvesWithinBudgetBool shiftRuleLearner inferWinningAction hiddenShiftProblem hiddenShiftGraph
-      simp [execActions]
-    exact hAllTrue.trans hLen
-  exact ⟨hLen, hDisj, hBefore, hAfter, by omega⟩
+    rcases List.mem_map.1 hP with ⟨s, _, rfl⟩
+    cases hV : solvesWithinBudgetBool (untrainedShiftSolver m hmPos) ⟨1, 1, natBitWidth m + 1⟩
+        (cyclicShiftProblem m hmPos secretShift s) with
+    | false => rfl
+    | true =>
+      have hSol := (solvesWithinBudgetBool_eq_true_iff _ _ _).1 hV
+      rcases hSol with ⟨_, _, _, t, hExec, hGoal⟩
+      simp only [untrainedShiftSolver, cyclicShiftProblem, cyclicShiftGraph, execActions] at hExec hGoal
+      injection hExec with ht
+      subst ht
+      simp only [beq_iff_eq, Fin.ext_iff, Nat.add_zero] at hGoal
+      have hModLeft : s.val % m = s.val := Nat.mod_eq_of_lt s.isLt
+      rw [hModLeft] at hGoal
+      have hShift0 : secretShift.val = 0 := by
+        by_cases hWrap : s.val + secretShift.val < m
+        · rw [Nat.mod_eq_of_lt hWrap] at hGoal; omega
+        · have hSub : (s.val + secretShift.val) % m = s.val + secretShift.val - m := by
+            have hGe : m ≤ s.val + secretShift.val := by omega
+            have hLt2 : s.val + secretShift.val - m < m := by
+              have := s.isLt; have := secretShift.isLt; omega
+            rw [Nat.mod_eq_sub_mod hGe, Nat.mod_eq_of_lt hLt2]
+          rw [hSub] at hGoal
+          have := secretShift.isLt
+          omega
+      exact absurd hShift0 hShift
+  · unfold capabilityCount
+    rw [count_filter_all_true]
+    · exact unseenShiftFamily_length m hmPos secretShift
+    · intro P hP
+      rcases List.mem_map.1 hP with ⟨s, _, rfl⟩
+      rw [solvesWithinBudgetBool_eq_true_iff]
+      refine ⟨by simp [deltaRuleLearner], by simp [deltaRuleLearner], by simp [deltaRuleLearner],
+              ⟨(s.val + secretShift.val) % m, Nat.mod_lt _ hmPos⟩, ?_, ?_⟩
+      · simp only [deltaRuleLearner, hInfer, cyclicShiftProblem, cyclicShiftGraph, execActions]
+      · simp [cyclicShiftProblem]
 
 end Link
