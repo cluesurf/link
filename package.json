@@ -28,6 +28,14 @@
       "types": "./host/code/base/intelligence-foundation.d.ts",
       "import": "./host/code/base/intelligence-foundation.js"
     },
+    "./adaptive-intelligence": {
+      "types": "./host/code/base/adaptive-intelligence.d.ts",
+      "import": "./host/code/base/adaptive-intelligence.js"
+    },
+    "./concept-universe": {
+      "types": "./host/code/base/concept-universe.d.ts",
+      "import": "./host/code/base/concept-universe.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -139,6 +147,7 @@
     "check": "tsc --noEmit -p tsconfig.check.json",
     "verify": "tsx --no-warnings=ExperimentalWarning task/check-verify.ts",
     "demo": "tsx --no-warnings=ExperimentalWarning task/demo-discovery.ts",
+    "demo:intelligence": "tsx --no-warnings=ExperimentalWarning task/demo-adaptive-intelligence.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",
     "check:ledger": "tsx --no-warnings=ExperimentalWarning task/generate-closure-ledger.ts --check --strict",

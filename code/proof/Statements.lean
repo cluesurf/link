@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 94 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 17 theorem-bearing library modules.
+Referee-auditable manifest referencing all 100 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 18 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -36,6 +36,16 @@ private def manifest_IntelligenceFoundation : List Unit := [
   checkHeadline (@Link.interactive_feedback_policy_strictly_stronger_than_open_loop),
   checkHeadline (@Link.directed_graph_subsumes_undirected_and_cycles),
   checkHeadline (@Link.experience_driven_skill_acquisition_generalizes)
+]
+
+/-- `Link.AdaptiveRealizability` (6 headline theorems). -/
+private def manifest_AdaptiveRealizability : List Unit := [
+  checkHeadline (@Link.machine_metered_solver_soundness_and_dl_separation),
+  checkHeadline (@Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget),
+  checkHeadline (@Link.online_alias_split_vs_shift_reset_finite_mistake_bound),
+  checkHeadline (@Link.hierarchical_subgoal_decomposition_exponential_horizon_escape),
+  checkHeadline (@Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup),
+  checkHeadline (@Link.anytime_monotone_planner_and_safe_exploration_viability)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -532,13 +542,120 @@ private def pinnedTypeChecks : List Unit := [
       0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 4 ∧
       0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 5 ∧
       (∀ δ : Nat, δ ≤ 5 →
-        (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3))))
+        (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3)))),
+  checkHeadline (Link.machine_metered_solver_soundness_and_dl_separation :
+    (∀ (m : Nat) (prog : Link.SolverProgram m) (P : Link.DetProblem (Fin m) (Fin m)) (fuel : Nat),
+      (Link.runMeteredVm prog P fuel).stepsUsed ≤ fuel) ∧
+    (∀ (m : Nat) (hm : 4 ≤ m) (secretShift : Fin m),
+      let hmPos : 0 < m := by omega
+      let F := Link.unseenShiftFamily m hmPos secretShift
+      let w := Link.natBitWidth m
+      let compactProg : Link.SolverProgram m := .emit secretShift
+      let tableProg : Link.SolverProgram m := .lookup (Link.memorizedShiftTable m secretShift)
+      let compactVm := Link.vmToBoundedSolver compactProg 1
+      let tableVm := Link.vmToBoundedSolver tableProg (m - 1)
+      let BTight : Link.ResourceBudget := ⟨1, 1, 2 + w⟩
+      let BUnbounded : Link.ResourceBudget := ⟨m, m, 2 + (m - 1) * (2 * w)⟩
+      Link.programBits compactProg = 2 + w ∧
+      Link.programBits tableProg = 2 + (m - 1) * (2 * w) ∧
+      Link.programBits compactProg < Link.programBits tableProg ∧
+      Link.capabilityCount compactVm BTight F = m - 1 ∧
+      Link.capabilityCount tableVm BUnbounded F = m - 1 ∧
+      Link.capabilityCount tableVm BTight F = 0)),
+  checkHeadline (Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget :
+    ∀ (m : Nat) (hm : 4 ≤ m) (secretShift : Fin m) (_ : secretShift.val ≠ 0),
+      let hmPos : 0 < m := Nat.lt_of_lt_of_le (by decide : 0 < 4) hm
+      let trainObs : Link.UnlabeledTransition m := ⟨⟨0, hmPos⟩, secretShift, true⟩
+      let FUnseen := Link.unseenShiftFamily m hmPos secretShift
+      let BSolve : Link.ResourceBudget := ⟨1, 1, 2 + Link.natBitWidth m⟩
+      let adapt := Link.modularAdaptiveAgent m hmPos
+      let frozen := Link.staticFrozenAgent m hmPos
+      (Link.runExperienceStream adapt adapt.initMem [trainObs]).2 = 1 ∧
+      Link.jointBudgetCapability adapt [trainObs] BSolve (m - 1) FUnseen = 0 ∧
+      Link.jointBudgetCapability adapt [] BSolve m FUnseen = 0 ∧
+      Link.jointBudgetCapability frozen [trainObs] BSolve m FUnseen = 0 ∧
+      Link.jointBudgetCapability adapt [trainObs] BSolve m FUnseen = m - 1 ∧
+      0 < m - 1),
+  checkHeadline (Link.online_alias_split_vs_shift_reset_finite_mistake_bound :
+    (∀ {S O A : Type} [DecidableEq S] [DecidableEq O] (obs : S → O) (T : S → A → S) (s1 s2 : S) (act : A),
+      Link.diagnoseContradiction obs s1 s2 (T s1 act) (T s2 act) ≠ .shiftReset) ∧
+    (∀ {S O : Type} [DecidableEq S] [DecidableEq O] (obs : S → O) (s out1 out2 : S),
+      out1 ≠ out2 → Link.diagnoseContradiction obs s s out1 out2 = .shiftReset) ∧
+    (∀ {S O : Type} [DecidableEq S] [DecidableEq O] (obs : S → O) (s1 s2 out1 out2 : S),
+      obs s1 = obs s2 → s1 ≠ s2 → out1 ≠ out2 →
+      Link.diagnoseContradiction obs s1 s2 out1 out2 = .aliasSplit) ∧
+    (∀ {S O : Type} [DecidableEq S] [DecidableEq O] (obs : S → O) (s1 s2 out1 out2 : S),
+      obs s1 ≠ obs s2 → out1 ≠ out2 →
+      Link.diagnoseContradiction obs s1 s2 out1 out2 = .distinctClasses) ∧
+    (∀ (n a : Nat) (T : Fin n → Fin a → Fin n) (stream : List (Link.ObservedStep n a)),
+      Link.StationaryFor T stream →
+      let res := Link.runOnlineLearner ⟨[], 0⟩ stream
+      res.1.resets = 0 ∧ res.2 ≤ n * a) ∧
+    (∀ (n a : Nat) (T0 : Fin n → Fin a → Fin n) (seg0 : List (Link.ObservedStep n a))
+       (restSegs : List (List (Link.ObservedStep n a))),
+      Link.StationaryFor T0 seg0 →
+      (∀ seg ∈ restSegs, ∃ T : Fin n → Fin a → Fin n, Link.StationaryFor T seg) →
+      let res := Link.runOnlineLearner ⟨[], 0⟩ (seg0 ++ restSegs.flatten)
+      res.1.resets ≤ restSegs.length ∧
+      res.2 ≤ (restSegs.length + 1) * (n * a))),
+  checkHeadline (Link.hierarchical_subgoal_decomposition_exponential_horizon_escape :
+    (∀ {S A : Type} {P : Link.Problem S A} {k : Nat} (C : Link.SubgoalChain P.graph k),
+      C.stage ⟨0, Nat.zero_lt_succ k⟩ P.current = true →
+      (∀ s, C.stage ⟨k, Nat.lt_succ_self k⟩ s = true → P.desired s = true) →
+      Link.Solvable P) ∧
+    (∀ (k d : Nat), 2 ≤ k → 2 ≤ d →
+      let P := Link.binaryTreeProblem (k * d)
+      let B : Link.ResourceBudget :=
+        ⟨k * (2 ^ d - 1), 2 ^ d + k * d, Link.natBitWidth (k + 1) + Link.natBitWidth (d + 1) + 4⟩
+      let hSolver := Link.hierarchicalTreeSolver k d (2 ^ d)
+      Link.SolvesWithinBudget hSolver B P ∧
+      hSolver.discoverySteps P = k * (2 ^ d - 1) ∧
+      k * (2 ^ d - 1) < 2 ^ (k * d) - 1 ∧
+      (∀ fuel' : Nat, ¬ Link.SolvesWithinBudget (Link.blindTreeSolver fuel') B P))),
+  checkHeadline (Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup :
+    ∀ (cap m : Nat) (_ : 1 ≤ cap) (_ : 4 ≤ m)
+      (lib : List (Fin m)) (_ : lib.length = cap)
+      (newShift : Fin m) (_ : newShift.val ≠ 0)
+      (_ : ∀ x ∈ lib, x.val ≠ newShift.val),
+      let hmPos : 0 < m := by omega
+      let FNew := Link.unseenShiftFamily m hmPos newShift
+      let B : Link.ResourceBudget := ⟨cap, cap + 1, cap * Link.natBitWidth m + 1⟩
+      let libAppend := Link.appendOnlyInsert cap lib newShift
+      let libEvict := Link.evictLruInsert cap lib newShift
+      libEvict.length ≤ cap ∧
+      (Link.libraryShiftSolver m libEvict).descriptionBits ≤ B.maxDescriptionBits ∧
+      Link.capabilityCount (Link.libraryShiftSolver m libAppend) B FNew = 0 ∧
+      Link.capabilityCount (Link.libraryShiftSolver m libEvict) B FNew = m - 1 ∧
+      (∀ dwell : Nat, 2 ≤ dwell →
+        Link.hysteresisEvictInsert cap dwell 1 lib newShift = lib ∧
+        Link.hysteresisEvictInsert cap dwell dwell lib newShift = libEvict)),
+  checkHeadline (Link.anytime_monotone_planner_and_safe_exploration_viability :
+    (∀ {S A : Type} (P : Link.DetProblem S A) (stream : Nat → Option (List A)) (t t' : Nat) (p : List A),
+      t ≤ t' →
+      Link.anytimeIncumbent P stream t = some p →
+      Link.isValidPlan P p = true ∧
+      ∃ q : List A,
+        Link.anytimeIncumbent P stream t' = some q ∧
+        Link.isValidPlan P q = true ∧
+        Link.detExecCost P.graph P.current q ≤ Link.detExecCost P.graph P.current p) ∧
+    (∀ {S A : Type} (G : Link.DetGraph S A) (V : S → Bool) (select : S → Option A),
+      (∀ s a, V s = true → select s = some a → ∀ s', G.next s a = some s' → V s' = true) →
+      ∀ (steps : Nat) (s0 : S), V s0 = true → V (Link.runGuarded G select steps s0) = true) ∧
+    (Link.isViableExploreState Link.safeExploreProblem.current = true ∧
+     Link.runGuarded Link.safeExploreGraph Link.viabilityGuardedSelect 1 Link.safeExploreProblem.current = .safeGoal ∧
+     Link.isViableExploreState .safeGoal = true ∧
+     Link.safeExploreProblem.desired .safeGoal = true ∧
+     (∀ acts : List Link.ExploreAction,
+       Link.execActions Link.safeExploreGraph .absorbingTrap acts = some .absorbingTrap ∧
+       Link.isViableExploreState .absorbingTrap = false ∧
+       Link.safeExploreProblem.desired .absorbingTrap = false)))
 ]
 
-/-- Total headline theorem manifest across all 17 Link modules (94 headline theorems). -/
+/-- Total headline theorem manifest across all 18 Link modules (100 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
+  manifest_AdaptiveRealizability,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -556,7 +673,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`94`) and pinned type checks (`19`). -/
+/-- Certified total headline theorem count (`100`) and pinned type checks (`25`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 94 ∧ pinnedTypeChecks.length = 19 :=
+    (allManifests.map List.length).sum = 100 ∧ pinnedTypeChecks.length = 25 :=
   ⟨rfl, rfl⟩

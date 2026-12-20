@@ -1,5 +1,6 @@
 import Link.ProblemSpace
 import Link.IntelligenceFoundation
+import Link.AdaptiveRealizability
 import Link.ReversibleAssociative
 import Link.CegarRefinement
 import Link.MacroComposition

@@ -9,6 +9,12 @@ export * from './base/minimal-kernel'
 // Formal Foundation of Problem, Solution, and Intelligence
 export * from './base/intelligence-foundation'
 
+// Adaptive Realizability & Practical General Intelligence Engine
+export * from './base/adaptive-intelligence'
+
+// Decoupled Factored Concept-Universe Simulator
+export * from './base/concept-universe'
+
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {
   ProblemGraph,

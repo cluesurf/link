@@ -39,7 +39,7 @@ with state carrier $S$, primitive action alphabet $\mathrm{Act}$, transition rel
 - **Undirected graphs are a strict special case.** Any symmetric undirected graph embeds canonically into $M$ as bidirectional transitions of equal cost, while directionality remains required in general to model irreversible actions and asymmetric costs.
 - **Admissible paths** $p : \mathrm{ActionPath}\ M\ u\ v$ compose associatively with strictly additive length and execution cost:
 
-$$\mathrm{length}(p \mathbin{+\!+} q) = \mathrm{length}(p) + \mathrm{length}(q), \qquad \mathrm{execCost}(p \mathbin{+\!+} q) = \mathrm{execCost}(p) + \mathrm{execCost}(q).$$
+$$\mathrm{length}(p \cdot q) = \mathrm{length}(p) + \mathrm{length}(q), \qquad \mathrm{execCost}(p \cdot q) = \mathrm{execCost}(p) + \mathrm{execCost}(q).$$
 
 ### Three Distinct Distances
 
@@ -61,7 +61,7 @@ Strict existential separation $d_S < d_T < d_C$ is proved on an 11-state branchi
 
 - **Resource Budget (`ResourceBudget`)**: an exact integer triple $B = (B_{\mathrm{steps}}, B_{\mathrm{mem}}, B_{\mathrm{dl}}) \in \mathbb{N}^3$ bounding discovery steps, peak working memory, and solver program size (description length in bits).
 - **Metered Solver (`BoundedSolver S Act`)**: a deterministic solver over `DetProblem S Act` with program description length $\mathrm{DL}(\mathrm{Ag}) \in \mathbb{N}$, candidate plan output $\mathrm{solve}(P)$, discovery step count $\mathrm{discoverySteps}(P)$, and peak memory $\mathrm{peakMemory}(P)$.
-  - *Metering boundary note*: `BoundedSolver` is the abstract foundation interface over `DetProblem`. Each concrete separation theorem below derives `descriptionBits`, `discoverySteps`, and `peakMemory` directly from actual data structures (explicit lookup tables, `natBitWidth`, and live executing BFS, quotient-walk, and map-revision loops). Unbypassable runtime VM fuel and memory metering for arbitrary external programs is enforced in Structure II (`Link.MinimalKernel` / `DiscreteCandidateIr`). Relational `Problem` and closed-loop `InteractiveProblem` are handled by Theorems 1, 6, 7, and 8 and by `Link.GameAndPolicy`.
+  - *Metering boundary note*: `BoundedSolver` is the abstract foundation interface over `DetProblem`. Each concrete separation theorem below derives `descriptionBits`, `discoverySteps`, and `peakMemory` directly from actual data structures (explicit lookup tables, `natBitWidth`, and live executing BFS, quotient-walk, and map-revision loops). Unbypassable syntactic fuel-metered VM execution, joint learning-plus-solving budgets, and practical adaptive realizability are formalized directly on top of this ontology in [`00-adaptive-realizability.md`](00-adaptive-realizability.md) (`Link.AdaptiveRealizability`) and enforced in Structure II (`Link.MinimalKernel` / `DiscreteCandidateIr`). Relational `Problem` and closed-loop `InteractiveProblem` are handled by Theorems 1, 6, 7, and 8 and by `Link.GameAndPolicy`.
 - **Snapshot Intelligence Capability ($I_B$)**: for any non-empty finite held-out problem family $F$ ($|F| \ge 1$),
 
 $$I_B(\mathrm{Ag}, F) = \frac{|\{ P \in F \mid \mathrm{SolvesWithinBudget}(\mathrm{Ag}, B, P) \}|}{|F|} \in \mathbb{Q} \cap [0, 1].$$
