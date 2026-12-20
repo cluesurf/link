@@ -287,6 +287,22 @@ private theorem untransportActionPath_cost {S1 A1 S2 A2 : Type}
       G2.cost u act + rest.execCost
     rw [hCostBwd, ih]
 
+private def castPathStart {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (hEq : u = u') (p : ActionPath G u v) : ActionPath G u' v :=
+  hEq ▸ p
+
+private theorem castPathStart_length {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (hEq : u = u') (p : ActionPath G u v) : (castPathStart hEq p).length = p.length := by
+  cases hEq; rfl
+
+private theorem castPathStart_cost {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (hEq : u = u') (p : ActionPath G u v) : (castPathStart hEq p).execCost = p.execCost := by
+  cases hEq; rfl
+
+private theorem castPathStart_actions {S A : Type} {G : ActionGraph S A} {u u' v : S}
+    (hEq : u = u') (p : ActionPath G u v) : (castPathStart hEq p).actions = p.actions := by
+  cases hEq; rfl
+
 /-- Substrate-independence theorem: any two isomorphic state-and-transformation substrates
     have identical problem gaps (`HasGap P1 ↔ HasGap P2`), identical solvability (`Solvable P1 ↔ Solvable P2`),
     and exact length-preserving, cost-preserving forward and backward solution transports. -/
@@ -324,18 +340,14 @@ theorem problem_solution_isomorphism_invariance {S1 A1 S2 A2 : Type}
     intro sol1
     let p2 : ActionPath P2.graph (iso.mapState P1.current) (iso.mapState sol1.target) :=
       transportActionPath iso sol1.path
-    have hLen : p2.length = sol1.path.length := transportActionPath_length iso sol1.path
-    have hCost : p2.execCost = sol1.path.execCost := transportActionPath_cost iso sol1.path
-    have hActs : p2.actions = sol1.path.actions.map iso.mapAction :=
-      transportActionPath_actions iso sol1.path
     refine ⟨{
       target := iso.mapState sol1.target
-      path := hCurr.symm ▸ p2
+      path := castPathStart hCurr.symm p2
       reachesDesired := by rw [hDes sol1.target, sol1.reachesDesired]
     }, rfl, ?_, ?_, ?_⟩
-    · cases hCurr; exact hLen
-    · cases hCurr; exact hCost
-    · cases hCurr; exact hActs
+    · rw [castPathStart_length]; exact transportActionPath_length iso sol1.path
+    · rw [castPathStart_cost]; exact transportActionPath_cost iso sol1.path
+    · rw [castPathStart_actions]; exact transportActionPath_actions iso sol1.path
   have hBwd : ∀ sol2 : Solution P2,
       ∃ sol1 : Solution P1,
         sol1.target = iso.invState sol2.target ∧
@@ -344,15 +356,13 @@ theorem problem_solution_isomorphism_invariance {S1 A1 S2 A2 : Type}
     intro sol2
     let p1 : ActionPath P1.graph (iso.invState P2.current) (iso.invState sol2.target) :=
       untransportActionPath iso sol2.path
-    have hLen : p1.length = sol2.path.length := untransportActionPath_length iso sol2.path
-    have hCost : p1.execCost = sol2.path.execCost := untransportActionPath_cost iso sol2.path
     refine ⟨{
       target := iso.invState sol2.target
-      path := hCurrBwd ▸ p1
+      path := castPathStart hCurrBwd p1
       reachesDesired := by rw [hDesBwd sol2.target, sol2.reachesDesired]
     }, rfl, ?_, ?_⟩
-    · cases hCurrBwd; exact hLen
-    · cases hCurrBwd; exact hCost
+    · rw [castPathStart_length]; exact untransportActionPath_length iso sol2.path
+    · rw [castPathStart_cost]; exact untransportActionPath_cost iso sol2.path
   refine ⟨?_, ?_, hFwd, hBwd⟩
   · unfold HasGap
     rw [hCurr, hDes P1.current]
@@ -369,27 +379,27 @@ theorem problem_solution_isomorphism_invariance {S1 A1 S2 A2 : Type}
 -/
 
 /-- Constructive duplicate-free enumeration of all `2^n` Boolean strings of length `n`. -/
-def allBitStrings : Nat → List (List Bool)
+private def foundationBitStrings : Nat → List (List Bool)
   | 0 => [[]]
   | n + 1 =>
-    let prev := allBitStrings n
+    let prev := foundationBitStrings n
     prev.map (fun b => false :: b) ++ prev.map (fun b => true :: b)
 
-private theorem allBitStrings_length (n : Nat) : (allBitStrings n).length = 2 ^ n := by
+private theorem foundationBitStrings_length (n : Nat) : (foundationBitStrings n).length = 2 ^ n := by
   induction n with
   | zero => rfl
   | succ k ih =>
-    simp only [allBitStrings, List.length_append, List.length_map, ih, Nat.pow_succ, Nat.mul_two]
+    simp only [foundationBitStrings, List.length_append, List.length_map, ih, Nat.pow_succ, Nat.mul_two]
 
-private theorem allBitStrings_nodup (n : Nat) : (allBitStrings n).Nodup := by
+private theorem foundationBitStrings_nodup (n : Nat) : (foundationBitStrings n).Nodup := by
   induction n with
   | zero =>
-    exact List.nodup_cons.mpr ⟨fun h => by cases h, List.nodup_nil⟩
+    exact List.nodup_cons.mpr ⟨(fun h => nomatch h), List.nodup_nil⟩
   | succ k ih =>
-    dsimp only [allBitStrings]
-    have hF : ((allBitStrings k).map (fun b => false :: b)).Nodup :=
+    dsimp only [foundationBitStrings]
+    have hF : ((foundationBitStrings k).map (fun b => false :: b)).Nodup :=
       ih.map (fun b => false :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
-    have hT : ((allBitStrings k).map (fun b => true :: b)).Nodup :=
+    have hT : ((foundationBitStrings k).map (fun b => true :: b)).Nodup :=
       ih.map (fun b => true :: b) (fun _ _ hne hEq => hne (List.cons.inj hEq).2)
     refine List.nodup_append.mpr ⟨hF, hT, ?_⟩
     intro x hxF y hyT hEq
@@ -397,8 +407,8 @@ private theorem allBitStrings_nodup (n : Nat) : (allBitStrings n).Nodup := by
     rcases List.mem_map.mp hyT with ⟨_, _, rfl⟩
     cases hEq
 
-private theorem allBitStrings_mem_length : ∀ (n : Nat) (b : List Bool),
-    b ∈ allBitStrings n → b.length = n
+private theorem foundationBitStrings_mem_length : ∀ (n : Nat) (b : List Bool),
+    b ∈ foundationBitStrings n → b.length = n
   | 0, b, h => by
     cases h with
     | head => rfl
@@ -406,19 +416,19 @@ private theorem allBitStrings_mem_length : ∀ (n : Nat) (b : List Bool),
   | k + 1, b, h => by
     rcases List.mem_append.mp h with hF | hT
     · rcases List.mem_map.mp hF with ⟨prev, hPrev, rfl⟩
-      exact congrArg Nat.succ (allBitStrings_mem_length k prev hPrev)
+      exact congrArg Nat.succ (foundationBitStrings_mem_length k prev hPrev)
     · rcases List.mem_map.mp hT with ⟨prev, hPrev, rfl⟩
-      exact congrArg Nat.succ (allBitStrings_mem_length k prev hPrev)
+      exact congrArg Nat.succ (foundationBitStrings_mem_length k prev hPrev)
 
-private theorem mem_allBitStrings_of_length : ∀ (n : Nat) (b : List Bool),
-    b.length = n → b ∈ allBitStrings n
+private theorem mem_foundationBitStrings_of_length : ∀ (n : Nat) (b : List Bool),
+    b.length = n → b ∈ foundationBitStrings n
   | 0, [], _ => List.Mem.head _
   | 0, _ :: _, h => by cases h
   | k + 1, [], h => by cases h
   | k + 1, false :: rest, h =>
-    List.mem_append_left _ (List.mem_map.mpr ⟨rest, mem_allBitStrings_of_length k rest (Nat.succ.inj h), rfl⟩)
+    List.mem_append_left _ (List.mem_map.mpr ⟨rest, mem_foundationBitStrings_of_length k rest (Nat.succ.inj h), rfl⟩)
   | k + 1, true :: rest, h =>
-    List.mem_append_right _ (List.mem_map.mpr ⟨rest, mem_allBitStrings_of_length k rest (Nat.succ.inj h), rfl⟩)
+    List.mem_append_right _ (List.mem_map.mpr ⟨rest, mem_foundationBitStrings_of_length k rest (Nat.succ.inj h), rfl⟩)
 
 private def removeFirst {α : Type} [DecidableEq α] (t : α) : List α → List α
   | [] => []
@@ -476,7 +486,7 @@ private theorem findMissing_spec {α : Type} [DecidableEq α] :
     ∀ (u v : List α),
       (∀ x, findMissing u v = some x → x ∈ u ∧ x ∉ v) ∧
       (findMissing u v = none → ∀ x, x ∈ u → x ∈ v)
-  | [], v => ⟨fun _ h => by cases h, fun _ _ hx => by cases hx⟩
+  | [], _ => ⟨(fun _ h => nomatch h), (fun _ _ hx => nomatch hx)⟩
   | x :: xs, v => by
     rcases findMissing_spec xs v with ⟨hSome, hNone⟩
     constructor
@@ -517,10 +527,10 @@ private theorem two_pow_lt_two_pow {a b : Nat} (h : a < b) : 2 ^ a < 2 ^ b := by
     have hPos : 0 < 2 ^ a := Nat.pos_of_ne_zero (Nat.ne_of_gt (Nat.one_le_pow a 2 (by decide)))
     omega
   have hLe : 2 ^ (a + 1) ≤ 2 ^ b := by
-    rw [← hDiff, Nat.pow_add]
     have hPos : 1 ≤ 2 ^ (b - (a + 1)) := Nat.one_le_pow (b - (a + 1)) 2 (by decide)
     have hMul := Nat.mul_le_mul_left (2 ^ (a + 1)) hPos
-    simpa using hMul
+    rw [Nat.mul_one, ← Nat.pow_add, hDiff] at hMul
+    exact hMul
   exact Nat.lt_of_lt_of_le hStep hLe
 
 /-- Cyclic modular-increment graph on `2^k` states (`inc` advances `s ↦ (s + 1) mod 2^k`). -/
@@ -596,16 +606,16 @@ theorem lookup_table_dl_obstruction_vs_compact_solver :
       capabilityCount compactOffsetSolver B (cyclicOffsetFamily k) = 2 ^ k) := by
   constructor
   · intro B_dl N decode hLt
-    let u := allBitStrings N
-    let v := (allBitStrings B_dl).map decode
+    let u := foundationBitStrings N
+    let v := (foundationBitStrings B_dl).map decode
     have hvLen : v.length < u.length := by
-      show ((allBitStrings B_dl).map decode).length < (allBitStrings N).length
-      rw [List.length_map, allBitStrings_length, allBitStrings_length]
+      show ((foundationBitStrings B_dl).map decode).length < (foundationBitStrings N).length
+      rw [List.length_map, foundationBitStrings_length, foundationBitStrings_length]
       exact two_pow_lt_two_pow hLt
-    rcases exists_not_mem_of_nodup_lt u v (allBitStrings_nodup N) hvLen with ⟨target, hInU, hNotInV⟩
-    refine ⟨target, allBitStrings_mem_length N target hInU, ?_⟩
+    rcases exists_not_mem_of_nodup_lt u v (foundationBitStrings_nodup N) hvLen with ⟨target, hInU, hNotInV⟩
+    refine ⟨target, foundationBitStrings_mem_length N target hInU, ?_⟩
     intro prog hProgLen hEq
-    have hProgMem : prog ∈ allBitStrings B_dl := mem_allBitStrings_of_length B_dl prog hProgLen
+    have hProgMem : prog ∈ foundationBitStrings B_dl := mem_foundationBitStrings_of_length B_dl prog hProgLen
     have hTargetInV : target ∈ v := List.mem_map.mpr ⟨prog, hProgMem, hEq⟩
     exact hNotInV hTargetInV
   · intro k B hSt hMem hDl1 hDlLt
@@ -625,8 +635,8 @@ theorem lookup_table_dl_obstruction_vs_compact_solver :
       intro P hP
       unfold cyclicOffsetFamily at hP
       rcases List.mem_map.mp hP with ⟨x, _, rfl⟩
-      unfold solvesWithinBudgetBool compactOffsetSolver cyclicOffsetProblem cyclicOffsetGraph execActions
-      simp only [hDl1, hSt, hMem, decide_true, Bool.true_and, ↓reduceIte]
+      unfold solvesWithinBudgetBool compactOffsetSolver cyclicOffsetProblem cyclicOffsetGraph
+      simp only [execActions, hDl1, hSt, hMem, decide_true, Bool.true_and, ↓reduceIte]
 
 /-!
 ## 4. Theorem 3: Blind Traversal Exponential Blowup vs Quotient-Compressed Linear Search
@@ -678,7 +688,7 @@ theorem execActions_compressedLeftPath (s k : Nat) :
   | zero =>
     simp [compressedLeftPath, execActions]
   | succ m ih =>
-    simp only [compressedLeftPath, execActions, binaryTreeGraph]
+    change execActions binaryTreeGraph (2 * s) (compressedLeftPath m) = some (2 ^ (m + 1) * s)
     rw [ih (2 * s)]
     congr 1
     rw [Nat.pow_succ, Nat.mul_assoc]
@@ -743,6 +753,8 @@ theorem blind_traversal_exponential_vs_compressed_linear (k : Nat) (hk : 5 ≤ k
     omega
   have hCompPass : SolvesWithinBudget (compressedTreeSolver k)
       { maxSteps := 4 * k, maxMemory := 4 * k, maxDescriptionBits := 4 } (binaryTreeProblem k) := by
+    unfold SolvesWithinBudget compressedTreeSolver
+    dsimp only
     refine ⟨by decide, by omega, by omega, 2 ^ k, ?_, ?_⟩
     · have hExec := execActions_compressedLeftPath 1 k
       rw [Nat.mul_one] at hExec
@@ -998,7 +1010,7 @@ structure SpaceCompression {Sc Ac Sa Aa : Type}
 private theorem liftAbstractPath {Sc Ac Sa Aa : Type}
     {P_conc : Problem Sc Ac} {P_abs : Problem Sa Aa}
     (comp : SpaceCompression P_conc P_abs) :
-    ∀ {z1 z2 : Sa} (p : ActionPath P_abs.graph z1 z2) (s1 : Sc),
+    ∀ {z1 z2 : Sa}, ActionPath P_abs.graph z1 z2 → (s1 : Sc) →
       comp.project s1 = z1 →
       ∃ s2 : Sc, comp.project s2 = z2 ∧ Nonempty (ActionPath P_conc.graph s1 s2)
   | _, _, .nil _, s1, hProj => ⟨s1, hProj, ⟨.nil s1⟩⟩
@@ -1019,13 +1031,10 @@ private theorem filter_length_mono {α : Type} (l : List α) (p q : α → Bool)
     | false =>
       cases q a with
       | false => exact ih
-      | true =>
-        simp only [List.length_cons]
-        exact Nat.le_trans ih (Nat.le_succ _)
+      | true => exact Nat.le_trans ih (Nat.le_succ _)
     | true =>
       have hq : q a = true := hImp a hp
       rw [hq]
-      simp only [List.length_cons]
       exact Nat.succ_le_succ ih
 
 /-- Sound Space Compression and Budget Monotonicity Theorem:

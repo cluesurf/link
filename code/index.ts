@@ -6,6 +6,9 @@
 // Canonical Base v2 Minimal Kernel (single source of truth)
 export * from './base/minimal-kernel'
 
+// Formal Foundation of Problem, Solution, and Intelligence
+export * from './base/intelligence-foundation'
+
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {
   ProblemGraph,

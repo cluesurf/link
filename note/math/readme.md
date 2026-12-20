@@ -59,6 +59,7 @@ Every claim in this directory obeys four strict epistemic tiers (synchronized au
 
 ## Chapter Index
 
+- [00-problem-solution-intelligence.md](00-problem-solution-intelligence.md) formalizes the top-level ontology of `Problem` (current-to-desired state difference), `Solution` (admissible path), and resource-bounded `Intelligence` `I_B` under `B = (B_steps, B_mem, B_dl)`, together with the six Lean 4 separation theorems (substrate-independence, anti-lookup-table, combinatorial explosion, coherence ascent vs problem solving, dynamic shift reconstruction, and sound compression lift).
 - [00-minimal-kernel.md](00-minimal-kernel.md) specifies Base v2: three discrete structures, two dual moves, two kernel control laws, one self-application recursion, and explicit impossibility boundaries.
 - [01-lawvere-problem-geometry.md](01-lawvere-problem-geometry.md) develops `L1` on `(ℕ ∪ {∞}, ≥, +, 0)`, `Q_viable`, and `𝒫_↑(Q_viable)`, exact Lawvere-Yoneda isometry, `L₁` zero-curl obstruction, the `C_n` `k · ⌊D⌋ ≥ n` tropical dimension wall and modular `k = 1` escape, Matoušek's (1996, 1997) `L_∞` walls, functorial heuristics, guarded Spohn ranked beliefs and contingent policy trees, and segregated analytic optimal-transport extensions.
 - [02-bicost-compression-and-shortcuts.md](02-bicost-compression-and-shortcuts.md) develops `L2`, strict vs sub-additive costs, stratified Certified vs Refutable `Equate`, integer Kraft bloat tax, Levin's tractability regime and incremental bridge, strict search-unit separation, and finite adaptive No-Free-Lunch conservation.

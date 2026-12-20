@@ -51,6 +51,7 @@ interface SuiteResult {
 
 export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'minimal-kernel', relPath: 'test/verify/discrete-minimal-kernel.ts' },
+  { group: 'problem-space', relPath: 'test/verify/intelligence-foundation.ts' },
   { group: 'base-math', relPath: 'test/verify/base-math-theorems.ts' },
   { group: 'problem-space', relPath: 'test/verify/problem-space-three-distances.ts' },
   { group: 'associative-memory', relPath: 'test/verify/reversible-ternary-associative.ts' },

@@ -11,21 +11,26 @@
   <a href='https://clue.surf/link'><img src='https://github.com/cluesurf/link/blob/make/view/link-emblem.png?raw=true' alt='Link intelligence architecture' height='256'/></a>
 </p>
 
-<h3 align='center'>link</h3>
+<h3 align='center'>Link Theory</h3>
 <p align='center'>
-  Exploring a general model of intelligence
+  Exploring a general formal model of intelligence
 </p>
 <br/>
 <br/>
 <br/>
 
-Link explores a strictly discrete, 100% deterministic, substrate-independent
+Link Theory (`@cluesurf/link`) explores a strictly discrete, 100% deterministic, substrate-independent
 formal model of general intelligence defined as resource-bounded
-problem-solving capability. The verified base (`code/base/`, `code/proof/`,
-`code/rust/`) uses zero random numbers, zero PRNGs, zero floating-point
-continua, zero wall-clock budget gating, and makes no assumptions about natural
-language, biological brains, neural architectures, physical spacetime
-substrates, or subjective experience.
+problem-solving capability. A **problem** is a difference between a current
+state and a desired state region inside a directed state-and-transformation
+graph, a **solution** is a finite admissible path (or contingent policy tree)
+connecting them, and **intelligence** is the resource-bounded capability to
+construct, compress, and traverse problem spaces within finite integer compute,
+memory, and description-length budgets `B = (B_steps, B_mem, B_dl)`. The
+verified base (`code/base/`, `code/proof/`, `code/rust/`) uses zero random
+numbers, zero PRNGs, zero floating-point continua, zero wall-clock budget
+gating, and makes no assumptions about natural language, biological brains,
+neural architectures, physical spacetime substrates, or subjective experience.
 
 The current working base (**Base v2**) tests whether these mechanisms reduce to
 **three discrete primitive structures**, **two dual structural moves**, **two
@@ -143,7 +148,8 @@ via an optional clean-ancilla reversible ternary bijection
 Formal specifications, mathematical proofs, architecture specs, and ledgers
 live in [`note/`](note/):
 
-- [The Minimal Base of General Intelligence](note/math/00-minimal-kernel.md)
+- [Formal Ontology of Problem Solution and Intelligence](note/math/00-problem-solution-intelligence.md),
+  [The Minimal Base of General Intelligence](note/math/00-minimal-kernel.md),
   and [Base Mathematics of General Intelligence](note/math/readme.md)
 - [Design of an Evolvable Discrete Intelligent Agent](note/agent-design.md)
 - [Multimodal Perception Cognition and Multi-Agent Control](note/universal-world-and-cognition.md)

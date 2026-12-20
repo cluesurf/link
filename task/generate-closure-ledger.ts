@@ -77,6 +77,8 @@ interface RustModuleSummary {
 const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   'code/base/minimal-kernel.ts':
     'Single canonical discrete base (`DiscreteCost`, `ExactRatio`, viability-collapsed `LexParetoCost` with absorbing top `T`, `paretoAntichainMin`, `paretoAntichainUnion`, and `paretoAntichainMinkowskiAdd`, guarded `RankedBelief<S>`, `ContingentPolicyTree`, `DiscretePredicateAst` `P_DSL` synthesis, top-down coinductive Moore `StateQuotient` refinement, Kraft-valid `MorphismLibrary` with 2-competitive `OnlineSkiRentalAmortizer` and Stratified `Equate`, `[N][K]` `TropicalLandmarkQuasimetric` + `CyclicCoordQuasimetric`, and `ImmutableBoundary` with kernel-owned IR execution and 1-bit Blum-Hardt Ladder).',
+  'code/base/intelligence-foundation.ts':
+    'Canonical formal ontology of `Problem` (current-to-desired state gap on a directed action graph), `Solution` (verified admissible path), `IntegerResourceBudget` `B = (B_steps, B_mem, B_dl)`, `MeteredDiscreteSolver`, and `CapabilityEvaluation` `I_B(A, F)` mirroring all 6 separation theorems in `Link.IntelligenceFoundation`: substrate-independence isomorphism invariance, anti-lookup-table `B_dl` obstruction, exponential blind traversal vs quotient-compressed linear search, autonomous coherence ascent vs external problem solving, dynamic problem-space reconstruction after shift, and sound space-compression lifting.',
   'code/base/problem-space.ts':
     'Pure-discrete transition graphs (`ProblemGraph`), BFS, Dijkstra, A*, bidirectional search with missing-gap extraction, three-distance separation (`d_S < d_T < d_C`), and bi-cost-honest macro-edge crystallization.',
   'code/base/associative-memory.ts':
@@ -130,6 +132,8 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
 const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   'test/verify/discrete-minimal-kernel.ts':
     'Verifies `code/base/minimal-kernel.ts` over pure `BigInt`: `DiscreteCost` + `costMonus` adjunction, viability-collapsed `LexParetoCost` and Pareto antichain Minkowski quantale, `CyclicCoordQuasimetric` + `[N][K]` landmarks, guarded Spohn `RankedBelief` bit-flip recovery, Two-Curtain `ContingentPolicyTree`, coinductive Moore 4-state 2-cycle collapse, zero-catalog XOR `P_DSL` synthesis, 15-state Stratified `Equate`, Kraft checks, signed two-part MDL boundary wiring, and `T = 250` data-independent 1-bit Blum-Hardt Ladder resistance.',
+  'test/verify/intelligence-foundation.ts':
+    'Verifies `code/base/intelligence-foundation.ts` across all 6 foundation theorems (substrate-independence isomorphism, anti-lookup-table `B_dl` obstruction, exponential blind BFS vs quotient-compressed linear search, coupled-clock coherence ascent vs goal solving, dynamic problem-space reconstruction after regime shift, and sound space-compression lifting + budget monotonicity) with fail-closed negative-control mutants.',
   'test/verify/base-math-theorems.ts':
     'Tests canonical production exports from `code/base/minimal-kernel.ts` over exact `BigInt` and `ExactRatio`: Lawvere-Yoneda `costMonus`, `L_1` zero-curl, `C_n` `k * floor(D) >= n` vs `k = 1` modular escape, discrete Gronwall + rational cross-multiplication, 2-competitive Ski-Rental, and adaptive holdout bounds.',
   'test/verify/problem-space-three-distances.ts':
