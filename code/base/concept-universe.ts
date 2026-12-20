@@ -2,12 +2,12 @@
  * Decoupled Factored Concept-Universe Simulator (Link Theory)
  *
  * Models world state purely as a finite factored table of discrete concept slots
- * (`Record<string, string>`) transformed by declarative concept operators — completely
+ * (`Record<string, string>`) transformed by declarative concept operators, completely
  * decoupled from physical spacetime, pixels, neural weights, or continuous coordinates.
  *
  * Why factored discrete concept states let traversal and intelligence grow:
- * 1. Compositional structure: slots (`location`, `has_ore`, `has_steel`, `bridge_repaired`,
- *    `beacon_lit`) factor the state space cleanly so intermediate milestones (`subgoalPredicates`)
+ * 1. Compositional structure: slots (`site`, `mine_kind`, `has_ore`, `has_steel`,
+ *    `bridge_repaired`, `beacon_lit`) factor the state space cleanly so intermediate milestones (`subgoalPredicates`)
  *    chain without clobbering earlier progress.
  * 2. Coarse observation masking: hiding specific concept slots creates genuine hidden-state
  *    aliasing that `AdaptiveGeneralAgent` resolves online via `alias_split`.
@@ -104,7 +104,8 @@ export interface CraftBeaconUniverseHandle {
  * Canonical decoupled multi-stage Concept Universe ("Forge & Beacon"):
  *
  * Concepts & slots:
- *   `location` ∈ { camp, mine_barren, mine_rich, forge, chasm, tower }
+ *   `site` ∈ { camp, quarry, mine, forge, chasm, tower }
+ *   `mine_kind` ∈ { none, barren, rich }  (hidden from `visibleSlots`)
  *   `has_ore` ∈ { 0, 1 }
  *   `has_steel` ∈ { 0, 1 }
  *   `bridge_repaired` ∈ { 0, 1 }

@@ -657,7 +657,88 @@ function verifySystemsNegativeControls(): void {
   }
   const exhausted = tightJointAgent.solveEpisode(unsolvableEnv, 'a', 20n)
   assert(!exhausted.solved && exhausted.jointBudgetExhausted, 'joint step budget cleanly halts unsolvable run')
+  assert(
+    tightJointAgent.totalLearningSteps + tightJointAgent.totalPlanningExpansions <= 3n,
+    `joint step budget strictly never overshoots maxTotalJointSteps=3 (got learning=${tightJointAgent.totalLearningSteps}, planning=${tightJointAgent.totalPlanningExpansions})`,
+  )
   assert(tightJointAgent.getConcreteCacheSize() <= 2n, 'concrete transition cache strictly obeys maxTransitionCacheEntries <= 2')
+
+  // (E) Frontier-directed exploration must NOT livelock when unsafe or undefined actions exist
+  type CorridorState = 's0' | 's1' | 's2' | 'goal'
+  type CorridorAct = 'unsafe' | 'noop_undef' | 'back' | 'forward'
+  const corridorEnv: DiscreteEnvironment<CorridorState, CorridorAct, string> = {
+    actions: ['unsafe', 'noop_undef', 'back', 'forward'],
+    observe: (s) => s,
+    encodeObservation: (o) => o,
+    encodeState: (s) => s,
+    encodeAction: (a) => a,
+    isViable: () => true,
+    isActionSafe: (_s, a) => a !== 'unsafe',
+    isGoal: (s) => s === 'goal',
+    step: (s, a) => {
+      if (a === 'unsafe' || a === 'noop_undef') return undefined
+      if (a === 'back') {
+        if (s === 's1') return { nextState: 's0', cost: 1n }
+        if (s === 's2') return { nextState: 's1', cost: 1n }
+        return { nextState: s, cost: 1n }
+      }
+      if (s === 's0') return { nextState: 's1', cost: 1n }
+      if (s === 's1') return { nextState: 's2', cost: 1n }
+      if (s === 's2') return { nextState: 'goal', cost: 1n }
+      return { nextState: 'goal', cost: 1n }
+    },
+  }
+  const corridorAgent = new AdaptiveGeneralAgent<CorridorState, CorridorAct, string>({
+    maxSkillCapacity: 2n,
+    skillDwellThreshold: 1n,
+    maxPlanningExpansions: 64n,
+  })
+  const corridorRun = corridorAgent.solveEpisode(corridorEnv, 's0', 30n)
+  assert(
+    corridorRun.solved && corridorRun.finalState === 'goal',
+    `frontier exploration escapes unsafe/undefined actions without livelock (got solved=${corridorRun.solved}, final=${corridorRun.finalState})`,
+  )
+  assert(corridorRun.trapActionsBlocked >= 1n, 'corridor agent blocks unsafe actions while advancing frontier')
+
+  // (F) Cached skill replay must respect known-trap edges even under a permissive isActionSafe shield
+  type ReplayTrapState = 'start' | 'mid' | 'trap' | 'goal'
+  type ReplayTrapAct = 'to_mid' | 'to_trap_or_goal' | 'safe_goal'
+  let midActionLeadsToTrap = false
+  const replayTrapEnv: DiscreteEnvironment<ReplayTrapState, ReplayTrapAct, string> = {
+    actions: ['to_mid', 'to_trap_or_goal', 'safe_goal'],
+    observe: (s) => s,
+    encodeObservation: (o) => o,
+    encodeState: (s) => s,
+    encodeAction: (a) => a,
+    isViable: (s) => s !== 'trap',
+    isActionSafe: () => true, // permissive shield
+    isGoal: (s) => s === 'goal',
+    step: (s, a) => {
+      if (s === 'start' && a === 'to_mid') return { nextState: 'mid', cost: 1n }
+      if (s === 'mid' && a === 'to_trap_or_goal') {
+        return { nextState: midActionLeadsToTrap ? 'trap' : 'goal', cost: 1n }
+      }
+      if (s === 'mid' && a === 'safe_goal') return { nextState: 'goal', cost: 2n }
+      return undefined
+    },
+  }
+  const replayTrapAgent = new AdaptiveGeneralAgent<ReplayTrapState, ReplayTrapAct, string>({
+    maxSkillCapacity: 2n,
+    skillDwellThreshold: 1n,
+    maxPlanningExpansions: 32n,
+  })
+  const rt1 = replayTrapAgent.solveEpisode(replayTrapEnv, 'start', 10n)
+  assert(rt1.solved && replayTrapAgent.getSkillLibrary().length === 1, 'replay trap setup caches start->mid->goal skill')
+  // Now mid + to_trap_or_goal becomes a trap, discovered directly from mid first
+  midActionLeadsToTrap = true
+  const rtProbe = replayTrapAgent.solveEpisode(replayTrapEnv, 'mid', 5n)
+  assert(!rtProbe.solved && rtProbe.finalState === 'trap', 'mid probe discovers trap edge')
+  // Replaying cached skill from start must now block the known trap at mid instead of stepping into it
+  const rtAvoid = replayTrapAgent.solveEpisode(replayTrapEnv, 'start', 10n)
+  assert(
+    rtAvoid.solved && rtAvoid.finalState === 'goal' && rtAvoid.trapActionsBlocked >= 1n,
+    'cached skill replay blocks newly-known trap edge even under permissive isActionSafe shield',
+  )
 }
 
 /* ============================================================================

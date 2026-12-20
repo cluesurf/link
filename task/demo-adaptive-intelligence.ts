@@ -3,7 +3,7 @@
  *
  * Runs `AdaptiveGeneralAgent` live inside the decoupled factored `ConceptUniverse`
  * ("Forge & Beacon") with zero physical coordinates, zero floats, zero PRNGs, and
- * zero pre-programmed transition tables — demonstrating:
+ * zero pre-programmed transition tables, demonstrating:
  *   1. Cold-start safe exploration + trap avoidance + live `alias_split` on blurry concepts
  *   2. Multi-stage hierarchical subgoal planning (`has_steel` -> `bridge_repaired` -> `beacon_lit`)
  *   3. Distilled optimal skill promotion with consecutive dwell hysteresis

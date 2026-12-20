@@ -17,7 +17,7 @@ implementable adaptive general intelligence engine:
    Formalizes `AdaptiveAgent` whose compiled solver runs on the metered VM and whose
    `jointBudgetCapability` charges BOTH learning steps and solving steps against one
    shared ceiling `B_total`, proving exact `1`-step learning billing, tight failure at
-   `B_total = m - 1`, and strict adaptive superiority over any static agent at `B_total = m`.
+   `B_total = m - 1`, and strict adaptive superiority over a frozen static agent at `B_total = m`.
 3. **Theorem 12 (`online_alias_split_vs_shift_reset_finite_mistake_bound`)**:
    Separates coarse-observation contradictions via an explicit observation map `obs : S → O`
    into `.consistent`, `.aliasSplit` (`obs s1 = obs s2 ∧ s1 ≠ s2`), `.shiftReset`
@@ -26,7 +26,7 @@ implementable adaptive general intelligence engine:
    `R` true regime switches incurs `≤ R` resets and `≤ (R + 1) * (n * a)` mistakes.
 4. **Theorem 13 (`hierarchical_subgoal_decomposition_exponential_horizon_escape`)**:
    Formalizes non-clobbering `SubgoalChain` lifting AND an actual executing sequential
-   `hierarchicalTreeBfs` over `binaryTreeProblem (k * d)` proving it solves the full
+   `runHierarchicalTreeBfs` over `binaryTreeProblem (k * d)` proving it solves the full
    horizon with exact executed expansions `k * (2^d - 1) < 2^(k * d) - 1`, while flat
    `blindTreeSolver` fails that budget for EVERY fuel setting `fuel' : Nat`.
 5. **Theorem 14 (`bounded_skill_eviction_prevents_lifelong_capacity_lockup`)**:
@@ -270,7 +270,7 @@ private theorem vm_count_filter_all_false {α : Type} (p : α → Bool) :
     1. *Unbypassable Fuel Metering*: Every `SolverProgram m` executed by `runMeteredVm`
        strictly obeys `stepsUsed ≤ fuel` (including row-by-row lookup table scans).
     2. *Exact Key+Value Description-Length Separation & Unbounded Lookup Validity*:
-       For every `m ≥ 4` and non-zero `secretShift : Fin m` on `unseenShiftFamily m hmPos secretShift`:
+       For every `m ≥ 4` and shift `secretShift : Fin m` on `unseenShiftFamily m hmPos secretShift`:
        - Compact `emit secretShift` has `programBits = 2 + natBitWidth m` and solves
          `(m - 1) / (m - 1)` under tight budget `B_tight = (1, 1, 2 + natBitWidth m)`.
        - Memorized `lookup (memorizedShiftTable m secretShift)` has

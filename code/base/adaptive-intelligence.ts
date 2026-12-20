@@ -785,6 +785,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
   private readonly keyToGoal = new Map<string, boolean>()
   private readonly keyToViable = new Map<string, boolean>()
   private readonly keyToSubgoalMask = new Map<string, bigint>()
+  private readonly unavailableActionsByKey = new Map<string, Set<string>>()
   private pendingSignature: string | undefined
   private pendingStreak = 0n
   private skillLibrary: LearnedSkill<A>[] = []
@@ -877,6 +878,21 @@ export class AdaptiveGeneralAgent<S, A, O> {
     this.concreteTransitions.set(concreteEdgeKey, record)
   }
 
+  private markActionUnavailable(modelKey: string, actionKey: string): void {
+    let blocked = this.unavailableActionsByKey.get(modelKey)
+    if (blocked === undefined) {
+      if (BigInt(this.unavailableActionsByKey.size) >= this.maxTransitionCacheEntries) {
+        const oldestKey = this.unavailableActionsByKey.keys().next().value
+        if (oldestKey !== undefined) {
+          this.unavailableActionsByKey.delete(oldestKey)
+        }
+      }
+      blocked = new Set<string>()
+      this.unavailableActionsByKey.set(modelKey, blocked)
+    }
+    blocked.add(actionKey)
+  }
+
   /** Re-project every cached concrete transition through the current observation partition. */
   private rebuildLearnedModel(environment: DiscreteEnvironment<S, A, O>): void {
     this.learnedModel.clear()
@@ -884,6 +900,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
     this.keyToGoal.clear()
     this.keyToViable.clear()
     this.keyToSubgoalMask.clear()
+    this.unavailableActionsByKey.clear()
     for (const record of this.concreteTransitions.values()) {
       const sourceKey = this.recordStateMetadata(environment, record.state)
       const targetKey = this.recordStateMetadata(environment, record.nextState)
@@ -999,9 +1016,6 @@ export class AdaptiveGeneralAgent<S, A, O> {
       const recordedBest = bestCostByKey.get(current.key)
       if (recordedBest !== undefined && current.cost > recordedBest) {
         continue
-      }
-      if (bestCost !== undefined && current.cost >= bestCost) {
-        break
       }
       if (targetPredicate(current.key)) {
         bestPlan = current.actions
@@ -1253,9 +1267,14 @@ export class AdaptiveGeneralAgent<S, A, O> {
           break
         }
         const action = cached.actions[i]!
-        if (!environment.isActionSafe(state, action)) {
+        const replayKey = this.modelKeyFor(environment, state)
+        const replayActionKey = environment.encodeAction(action)
+        const replayKnownEdge = this.learnedModel.get(replayKey)?.get(replayActionKey)
+        const replayKnownTrap = replayKnownEdge !== undefined && this.keyToViable.get(replayKnownEdge.nextKey) === false
+        if (!environment.isActionSafe(state, action) || replayKnownTrap) {
           trapActionsBlocked += 1n
           this.totalTrapActionsBlocked += 1n
+          this.markActionUnavailable(replayKey, replayActionKey)
           skillFalsified = true
           break
         }
@@ -1361,13 +1380,15 @@ export class AdaptiveGeneralAgent<S, A, O> {
         } else {
           trapActionsBlocked += 1n
           this.totalTrapActionsBlocked += 1n
+          this.markActionUnavailable(currentKey, candidateActionKey)
           activePlan = []
         }
       }
 
       if (chosenAction === undefined) {
-        // Viability-guarded exploration: skip both `isActionSafe === false` and known `keyToViable === false` traps
+        // Viability-guarded exploration: skip unsafe actions, known traps, and unavailable actions
         const knownEdges = this.learnedModel.get(currentKey)
+        const knownUnavailable = this.unavailableActionsByKey.get(currentKey)
         const safeActions: A[] = []
         for (let i = 0; i < environment.actions.length; i += 1) {
           const candidate = environment.actions[i]!
@@ -1377,6 +1398,10 @@ export class AdaptiveGeneralAgent<S, A, O> {
           if (!environment.isActionSafe(state, candidate) || knownTrap) {
             trapActionsBlocked += 1n
             this.totalTrapActionsBlocked += 1n
+            this.markActionUnavailable(currentKey, actionKey)
+            continue
+          }
+          if (knownUnavailable?.has(actionKey)) {
             continue
           }
           safeActions.push(candidate)
@@ -1385,7 +1410,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
             break
           }
         }
-        // If all local safe actions are known, plan over learnedModel to nearest frontier state with an untried action
+        // If all local safe actions are known, plan over learnedModel to nearest frontier state with an untried safe action
         if (chosenAction === undefined) {
           const frontierCap = remainingAllowedPlanning()
           if (frontierCap > 0n) {
@@ -1394,8 +1419,18 @@ export class AdaptiveGeneralAgent<S, A, O> {
               currentKey,
               (key) => {
                 if (key === currentKey) return false
+                if (this.keyToViable.get(key) === false) return false
                 const edges = this.learnedModel.get(key)
-                return edges === undefined || edges.size < totalActions
+                const unavailable = this.unavailableActionsByKey.get(key)
+                let accounted = edges?.size ?? 0
+                if (unavailable !== undefined) {
+                  for (const unavailableKey of unavailable) {
+                    if (edges === undefined || !edges.has(unavailableKey)) {
+                      accounted += 1
+                    }
+                  }
+                }
+                return accounted < totalActions
               },
               frontierCap,
             )
@@ -1405,7 +1440,10 @@ export class AdaptiveGeneralAgent<S, A, O> {
             if (frontier.plan !== undefined && frontier.plan.length > 0) {
               activePlan = [...frontier.plan]
               const firstMove = activePlan.shift()!
-              if (environment.isActionSafe(state, firstMove)) {
+              const firstMoveKey = environment.encodeAction(firstMove)
+              const firstMoveEdge = this.learnedModel.get(currentKey)?.get(firstMoveKey)
+              const firstMoveTrap = firstMoveEdge !== undefined && this.keyToViable.get(firstMoveEdge.nextKey) === false
+              if (environment.isActionSafe(state, firstMove) && !firstMoveTrap) {
                 chosenAction = firstMove
               } else {
                 activePlan = []
@@ -1418,13 +1456,14 @@ export class AdaptiveGeneralAgent<S, A, O> {
         }
       }
 
-      if (chosenAction === undefined) {
+      if (chosenAction === undefined || this.isJointBudgetExhausted()) {
         break
       }
 
       const outcome = environment.step(state, chosenAction)
       steps += 1n
       if (outcome === undefined) {
+        this.markActionUnavailable(currentKey, environment.encodeAction(chosenAction))
         activePlan = []
         continue
       }

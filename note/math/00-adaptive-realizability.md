@@ -53,7 +53,7 @@ Meanwhile, flat blind breadth-first search (`blindTreeSolver`) fails that step b
 ## 4. Scope and Boundaries
 
 - **Scope:** Proves exact finite-horizon and parameterized resource-bounded separation witnesses for all six realizability mechanisms in Lean `4.35.0`, mirrors them in pure-discrete `bigint` TypeScript, and validates live end-to-end execution of `AdaptiveGeneralAgent` across the decoupled `ConceptUniverse` ("Forge & Beacon") and targeted negative controls.
-- **Does not prove:** Automatic discovery of non-clobbering subgoals in arbitrary NP-hard or PSPACE-hard graphs (Theorem 13 assumes valid stage boundaries are supplied or discovered). Pure-observation alias disambiguation without fine-state identity or active distinguishing probes (handled separately by `Link.CegarRefinement` and `Link.RankedPsrAndAtlas`). Optimality in zero-sum adversarial games lacking pure equilibria (where deterministic agents face the $\Omega(T)$ lower bound proved in `Link.GameAndPolicy`).
+- **Does not prove:** Automatic discovery of non-clobbering subgoals in arbitrary NP-hard or PSPACE-hard graphs (Theorem 13, item 4 above, assumes valid stage boundaries are supplied or discovered). Pure-observation alias disambiguation without fine-state identity or active distinguishing probes (handled separately by `Link.CegarRefinement` and `Link.RankedPsrAndAtlas`). Optimality in zero-sum adversarial games lacking pure equilibria (where deterministic agents face the $\Omega(T)$ lower bound proved in `Link.GameAndPolicy`).
 
 ## 5. Verification and Live Demo
 
