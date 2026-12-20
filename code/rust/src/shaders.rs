@@ -1,6 +1,6 @@
 //! Production WebGPU WGSL 1.0 compute shaders and static structural validator for `@cluesurf/link`.
 //!
-//! All five compute kernels operate exclusively over 32-bit integers (`u32`, `i32`, `atomic<u32>`)
+//! All six compute kernels operate exclusively over 32-bit integers (`u32`, `i32`, `atomic<u32>`)
 //! with `INF = 0xFFFFFFFFu`, zero floating-point types, and zero randomness. Every kernel uses
 //! 2D workgroup dispatch (`gid.y * params.grid_width + gid.x`) so dispatch dimensions remain
 //! strictly within WebGPU's `65,535` per-axis workgroup limit at `10^5` to `10^7` state scales.
@@ -13,7 +13,7 @@ pub const WGSL_INF_LITERAL: &str = "0xFFFFFFFFu";
 /// Maximum WebGPU 1.0 workgroups per dispatch axis (`maxComputeWorkgroupsPerDimension`).
 pub const WEBGPU_MAX_WORKGROUPS_PER_DIM: u32 = 65_535;
 
-/// Standard compute workgroup width across all five kernels.
+/// Standard compute workgroup width across all six kernels.
 pub const WEBGPU_WORKGROUP_SIZE_X: u32 = 64;
 
 /// Compute exact 2D WebGPU dispatch dimensions `(dispatch_x, dispatch_y, grid_width)`
@@ -585,13 +585,153 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// Canonical list of all five WGSL 1.0 compute shaders paired with their names.
-pub const ALL_WGSL_SHADERS: [(&str, &str); 5] = [
+/// 6. Parallel pure-integer Levin-MDL specialist candidate evaluator with 2D dispatch.
+///
+/// Each thread evaluates one packed specialist candidate action slice against a deterministic
+/// dense transition table `(next_state_table[s * num_actions + a], step_cost_table[s * num_actions + a])`
+/// and `state_flags[s]` (bit 0 = viable, bit 1 = goal), enforcing `dl_bits <= max_dl_bits`,
+/// rejecting illegal/non-viable/non-goal traces (`INF`), and computing overflow-guarded
+/// `levin_mdl_score = dl_bits * mdl_weight + total_exec_cost`.
+pub const SPECIALIST_EVAL_MDL_WGSL: &str = r#"
+const INF: u32 = 0xFFFFFFFFu;
+const STATE_VIABLE_BIT: u32 = 1u;
+const STATE_GOAL_BIT: u32 = 2u;
+const CAND_DISABLED_BIT: u32 = 1u;
+
+struct SpecialistEvalParams {
+    num_candidates: u32,
+    num_states: u32,
+    num_actions: u32,
+    initial_state: u32,
+    max_dl_bits: u32,
+    mdl_weight: u32,
+    grid_width: u32,
+    max_exec_steps: u32,
+}
+
+struct CandidateMeta {
+    action_offset: u32,
+    action_len: u32,
+    dl_bits: u32,
+    flags: u32,
+}
+
+struct CandidateEvalOut {
+    status_valid: u32,
+    total_exec_cost: u32,
+    levin_mdl_score: u32,
+    final_state: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: SpecialistEvalParams;
+@group(0) @binding(1) var<storage, read> candidate_meta: array<CandidateMeta>;
+@group(0) @binding(2) var<storage, read> candidate_actions: array<u32>;
+@group(0) @binding(3) var<storage, read> next_state_table: array<u32>;
+@group(0) @binding(4) var<storage, read> step_cost_table: array<u32>;
+@group(0) @binding(5) var<storage, read> state_flags: array<u32>;
+@group(0) @binding(6) var<storage, read_write> out_results: array<CandidateEvalOut>;
+
+fn sat_add_u32(a: u32, b: u32) -> u32 {
+    if (a == INF || b == INF) {
+        return INF;
+    }
+    if (b >= INF - a) {
+        return INF;
+    }
+    return a + b;
+}
+
+fn sat_mul_u32(a: u32, b: u32) -> u32 {
+    if (a == 0u || b == 0u) {
+        return 0u;
+    }
+    if (a == INF || b == INF) {
+        return INF;
+    }
+    let max_a = (INF - 1u) / b;
+    if (a > max_a) {
+        return INF;
+    }
+    return a * b;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let cid = gid.y * params.grid_width + gid.x;
+    if (cid >= params.num_candidates) {
+        return;
+    }
+
+    let meta = candidate_meta[cid];
+    if ((meta.flags & CAND_DISABLED_BIT) != 0u ||
+        meta.dl_bits == 0u ||
+        meta.dl_bits > params.max_dl_bits ||
+        meta.action_len > params.max_exec_steps ||
+        params.initial_state >= params.num_states ||
+        params.num_actions == 0u) {
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, INF);
+        return;
+    }
+
+    if ((state_flags[params.initial_state] & STATE_VIABLE_BIT) == 0u) {
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, params.initial_state);
+        return;
+    }
+
+    var cur_state: u32 = params.initial_state;
+    var total_cost: u32 = 0u;
+    var ok: u32 = 1u;
+
+    for (var step: u32 = 0u; step < meta.action_len; step = step + 1u) {
+        let act = candidate_actions[meta.action_offset + step];
+        if (act >= params.num_actions) {
+            ok = 0u;
+            break;
+        }
+        let tbl_idx = cur_state * params.num_actions + act;
+        let nxt = next_state_table[tbl_idx];
+        let cost = step_cost_table[tbl_idx];
+        if (nxt >= params.num_states || cost == INF) {
+            ok = 0u;
+            break;
+        }
+        if ((state_flags[nxt] & STATE_VIABLE_BIT) == 0u) {
+            ok = 0u;
+            break;
+        }
+        let next_total = sat_add_u32(total_cost, cost);
+        if (next_total == INF) {
+            ok = 0u;
+            break;
+        }
+        total_cost = next_total;
+        cur_state = nxt;
+    }
+
+    if (ok == 0u || (state_flags[cur_state] & STATE_GOAL_BIT) == 0u) {
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, cur_state);
+        return;
+    }
+
+    let weighted_dl = sat_mul_u32(meta.dl_bits, params.mdl_weight);
+    let levin_mdl_score = sat_add_u32(weighted_dl, total_cost);
+    if (levin_mdl_score == INF) {
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, cur_state);
+        return;
+    }
+
+    out_results[cid] = CandidateEvalOut(1u, total_cost, levin_mdl_score, cur_state);
+}
+"#;
+
+/// Canonical list of all six WGSL 1.0 compute shaders paired with their names.
+pub const ALL_WGSL_SHADERS: [(&str, &str); 6] = [
     ("TROPICAL_LINF_MONUS_WGSL", TROPICAL_LINF_MONUS_WGSL),
     ("BELLMAN_ATOMIC_MIN_WGSL", BELLMAN_ATOMIC_MIN_WGSL),
     ("SPARSE_SPOHN_BELIEF_WGSL", SPARSE_SPOHN_BELIEF_WGSL),
     ("PARETO_BITMASK_FRONTIER_WGSL", PARETO_BITMASK_FRONTIER_WGSL),
     ("QUOTIENT_TREE_EVAL_WGSL", QUOTIENT_TREE_EVAL_WGSL),
+    ("SPECIALIST_EVAL_MDL_WGSL", SPECIALIST_EVAL_MDL_WGSL),
 ];
 
 /// Result of statically auditing a WGSL 1.0 compute shader module.

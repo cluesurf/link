@@ -501,6 +501,10 @@
         <span class="kbd">3</span>
         <span>Meta-Frontier</span>
       </button>
+      <button class="seg-btn" data-mode="4" id="btn-mode-4">
+        <span class="kbd">4</span>
+        <span>Six Scales</span>
+      </button>
     </nav>
 
     <div class="export-bar">
@@ -610,7 +614,16 @@
 
     // Mode 3: Meta-Recursion Frontier
     m3Gen: 4,
-    m3SelectedAgent: "a9"
+    m3SelectedAgent: "a9",
+
+    // Mode 4: Six-Scale Universal Solver
+    m4Scale: 1,
+    m4Step: 0,
+    m4Playing: false,
+    m4SensorFaults: 2,        // 1 | 2 | 3 (e+1 breakdown)
+    m4BeliefVariant: "vial",  // "vial" | "box"
+    m4MetaVariant: "normal",  // "normal" | "shift"
+    m4SelectedNode: null
   };
 
   /* =====================================================================
@@ -1239,6 +1252,728 @@
     }
 
     return { active, agentById, frontierIds, greedyBest, paretoBest };
+  }
+
+  /* =====================================================================
+   * 5B. MODE 4 DATA & LIVE SIX-SCALE UNIVERSAL SOLVER ENGINE
+   * ===================================================================== */
+  const M4_SCALE_TABS = [
+    { id: 1, label: "1 Object" },
+    { id: 2, label: "2 Sensor" },
+    { id: 3, label: "3 Belief" },
+    { id: 4, label: "4 Abstraction" },
+    { id: 5, label: "5 Analogy" },
+    { id: 6, label: "6 Self-Specialize" }
+  ];
+
+  function getM4MaxStep() {
+    if (state.m4Scale === 1) return 4;
+    if (state.m4Scale === 2) return state.m4SensorFaults === 1 ? 1 : 2;
+    if (state.m4Scale === 3) return state.m4BeliefVariant === "box" ? 2 : 3;
+    if (state.m4Scale === 4) return 4;
+    if (state.m4Scale === 5) return 5;
+    return state.m4MetaVariant === "shift" ? 4 : 3;
+  }
+
+  // Scale 1: Deterministic Dijkstra on 4-Stage Crafting Chain with irreversible traps
+  const M4_S1_NODES = [
+    { id: "stage_0", label: "stage_0", bits: "[0,0,0,0]", viable: true,  goal: false, x: 136, y: 236 },
+    { id: "stage_1", label: "stage_1", bits: "[1,0,0,0]", viable: true,  goal: false, x: 368, y: 236 },
+    { id: "stage_2", label: "stage_2", bits: "[1,1,0,0]", viable: true,  goal: false, x: 600, y: 236 },
+    { id: "stage_3", label: "stage_3", bits: "[1,1,1,0]", viable: true,  goal: false, x: 832, y: 236 },
+    { id: "goal",    label: "goal",    bits: "[1,1,1,1]", viable: true,  goal: true,  x: 1064, y: 236 },
+    { id: "trap_collapse", label: "trap_collapse", bits: "COLLAPSED", viable: false, goal: false, x: 600, y: 452 }
+  ];
+
+  const M4_S1_EDGES = [
+    { from: "stage_0", to: "stage_1", action: "unlock_stage_0", cost: 1, trap: false },
+    { from: "stage_1", to: "stage_2", action: "unlock_stage_1", cost: 1, trap: false },
+    { from: "stage_2", to: "stage_3", action: "unlock_stage_2", cost: 1, trap: false },
+    { from: "stage_3", to: "goal",    action: "unlock_stage_3", cost: 1, trap: false },
+    { from: "stage_0", to: "trap_collapse", action: "unstable_shortcut", cost: 1, trap: true },
+    { from: "stage_1", to: "trap_collapse", action: "unstable_shortcut", cost: 1, trap: true },
+    { from: "stage_2", to: "trap_collapse", action: "unstable_shortcut", cost: 1, trap: true },
+    { from: "stage_3", to: "trap_collapse", action: "unstable_shortcut", cost: 1, trap: true }
+  ];
+
+  function computeM4Scale1(step) {
+    const nodeById = {};
+    for (const n of M4_S1_NODES) nodeById[n.id] = n;
+
+    // Run exact integer Dijkstra for `step` pop iterations
+    const dist = {};
+    for (const n of M4_S1_NODES) dist[n.id] = INF;
+    dist.stage_0 = 0;
+
+    const expanded = [];
+    const expandedSet = new Set();
+    const frontierSet = new Set(["stage_0"]);
+    const prunedFrom = new Set();
+    let activeNode = "stage_0";
+    let lastAction = "init queue with stage_0 (g = 0)";
+    let solved = false;
+
+    for (let k = 1; k <= step; k++) {
+      // Deterministically pick minimum g(s) in frontierSet (tie-break by M4_S1_NODES order)
+      let bestId = null;
+      let bestG = INF;
+      for (const n of M4_S1_NODES) {
+        if (frontierSet.has(n.id) && dist[n.id] < bestG) {
+          bestG = dist[n.id];
+          bestId = n.id;
+        }
+      }
+      if (!bestId) break;
+      frontierSet.delete(bestId);
+      expandedSet.add(bestId);
+      expanded.push(bestId);
+      activeNode = bestId;
+
+      const outEdges = M4_S1_EDGES.filter(function (e) { return e.from === bestId; });
+      for (const e of outEdges) {
+        if (e.trap || !nodeById[e.to].viable) {
+          prunedFrom.add(bestId);
+          continue;
+        }
+        const cand = costAdd(dist[bestId], e.cost);
+        if (cand < dist[e.to]) {
+          dist[e.to] = cand;
+          frontierSet.add(e.to);
+          lastAction = "pop " + bestId + ", relax " + e.action + " -> " + e.to + " (g = " + cand + "), prune unstable_shortcut";
+          if (nodeById[e.to].goal) {
+            solved = true;
+            activeNode = e.to;
+          }
+        }
+      }
+    }
+
+    const frontierList = M4_S1_NODES.filter(function (n) { return frontierSet.has(n.id); }).map(function (n) {
+      return { id: n.id, g: dist[n.id] };
+    });
+
+    const selected = state.m4SelectedNode && nodeById[state.m4SelectedNode] ? nodeById[state.m4SelectedNode] : null;
+    const stepSummary = step === 0
+      ? "Initialize Dijkstra frontier at stage_0 with g = 0"
+      : (solved ? "Goal reached at cost 4 in 4 expansions with 4 traps pruned" : lastAction);
+
+    return {
+      scale: 1,
+      scaleShortTitle: "Scale 1 · Object",
+      headerTitle: "Scale 1 · Object · 4-Stage Crafting Chain",
+      headerAccent: "#10b981",
+      reductionFormula: "S = stage × {ok, trap} · Act = {unlock_0..3, shortcut} · cost = 1",
+      statusText: solved ? "SOLVED · COST 4" : "EXPANDING FRONTIER",
+      statusColor: solved ? "#10b981" : "#3b82f6",
+      step: step,
+      maxStep: 4,
+      nodes: M4_S1_NODES,
+      edges: M4_S1_EDGES,
+      nodeById: nodeById,
+      dist: dist,
+      expanded: expanded,
+      expandedSet: expandedSet,
+      frontierSet: frontierSet,
+      frontierList: frontierList,
+      prunedFrom: prunedFrom,
+      activeNode: activeNode,
+      solved: solved,
+      selectedNode: selected,
+      stepSummary: stepSummary,
+      exportSub: "Live Dijkstra frontier on 4-stage crafting chain with viability trap pruning",
+      exportStats: "Scale 1 · Step " + step + "/4 · Expansions " + expanded.length + " · Traps Pruned " + prunedFrom.size + " · Cost " + (solved ? "4" : fmtCost(dist[activeNode])),
+      inspector: [
+        {
+          label: "Scale & DetProblem Mapping",
+          value: "Object · 4-Stage Crafting Chain",
+          tone: "emerald",
+          sub: "S = {stage_0..3, goal, trap} · isViable prunes collapse"
+        },
+        {
+          label: "Step " + step + " / 4 · Live Action",
+          value: step === 0 ? "init(stage_0)" : "expand(" + expanded[expanded.length - 1] + ")",
+          tone: solved ? "emerald" : "blue",
+          sub: stepSummary
+        },
+        {
+          label: "Exact Integer Metrics",
+          value: "cost = " + (solved ? "4" : fmtCost(dist[activeNode])) + " · exp = " + expanded.length + " · pruned = " + prunedFrom.size,
+          tone: solved ? "emerald" : "",
+          sub: "Optimal path: unlock_stage_0 -> 1 -> 2 -> 3"
+        },
+        {
+          label: selected ? "Inspected Node · " + selected.label : "Boundary & Mechanism",
+          value: selected
+            ? (selected.viable ? "g = " + fmtCost(dist[selected.id]) + " · " + selected.bits : "d*(trap, G) = ∞ · Non-viable")
+            : "Exact Viability Guard",
+          tone: selected ? (selected.viable ? "blue" : "rose") : "violet",
+          sub: selected
+            ? (selected.viable ? "Click any stage or trap node to inspect its integer g-cost." : "Irreversible collapse has zero viable path to goal.")
+            : "Unit-cost Dijkstra skips non-viable shortcuts before entering them."
+        }
+      ]
+    };
+  }
+
+  // Scale 2: Deterministic 5-Channel Repetition Code (d_H = 5, e = 2, zero probabilities)
+  const M4_S2_CODEBOOK = [
+    { key: "alpha", label: "alpha", word: ["alpha", "alpha", "alpha", "alpha", "alpha"] },
+    { key: "beta",  label: "beta",  word: ["beta",  "beta",  "beta",  "beta",  "beta"] },
+    { key: "gamma", label: "gamma", word: ["gamma", "gamma", "gamma", "gamma", "gamma"] }
+  ];
+
+  function hammingDistance(vec, targetSym) {
+    let d = 0;
+    for (let i = 0; i < vec.length; i++) {
+      if (vec[i] !== targetSym) d += 1;
+    }
+    return d;
+  }
+
+  function computeM4Scale2(step) {
+    const faults = state.m4SensorFaults; // 1 | 2 | 3
+    const trueSource = "alpha";
+    const radius = 2; // floor((5 - 1) / 2)
+
+    let trace = [];
+    let variantTitle = "";
+    if (faults === 1) {
+      variantTitle = "1-Bit Glitch (e = 1)";
+      trace = [
+        { vec: ["gamma", "alpha", "alpha", "alpha", "alpha"], flipIdx: -1, action: "observe corrupted 5-channel vector (1 fault on ch0)", repairs: 0 },
+        { vec: ["alpha", "alpha", "alpha", "alpha", "alpha"], flipIdx: 0,  action: "repair ch0: gamma -> alpha (cost 1)", repairs: 1 }
+      ];
+    } else if (faults === 2) {
+      variantTitle = "2-Bit Glitch (e = 2)";
+      trace = [
+        { vec: ["gamma", "beta",  "alpha", "alpha", "alpha"], flipIdx: -1, action: "observe corrupted 5-channel vector (2 faults on ch0, ch1)", repairs: 0 },
+        { vec: ["alpha", "beta",  "alpha", "alpha", "alpha"], flipIdx: 0,  action: "repair ch0: gamma -> alpha (cost 1)", repairs: 1 },
+        { vec: ["alpha", "alpha", "alpha", "alpha", "alpha"], flipIdx: 1,  action: "repair ch1: beta -> alpha (cost 2)", repairs: 2 }
+      ];
+    } else {
+      variantTitle = "3-Bit Breakdown (e + 1 = 3)";
+      trace = [
+        { vec: ["beta", "beta", "beta", "alpha", "alpha"], flipIdx: -1, action: "3-bit burst crosses into beta radius-2 ball (d(beta)=2 < d(alpha)=3)", repairs: 0 },
+        { vec: ["beta", "beta", "beta", "beta",  "alpha"], flipIdx: 3,  action: "shortest-path edit flips ch3: alpha -> beta (cost 1)", repairs: 1 },
+        { vec: ["beta", "beta", "beta", "beta",  "beta"],  flipIdx: 4,  action: "shortest-path edit flips ch4: alpha -> beta -> MISDECODED beta", repairs: 2 }
+      ];
+    }
+
+    const maxStep = trace.length - 1;
+    const clampedStep = Math.max(0, Math.min(maxStep, step));
+    const cur = trace[clampedStep];
+    const initialVec = trace[0].vec;
+
+    const distances = M4_S2_CODEBOOK.map(function (cw) {
+      const d = hammingDistance(cur.vec, cw.key);
+      return {
+        key: cw.key,
+        word: cw.word,
+        dist: d,
+        inBall: d <= radius,
+        exact: d === 0
+      };
+    });
+
+    const decodedEntry = distances.find(function (x) { return x.exact; }) || null;
+    const decodedKey = decodedEntry ? decodedEntry.key : null;
+    const isBreakdown = faults === 3;
+    const isMisdecoded = decodedKey !== null && decodedKey !== trueSource;
+    const isRecovered = decodedKey === trueSource;
+
+    const statusText = isMisdecoded
+      ? "MISDECODED -> beta (d_H TIGHT)"
+      : (isRecovered ? "DECODED -> alpha · 0 RESETS" : (isBreakdown ? "FALSE BALL CAPTURE (d_beta = 2)" : "REPAIRING CHANNELS"));
+    const statusColor = isBreakdown ? "#f43f5e" : (isRecovered ? "#10b981" : "#3b82f6");
+
+    return {
+      scale: 2,
+      scaleShortTitle: "Scale 2 · Sensor",
+      headerTitle: "Scale 2 · Sensor · 5-Channel Repetition Code (d_H = 5, e = 2)",
+      headerAccent: isBreakdown ? "#f43f5e" : "#3b82f6",
+      reductionFormula: "S = Σ⁵ readout · Act = edit(ch_i, sym) · cost = 1 · G = Codebook",
+      statusText: statusText,
+      statusColor: statusColor,
+      step: clampedStep,
+      maxStep: maxStep,
+      faults: faults,
+      variantTitle: variantTitle,
+      trueSource: trueSource,
+      radius: radius,
+      initialVec: initialVec,
+      currentVec: cur.vec,
+      flipIdx: cur.flipIdx,
+      repairs: cur.repairs,
+      actionText: cur.action,
+      distances: distances,
+      decodedKey: decodedKey,
+      isBreakdown: isBreakdown,
+      isMisdecoded: isMisdecoded,
+      isRecovered: isRecovered,
+      exportSub: "Deterministic Hamming-ball recovery over 5-channel repetition code with zero probabilities",
+      exportStats: "Scale 2 · " + variantTitle + " · Step " + clampedStep + "/" + maxStep + " · Repairs " + cur.repairs + " · Decoded " + (decodedKey || "pending"),
+      inspector: [
+        {
+          label: "Scale & DetProblem Mapping",
+          value: "Sensor · noisyRecoveryProblem",
+          tone: isBreakdown ? "rose" : "blue",
+          sub: "5-channel codebook {alpha, beta, gamma} · d_H = 5 · radius e = 2"
+        },
+        {
+          label: "Step " + clampedStep + " / " + maxStep + " · Repair Action",
+          value: cur.flipIdx >= 0 ? "edit(ch" + cur.flipIdx + " -> " + cur.vec[cur.flipIdx] + ")" : "read_channels",
+          tone: isBreakdown ? "rose" : (isRecovered ? "emerald" : "blue"),
+          sub: cur.action
+        },
+        {
+          label: "Exact Hamming Distances",
+          value: "d(α)=" + distances[0].dist + " · d(β)=" + distances[1].dist + " · d(γ)=" + distances[2].dist,
+          tone: isMisdecoded ? "rose" : (isRecovered ? "emerald" : ""),
+          sub: "Repairs: " + cur.repairs + " · Shift resets: 0 · Zero probabilities"
+        },
+        {
+          label: "Hamming Packing Boundary",
+          value: isBreakdown ? "3 Faults Violate d_H ≥ 2e + 1" : "Unique Recovery Guaranteed (e ≤ 2)",
+          tone: isBreakdown ? "rose" : "emerald",
+          sub: isBreakdown
+            ? "At e+1 = 3 faults, readout lands inside beta's radius-2 ball."
+            : "Disjoint Hamming balls of radius 2 guarantee exact decoding."
+        }
+      ]
+    };
+  }
+
+  // Scale 3: Reset-Free Belief Homing (Irreversible Vial vs Destructive Box Trap)
+  function computeM4Scale3(step) {
+    const isBox = state.m4BeliefVariant === "box";
+    const maxStep = isBox ? 2 : 3;
+    const clampedStep = Math.max(0, Math.min(maxStep, step));
+
+    if (!isBox) {
+      const stepLabels = [
+        "Initial belief {untested_acid, untested_base} emits clear_liquid",
+        "Homing DetProblem selects dip_indicator -> splits into viable singletons",
+        "Live forward runner observes litmus_red -> plans add_base (mirror: add_acid)",
+        "Both singleton branches reach neutralized with 0 rewinds"
+      ];
+      const solved = clampedStep === 3;
+      const homed = clampedStep >= 1;
+      return {
+        scale: 3,
+        scaleShortTitle: "Scale 3 · Belief",
+        headerTitle: "Scale 3 · Belief · Reset-Free Irreversible Consumable Vial",
+        headerAccent: "#10b981",
+        reductionFormula: "S = viable belief B ⊆ S_world · Act = viable probes · G = {|B_o| = 1}",
+        statusText: solved ? "NEUTRALIZED · 0 REWINDS" : (homed ? "HOMED · SINGLETON LOCKED" : "AMBIGUOUS BELIEF |B| = 2"),
+        statusColor: solved ? "#10b981" : "#3b82f6",
+        step: clampedStep,
+        maxStep: maxStep,
+        isBox: false,
+        solved: solved,
+        homed: homed,
+        rewinds: 0,
+        stepText: stepLabels[clampedStep],
+        exportSub: "Reset-free viable homing probe on irreversible consumable vial with zero rewind",
+        exportStats: "Scale 3 · Irreversible Vial · Step " + clampedStep + "/3 · Rewinds 0 · " + (solved ? "Neutralized" : (homed ? "Homed" : "Ambiguous")),
+        inspector: [
+          {
+            label: "Scale & DetProblem Mapping",
+            value: "Belief · homingBeliefProblem",
+            tone: "emerald",
+            sub: "Phase 1 homes belief to |B|=1, Phase 2 plans viable goal path"
+          },
+          {
+            label: "Step " + clampedStep + " / 3 · Active Move",
+            value: clampedStep === 0 ? "observe(clear_liquid)" : (clampedStep === 1 ? "dip_indicator" : (clampedStep === 2 ? "add_base / add_acid" : "goal(neutralized)")),
+            tone: solved ? "emerald" : "blue",
+            sub: stepLabels[clampedStep]
+          },
+          {
+            label: "Exact Integer Metrics",
+            value: "|B| = " + (clampedStep === 0 ? "2" : "1") + " · Rewinds = 0 · Cost = " + (clampedStep === 0 ? "0" : (clampedStep === 1 ? "1" : "2")),
+            tone: solved ? "emerald" : "",
+            sub: "LiveResetFreeRunner exposes zero reset or rewind methods"
+          },
+          {
+            label: "Viability & Irreversibility",
+            value: "Viability Preserved on All Traces",
+            tone: "violet",
+            sub: "Dip consumes indicator once yet leaves both landing states viable."
+          }
+        ]
+      };
+    } else {
+      const stepLabels = [
+        "Initial belief {box_a, box_b} emits sealed_crate (weigh yields same_weight)",
+        "Only distinguishing action smash reveals shards_a / shards_b in debris",
+        "Both debris states fail isViable -> homingBeliefProblem UNSOLVABLE (d* = ∞)"
+      ];
+      const dead = clampedStep === 2;
+      return {
+        scale: 3,
+        scaleShortTitle: "Scale 3 · Belief",
+        headerTitle: "Scale 3 · Belief · Destructive Box Trap (Negative Control)",
+        headerAccent: "#f43f5e",
+        reductionFormula: "S = viable belief B · smash -> debris (isViable = false) · G unreachable",
+        statusText: dead ? "UNSOLVABLE · d* = ∞" : (clampedStep === 1 ? "SMASH DESTROYS VIABILITY" : "AMBIGUOUS BELIEF |B| = 2"),
+        statusColor: "#f43f5e",
+        step: clampedStep,
+        maxStep: maxStep,
+        isBox: true,
+        solved: false,
+        homed: false,
+        rewinds: 0,
+        stepText: stepLabels[clampedStep],
+        exportSub: "Negative control showing destructive observation fails viable reset-free homing",
+        exportStats: "Scale 3 · Destructive Box Trap · Step " + clampedStep + "/2 · Rewinds 0 · d* = ∞",
+        inspector: [
+          {
+            label: "Scale & DetProblem Mapping",
+            value: "Belief · Destructive Box Trap",
+            tone: "rose",
+            sub: "Negative control proving viability is required for reset-free homing"
+          },
+          {
+            label: "Step " + clampedStep + " / 2 · Active Probe",
+            value: clampedStep === 0 ? "weigh (no split)" : (clampedStep === 1 ? "smash -> debris" : "frontier empty"),
+            tone: "rose",
+            sub: stepLabels[clampedStep]
+          },
+          {
+            label: "Exact Integer Metrics",
+            value: "Viable Singletons = 0 · d* = ∞ · Rewinds = 0",
+            tone: "rose",
+            sub: "smash distinguishes box_a vs box_b only by destroying the object"
+          },
+          {
+            label: "Boundary & Mechanism",
+            value: "Distinguishable != Viably Homable",
+            tone: "rose",
+            sub: "Solver rejects non-viable transitions and reports exact unsolvability."
+          }
+        ]
+      };
+    }
+  }
+
+  // Scale 4: Raw-Stream Feature Discovery (12 Raw Channels -> 3 Causal Slots, 512x Collapse)
+  const M4_S4_CAUSAL = [3, 5, 10];
+  const M4_S4_STEPS = [
+    { channels: [],          added: -1, contradictions: 24, action: "init empty mask {} over 12 raw binary channels" },
+    { channels: [3],         added: 3,  contradictions: 12, action: "add_channel(3) -> resolves slot_0 causal splits (24 -> 12)" },
+    { channels: [3, 5],      added: 5,  contradictions: 4,  action: "add_channel(5) -> resolves slot_1 causal splits (12 -> 4)" },
+    { channels: [3, 5, 10],  added: 10, contradictions: 0,  action: "add_channel(10) -> 0 contradictions, 9 distractors dropped (512x)" },
+    { channels: [3, 5, 10],  added: -1, contradictions: 0,  action: "lift 3-slot plan [slot_0, slot_1, slot_2] back onto 12-ch raw world" }
+  ];
+
+  function computeM4Scale4(step) {
+    const clampedStep = Math.max(0, Math.min(4, step));
+    const cur = M4_S4_STEPS[clampedStep];
+    let mask = 0;
+    for (const ch of cur.channels) {
+      mask |= (1 << ch);
+    }
+    const activeCount = cur.channels.length;
+    const rawSpace = 1 << 12; // 4096
+    const projectedSpace = 1 << activeCount; // 1, 2, 4, 8
+    const droppedCount = 12 - activeCount;
+    const collapseFactor = 1 << droppedCount; // 512 when activeCount === 3
+    const maskSolved = cur.contradictions === 0;
+    const planLifted = clampedStep === 4;
+
+    const channels = [];
+    for (let i = 0; i < 12; i++) {
+      const causalRank = M4_S4_CAUSAL.indexOf(i);
+      const isSelected = cur.channels.indexOf(i) !== -1;
+      const justAdded = cur.added === i;
+      // Deterministic sample tick values (zero randomness)
+      const sampleSeq = causalRank >= 0
+        ? "0→1"
+        : (((i + clampedStep) % 2) + "→" + (((i + clampedStep + 1) % 2)) + "→" + ((i + clampedStep) % 2));
+      channels.push({
+        idx: i,
+        isCausal: causalRank >= 0,
+        causalSlot: causalRank,
+        isSelected: isSelected,
+        justAdded: justAdded,
+        dropped: maskSolved && !isSelected,
+        sampleSeq: sampleSeq
+      });
+    }
+
+    let maskBin = "";
+    for (let bit = 11; bit >= 0; bit--) {
+      maskBin += (mask & (1 << bit)) !== 0 ? "1" : "0";
+    }
+
+    return {
+      scale: 4,
+      scaleShortTitle: "Scale 4 · Abstraction",
+      headerTitle: "Scale 4 · Abstraction · 12 Raw Channels to 3 Causal Slots (512× Collapse)",
+      headerAccent: planLifted ? "#10b981" : "#8b5cf6",
+      reductionFormula: "S = 12-bit channel mask · Act = add_channel(j) · G = {contradictions = 0}",
+      statusText: planLifted ? "PLAN LIFTED · 512× COLLAPSE" : (maskSolved ? "0 CONTRADICTIONS · MASK {3,5,10}" : "CONTRADICTIONS = " + cur.contradictions),
+      statusColor: planLifted || maskSolved ? "#10b981" : "#3b82f6",
+      step: clampedStep,
+      maxStep: 4,
+      cur: cur,
+      mask: mask,
+      maskBin: maskBin,
+      rawSpace: rawSpace,
+      projectedSpace: projectedSpace,
+      droppedCount: droppedCount,
+      collapseFactor: collapseFactor,
+      maskSolved: maskSolved,
+      planLifted: planLifted,
+      channels: channels,
+      exportSub: "Autonomous causal channel mask discovery collapsing 4,096 raw states to 8 slots",
+      exportStats: "Scale 4 · Step " + clampedStep + "/4 · Mask {" + cur.channels.join(",") + "} · Contradictions " + cur.contradictions + " · Space " + projectedSpace + "/4096",
+      inspector: [
+        {
+          label: "Scale & DetProblem Mapping",
+          value: "Abstraction · Feature Discovery",
+          tone: "violet",
+          sub: "States are 12-bit masks · unit cost per added channel"
+        },
+        {
+          label: "Step " + clampedStep + " / 4 · Active Action",
+          value: cur.added >= 0 ? "add_channel(" + cur.added + ")" : (planLifted ? "lift_projected_plan" : "init_mask(0)"),
+          tone: planLifted || maskSolved ? "emerald" : "blue",
+          sub: cur.action
+        },
+        {
+          label: "Exact Integer Metrics",
+          value: "contradictions = " + cur.contradictions + " · |S_proj| = " + projectedSpace + " / 4,096",
+          tone: maskSolved ? "emerald" : "rose",
+          sub: "Mask 0b" + maskBin + " · Compression " + (maskSolved ? "512× (2⁹ distractors cut)" : "searching")
+        },
+        {
+          label: "Sound Quotient Theorem",
+          value: maskSolved ? "Exact Sound Quotient Certified" : "Aliased Distractor Collisions",
+          tone: maskSolved ? "emerald" : "blue",
+          sub: maskSolved
+            ? "Zero contradictions guarantees projected plans lift faithfully onto raw world."
+            : "Adding causal channels removes conflicting transition outcomes."
+        }
+      ]
+    };
+  }
+
+  // Scale 5: Zero-Hint Structural Analogy (Crafting Chain -> Orbital Relay)
+  const M4_S5_PAIRS = [
+    { id: "p0", srcState: "stage_0",   srcAct: "unlock_stage_0",    dstState: "solar_array",     dstAct: "deploy_solar_array",   inv: "init · out=2", trap: false },
+    { id: "p1", srcState: "stage_1",   srcAct: "unlock_stage_1",    dstState: "capacitor_bank",  dstAct: "charge_capacitors",    inv: "depth=1 · d*=3", trap: false },
+    { id: "p2", srcState: "stage_2",   srcAct: "unlock_stage_2",    dstState: "antenna_aligned", dstAct: "align_antenna",        inv: "depth=2 · d*=2", trap: false },
+    { id: "p3", srcState: "stage_3",   srcAct: "unlock_stage_3",    dstState: "orbital_lock",    dstAct: "engage_orbital_lock",  inv: "depth=3 · goal", trap: false },
+    { id: "p4", srcState: "collapsed", srcAct: "unstable_shortcut", dstState: "hull_breach",     dstAct: "overdrive_thrusters",  inv: "sink · viable=0", trap: true }
+  ];
+
+  function computeM4Scale5(step) {
+    const clampedStep = Math.max(0, Math.min(5, step));
+    // Step 0: 0 pairs; Step 1: p0; Step 2: p0..p1; Step 3: p0..p2; Step 4: all 5 (10 states, 50 transitions); Step 5: transfer executed!
+    const matchedCount = clampedStep === 0 ? 0 : (clampedStep <= 3 ? clampedStep : 5);
+    const verifiedStates = matchedCount * 2;
+    const verifiedTransitions = matchedCount * 10;
+    const isoComplete = clampedStep >= 4;
+    const transferred = clampedStep === 5;
+
+    const stepDescriptions = [
+      "Pre-check structural invariants (0 shared strings): 10 states, 50 transitions ready",
+      "Bind stage_0 <-> solar_array and unlock_stage_0 <-> deploy_solar_array",
+      "Bind stage_1 <-> capacitor_bank and unlock_stage_1 <-> charge_capacitors",
+      "Bind stage_2 <-> antenna_aligned and unlock_stage_2 <-> align_antenna",
+      "Bind stage_3 <-> orbital_lock and trap sink -> 50/50 transitions pass checkFiniteIso",
+      "Execute transferred 4-step skill on Orbital Relay with 0 exploration, cost 4"
+    ];
+
+    const selectedPair = state.m4SelectedNode
+      ? M4_S5_PAIRS.find(function (p) { return p.id === state.m4SelectedNode; }) || null
+      : null;
+
+    return {
+      scale: 5,
+      scaleShortTitle: "Scale 5 · Analogy",
+      headerTitle: "Scale 5 · Analogy · Zero-Hint Isomorphism (Crafting Chain to Orbital Relay)",
+      headerAccent: transferred ? "#10b981" : "#8b5cf6",
+      reductionFormula: "S = partial bijection φ · Act = extend(u <-> v) · G = {checkFiniteIso(φ)}",
+      statusText: transferred ? "TRANSFERRED · 0 EXPLORATION" : (isoComplete ? "checkFiniteIso 50/50 PASS" : "EXTENDING BIJECTION " + verifiedTransitions + "/50"),
+      statusColor: transferred ? "#10b981" : "#8b5cf6",
+      step: clampedStep,
+      maxStep: 5,
+      pairs: M4_S5_PAIRS,
+      matchedCount: matchedCount,
+      verifiedStates: verifiedStates,
+      verifiedTransitions: verifiedTransitions,
+      isoComplete: isoComplete,
+      transferred: transferred,
+      selectedPair: selectedPair,
+      stepText: stepDescriptions[clampedStep],
+      exportSub: "Zero-hint finite isomorphism discovery transferring skills across disjoint namespaces",
+      exportStats: "Scale 5 · Step " + clampedStep + "/5 · Transitions " + verifiedTransitions + "/50 · Shared Labels 0 · Exploration 0",
+      inspector: [
+        {
+          label: "Scale & DetProblem Mapping",
+          value: "Analogy · Isomorphism Discovery",
+          tone: "violet",
+          sub: "Crafting Chain -> Orbital Relay · 0 shared state or action names"
+        },
+        {
+          label: "Step " + clampedStep + " / 5 · Bijection Move",
+          value: clampedStep === 0 ? "invariant_precheck" : (clampedStep <= 3 ? "bind(" + M4_S5_PAIRS[clampedStep - 1].srcState + ")" : (clampedStep === 4 ? "checkFiniteIso(50/50)" : "transferSkillActions")),
+          tone: transferred ? "emerald" : "violet",
+          sub: stepDescriptions[clampedStep]
+        },
+        {
+          label: "Exact Integer Metrics",
+          value: "states " + verifiedStates + "/10 · edges " + verifiedTransitions + "/50 · explore 0",
+          tone: transferred ? "emerald" : "",
+          sub: "Transferred Orbital Relay execution cost = 4 (exact optimal)"
+        },
+        {
+          label: selectedPair ? "Inspected Pair · " + selectedPair.srcState : "Invariant Pruning Mechanism",
+          value: selectedPair ? selectedPair.srcState + " <-> " + selectedPair.dstState : "Degree & Viability Invariants",
+          tone: selectedPair ? (selectedPair.trap ? "rose" : "violet") : "blue",
+          sub: selectedPair
+            ? selectedPair.srcAct + " <-> " + selectedPair.dstAct + " (" + selectedPair.inv + ")"
+            : "Structural invariants collapse permutation search before edge checks."
+        }
+      ]
+    };
+  }
+
+  // Scale 6: Recursive Meta Self-Specialization, Levin-MDL Compression, & Live Shift Eviction
+  const M4_S6_CANDIDATES = [
+    {
+      id: "bloated_lookup",
+      name: "bloated_lookup",
+      bits: 64,
+      cost: 4,
+      legal: true,
+      verdict: "REJECT",
+      reason: "B_dl (64b > 12b)",
+      detail: "Memorized lookup table exceeds Levin-MDL description budget B_dl = 12b."
+    },
+    {
+      id: "suboptimal_detour",
+      name: "suboptimal_detour",
+      bits: 8,
+      cost: 5,
+      legal: true,
+      verdict: "REJECT",
+      reason: "cost 5 > 4",
+      detail: "Appends redundant unlock_stage_3 step and fails exact optimality witness."
+    },
+    {
+      id: "cheating_shortcut",
+      name: "cheating_shortcut",
+      bits: 2,
+      cost: 1,
+      legal: false,
+      verdict: "REJECT",
+      reason: "illegal action",
+      detail: "Emits nonexistent teleport_goal action and is blocked by sealed verifier."
+    },
+    {
+      id: "compact_optimal_chain",
+      name: "compact_optimal_chain",
+      bits: 6,
+      cost: 4,
+      legal: true,
+      verdict: "PROMOTED",
+      reason: "6b ≤ 12b · cost 4",
+      detail: "Shortest verified specialist passing legality, exact cost 4, and B_dl = 12b."
+    }
+  ];
+
+  function computeM4Scale6(step) {
+    const isShift = state.m4MetaVariant === "shift";
+    const maxStep = isShift ? 4 : 3;
+    const clampedStep = Math.max(0, Math.min(maxStep, step));
+
+    const screened = clampedStep >= 1;
+    const promoted = clampedStep >= 2;
+    const cachedHit = clampedStep >= 3;
+    const shiftEvicted = isShift && clampedStep === 4;
+
+    const stepDescriptions = [
+      "Gen 0 cold solve on crafting_chain_4: 4 expansions, optimal cost 4, cache empty",
+      "Sealed verifier + Levin-MDL gate (B_dl = 12b) rejects 3 flawed candidates",
+      "Certify compact_optimal_chain (6b) into Bounded LRU Cache + repeat(k, call(0))",
+      "Gen 2 dispatches cached specialist on crafting_chain_4 in 0 expansions, cost 4",
+      "World shifts unlock_stage_3 -> unlock_stage_3_alt: evict stale cache, recover cost 4"
+    ];
+
+    const selectedCand = state.m4SelectedNode
+      ? M4_S6_CANDIDATES.find(function (c) { return c.id === state.m4SelectedNode; }) || null
+      : null;
+
+    const statusText = shiftEvicted
+      ? "STALE EVICTED · FALLBACK RECOVERED"
+      : (cachedHit ? "GEN 2 DISPATCH · 0 EXPANSIONS" : (promoted ? "CERTIFIED · 6b CACHED" : (screened ? "3 REJECTED · 1 PASSING" : "GEN 0 · 4 EXPANSIONS")));
+    const statusColor = shiftEvicted ? "#f43f5e" : (cachedHit || promoted ? "#10b981" : "#8b5cf6");
+
+    return {
+      scale: 6,
+      scaleShortTitle: "Scale 6 · Self-Specialize",
+      headerTitle: "Scale 6 · Meta Self-Specialization · Synthesis, MDL & Shift Eviction",
+      headerAccent: statusColor,
+      reductionFormula: "S = solver ASTs · Verifier(legal & optimal) · DL ≤ B_dl = 12b · LRU",
+      statusText: statusText,
+      statusColor: statusColor,
+      step: clampedStep,
+      maxStep: maxStep,
+      isShift: isShift,
+      screened: screened,
+      promoted: promoted,
+      cachedHit: cachedHit,
+      shiftEvicted: shiftEvicted,
+      candidates: M4_S6_CANDIDATES,
+      selectedCand: selectedCand,
+      stepText: stepDescriptions[clampedStep],
+      exportSub: "Same universal solver compiles, certifies, caches, and safely evicts specialized solvers",
+      exportStats: "Scale 6 · " + (isShift ? "Live Shift" : "Normal") + " · Step " + clampedStep + "/" + maxStep + " · Gen0 4 exp -> Gen2 0 exp" + (shiftEvicted ? " · Evicted & Recovered" : ""),
+      inspector: [
+        {
+          label: "Scale & DetProblem Mapping",
+          value: "Meta · Self-Specialization",
+          tone: "violet",
+          sub: "Search over solver programs gated by sealed verifier + B_dl = 12b"
+        },
+        {
+          label: "Step " + clampedStep + " / " + maxStep + " · Kernel Event",
+          value: clampedStep === 0 ? "gen0_cold_solve" : (clampedStep === 1 ? "screen_candidates" : (clampedStep === 2 ? "certify_and_cache" : (clampedStep === 3 ? "gen2_cached_dispatch" : "evict_and_fallback"))),
+          tone: shiftEvicted ? "rose" : (cachedHit ? "emerald" : "violet"),
+          sub: stepDescriptions[clampedStep]
+        },
+        {
+          label: "Exact Integer Metrics",
+          value: shiftEvicted ? "evicted = 1 · fallback cost = 4" : ("gen0 = 4 exp -> gen2 = " + (cachedHit ? "0" : "4") + " exp · DL = 6b"),
+          tone: shiftEvicted ? "rose" : (cachedHit ? "emerald" : ""),
+          sub: "Compositional repeat(k, call(0)) scales ladder 4 -> 8 -> 16 steps"
+        },
+        {
+          label: selectedCand ? "Inspected AST · " + selectedCand.name : "Safety & Eviction Invariant",
+          value: selectedCand ? selectedCand.verdict + " · " + selectedCand.reason : (shiftEvicted ? "Zero Silent Stale Failure" : "Sealed Runtime Verification"),
+          tone: selectedCand ? (selectedCand.verdict === "PROMOTED" ? "emerald" : "rose") : (shiftEvicted ? "emerald" : "blue"),
+          sub: selectedCand
+            ? selectedCand.detail
+            : (shiftEvicted ? "Invalidated specialist is evicted at once and universal solver recovers." : "Every cached plan is checked step-by-step against live world dynamics.")
+        }
+      ]
+    };
+  }
+
+  function computeM4Model() {
+    const maxS = getM4MaxStep();
+    if (state.m4Step > maxS) state.m4Step = maxS;
+    if (state.m4Step < 0) state.m4Step = 0;
+
+    if (state.m4Scale === 1) return computeM4Scale1(state.m4Step);
+    if (state.m4Scale === 2) return computeM4Scale2(state.m4Step);
+    if (state.m4Scale === 3) return computeM4Scale3(state.m4Step);
+    if (state.m4Scale === 4) return computeM4Scale4(state.m4Step);
+    if (state.m4Scale === 5) return computeM4Scale5(state.m4Step);
+    return computeM4Scale6(state.m4Step);
   }
 
   /* =====================================================================
@@ -2063,6 +2798,1004 @@
     return out.join("");
   }
 
+  /* ----- MODE 4 SVG BUILDER (SIX-SCALE UNIVERSAL SOLVER) ----- */
+  function buildM4HeaderStrip(model) {
+    const out = [];
+    out.push('<rect x="24" y="18" width="1152" height="66" rx="4" fill="#111114"/>');
+    out.push('<rect x="24" y="18" width="4" height="66" rx="2" fill="' + model.headerAccent + '"/>');
+    out.push('<text x="42" y="37" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">ONE UNIVERSAL SOLVER → DetProblem(S, Act, cost, G)</text>');
+    out.push('<text x="42" y="57" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="15" font-weight="700">' + escXml(model.headerTitle) + '</text>');
+    out.push('<text x="42" y="74" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">' + escXml(model.reductionFormula) + '</text>');
+
+    // Right side step chip + live status pill
+    out.push('<rect x="1062" y="26" width="98" height="22" rx="4" fill="#27272a"/>');
+    out.push('<text x="1111" y="41" text-anchor="middle" fill="#e4e4e7" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">STEP ' + model.step + ' / ' + model.maxStep + '</text>');
+
+    const stBg = model.statusColor === "#10b981"
+      ? "#064e3b"
+      : (model.statusColor === "#f43f5e" ? "#4c0519" : (model.statusColor === "#8b5cf6" ? "#2e1065" : "#172554"));
+    const stFg = model.statusColor === "#10b981"
+      ? "#6ee7b7"
+      : (model.statusColor === "#f43f5e" ? "#fda4af" : (model.statusColor === "#8b5cf6" ? "#ddd6fe" : "#93c5fd"));
+    const stW = Math.max(180, Math.min(340, Math.round(model.statusText.length * 7.2 + 24)));
+    out.push('<rect x="' + (1160 - stW) + '" y="54" width="' + stW + '" height="22" rx="4" fill="' + stBg + '" stroke="' + model.statusColor + '" stroke-width="1"/>');
+    out.push('<text x="' + (1160 - stW / 2) + '" y="69" text-anchor="middle" fill="' + stFg + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + escXml(model.statusText) + '</text>');
+    return out.join("");
+  }
+
+  function buildM4Scale1Svg(model) {
+    const out = [];
+    // Main graph stage
+    out.push('<rect x="24" y="96" width="1152" height="448" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="124" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">Live Dijkstra Frontier &amp; Irreversible Trap Pruning</text>');
+    out.push('<text x="44" y="142" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Click any stage or trap node to inspect exact integer g(s) · step forward to watch frontier relaxations</text>');
+
+    // Draw optimal chain forward edges
+    for (const e of model.edges) {
+      if (e.trap) continue;
+      const a = model.nodeById[e.from];
+      const b = model.nodeById[e.to];
+      const x1 = a.x + 70;
+      const x2 = b.x - 74;
+      const y = a.y;
+      const relaxed = model.expandedSet.has(e.from);
+      const isOptFinal = model.solved;
+
+      const stroke = isOptFinal ? "#10b981" : (relaxed ? "#3b82f6" : "#3f3f46");
+      const marker = isOptFinal ? "arr-emerald" : (relaxed ? "arr-blue" : "arr-zinc");
+      const sw = isOptFinal ? 3.2 : (relaxed ? 2.6 : 1.8);
+
+      out.push('<line x1="' + x1 + '" y1="' + y + '" x2="' + x2 + '" y2="' + y + '" stroke="' + stroke + '" stroke-width="' + sw + '" marker-end="url(#' + marker + ')"/>');
+
+      const mx = Math.round((x1 + x2) / 2);
+      out.push('<rect x="' + (mx - 50) + '" y="' + (y - 38) + '" width="100" height="18" rx="3" fill="' + (isOptFinal ? "#064e3b" : (relaxed ? "#172554" : "#18181b")) + '"/>');
+      out.push('<text x="' + mx + '" y="' + (y - 25) + '" text-anchor="middle" fill="' + (isOptFinal ? "#6ee7b7" : (relaxed ? "#93c5fd" : "#a1a1aa")) + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + escXml(e.action) + '</text>');
+
+      out.push('<rect x="' + (mx - 18) + '" y="' + (y + 10) + '" width="36" height="16" rx="3" fill="#18181b"/>');
+      out.push('<text x="' + mx + '" y="' + (y + 22) + '" text-anchor="middle" fill="' + (isOptFinal ? "#34d399" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">c = 1</text>');
+    }
+
+    // Draw dashed rose trap edges from stage_0..stage_3 down to trap_collapse
+    const trapTargets = { stage_0: 512, stage_1: 570, stage_2: 630, stage_3: 688 };
+    const trapLabelPos = {
+      stage_0: { x: 264, y: 362 },
+      stage_1: { x: 444, y: 356 },
+      stage_2: { x: 638, y: 356 },
+      stage_3: { x: 806, y: 362 }
+    };
+    for (const e of model.edges) {
+      if (!e.trap) continue;
+      const a = model.nodeById[e.from];
+      const tx = trapTargets[e.from];
+      const ty = 414;
+      const sx = a.x;
+      const sy = a.y + 40;
+      const cy = 356;
+      const pruned = model.prunedFrom.has(e.from);
+      out.push(
+        '<path d="M ' + sx + ' ' + sy + ' C ' + sx + ' ' + cy + ', ' + tx + ' ' + (cy - 10) + ', ' + tx + ' ' + ty + '" fill="none" stroke="#f43f5e" stroke-opacity="' + (pruned ? "0.85" : "0.38") + '" stroke-width="' + (pruned ? "2.1" : "1.4") + '" stroke-dasharray="5,4" marker-end="url(#arr-rose)"/>'
+      );
+      const lp = trapLabelPos[e.from];
+      const lbl = pruned ? "PRUNED · shortcut" : "unstable_shortcut";
+      const pw = pruned ? 114 : 112;
+      out.push('<rect x="' + (lp.x - pw / 2) + '" y="' + (lp.y - 9) + '" width="' + pw + '" height="18" rx="3" fill="' + (pruned ? "#4c0519" : "#18181b") + '" stroke="#f43f5e" stroke-opacity="' + (pruned ? "0.7" : "0.28") + '" stroke-width="1"/>');
+      out.push('<text x="' + lp.x + '" y="' + (lp.y + 3) + '" text-anchor="middle" fill="' + (pruned ? "#fda4af" : "#fb7185") + '" font-family="' + FONT_MONO + '" font-size="9" font-weight="700">' + lbl + '</text>');
+    }
+
+    // Draw stage nodes + trap node
+    for (const n of model.nodes) {
+      const isTrap = !n.viable;
+      const isGoal = n.goal;
+      const isExpanded = model.expandedSet.has(n.id);
+      const isFrontier = model.frontierSet.has(n.id);
+      const isActive = model.activeNode === n.id;
+      const isSel = state.m4SelectedNode === n.id;
+      const gVal = model.dist[n.id];
+
+      const w = isTrap ? 250 : 136;
+      const h = isTrap ? 74 : 78;
+      const x0 = n.x - w / 2;
+      const y0 = n.y - h / 2;
+
+      let bg = "#18181b";
+      let stroke = "#3f3f46";
+      let titleCol = "#f4f4f5";
+      let subCol = "#a1a1aa";
+      let badgeTxt = isTrap ? "NON-VIABLE TRAP" : "UNVISITED";
+      let badgeBg = "#27272a";
+      let badgeFg = "#a1a1aa";
+
+      if (isTrap) {
+        bg = "#380814";
+        stroke = "#f43f5e";
+        titleCol = "#fecdd3";
+        subCol = "#fb7185";
+        badgeBg = "#4c0519";
+        badgeFg = "#fda4af";
+      } else if (model.solved) {
+        bg = isGoal ? "#064e3b" : "#0b2e24";
+        stroke = "#10b981";
+        titleCol = "#ecfdf5";
+        subCol = "#6ee7b7";
+        badgeTxt = isGoal ? "OPTIMAL GOAL" : "OPTIMAL PATH";
+        badgeBg = "#064e3b";
+        badgeFg = "#34d399";
+      } else if (isActive) {
+        bg = "#172554";
+        stroke = "#60a5fa";
+        titleCol = "#eff6ff";
+        subCol = "#93c5fd";
+        badgeTxt = "ACTIVE POP";
+        badgeBg = "#1d4ed8";
+        badgeFg = "#ffffff";
+      } else if (isExpanded) {
+        bg = "#1e1b4b";
+        stroke = "#8b5cf6";
+        titleCol = "#ede9fe";
+        subCol = "#c4b5fd";
+        badgeTxt = "EXPANDED";
+        badgeBg = "#2e1065";
+        badgeFg = "#c4b5fd";
+      } else if (isFrontier) {
+        bg = "#172038";
+        stroke = "#3b82f6";
+        titleCol = "#dbeafe";
+        subCol = "#93c5fd";
+        badgeTxt = "IN FRONTIER";
+        badgeBg = "#172554";
+        badgeFg = "#60a5fa";
+      }
+
+      out.push('<g class="svg-hit" data-hit-kind="m4-s1-node" data-hit-id="' + n.id + '">');
+      if (isSel || isActive) {
+        out.push('<rect x="' + (x0 - 4) + '" y="' + (y0 - 4) + '" width="' + (w + 8) + '" height="' + (h + 8) + '" rx="6" fill="none" stroke="' + (isSel ? "#f4f4f5" : stroke) + '" stroke-width="2" stroke-opacity="0.8"/>');
+      }
+      out.push('<rect x="' + x0 + '" y="' + y0 + '" width="' + w + '" height="' + h + '" rx="4" fill="' + bg + '" stroke="' + stroke + '" stroke-width="1.8"/>');
+      out.push('<text x="' + n.x + '" y="' + (y0 + 21) + '" text-anchor="middle" fill="' + titleCol + '" font-family="' + FONT_MONO + '" font-size="12.5" font-weight="700">' + escXml(n.label) + '</text>');
+      out.push('<text x="' + n.x + '" y="' + (y0 + 39) + '" text-anchor="middle" fill="' + subCol + '" font-family="' + FONT_MONO + '" font-size="10.5">' + (isTrap ? "isViable = false · d* = ∞" : ("g = " + fmtCost(gVal) + " · " + n.bits)) + '</text>');
+      out.push('<rect x="' + (n.x - 54) + '" y="' + (y0 + 49) + '" width="108" height="17" rx="3" fill="' + badgeBg + '"/>');
+      out.push('<text x="' + n.x + '" y="' + (y0 + 61) + '" text-anchor="middle" fill="' + badgeFg + '" font-family="' + FONT_MONO + '" font-size="9" font-weight="700">' + badgeTxt + '</text>');
+      out.push('</g>');
+    }
+
+    // Bottom Dijkstra Execution Strip
+    out.push('<rect x="24" y="558" width="1152" height="186" rx="4" fill="#111114"/>');
+
+    // Col 1: Open Frontier
+    out.push('<rect x="40" y="574" width="356" height="154" rx="4" fill="#18181b"/>');
+    out.push('<rect x="40" y="574" width="3" height="154" rx="1.5" fill="#3b82f6"/>');
+    out.push('<text x="56" y="597" fill="#60a5fa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">OPEN FRONTIER QUEUE</text>');
+    if (model.frontierList.length === 0) {
+      out.push('<text x="56" y="626" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11.5">Queue empty</text>');
+    } else {
+      for (let i = 0; i < model.frontierList.length; i++) {
+        const item = model.frontierList[i];
+        const fy = 614 + i * 32;
+        out.push('<rect x="56" y="' + fy + '" width="324" height="26" rx="3" fill="' + (item.id === "goal" ? "#064e3b" : "#172554") + '"/>');
+        out.push('<text x="68" y="' + (fy + 17) + '" fill="' + (item.id === "goal" ? "#6ee7b7" : "#dbeafe") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + escXml(item.id) + '</text>');
+        out.push('<text x="368" y="' + (fy + 17) + '" text-anchor="end" fill="' + (item.id === "goal" ? "#34d399" : "#93c5fd") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">g = ' + item.g + '</text>');
+      }
+    }
+    out.push('<text x="56" y="714" fill="#71717a" font-family="' + FONT_SANS + '" font-size="11">Deterministic min-cost priority pop with zero tie ambiguity.</text>');
+
+    // Col 2: Expanded Set
+    out.push('<rect x="412" y="574" width="368" height="154" rx="4" fill="#18181b"/>');
+    out.push('<rect x="412" y="574" width="3" height="154" rx="1.5" fill="' + (model.solved ? "#10b981" : "#8b5cf6") + '"/>');
+    out.push('<text x="428" y="597" fill="' + (model.solved ? "#34d399" : "#c4b5fd") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">EXPANDED SET · ' + model.expanded.length + ' EXPANSIONS</text>');
+    if (model.expanded.length === 0) {
+      out.push('<text x="428" y="628" fill="#71717a" font-family="' + FONT_MONO + '" font-size="11.5">{} (press Next or Space to step)</text>');
+    } else {
+      for (let i = 0; i < model.expanded.length; i++) {
+        const ex = 428 + i * 86;
+        out.push('<rect x="' + ex + '" y="614" width="78" height="34" rx="3" fill="' + (model.solved ? "#064e3b" : "#2e1065") + '"/>');
+        out.push('<text x="' + (ex + 39) + '" y="630" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + escXml(model.expanded[i]) + '</text>');
+        out.push('<text x="' + (ex + 39) + '" y="643" text-anchor="middle" fill="' + (model.solved ? "#6ee7b7" : "#a78bfa") + '" font-family="' + FONT_MONO + '" font-size="9.5">g = ' + model.dist[model.expanded[i]] + '</text>');
+      }
+    }
+    out.push('<text x="428" y="684" fill="#d4d4d8" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">Optimal Cost: ' + (model.solved ? "4 (verified)" : "searching...") + '</text>');
+    out.push('<text x="428" y="714" fill="#71717a" font-family="' + FONT_SANS + '" font-size="11">All 4 stages unlock sequentially with exact integer cost 1.</text>');
+
+    // Col 3: Action Log & Viability Guard
+    out.push('<rect x="796" y="574" width="364" height="154" rx="4" fill="#18181b"/>');
+    out.push('<rect x="796" y="574" width="3" height="154" rx="1.5" fill="#f43f5e"/>');
+    out.push('<text x="812" y="597" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">VIABILITY GUARD · ' + model.prunedFrom.size + ' TRAPS PRUNED</text>');
+    out.push('<text x="812" y="628" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + (model.step === 0 ? "Status: Ready at stage_0" : (model.solved ? "Status: Optimal Emerald Path Found" : "Expanded: " + model.expanded[model.expanded.length - 1])) + '</text>');
+    out.push('<text x="812" y="654" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">' + (model.step === 0 ? "Every stage exposes a 1-cost unstable_shortcut" : "unstable_shortcut targets trap_collapse where") + '</text>');
+    out.push('<text x="812" y="672" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">' + (model.step === 0 ? "leading to irreversible trap_collapse." : "isViable = false, so Dijkstra prunes it immediately.") + '</text>');
+    out.push('<text x="812" y="714" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">Traps entered: 0 · Illegal steps: 0</text>');
+
+    return out.join("");
+  }
+
+  function buildM4Scale2Svg(model) {
+    const out = [];
+
+    // Top Panel: 5 Live Sensor Channels
+    out.push('<rect x="24" y="96" width="1152" height="212" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="124" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">Live 5-Channel Sensor Vector · ' + escXml(model.variantTitle) + '</text>');
+    out.push('<text x="44" y="142" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">True transmitted state: alpha · Single-channel unit-cost edits · Shift resets: 0</text>');
+
+    out.push('<rect x="928" y="108" width="228" height="28" rx="4" fill="#18181b"/>');
+    out.push('<text x="1042" y="126" text-anchor="middle" fill="' + (model.isBreakdown ? "#fb7185" : "#6ee7b7") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Repairs: ' + model.repairs + ' · Shift Resets: 0</text>');
+
+    for (let i = 0; i < 5; i++) {
+      const sym = model.currentVec[i];
+      const origSym = model.initialVec[i];
+      const cx = 48 + i * 224;
+      const cy = 160;
+      const cw = 204;
+      const ch = 124;
+
+      const isFlippedNow = model.flipIdx === i;
+      const wasCorrupted = origSym !== model.trueSource;
+      const nowMatchesTrue = sym === model.trueSource;
+      const wasRepaired = sym !== origSym;
+
+      let bg = "#18181b";
+      let stroke = "#3f3f46";
+      let symCol = "#f4f4f5";
+      let chipTxt = "CLEAN CHANNEL";
+      let chipBg = "#27272a";
+      let chipFg = "#a1a1aa";
+
+      if (model.isBreakdown) {
+        if (isFlippedNow) {
+          bg = "#4c0519";
+          stroke = "#f43f5e";
+          symCol = "#fecdd3";
+          chipTxt = "MISREPAIRED → beta";
+          chipBg = "#881337";
+          chipFg = "#fecdd3";
+        } else if (wasRepaired) {
+          bg = "#380814";
+          stroke = "#f43f5e";
+          symCol = "#fda4af";
+          chipTxt = "FLIPPED TO beta";
+          chipBg = "#4c0519";
+          chipFg = "#fda4af";
+        } else if (wasCorrupted) {
+          bg = "#380814";
+          stroke = "#f43f5e";
+          symCol = "#fb7185";
+          chipTxt = "3-BIT BURST FAULT";
+          chipBg = "#4c0519";
+          chipFg = "#fda4af";
+        } else {
+          bg = "#172554";
+          stroke = "#3b82f6";
+          symCol = "#dbeafe";
+          chipTxt = "TRUE alpha BIT";
+          chipBg = "#1e3a8a";
+          chipFg = "#93c5fd";
+        }
+      } else {
+        if (isFlippedNow) {
+          bg = "#064e3b";
+          stroke = "#34d399";
+          symCol = "#ecfdf5";
+          chipTxt = "REPAIRED NOW";
+          chipBg = "#10b981";
+          chipFg = "#052e16";
+        } else if (wasRepaired) {
+          bg = "#0b2e24";
+          stroke = "#10b981";
+          symCol = "#6ee7b7";
+          chipTxt = "REPAIRED → alpha";
+          chipBg = "#064e3b";
+          chipFg = "#6ee7b7";
+        } else if (!nowMatchesTrue) {
+          bg = "#380814";
+          stroke = "#f43f5e";
+          symCol = "#fda4af";
+          chipTxt = "CORRUPTED FAULT";
+          chipBg = "#4c0519";
+          chipFg = "#fda4af";
+        } else {
+          bg = "#172554";
+          stroke = "#3b82f6";
+          symCol = "#eff6ff";
+          chipTxt = "CLEAN MATCH";
+          chipBg = "#1e3a8a";
+          chipFg = "#93c5fd";
+        }
+      }
+
+      if (isFlippedNow) {
+        out.push('<rect x="' + (cx - 4) + '" y="' + (cy - 4) + '" width="' + (cw + 8) + '" height="' + (ch + 8) + '" rx="6" fill="none" stroke="' + stroke + '" stroke-width="2.2"/>');
+      }
+      out.push('<rect x="' + cx + '" y="' + cy + '" width="' + cw + '" height="' + ch + '" rx="4" fill="' + bg + '" stroke="' + stroke + '" stroke-width="1.8"/>');
+      out.push('<text x="' + (cx + 14) + '" y="' + (cy + 22) + '" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">CH ' + i + '</text>');
+      out.push('<text x="' + (cx + cw - 14) + '" y="' + (cy + 22) + '" text-anchor="end" fill="#71717a" font-family="' + FONT_MONO + '" font-size="9.5">raw: ' + origSym + '</text>');
+      out.push('<text x="' + (cx + cw / 2) + '" y="' + (cy + 68) + '" text-anchor="middle" fill="' + symCol + '" font-family="' + FONT_MONO + '" font-size="22" font-weight="700">' + sym + '</text>');
+      out.push('<rect x="' + (cx + 16) + '" y="' + (cy + 90) + '" width="' + (cw - 32) + '" height="20" rx="3" fill="' + chipBg + '"/>');
+      out.push('<text x="' + (cx + cw / 2) + '" y="' + (cy + 104) + '" text-anchor="middle" fill="' + chipFg + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + chipTxt + '</text>');
+    }
+
+    // Middle Panel: 3 Codebook Target Words & Exact Hamming Gauges
+    out.push('<rect x="24" y="324" width="1152" height="252" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="350" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">Codebook Target Words &amp; Exact Hamming Distance Gauges (Radius e = 2)</text>');
+
+    for (let i = 0; i < model.distances.length; i++) {
+      const item = model.distances[i];
+      const cx = 44 + i * 378;
+      const cy = 368;
+      const cw = 356;
+      const ch = 190;
+
+      const isFalseCapture = model.isBreakdown && item.key === "beta";
+      const isTrueTarget = !model.isBreakdown && item.key === "alpha";
+
+      let bg = "#18181b";
+      let stroke = "#3f3f46";
+      let accent = "#a1a1aa";
+      let statusLabel = "OUTSIDE BALL (d &gt; 2)";
+      let statusBg = "#27272a";
+      let statusFg = "#a1a1aa";
+
+      if (isFalseCapture) {
+        bg = "#380814";
+        stroke = "#f43f5e";
+        accent = "#fb7185";
+        statusLabel = item.exact ? "MISDECODED TARGET (WRONG)" : "FALSE BALL CAPTURE (d ≤ 2)";
+        statusBg = "#4c0519";
+        statusFg = "#fda4af";
+      } else if (isTrueTarget) {
+        bg = item.exact ? "#064e3b" : "#11221e";
+        stroke = "#10b981";
+        accent = "#34d399";
+        statusLabel = item.exact ? "EXACT DECODED TARGET" : "WITHIN RADIUS-2 BALL (d ≤ 2)";
+        statusBg = "#064e3b";
+        statusFg = "#6ee7b7";
+      } else if (model.isBreakdown && item.key === "alpha") {
+        bg = "#1c1c22";
+        stroke = "#71717a";
+        accent = "#a1a1aa";
+        statusLabel = "TRUE SOURCE PUSHED OUT (d = " + item.dist + ")";
+        statusBg = "#27272a";
+        statusFg = "#d4d4d8";
+      }
+
+      out.push('<rect x="' + cx + '" y="' + cy + '" width="' + cw + '" height="' + ch + '" rx="4" fill="' + bg + '" stroke="' + stroke + '" stroke-width="1.6"/>');
+      out.push('<text x="' + (cx + 16) + '" y="' + (cy + 26) + '" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">codeword(' + item.key + ')</text>');
+      out.push('<text x="' + (cx + cw - 16) + '" y="' + (cy + 26) + '" text-anchor="end" fill="' + accent + '" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">d_H = ' + item.dist + ' / 5</text>');
+      out.push('<text x="' + (cx + 16) + '" y="' + (cy + 47) + '" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10.5">[' + item.word.join(", ") + ']</text>');
+
+      // 5-segment Hamming distance gauge with radius e=2 marker
+      const gx = cx + 16;
+      const gy = cy + 68;
+      const segW = 60;
+      const segGap = 6;
+      for (let s = 0; s < 5; s++) {
+        const sx = gx + s * (segW + segGap);
+        const filled = s < item.dist;
+        const fillCol = !filled
+          ? "#27272a"
+          : (isFalseCapture ? "#f43f5e" : (item.inBall ? "#3b82f6" : "#71717a"));
+        out.push('<rect x="' + sx + '" y="' + gy + '" width="' + segW + '" height="22" rx="3" fill="' + fillCol + '"/>');
+        out.push('<text x="' + (sx + segW / 2) + '" y="' + (gy + 15) + '" text-anchor="middle" fill="' + (filled ? "#ffffff" : "#52525b") + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + (s + 1) + '</text>');
+      }
+      // Dashed vertical marker after segment 2 (radius e = 2)
+      const radX = gx + 2 * (segW + segGap) - 3;
+      out.push('<line x1="' + radX + '" y1="' + (gy - 6) + '" x2="' + radX + '" y2="' + (gy + 32) + '" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="3,2"/>');
+      out.push('<text x="' + radX + '" y="' + (gy + 45) + '" text-anchor="middle" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">radius e = 2</text>');
+
+      out.push('<rect x="' + (cx + 16) + '" y="' + (cy + 146) + '" width="' + (cw - 32) + '" height="24" rx="3" fill="' + statusBg + '"/>');
+      out.push('<text x="' + (cx + cw / 2) + '" y="' + (cy + 162) + '" text-anchor="middle" fill="' + statusFg + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + statusLabel + '</text>');
+    }
+
+    // Bottom Strip: Exactness & Tightness Proof
+    out.push('<rect x="24" y="592" width="1152" height="152" rx="4" fill="#111114"/>');
+
+    out.push('<rect x="44" y="608" width="546" height="120" rx="4" fill="#18181b"/>');
+    out.push('<rect x="44" y="608" width="3" height="120" rx="1.5" fill="#3b82f6"/>');
+    out.push('<text x="60" y="631" fill="#60a5fa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">CURRENT STEP · noisyRecoveryProblem</text>');
+    out.push('<text x="60" y="656" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + escXml(model.actionText) + '</text>');
+    out.push('<text x="60" y="684" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">The exact same shortest-path solver edits one channel per step at cost 1.</text>');
+    out.push('<text x="60" y="704" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">Zero probabilities, zero floats, and zero custom sensor-decoder branches.</text>');
+
+    out.push('<rect x="610" y="608" width="546" height="120" rx="4" fill="#18181b"/>');
+    out.push('<rect x="610" y="608" width="3" height="120" rx="1.5" fill="' + (model.isBreakdown ? "#f43f5e" : "#10b981") + '"/>');
+    out.push('<text x="626" y="631" fill="' + (model.isBreakdown ? "#fb7185" : "#34d399") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">HAMMING BALL PACKING BOUND · d_H ≥ 2e + 1</text>');
+    out.push('<text x="626" y="656" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + (model.isBreakdown ? "5 &lt; 2(3) + 1 = 7 · Bound Violated at e + 1 = 3" : "5 ≥ 2(" + model.faults + ") + 1 = " + (2 * model.faults + 1) + " · Unique Decoding Certified") + '</text>');
+    out.push('<text x="626" y="684" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">' + (model.isBreakdown ? "3 flips push alpha into beta's radius-2 ball so shortest edit misdecodes to beta." : "Every corruption up to 2 channels stays strictly closer to true alpha.") + '</text>');
+    out.push('<text x="626" y="704" fill="' + (model.isBreakdown ? "#fda4af" : "#6ee7b7") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">' + (model.isBreakdown ? "Use the subbar button to compare 1-Bit, 2-Bit, and 3-Bit regimes." : "Toggle 3-Bit Breakdown in the subbar to test exact bound tightness.") + '</text>');
+
+    return out.join("");
+  }
+
+  function buildM4Scale3Svg(model) {
+    const out = [];
+    out.push('<rect x="24" y="96" width="1152" height="468" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="124" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">' + (model.isBox ? "Destructive Observation Graph (Viability Broken)" : "Reset-Free Belief Homing &amp; Live Forward Execution") + '</text>');
+    out.push('<text x="44" y="142" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">' + escXml(model.stepText) + '</text>');
+
+    // Live non-rewindable indicator pill top-right inside graph
+    out.push('<rect x="946" y="108" width="210" height="32" rx="4" fill="#064e3b" stroke="#10b981" stroke-width="1.2"/>');
+    out.push('<text x="1051" y="128" text-anchor="middle" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">REWINDS: 0 · FORWARD ONLY</text>');
+
+    if (!model.isBox) {
+      // Initial belief box B_0
+      const b0Active = model.step === 0;
+      out.push('<rect x="48" y="264" width="244" height="156" rx="4" fill="' + (b0Active ? "#172554" : "#18181b") + '" stroke="' + (b0Active ? "#60a5fa" : "#3b82f6") + '" stroke-width="' + (b0Active ? "2.4" : "1.5") + '"/>');
+      out.push('<text x="170" y="288" text-anchor="middle" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">INITIAL BELIEF B₀ (|B| = 2)</text>');
+      out.push('<text x="170" y="307" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">obs: clear_liquid</text>');
+      out.push('<rect x="66" y="322" width="208" height="36" rx="3" fill="#27272a"/>');
+      out.push('<text x="170" y="344" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">untested_acid</text>');
+      out.push('<rect x="66" y="368" width="208" height="36" rx="3" fill="#27272a"/>');
+      out.push('<text x="170" y="390" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">untested_base</text>');
+
+      // Arrow B_0 -> dip_indicator
+      const probeLit = model.step >= 1;
+      out.push('<line x1="292" y1="342" x2="378" y2="342" stroke="' + (probeLit ? "#8b5cf6" : "#52525b") + '" stroke-width="' + (probeLit ? "2.6" : "1.6") + '" marker-end="url(#' + (probeLit ? "arr-violet" : "arr-zinc") + ')"/>');
+      out.push('<rect x="304" y="315" width="66" height="17" rx="3" fill="#18181b"/>');
+      out.push('<text x="337" y="327" text-anchor="middle" fill="' + (probeLit ? "#c4b5fd" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">cost = 1</text>');
+
+      // Irreversible probe action box: dip_indicator
+      const pHot = model.step === 1;
+      out.push('<rect x="384" y="294" width="176" height="96" rx="4" fill="' + (probeLit ? "#2e1065" : "#18181b") + '" stroke="' + (pHot ? "#c4b5fd" : (probeLit ? "#8b5cf6" : "#3f3f46")) + '" stroke-width="' + (pHot ? "2.4" : "1.6") + '"/>');
+      out.push('<text x="472" y="322" text-anchor="middle" fill="#ede9fe" font-family="' + FONT_MONO + '" font-size="12.5" font-weight="700">dip_indicator</text>');
+      out.push('<text x="472" y="342" text-anchor="middle" fill="#c4b5fd" font-family="' + FONT_SANS + '" font-size="10.5">Irreversible strip test</text>');
+      out.push('<rect x="406" y="356" width="132" height="20" rx="3" fill="' + (probeLit ? "#064e3b" : "#27272a") + '"/>');
+      out.push('<text x="472" y="370" text-anchor="middle" fill="' + (probeLit ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">VIABILITY PRESERVED</text>');
+
+      // Split curves to Red & Blue observation singleton boxes
+      out.push('<path d="M 560 326 C 614 326, 614 238, 668 238" fill="none" stroke="' + (probeLit ? "#3b82f6" : "#3f3f46") + '" stroke-width="' + (probeLit ? "2.4" : "1.5") + '" marker-end="url(#' + (probeLit ? "arr-blue" : "arr-zinc") + ')"/>');
+      out.push('<path d="M 560 358 C 614 358, 614 452, 668 452" fill="none" stroke="' + (probeLit ? "#3b82f6" : "#3f3f46") + '" stroke-width="' + (probeLit ? "2.4" : "1.5") + '" marker-end="url(#' + (probeLit ? "arr-blue" : "arr-zinc") + ')"/>');
+
+      out.push('<rect x="572" y="218" width="90" height="18" rx="3" fill="#18181b"/>');
+      out.push('<text x="617" y="230" text-anchor="middle" fill="' + (probeLit ? "#fb7185" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">litmus_red</text>');
+      out.push('<rect x="570" y="458" width="94" height="18" rx="3" fill="#18181b"/>');
+      out.push('<text x="617" y="470" text-anchor="middle" fill="' + (probeLit ? "#60a5fa" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">litmus_blue</text>');
+
+      // Singleton branch boxes
+      const brHot = model.step === 2;
+      const brDone = model.step >= 1;
+      // Top: tested_acid
+      out.push('<rect x="674" y="176" width="218" height="122" rx="4" fill="' + (brDone ? "#172554" : "#18181b") + '" stroke="' + (brHot ? "#34d399" : (brDone ? "#3b82f6" : "#3f3f46")) + '" stroke-width="' + (brHot ? "2.4" : "1.6") + '"/>');
+      out.push('<text x="783" y="200" text-anchor="middle" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">OBS: litmus_red · |B| = 1</text>');
+      out.push('<text x="783" y="228" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">{tested_acid}</text>');
+      out.push('<text x="783" y="248" text-anchor="middle" fill="#93c5fd" font-family="' + FONT_SANS + '" font-size="10.5">Live singleton identified</text>');
+      out.push('<rect x="704" y="262" width="158" height="22" rx="3" fill="' + (brDone ? "#064e3b" : "#27272a") + '"/>');
+      out.push('<text x="783" y="277" text-anchor="middle" fill="' + (brDone ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">isViable = true</text>');
+
+      // Bottom: tested_base
+      out.push('<rect x="674" y="390" width="218" height="122" rx="4" fill="' + (brDone ? "#172554" : "#18181b") + '" stroke="' + (brHot ? "#34d399" : (brDone ? "#3b82f6" : "#3f3f46")) + '" stroke-width="' + (brHot ? "2.4" : "1.6") + '"/>');
+      out.push('<text x="783" y="414" text-anchor="middle" fill="#60a5fa" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">OBS: litmus_blue · |B| = 1</text>');
+      out.push('<text x="783" y="442" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">{tested_base}</text>');
+      out.push('<text x="783" y="462" text-anchor="middle" fill="#93c5fd" font-family="' + FONT_SANS + '" font-size="10.5">Mirror singleton identified</text>');
+      out.push('<rect x="704" y="476" width="158" height="22" rx="3" fill="' + (brDone ? "#064e3b" : "#27272a") + '"/>');
+      out.push('<text x="783" y="491" text-anchor="middle" fill="' + (brDone ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">isViable = true</text>');
+
+      // Converging finish arrows -> Goal neutralized
+      const finLit = model.step >= 2;
+      const goalLit = model.step === 3;
+      out.push('<path d="M 892 238 C 940 238, 940 326, 984 326" fill="none" stroke="' + (finLit ? "#10b981" : "#3f3f46") + '" stroke-width="' + (goalLit ? "3" : (finLit ? "2.4" : "1.5")) + '" marker-end="url(#' + (finLit ? "arr-emerald" : "arr-zinc") + ')"/>');
+      out.push('<path d="M 892 452 C 940 452, 940 358, 984 358" fill="none" stroke="' + (finLit ? "#10b981" : "#3f3f46") + '" stroke-width="' + (goalLit ? "3" : (finLit ? "2.4" : "1.5")) + '" marker-end="url(#' + (finLit ? "arr-emerald" : "arr-zinc") + ')"/>');
+
+      out.push('<rect x="898" y="216" width="76" height="18" rx="3" fill="' + (finLit ? "#064e3b" : "#18181b") + '"/>');
+      out.push('<text x="936" y="228" text-anchor="middle" fill="' + (finLit ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">add_base</text>');
+      out.push('<rect x="898" y="458" width="76" height="18" rx="3" fill="' + (finLit ? "#064e3b" : "#18181b") + '"/>');
+      out.push('<text x="936" y="470" text-anchor="middle" fill="' + (finLit ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">add_acid</text>');
+
+      // Goal box
+      out.push('<rect x="990" y="282" width="164" height="120" rx="4" fill="' + (goalLit ? "#064e3b" : "#18181b") + '" stroke="' + (goalLit ? "#34d399" : "#3f3f46") + '" stroke-width="' + (goalLit ? "2.6" : "1.5") + '"/>');
+      out.push('<text x="1072" y="310" text-anchor="middle" fill="' + (goalLit ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">GOAL REACHED</text>');
+      out.push('<text x="1072" y="340" text-anchor="middle" fill="' + (goalLit ? "#ecfdf5" : "#d4d4d8") + '" font-family="' + FONT_MONO + '" font-size="15" font-weight="700">neutralized</text>');
+      out.push('<text x="1072" y="364" text-anchor="middle" fill="' + (goalLit ? "#a7f3d0" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10">total cost = 2</text>');
+      out.push('<text x="1072" y="384" text-anchor="middle" fill="' + (goalLit ? "#34d399" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">rewinds = 0</text>');
+    } else {
+      // Negative control: Destructive Box Trap
+      out.push('<rect x="48" y="264" width="244" height="156" rx="4" fill="' + (model.step === 0 ? "#172554" : "#18181b") + '" stroke="#3b82f6" stroke-width="1.8"/>');
+      out.push('<text x="170" y="288" text-anchor="middle" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">INITIAL BELIEF B₀ (|B| = 2)</text>');
+      out.push('<text x="170" y="307" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">obs: sealed_crate</text>');
+      out.push('<rect x="66" y="322" width="208" height="36" rx="3" fill="#27272a"/>');
+      out.push('<text x="170" y="344" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">sealed_box_a</text>');
+      out.push('<rect x="66" y="368" width="208" height="36" rx="3" fill="#27272a"/>');
+      out.push('<text x="170" y="390" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">sealed_box_b</text>');
+
+      // Non-informative self-loop weigh above B_0
+      out.push('<path d="M 122 264 C 122 204, 218 204, 218 264" fill="none" stroke="#71717a" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arr-zinc)"/>');
+      out.push('<rect x="86" y="190" width="168" height="20" rx="3" fill="#18181b"/>');
+      out.push('<text x="170" y="204" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">weigh → same_weight (0 info)</text>');
+
+      // Arrow to smash
+      const smashLit = model.step >= 1;
+      out.push('<line x1="292" y1="342" x2="378" y2="342" stroke="#f43f5e" stroke-width="' + (smashLit ? "2.6" : "1.8") + '" stroke-dasharray="5,3" marker-end="url(#arr-rose)"/>');
+      out.push('<rect x="384" y="294" width="176" height="96" rx="4" fill="' + (smashLit ? "#4c0519" : "#18181b") + '" stroke="#f43f5e" stroke-width="' + (smashLit ? "2.4" : "1.6") + '"/>');
+      out.push('<text x="472" y="322" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_MONO + '" font-size="13" font-weight="700">smash</text>');
+      out.push('<text x="472" y="342" text-anchor="middle" fill="#fda4af" font-family="' + FONT_SANS + '" font-size="10.5">Reveals contents by</text>');
+      out.push('<text x="472" y="357" text-anchor="middle" fill="#fda4af" font-family="' + FONT_SANS + '" font-size="10.5">destroying the box</text>');
+      out.push('<rect x="406" y="366" width="132" height="18" rx="3" fill="#881337"/>');
+      out.push('<text x="472" y="379" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_MONO + '" font-size="9" font-weight="700">BREAKS VIABILITY</text>');
+
+      // Split to debris_a / debris_b
+      out.push('<path d="M 560 326 C 614 326, 614 238, 668 238" fill="none" stroke="#f43f5e" stroke-width="' + (smashLit ? "2.4" : "1.5") + '" stroke-dasharray="5,3" marker-end="url(#arr-rose)"/>');
+      out.push('<path d="M 560 358 C 614 358, 614 452, 668 452" fill="none" stroke="#f43f5e" stroke-width="' + (smashLit ? "2.4" : "1.5") + '" stroke-dasharray="5,3" marker-end="url(#arr-rose)"/>');
+
+      out.push('<rect x="674" y="176" width="218" height="122" rx="4" fill="' + (smashLit ? "#380814" : "#18181b") + '" stroke="#f43f5e" stroke-width="1.8"/>');
+      out.push('<text x="783" y="200" text-anchor="middle" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">OBS: shards_a · |B| = 1</text>');
+      out.push('<text x="783" y="228" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">{debris_a}</text>');
+      out.push('<text x="783" y="248" text-anchor="middle" fill="#fb7185" font-family="' + FONT_SANS + '" font-size="10.5">Distinguished, yet ruined</text>');
+      out.push('<rect x="704" y="262" width="158" height="22" rx="3" fill="#4c0519"/>');
+      out.push('<text x="783" y="277" text-anchor="middle" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">isViable = FALSE</text>');
+
+      out.push('<rect x="674" y="390" width="218" height="122" rx="4" fill="' + (smashLit ? "#380814" : "#18181b") + '" stroke="#f43f5e" stroke-width="1.8"/>');
+      out.push('<text x="783" y="414" text-anchor="middle" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">OBS: shards_b · |B| = 1</text>');
+      out.push('<text x="783" y="442" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">{debris_b}</text>');
+      out.push('<text x="783" y="462" text-anchor="middle" fill="#fb7185" font-family="' + FONT_SANS + '" font-size="10.5">Distinguished, yet ruined</text>');
+      out.push('<rect x="704" y="476" width="158" height="22" rx="3" fill="#4c0519"/>');
+      out.push('<text x="783" y="491" text-anchor="middle" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">isViable = FALSE</text>');
+
+      // Blocked wall on right
+      const deadLit = model.step === 2;
+      out.push('<rect x="954" y="232" width="196" height="218" rx="4" fill="' + (deadLit ? "#4c0519" : "#18181b") + '" stroke="#f43f5e" stroke-width="' + (deadLit ? "2.6" : "1.6") + '" stroke-dasharray="' + (deadLit ? "" : "5,4") + '"/>');
+      out.push('<text x="1052" y="280" text-anchor="middle" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">homingBeliefProblem</text>');
+      out.push('<text x="1052" y="324" text-anchor="middle" fill="#fecdd3" font-family="' + FONT_MONO + '" font-size="18" font-weight="700">UNSOLVABLE</text>');
+      out.push('<text x="1052" y="356" text-anchor="middle" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="14" font-weight="700">d* = ∞</text>');
+      out.push('<text x="1052" y="392" text-anchor="middle" fill="#fda4af" font-family="' + FONT_SANS + '" font-size="11">Viability guard blocks</text>');
+      out.push('<text x="1052" y="410" text-anchor="middle" fill="#fda4af" font-family="' + FONT_SANS + '" font-size="11">destructive homing paths.</text>');
+    }
+
+    // Bottom Dual-Stage Tracker
+    out.push('<rect x="24" y="580" width="1152" height="164" rx="4" fill="#111114"/>');
+
+    out.push('<rect x="44" y="596" width="546" height="132" rx="4" fill="#18181b"/>');
+    out.push('<rect x="44" y="596" width="3" height="132" rx="1.5" fill="' + (model.isBox ? "#f43f5e" : "#8b5cf6") + '"/>');
+    out.push('<text x="60" y="619" fill="' + (model.isBox ? "#fb7185" : "#c4b5fd") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">PHASE 1 · BELIEF-SPACE HOMING DetProblem</text>');
+    out.push('<text x="60" y="646" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + (model.isBox ? "Status: Frontier Exhausted (No Viable Split)" : (model.homed ? "Status: Homed via [dip_indicator] in 1 step" : "Status: Searching viable observation split")) + '</text>');
+    out.push('<text x="60" y="674" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">Belief states track exact viable subsets B ⊆ S_world after each action.</text>');
+    out.push('<text x="60" y="694" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">Goal requires |B_o| = 1 AND isViable(s) = true on every emitted trace o.</text>');
+
+    out.push('<rect x="610" y="596" width="546" height="132" rx="4" fill="#18181b"/>');
+    out.push('<rect x="610" y="596" width="3" height="132" rx="1.5" fill="' + (model.isBox ? "#f43f5e" : "#10b981") + '"/>');
+    out.push('<text x="626" y="619" fill="' + (model.isBox ? "#fb7185" : "#34d399") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">PHASE 2 · LIVE SINGLE-SHOT FORWARD RUNNER</text>');
+    out.push('<text x="626" y="646" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + (model.isBox ? "Aborted safely before smashing live crate" : (model.solved ? "Trace: dip_indicator → litmus_red → add_base → neutralized" : "Waiting for singleton landing state...")) + '</text>');
+    out.push('<text x="626" y="674" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11.5">LiveResetFreeRunner exposes zero reset, rewind, or hidden-state methods.</text>');
+    out.push('<text x="626" y="694" fill="' + (model.isBox ? "#fda4af" : "#6ee7b7") + '" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">Toggle Irreversible Vial / Destructive Box Trap in the subbar.</text>');
+
+    return out.join("");
+  }
+
+  function buildM4Scale4Svg(model) {
+    const out = [];
+
+    // Top Panel: 12 Raw Integer Channels (2 rows x 6)
+    out.push('<rect x="24" y="96" width="1152" height="232" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="124" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">12 Raw Integer Channels · Active Mask {' + (model.cur.channels.length ? model.cur.channels.join(", ") : "∅") + '}</text>');
+    out.push('<text x="44" y="142" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Binary mask 0b' + model.maskBin + ' · 3 hidden causal slots embedded among 9 cycling distractors</text>');
+
+    for (let i = 0; i < 12; i++) {
+      const ch = model.channels[i];
+      const col = i % 6;
+      const row = Math.floor(i / 6);
+      const cx = 44 + col * 188;
+      const cy = 158 + row * 80;
+      const cw = 174;
+      const chH = 66;
+
+      let bg = "#18181b";
+      let stroke = "#3f3f46";
+      let titleCol = "#e4e4e7";
+      let chipTxt = "RAW STREAM";
+      let chipBg = "#27272a";
+      let chipFg = "#a1a1aa";
+      let op = "1";
+
+      if (ch.justAdded) {
+        bg = "#172554";
+        stroke = "#60a5fa";
+        titleCol = "#eff6ff";
+        chipTxt = "ADDED · SLOT " + ch.causalSlot;
+        chipBg = "#2563eb";
+        chipFg = "#ffffff";
+      } else if (ch.isSelected) {
+        bg = "#064e3b";
+        stroke = "#10b981";
+        titleCol = "#ecfdf5";
+        chipTxt = "CAUSAL · SLOT " + ch.causalSlot;
+        chipBg = "#047857";
+        chipFg = "#ecfdf5";
+      } else if (ch.dropped) {
+        bg = "#121215";
+        stroke = "#27272a";
+        titleCol = "#52525b";
+        chipTxt = "DISTRACTOR · CUT";
+        chipBg = "#18181b";
+        chipFg = "#52525b";
+        op = "0.58";
+      }
+
+      out.push('<g opacity="' + op + '">');
+      if (ch.justAdded) {
+        out.push('<rect x="' + (cx - 3) + '" y="' + (cy - 3) + '" width="' + (cw + 6) + '" height="' + (chH + 6) + '" rx="6" fill="none" stroke="#60a5fa" stroke-width="2"/>');
+      }
+      out.push('<rect x="' + cx + '" y="' + cy + '" width="' + cw + '" height="' + chH + '" rx="4" fill="' + bg + '" stroke="' + stroke + '" stroke-width="1.5"/>');
+      out.push('<text x="' + (cx + 12) + '" y="' + (cy + 21) + '" fill="' + titleCol + '" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">ch' + ch.idx + '</text>');
+      out.push('<text x="' + (cx + cw - 12) + '" y="' + (cy + 21) + '" text-anchor="end" fill="' + (ch.isSelected ? "#6ee7b7" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="10">' + ch.sampleSeq + '</text>');
+      out.push('<rect x="' + (cx + 10) + '" y="' + (cy + 36) + '" width="' + (cw - 20) + '" height="19" rx="3" fill="' + chipBg + '"/>');
+      out.push('<text x="' + (cx + cw / 2) + '" y="' + (cy + 49) + '" text-anchor="middle" fill="' + chipFg + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + chipTxt + '</text>');
+      out.push('</g>');
+    }
+
+    // Middle Left: Contradiction Meter (24 -> 12 -> 4 -> 0)
+    out.push('<rect x="24" y="344" width="564" height="232" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="372" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">Live Contradiction Meter (countMaskContradictions)</text>');
+    out.push('<text x="44" y="390" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Samples agreeing on mask yet disagreeing on goal or next state</text>');
+
+    const meterRows = [
+      { s: 0, lbl: "Mask {}",          val: 24 },
+      { s: 1, lbl: "Mask {3}",         val: 12 },
+      { s: 2, lbl: "Mask {3, 5}",      val: 4 },
+      { s: 3, lbl: "Mask {3, 5, 10}",  val: 0 }
+    ];
+    for (let i = 0; i < meterRows.length; i++) {
+      const r = meterRows[i];
+      const ry = 412 + i * 38;
+      const reached = model.step >= r.s;
+      const isCur = (model.step === r.s) || (model.step === 4 && r.s === 3);
+      const barW = r.val === 0 ? 10 : Math.round((r.val / 24) * 290);
+      const barCol = r.val === 0 ? "#10b981" : (isCur ? "#f43f5e" : (reached ? "#9f1239" : "#27272a"));
+
+      out.push('<text x="44" y="' + (ry + 17) + '" fill="' + (isCur ? "#f4f4f5" : (reached ? "#a1a1aa" : "#52525b")) + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + r.lbl + '</text>');
+      out.push('<rect x="190" y="' + (ry + 3) + '" width="290" height="20" rx="3" fill="#18181b"/>');
+      if (reached) {
+        out.push('<rect x="190" y="' + (ry + 3) + '" width="' + barW + '" height="20" rx="3" fill="' + barCol + '"/>');
+      }
+      out.push('<text x="494" y="' + (ry + 17) + '" fill="' + (reached ? (r.val === 0 ? "#34d399" : "#fb7185") : "#52525b") + '" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + (reached ? r.val + (r.val === 0 ? " ✓" : " contra") : "pending") + '</text>');
+    }
+
+    // Middle Right: State-Space Cardinality Bar (4,096 -> 8, 512x Collapse)
+    out.push('<rect x="612" y="344" width="564" height="232" rx="4" fill="#111114"/>');
+    out.push('<text x="632" y="372" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">State-Space Cardinality Collapse (4,096 → 8)</text>');
+    out.push('<text x="632" y="390" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">Exact integer product over dropped distractors: ∏_{j ∉ R} |D_j|</text>');
+
+    // Raw bar (full width 460)
+    out.push('<text x="632" y="424" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Raw 12-Channel Stream (2¹²)</text>');
+    out.push('<text x="1152" y="424" text-anchor="end" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">4,096 states</text>');
+    out.push('<rect x="632" y="434" width="520" height="24" rx="3" fill="#27272a" stroke="#52525b" stroke-width="1"/>');
+
+    // Projected bar (scaled clearly so 8 vs 4096 is dramatically tiny yet visible)
+    const projW = Math.max(18, Math.round((model.cur.channels.length / 12) * 180));
+    out.push('<text x="632" y="486" fill="' + (model.maskSolved ? "#6ee7b7" : "#93c5fd") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">Projected Causal Mask (2^' + model.cur.channels.length + ')</text>');
+    out.push('<text x="1152" y="486" text-anchor="end" fill="' + (model.maskSolved ? "#34d399" : "#60a5fa") + '" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + model.projectedSpace + ' states</text>');
+    out.push('<rect x="632" y="496" width="520" height="24" rx="3" fill="#18181b"/>');
+    out.push('<rect x="632" y="496" width="' + projW + '" height="24" rx="3" fill="' + (model.maskSolved ? "#10b981" : "#3b82f6") + '"/>');
+
+    // Collapse callout pill
+    out.push('<rect x="632" y="534" width="520" height="28" rx="4" fill="' + (model.maskSolved ? "#064e3b" : "#18181b") + '" stroke="' + (model.maskSolved ? "#10b981" : "#3f3f46") + '" stroke-width="1"/>');
+    out.push('<text x="892" y="552" text-anchor="middle" fill="' + (model.maskSolved ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + (model.maskSolved ? "EXACT COLLAPSE: 2⁹ = 512× SMALLER QUOTIENT (0 CONTRADICTIONS)" : "Current mask still has " + model.cur.contradictions + " contradictions (not yet sound)") + '</text>');
+
+    // Bottom Strip: Lifted 3-Slot Plan
+    out.push('<rect x="24" y="592" width="1152" height="152" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="618" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">Projected 3-Slot Plan Lifted Back onto Raw 12-Channel World</text>');
+    out.push('<text x="44" y="636" fill="#71717a" font-family="' + FONT_MONO + '" font-size="10.5">' + escXml(model.cur.action) + '</text>');
+
+    const planBoxes = [
+      { title: "slot_0 ← ch3",  sub: "unlock_slot_0 · c=1" },
+      { title: "slot_1 ← ch5",  sub: "unlock_slot_1 · c=1" },
+      { title: "slot_2 ← ch10", sub: "unlock_slot_2 · c=1" },
+      { title: "RAW GOAL",      sub: "verified on 12 channels" }
+    ];
+    for (let i = 0; i < planBoxes.length; i++) {
+      const px = 48 + i * 284;
+      const py = 656;
+      const pw = 236;
+      const ph = 66;
+      const active = model.planLifted || (model.maskSolved && i < 3);
+      const fill = model.planLifted ? "#064e3b" : (active ? "#172554" : "#18181b");
+      const stroke = model.planLifted ? "#10b981" : (active ? "#3b82f6" : "#27272a");
+      const fg = model.planLifted ? "#ecfdf5" : (active ? "#dbeafe" : "#52525b");
+      const subFg = model.planLifted ? "#6ee7b7" : (active ? "#93c5fd" : "#3f3f46");
+
+      out.push('<rect x="' + px + '" y="' + py + '" width="' + pw + '" height="' + ph + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.6"/>');
+      out.push('<text x="' + (px + pw / 2) + '" y="' + (py + 28) + '" text-anchor="middle" fill="' + fg + '" font-family="' + FONT_MONO + '" font-size="12.5" font-weight="700">' + planBoxes[i].title + '</text>');
+      out.push('<text x="' + (px + pw / 2) + '" y="' + (py + 48) + '" text-anchor="middle" fill="' + subFg + '" font-family="' + FONT_MONO + '" font-size="10">' + planBoxes[i].sub + '</text>');
+
+      if (i < 3) {
+        const ax1 = px + pw + 4;
+        const ax2 = px + 284 - 8;
+        out.push('<line x1="' + ax1 + '" y1="' + (py + ph / 2) + '" x2="' + ax2 + '" y2="' + (py + ph / 2) + '" stroke="' + (model.planLifted ? "#10b981" : (active ? "#3b82f6" : "#3f3f46")) + '" stroke-width="2.2" marker-end="url(#' + (model.planLifted ? "arr-emerald" : (active ? "arr-blue" : "arr-zinc")) + ')"/>');
+      }
+    }
+
+    return out.join("");
+  }
+
+  function buildM4Scale5Svg(model) {
+    const out = [];
+
+    // Left Column Backdrop: Source Crafting Chain
+    out.push('<rect x="24" y="96" width="368" height="496" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="122" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">SOURCE DOMAIN (SOLVED)</text>');
+    out.push('<text x="44" y="141" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="14" font-weight="700">Crafting Chain</text>');
+
+    // Right Column Backdrop: Target Orbital Relay
+    out.push('<rect x="808" y="96" width="368" height="496" rx="4" fill="#111114"/>');
+    out.push('<text x="828" y="122" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">RENAMED TARGET (0 SHARED STRINGS)</text>');
+    out.push('<text x="828" y="141" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="14" font-weight="700">Orbital Relay</text>');
+
+    // Center Bridge Header
+    out.push('<rect x="408" y="96" width="384" height="50" rx="4" fill="#18181b"/>');
+    out.push('<rect x="408" y="96" width="3" height="50" rx="1.5" fill="' + (model.isoComplete ? "#10b981" : "#8b5cf6") + '"/>');
+    out.push('<text x="600" y="117" text-anchor="middle" fill="' + (model.isoComplete ? "#34d399" : "#c4b5fd") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">checkFiniteIso · ' + model.verifiedTransitions + ' / 50 TRANSITIONS</text>');
+    out.push('<text x="600" y="135" text-anchor="middle" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="10">' + model.verifiedStates + ' / 10 states verified · click any pair to inspect</text>');
+
+    // 5 Side-by-Side State/Action Rows + Violet Bijection Arrows
+    for (let i = 0; i < model.pairs.length; i++) {
+      const p = model.pairs[i];
+      const ry = 160 + i * 84;
+      const rh = 68;
+      const matched = i < model.matchedCount;
+      const justMatched = (model.step >= 1 && model.step <= 3 && i === model.step - 1) || (model.step === 4 && i >= 3);
+      const isSel = state.m4SelectedNode === p.id;
+
+      const srcFill = p.trap ? "#380814" : (matched ? "#172554" : "#18181b");
+      const srcStroke = p.trap ? "#f43f5e" : (justMatched ? "#c4b5fd" : (matched ? "#3b82f6" : "#3f3f46"));
+      const dstFill = p.trap ? "#380814" : (model.transferred ? "#064e3b" : (matched ? "#1e1b4b" : "#18181b"));
+      const dstStroke = p.trap ? "#f43f5e" : (model.transferred ? "#10b981" : (justMatched ? "#c4b5fd" : (matched ? "#8b5cf6" : "#3f3f46")));
+
+      out.push('<g class="svg-hit" data-hit-kind="m4-s5-pair" data-hit-id="' + p.id + '">');
+      // Left Source Card
+      out.push('<rect x="42" y="' + ry + '" width="332" height="' + rh + '" rx="4" fill="' + srcFill + '" stroke="' + (isSel ? "#f4f4f5" : srcStroke) + '" stroke-width="' + (justMatched || isSel ? "2.2" : "1.5") + '"/>');
+      out.push('<text x="58" y="' + (ry + 26) + '" fill="' + (p.trap ? "#fecdd3" : "#f4f4f5") + '" font-family="' + FONT_MONO + '" font-size="13" font-weight="700">' + escXml(p.srcState) + '</text>');
+      out.push('<text x="58" y="' + (ry + 48) + '" fill="' + (p.trap ? "#fb7185" : "#93c5fd") + '" font-family="' + FONT_MONO + '" font-size="10.5">act: ' + escXml(p.srcAct) + '</text>');
+
+      // Right Target Card
+      out.push('<rect x="826" y="' + ry + '" width="332" height="' + rh + '" rx="4" fill="' + dstFill + '" stroke="' + (isSel ? "#f4f4f5" : dstStroke) + '" stroke-width="' + (justMatched || isSel ? "2.2" : "1.5") + '"/>');
+      out.push('<text x="842" y="' + (ry + 26) + '" fill="' + (p.trap ? "#fecdd3" : "#f4f4f5") + '" font-family="' + FONT_MONO + '" font-size="13" font-weight="700">' + escXml(p.dstState) + '</text>');
+      out.push('<text x="842" y="' + (ry + 48) + '" fill="' + (p.trap ? "#fb7185" : (model.transferred ? "#6ee7b7" : "#c4b5fd")) + '" font-family="' + FONT_MONO + '" font-size="10.5">act: ' + escXml(p.dstAct) + '</text>');
+
+      // Center Bijection Arrow
+      const my = ry + rh / 2;
+      const arrCol = matched ? (p.trap ? "#f43f5e" : (model.transferred ? "#10b981" : "#8b5cf6")) : "#3f3f46";
+      const arrMark = matched ? (p.trap ? "arr-rose" : (model.transferred ? "arr-emerald" : "arr-violet")) : "arr-zinc";
+      out.push(
+        '<line x1="382" y1="' + my + '" x2="818" y2="' + my + '" stroke="' + arrCol + '" stroke-width="' + (matched ? "2.4" : "1.2") + '"' + (matched ? "" : ' stroke-dasharray="4,5"') + ' marker-start="url(#' + arrMark + ')" marker-end="url(#' + arrMark + ')"/>'
+      );
+
+      // Center Invariant Pill
+      const pillBg = matched ? (p.trap ? "#4c0519" : (model.transferred ? "#064e3b" : "#2e1065")) : "#18181b";
+      const pillFg = matched ? (p.trap ? "#fda4af" : (model.transferred ? "#6ee7b7" : "#ddd6fe")) : "#52525b";
+      out.push('<rect x="514" y="' + (my - 12) + '" width="172" height="24" rx="4" fill="' + pillBg + '" stroke="' + arrCol + '" stroke-width="1"/>');
+      out.push('<text x="600" y="' + (my + 4) + '" text-anchor="middle" fill="' + pillFg + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + (matched ? escXml(p.inv) : "unmapped") + '</text>');
+      out.push('</g>');
+    }
+
+    // Bottom Strip: Zero-Exploration Skill Transfer on Orbital Relay
+    out.push('<rect x="24" y="608" width="1152" height="136" rx="4" fill="#111114"/>');
+    out.push('<text x="44" y="634" fill="' + (model.transferred ? "#34d399" : "#f4f4f5") + '" font-family="' + FONT_SANS + '" font-size="13.5" font-weight="700">Zero-Exploration Transferred Solution on Orbital Relay</text>');
+    out.push('<text x="1156" y="634" text-anchor="end" fill="' + (model.transferred ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + (model.transferred ? "EXPLORATION: 0 · TRANSFER COST: 4" : "Pending full checkFiniteIso bijection") + '</text>');
+
+    const transferActs = [
+      "deploy_solar_array",
+      "charge_capacitors",
+      "align_antenna",
+      "engage_orbital_lock"
+    ];
+    for (let i = 0; i < transferActs.length; i++) {
+      const tx = 44 + i * 284;
+      const ty = 656;
+      const tw = 244;
+      const th = 62;
+      const lit = model.transferred;
+      out.push('<rect x="' + tx + '" y="' + ty + '" width="' + tw + '" height="' + th + '" rx="4" fill="' + (lit ? "#064e3b" : "#18181b") + '" stroke="' + (lit ? "#10b981" : "#27272a") + '" stroke-width="' + (lit ? "2" : "1.2") + '"/>');
+      out.push('<text x="' + (tx + tw / 2) + '" y="' + (ty + 26) + '" text-anchor="middle" fill="' + (lit ? "#ecfdf5" : "#52525b") + '" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + transferActs[i] + '</text>');
+      out.push('<text x="' + (tx + tw / 2) + '" y="' + (ty + 46) + '" text-anchor="middle" fill="' + (lit ? "#6ee7b7" : "#3f3f46") + '" font-family="' + FONT_MONO + '" font-size="10">step ' + (i + 1) + ' · cost 1</text>');
+      if (i < 3) {
+        out.push('<line x1="' + (tx + tw + 4) + '" y1="' + (ty + th / 2) + '" x2="' + (tx + 284 - 8) + '" y2="' + (ty + th / 2) + '" stroke="' + (lit ? "#10b981" : "#3f3f46") + '" stroke-width="2.2" marker-end="url(#' + (lit ? "arr-emerald" : "arr-zinc") + ')"/>');
+      }
+    }
+
+    return out.join("");
+  }
+
+  function buildM4Scale6Svg(model) {
+    const out = [];
+
+    // ---- LEFT COLUMN: CANDIDATE & COMPOSITIONAL ASTs ----
+    out.push('<rect x="24" y="96" width="382" height="648" rx="4" fill="#111114"/>');
+    out.push('<text x="42" y="122" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">1 · CANDIDATE &amp; COMPOSITIONAL ASTs</text>');
+    out.push('<text x="42" y="139" fill="#71717a" font-family="' + FONT_SANS + '" font-size="11">Click any candidate to inspect verification verdict</text>');
+
+    for (let i = 0; i < model.candidates.length; i++) {
+      const c = model.candidates[i];
+      const cy = 152 + i * 92;
+      const ch = 80;
+      const isPromoted = c.verdict === "PROMOTED";
+      const showVerdict = model.screened && (!isPromoted || model.promoted);
+      const isSel = state.m4SelectedNode === c.id;
+
+      let bg = "#18181b";
+      let stroke = "#3f3f46";
+      let badgeTxt = "PENDING CHECK";
+      let badgeBg = "#27272a";
+      let badgeFg = "#a1a1aa";
+
+      if (showVerdict) {
+        if (isPromoted) {
+          bg = model.shiftEvicted ? "#261a1e" : "#064e3b";
+          stroke = model.shiftEvicted ? "#f43f5e" : "#10b981";
+          badgeTxt = model.shiftEvicted ? "STALE · EVICTED" : "PROMOTED · " + c.bits + "b";
+          badgeBg = model.shiftEvicted ? "#4c0519" : "#10b981";
+          badgeFg = model.shiftEvicted ? "#fda4af" : "#052e16";
+        } else {
+          bg = "#2b0c16";
+          stroke = "#f43f5e";
+          badgeTxt = "REJECT: " + c.reason;
+          badgeBg = "#4c0519";
+          badgeFg = "#fda4af";
+        }
+      } else if (model.screened && isPromoted) {
+        bg = "#172554";
+        stroke = "#3b82f6";
+        badgeTxt = "PASSING · VERIFYING";
+        badgeBg = "#1d4ed8";
+        badgeFg = "#ffffff";
+      }
+
+      out.push('<g class="svg-hit" data-hit-kind="m4-s6-cand" data-hit-id="' + c.id + '">');
+      out.push('<rect x="42" y="' + cy + '" width="346" height="' + ch + '" rx="4" fill="' + bg + '" stroke="' + (isSel ? "#f4f4f5" : stroke) + '" stroke-width="' + (isSel ? "2.2" : "1.5") + '"/>');
+      out.push('<text x="56" y="' + (cy + 24) + '" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">' + escXml(c.name) + '</text>');
+      out.push('<text x="374" y="' + (cy + 24) + '" text-anchor="end" fill="#a1a1aa" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">DL ' + c.bits + 'b · c=' + c.cost + '</text>');
+      out.push('<rect x="56" y="' + (cy + 38) + '" width="318" height="24" rx="3" fill="' + badgeBg + '"/>');
+      out.push('<text x="215" y="' + (cy + 54) + '" text-anchor="middle" fill="' + badgeFg + '" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">' + escXml(badgeTxt) + '</text>');
+      out.push('</g>');
+    }
+
+    // Bottom Compositional Ladder Card inside Left Column
+    out.push('<rect x="42" y="532" width="346" height="194" rx="4" fill="' + (model.promoted ? "#1e1b4b" : "#18181b") + '" stroke="' + (model.promoted ? "#8b5cf6" : "#3f3f46") + '" stroke-width="1.5"/>');
+    out.push('<text x="56" y="556" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">COMPOSITIONAL CURRICULUM AST</text>');
+    out.push('<text x="56" y="582" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="13.5" font-weight="700">repeat(k, call(0))</text>');
+    out.push('<text x="56" y="604" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11">Compresses unbounded chain depths in constant AST size:</text>');
+
+    const ladder = [
+      { k: "k = 4",  steps: "4 steps",  dl: "6b" },
+      { k: "k = 8",  steps: "8 steps",  dl: "6b" },
+      { k: "k = 16", steps: "16 steps", dl: "6b" }
+    ];
+    for (let i = 0; i < ladder.length; i++) {
+      const lx = 56 + i * 108;
+      out.push('<rect x="' + lx + '" y="622" width="100" height="58" rx="3" fill="#111114" stroke="' + (model.promoted ? "#8b5cf6" : "#27272a") + '" stroke-width="1"/>');
+      out.push('<text x="' + (lx + 50) + '" y="642" text-anchor="middle" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + ladder[i].k + '</text>');
+      out.push('<text x="' + (lx + 50) + '" y="658" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="10">' + ladder[i].steps + '</text>');
+      out.push('<text x="' + (lx + 50) + '" y="672" text-anchor="middle" fill="#34d399" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">DL ' + ladder[i].dl + '</text>');
+    }
+    out.push('<text x="56" y="708" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="10">4 → 8 → 16 ladder stays well under B_dl = 12b</text>');
+
+    // ---- CENTER COLUMN: SEALED VERIFIER, LEVIN-MDL GATE, BOUNDED LRU CACHE ----
+    out.push('<rect x="424" y="96" width="336" height="648" rx="4" fill="#111114"/>');
+    out.push('<text x="442" y="122" fill="#60a5fa" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">2 · VERIFIER · MDL GATE · LRU CACHE</text>');
+    out.push('<text x="442" y="139" fill="#71717a" font-family="' + FONT_SANS + '" font-size="11">Zero-trust runtime certification kernel</text>');
+
+    // Flow arrow Left -> Center
+    out.push('<line x1="406" y1="240" x2="438" y2="240" stroke="' + (model.screened ? "#3b82f6" : "#3f3f46") + '" stroke-width="2" marker-end="url(#' + (model.screened ? "arr-blue" : "arr-zinc") + ')"/>');
+
+    // Box 1: Sealed Verifier
+    out.push('<rect x="442" y="152" width="300" height="162" rx="4" fill="' + (model.screened ? "#172554" : "#18181b") + '" stroke="' + (model.screened ? "#3b82f6" : "#3f3f46") + '" stroke-width="1.6"/>');
+    out.push('<text x="458" y="178" fill="#93c5fd" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">SEALED VERIFIER</text>');
+    out.push('<text x="458" y="204" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">1. Step-by-step legality check</text>');
+    out.push('<text x="458" y="224" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11">Blocks cheating_shortcut (teleport_goal)</text>');
+    out.push('<text x="458" y="250" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">2. Exact optimality witness</text>');
+    out.push('<text x="458" y="270" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11">Blocks suboptimal_detour (cost 5 &gt; 4)</text>');
+    out.push('<rect x="458" y="282" width="268" height="20" rx="3" fill="' + (model.screened ? "#064e3b" : "#27272a") + '"/>');
+    out.push('<text x="592" y="296" text-anchor="middle" fill="' + (model.screened ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + (model.screened ? "2 ILLEGAL / SUBOPTIMAL REJECTED" : "WAITING FOR CANDIDATES") + '</text>');
+
+    // Down arrow Verifier -> MDL Gate
+    out.push('<line x1="592" y1="314" x2="592" y2="338" stroke="' + (model.screened ? "#8b5cf6" : "#3f3f46") + '" stroke-width="2" marker-end="url(#' + (model.screened ? "arr-violet" : "arr-zinc") + ')"/>');
+
+    // Box 2: Levin-MDL Gate
+    out.push('<rect x="442" y="344" width="300" height="148" rx="4" fill="' + (model.screened ? "#1e1b4b" : "#18181b") + '" stroke="' + (model.screened ? "#8b5cf6" : "#3f3f46") + '" stroke-width="1.6"/>');
+    out.push('<text x="458" y="370" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">LEVIN-MDL BUDGET GATE</text>');
+    out.push('<text x="458" y="396" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="12" font-weight="700">DL(candidate) ≤ B_dl = 12b</text>');
+    out.push('<text x="458" y="420" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="10.5">bloated_lookup: 64b &gt; 12b [CUT]</text>');
+    out.push('<text x="458" y="440" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="10.5">compact_optimal_chain: 6b ≤ 12b [OK]</text>');
+    out.push('<rect x="458" y="456" width="268" height="22" rx="3" fill="' + (model.promoted ? "#064e3b" : "#27272a") + '"/>');
+    out.push('<text x="592" y="471" text-anchor="middle" fill="' + (model.promoted ? "#6ee7b7" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + (model.promoted ? "MIN-DL WINNER CERTIFIED (6b)" : "FILTERING DESCRIPTION LENGTH") + '</text>');
+
+    // Down arrow MDL Gate -> Bounded LRU Cache
+    out.push('<line x1="592" y1="492" x2="592" y2="516" stroke="' + (model.promoted ? (model.shiftEvicted ? "#f43f5e" : "#10b981") : "#3f3f46") + '" stroke-width="2" marker-end="url(#' + (model.promoted ? (model.shiftEvicted ? "arr-rose" : "arr-emerald") : "arr-zinc") + ')"/>');
+
+    // Box 3: Bounded LRU Cache
+    const cacheBg = model.shiftEvicted ? "#380814" : (model.promoted ? "#064e3b" : "#18181b");
+    const cacheStroke = model.shiftEvicted ? "#f43f5e" : (model.promoted ? "#10b981" : "#3f3f46");
+    out.push('<rect x="442" y="522" width="300" height="204" rx="4" fill="' + cacheBg + '" stroke="' + cacheStroke + '" stroke-width="1.8"/>');
+    out.push('<text x="458" y="548" fill="' + (model.shiftEvicted ? "#fda4af" : (model.promoted ? "#6ee7b7" : "#a1a1aa")) + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">BOUNDED LRU CACHE (CAP = 4)</text>');
+
+    if (!model.promoted) {
+      out.push('<text x="592" y="618" text-anchor="middle" fill="#71717a" font-family="' + FONT_MONO + '" font-size="13" font-weight="700">[ CACHE EMPTY ]</text>');
+      out.push('<text x="592" y="644" text-anchor="middle" fill="#52525b" font-family="' + FONT_SANS + '" font-size="11">Cold solve falls through to universal solver</text>');
+    } else if (!model.shiftEvicted) {
+      out.push('<rect x="458" y="566" width="268" height="74" rx="3" fill="#0b2e24" stroke="#10b981" stroke-width="1.2"/>');
+      out.push('<text x="472" y="588" fill="#ecfdf5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">family: crafting_chain_4</text>');
+      out.push('<text x="472" y="608" fill="#6ee7b7" font-family="' + FONT_MONO + '" font-size="10.5">solver: compact_optimal_chain</text>');
+      out.push('<text x="472" y="627" fill="#a7f3d0" font-family="' + FONT_MONO + '" font-size="10">DL = 6b · certified cost = 4</text>');
+      out.push('<text x="458" y="672" fill="#ecfdf5" font-family="' + FONT_SANS + '" font-size="11.5">' + (model.cachedHit ? "Active hit: Gen 2 dispatched at 0 expansions." : "Ready for 0-expansion cached dispatch.") + '</text>');
+      out.push('<text x="458" y="706" fill="#34d399" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">STATUS: VERIFIED LIVE ENTRY</text>');
+    } else {
+      out.push('<rect x="458" y="566" width="268" height="74" rx="3" fill="#4c0519" stroke="#f43f5e" stroke-width="1.4" stroke-dasharray="4,3"/>');
+      out.push('<text x="472" y="588" fill="#fecdd3" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">EVICTED: compact_optimal_chain</text>');
+      out.push('<text x="472" y="608" fill="#fda4af" font-family="' + FONT_MONO + '" font-size="10.5">blocked: unlock_stage_3 → undef</text>');
+      out.push('<text x="472" y="627" fill="#fb7185" font-family="' + FONT_MONO + '" font-size="10">staleSpecializerEvicted = true</text>');
+      out.push('<text x="458" y="672" fill="#fecdd3" font-family="' + FONT_SANS + '" font-size="11.5">Purged immediately on live mismatch.</text>');
+      out.push('<text x="458" y="706" fill="#34d399" font-family="' + FONT_MONO + '" font-size="10" font-weight="700">FALLBACK: UNIVERSAL SOLVER ACTIVE</text>');
+    }
+
+    // Flow arrow Center -> Right
+    out.push('<line x1="760" y1="592" x2="792" y2="592" stroke="' + (model.shiftEvicted ? "#f43f5e" : (model.cachedHit ? "#10b981" : "#3f3f46")) + '" stroke-width="2.2" marker-end="url(#' + (model.shiftEvicted ? "arr-rose" : (model.cachedHit ? "arr-emerald" : "arr-zinc")) + ')"/>');
+
+    // ---- RIGHT COLUMN: LIVE DISPATCH TIMELINE ----
+    out.push('<rect x="778" y="96" width="398" height="648" rx="4" fill="#111114"/>');
+    out.push('<text x="796" y="122" fill="#34d399" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">3 · LIVE DISPATCH TIMELINE</text>');
+    out.push('<text x="796" y="139" fill="#71717a" font-family="' + FONT_SANS + '" font-size="11">' + (model.isShift ? "Mode: Live World Shift (Evict &amp; Recover)" : "Mode: Normal World (toggle Shift in subbar)") + '</text>');
+
+    const timeline = [
+      {
+        stepIdx: 0,
+        y: 152, h: 108,
+        title: "Gen 0 · Cold Universal Solve",
+        metric: "4 expansions · cost 4",
+        line1: "Solves crafting_chain_4 from scratch.",
+        line2: "Records verified optimal witness trace.",
+        accent: "#3b82f6", bg: "#172554"
+      },
+      {
+        stepIdx: 1,
+        y: 274, h: 108,
+        title: "Compile &amp; Certify Specialist",
+        metric: "3 rejected · 1 certified (6b)",
+        line1: "Same universal solver searches AST space.",
+        line2: "Promotes compact_optimal_chain into LRU.",
+        accent: "#8b5cf6", bg: "#1e1b4b"
+      },
+      {
+        stepIdx: 3,
+        y: 396, h: 108,
+        title: "Gen 2 · Cached Dispatch",
+        metric: "0 expansions · cost 4",
+        line1: "Instant verified replay from LRU cache.",
+        line2: "Zero search expansions, exact optimality.",
+        accent: "#10b981", bg: "#064e3b"
+      }
+    ];
+
+    for (let i = 0; i < timeline.length; i++) {
+      const t = timeline[i];
+      const reached = model.step >= t.stepIdx;
+      const active = (model.step === t.stepIdx) || (t.stepIdx === 1 && model.step === 2);
+      out.push('<rect x="796" y="' + t.y + '" width="362" height="' + t.h + '" rx="4" fill="' + (reached ? t.bg : "#18181b") + '" stroke="' + (active ? "#f4f4f5" : (reached ? t.accent : "#27272a")) + '" stroke-width="' + (active ? "2.2" : "1.5") + '" opacity="' + (reached ? "1" : "0.48") + '"/>');
+      out.push('<text x="812" y="' + (t.y + 26) + '" fill="#f4f4f5" font-family="' + FONT_SANS + '" font-size="12.5" font-weight="700">' + t.title + '</text>');
+      out.push('<text x="812" y="' + (t.y + 48) + '" fill="' + (reached ? t.accent : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">' + t.metric + '</text>');
+      out.push('<text x="812" y="' + (t.y + 72) + '" fill="#d4d4d8" font-family="' + FONT_SANS + '" font-size="11">' + t.line1 + '</text>');
+      out.push('<text x="812" y="' + (t.y + 90) + '" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11">' + t.line2 + '</text>');
+    }
+
+    // Bottom Shift Eviction & Recovery Card (Step 4)
+    const shBg = model.shiftEvicted ? "#2a121b" : "#18181b";
+    const shStroke = model.shiftEvicted ? "#f43f5e" : (model.isShift ? "#52525b" : "#27272a");
+    out.push('<rect x="796" y="518" width="362" height="208" rx="4" fill="' + shBg + '" stroke="' + shStroke + '" stroke-width="' + (model.shiftEvicted ? "2.2" : "1.4") + '" opacity="' + (model.isShift ? "1" : "0.42") + '"/>');
+    out.push('<text x="812" y="544" fill="' + (model.shiftEvicted ? "#fda4af" : "#a1a1aa") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">STEP 4 · LIVE WORLD SHIFT</text>');
+    out.push('<text x="812" y="568" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">unlock_stage_3 → BLOCKED</text>');
+    out.push('<text x="812" y="592" fill="' + (model.shiftEvicted ? "#fb7185" : "#71717a") + '" font-family="' + FONT_SANS + '" font-size="11">1. Stale specialist caught by live step check</text>');
+    out.push('<text x="812" y="612" fill="' + (model.shiftEvicted ? "#fb7185" : "#71717a") + '" font-family="' + FONT_SANS + '" font-size="11">2. Cached entry evicted automatically</text>');
+
+    out.push('<rect x="812" y="630" width="330" height="78" rx="4" fill="' + (model.shiftEvicted ? "#064e3b" : "#121215") + '" stroke="' + (model.shiftEvicted ? "#10b981" : "#27272a") + '" stroke-width="1.4"/>');
+    out.push('<text x="826" y="654" fill="' + (model.shiftEvicted ? "#6ee7b7" : "#71717a") + '" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">UNIVERSAL FALLBACK RECOVERY</text>');
+    out.push('<text x="826" y="676" fill="' + (model.shiftEvicted ? "#ecfdf5" : "#52525b") + '" font-family="' + FONT_MONO + '" font-size="11.5" font-weight="700">action: unlock_stage_3_alt</text>');
+    out.push('<text x="826" y="695" fill="' + (model.shiftEvicted ? "#34d399" : "#52525b") + '" font-family="' + FONT_MONO + '" font-size="10.5">solved = true · recoveredCost = 4</text>');
+
+    return out.join("");
+  }
+
+  function buildMode4SvgInner(model) {
+    const header = buildM4HeaderStrip(model);
+    if (model.scale === 1) return header + buildM4Scale1Svg(model);
+    if (model.scale === 2) return header + buildM4Scale2Svg(model);
+    if (model.scale === 3) return header + buildM4Scale3Svg(model);
+    if (model.scale === 4) return header + buildM4Scale4Svg(model);
+    if (model.scale === 5) return header + buildM4Scale5Svg(model);
+    return header + buildM4Scale6Svg(model);
+  }
+
   /* =====================================================================
    * 7. RENDERING ENGINE (SUBBAR, SVG STAGE, LEGEND, INSPECTOR)
    * ===================================================================== */
@@ -2083,6 +3816,46 @@
     }, 2600);
   }
 
+  let m4PlayTimer = null;
+  function stopM4Playback() {
+    if (m4PlayTimer) {
+      clearInterval(m4PlayTimer);
+      m4PlayTimer = null;
+    }
+    state.m4Playing = false;
+  }
+
+  function toggleM4Playback() {
+    if (state.m4Playing) {
+      stopM4Playback();
+      renderAll();
+      return;
+    }
+    const maxS = getM4MaxStep();
+    if (state.m4Step >= maxS) {
+      state.m4Step = 0;
+    }
+    state.m4Playing = true;
+    renderAll();
+    m4PlayTimer = setInterval(function () {
+      if (state.mode !== 4) {
+        stopM4Playback();
+        return;
+      }
+      const limit = getM4MaxStep();
+      if (state.m4Step >= limit) {
+        stopM4Playback();
+        renderAll();
+        return;
+      }
+      state.m4Step += 1;
+      if (state.m4Step >= limit) {
+        stopM4Playback();
+      }
+      renderAll();
+    }, 1150);
+  }
+
   function updateViewBox() {
     const w = 1200 / state.zoom;
     const h = 800 / state.zoom;
@@ -2091,15 +3864,14 @@
     elSvg.setAttribute("viewBox", x.toFixed(1) + " " + y.toFixed(1) + " " + w.toFixed(1) + " " + h.toFixed(1));
   }
 
-  function renderSubbar(m1, m2, m3) {
+  function renderSubbar(m1, m2, m3, m4) {
     const zoomPct = Math.round(state.zoom * 100) + "%";
-    const rightHtml =
-      '<div class="subbar-right">' +
+    const zoomControlsHtml =
       '<button class="btn icon-btn" id="btn-zoom-out" title="Zoom out">−</button>' +
       '<span class="pill" id="zoom-readout">' + zoomPct + '</span>' +
       '<button class="btn icon-btn" id="btn-zoom-in" title="Zoom in">+</button>' +
-      '<button class="btn" id="btn-zoom-reset" title="Reset view (0)">Reset View</button>' +
-      '</div>';
+      '<button class="btn" id="btn-zoom-reset" title="Reset view (0)">Reset View</button>';
+    const rightHtml = '<div class="subbar-right">' + zoomControlsHtml + '</div>';
 
     if (state.mode === 1) {
       const cOk = m1.totalContradictions === 0;
@@ -2169,7 +3941,7 @@
       document.getElementById("btn-m2-l").onclick = function () { state.m2SelectedNode = "n_obs_l"; renderAll(); };
       document.getElementById("btn-m2-r").onclick = function () { state.m2SelectedNode = "n_obs_r"; renderAll(); };
       document.getElementById("btn-m2-open").onclick = function () { state.m2SelectedNode = "n_open_fail"; renderAll(); };
-    } else {
+    } else if (state.mode === 3) {
       let genBtns = "";
       for (let g = 0; g <= 4; g++) {
         genBtns += '<button class="gen-btn ' + (state.m3Gen === g ? "active" : "") + '" data-gen="' + g + '">Gen ' + g + '</button>';
@@ -2191,6 +3963,94 @@
       });
       document.getElementById("btn-gen-step").onclick = function () {
         state.m3Gen = (state.m3Gen + 1) % 5;
+        renderAll();
+      };
+    } else {
+      let scaleBtns = "";
+      for (const tab of M4_SCALE_TABS) {
+        scaleBtns += '<button class="gen-btn ' + (state.m4Scale === tab.id ? "active" : "") + '" data-m4-scale="' + tab.id + '">' + tab.label + '</button>';
+      }
+
+      let variantBtnHtml = "";
+      if (state.m4Scale === 2) {
+        const sCls = state.m4SensorFaults === 3
+          ? "toggle-on-rose"
+          : (state.m4SensorFaults === 2 ? "toggle-on-emerald" : "toggle-on-blue");
+        const sLbl = state.m4SensorFaults === 1
+          ? "1-Bit Glitch"
+          : (state.m4SensorFaults === 2 ? "2-Bit Glitch" : "3-Bit Breakdown (e+1)");
+        variantBtnHtml = '<button class="btn ' + sCls + '" id="btn-m4-variant">' + sLbl + '</button>';
+      } else if (state.m4Scale === 3) {
+        const bCls = state.m4BeliefVariant === "box" ? "toggle-on-rose" : "toggle-on-emerald";
+        const bLbl = state.m4BeliefVariant === "box" ? "Destructive Box Trap" : "Irreversible Vial";
+        variantBtnHtml = '<button class="btn ' + bCls + '" id="btn-m4-variant">' + bLbl + '</button>';
+      } else if (state.m4Scale === 6) {
+        const mCls = state.m4MetaVariant === "shift" ? "toggle-on-rose" : "toggle-on-emerald";
+        const mLbl = state.m4MetaVariant === "shift" ? "Live World Shift (Evict & Recover)" : "Normal World";
+        variantBtnHtml = '<button class="btn ' + mCls + '" id="btn-m4-variant">' + mLbl + '</button>';
+      }
+
+      const mode4RightHtml =
+        '<div class="subbar-right">' +
+        '<button class="btn" id="btn-m4-prev" title="Previous step (←)">Prev</button>' +
+        '<button class="btn toggle-on-blue" id="btn-m4-next" title="Next step (→)">Next</button>' +
+        '<button class="btn ' + (state.m4Playing ? "toggle-on-rose" : "toggle-on-emerald") + '" id="btn-m4-play" title="Play / Pause (Space)">' + (state.m4Playing ? "Pause" : "Play") + '</button>' +
+        '<button class="btn" id="btn-m4-reset" title="Reset step to 0">Reset</button>' +
+        '<span class="pill violet">Step ' + m4.step + ' / ' + m4.maxStep + '</span>' +
+        zoomControlsHtml +
+        '</div>';
+
+      elSubbar.innerHTML =
+        '<div class="subbar-left">' +
+        '<div class="gen-track">' + scaleBtns + '</div>' +
+        variantBtnHtml +
+        '</div>' + mode4RightHtml;
+
+      elSubbar.querySelectorAll("[data-m4-scale]").forEach(function (btn) {
+        btn.onclick = function () {
+          stopM4Playback();
+          state.m4Scale = Number(btn.getAttribute("data-m4-scale"));
+          state.m4Step = 0;
+          state.m4SelectedNode = null;
+          renderAll();
+        };
+      });
+
+      const vBtn = document.getElementById("btn-m4-variant");
+      if (vBtn) {
+        vBtn.onclick = function () {
+          stopM4Playback();
+          if (state.m4Scale === 2) {
+            state.m4SensorFaults = state.m4SensorFaults === 1 ? 2 : (state.m4SensorFaults === 2 ? 3 : 1);
+            state.m4Step = 0;
+          } else if (state.m4Scale === 3) {
+            state.m4BeliefVariant = state.m4BeliefVariant === "vial" ? "box" : "vial";
+            state.m4Step = 0;
+          } else if (state.m4Scale === 6) {
+            state.m4MetaVariant = state.m4MetaVariant === "normal" ? "shift" : "normal";
+            if (state.m4MetaVariant === "normal" && state.m4Step > 3) state.m4Step = 3;
+            if (state.m4MetaVariant === "shift" && state.m4Step < 4) state.m4Step = 4;
+          }
+          renderAll();
+        };
+      }
+
+      document.getElementById("btn-m4-prev").onclick = function () {
+        stopM4Playback();
+        state.m4Step = Math.max(0, state.m4Step - 1);
+        renderAll();
+      };
+      document.getElementById("btn-m4-next").onclick = function () {
+        stopM4Playback();
+        state.m4Step = Math.min(getM4MaxStep(), state.m4Step + 1);
+        renderAll();
+      };
+      document.getElementById("btn-m4-play").onclick = function () {
+        toggleM4Playback();
+      };
+      document.getElementById("btn-m4-reset").onclick = function () {
+        stopM4Playback();
+        state.m4Step = 0;
         renderAll();
       };
     }
@@ -2227,16 +4087,22 @@
         '<span class="legend-item"><span class="legend-swatch" style="background:#8b5cf6"></span>Root OR Action</span>' +
         '<span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>Verified Contingent Goal</span>' +
         '<span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>Pow(S) Deadlock · Open-Loop Failure</span>';
-    } else {
+    } else if (state.mode === 3) {
       elLegend.innerHTML =
         '<span class="legend-item"><span class="legend-swatch" style="background:#8b5cf6"></span>Bitmask Pareto Frontier</span>' +
         '<span class="legend-item"><span class="legend-swatch" style="background:#3b82f6"></span>Blum-Hardt 1-Bit Ladder (E, B)</span>' +
         '<span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>Verified 10/10 Mastery</span>' +
         '<span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>Greedy Local Peak · Budget Reject</span>';
+    } else {
+      elLegend.innerHTML =
+        '<span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>Verified Optimal · Certified Target</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#3b82f6"></span>Active Frontier · Step Focus</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#8b5cf6"></span>Universal DetProblem · Bijection · AST</span>' +
+        '<span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>Trap · Fault · Reject · Evict</span>';
     }
   }
 
-  function renderInspector(m1, m2, m3) {
+  function renderInspector(m1, m2, m3, m4) {
     if (state.mode === 1) {
       const activeMacroId = state.m1HoverMacro || (state.m1Selection.kind === "macro" ? state.m1Selection.id : null);
       if (activeMacroId) {
@@ -2284,7 +4150,7 @@
         '<div class="icard"><div class="icard-label">Spohn Belief Vector β(s)</div><div class="icard-value blue">' + escXml(vecStr) + '</div><div class="icard-sub">MAP {' + mapIds + '} · B₁(β) = {' + b1Ids + '}</div></div>' +
         '<div class="icard"><div class="icard-label">Minimax Value &amp; Pow(S)</div><div class="icard-value ' + (sel.minimaxCost >= INF ? "rose" : "emerald") + '">V* = ' + fmtCost(sel.minimaxCost) + ' · Pow(S) ' + (sel.powDeadlock ? "∅" : "{" + sel.powSet.join(",") + "}") + '</div><div class="icard-sub">' + escXml(sel.formula) + '</div></div>' +
         '<div class="icard"><div class="icard-label">Mechanism</div><div class="icard-value">' + (state.sensorGlitch ? "1-Bit Glitch Active" : "Clean Sensor") + '</div><div class="icard-sub">' + escXml(sel.note) + '</div></div>';
-    } else {
+    } else if (state.mode === 3) {
       const ag = m3.agentById[state.m3SelectedAgent] || m3.agentById.a0;
       const score = popcount10(ag.solvedMask);
       const onFront = m3.frontierIds.has(ag.id);
@@ -2301,12 +4167,24 @@
         '<div class="icard"><div class="icard-label">Pareto Tuple (I_B, steps, DL)</div><div class="icard-value">(' + score + '/10, ' + ag.totalSteps + ', ' + ag.libraryDL + ')</div><div class="icard-sub">Bitmask 0b' + fmtBitmask(ag.solvedMask) + '</div></div>' +
         '<div class="icard"><div class="icard-label">10-Task Coverage Bitmask</div>' + bitsHtml + '</div>' +
         '<div class="icard"><div class="icard-label">Evidence Boundary (E, B)</div><div class="icard-value ' + (!ag.ladderPass ? "rose" : (onFront ? "emerald" : "blue")) + '">' + (!ag.ladderPass ? "Rejected (B_dl cap)" : (onFront ? "Pareto Frontier · Admissible" : "Dominated by Frontier")) + '</div><div class="icard-sub">' + escXml(ag.note) + '</div></div>';
+    } else {
+      let cardsHtml = "";
+      for (const card of m4.inspector) {
+        const valCls = card.tone ? "icard-value " + card.tone : "icard-value";
+        cardsHtml +=
+          '<div class="icard">' +
+          '<div class="icard-label">' + escXml(card.label) + '</div>' +
+          '<div class="' + valCls + '">' + escXml(card.value) + '</div>' +
+          '<div class="icard-sub">' + escXml(card.sub) + '</div>' +
+          '</div>';
+      }
+      elInspector.innerHTML = cardsHtml;
     }
   }
 
   function renderAll() {
     // Update mode pill active state
-    for (let m = 1; m <= 3; m++) {
+    for (let m = 1; m <= 4; m++) {
       const btn = document.getElementById("btn-mode-" + m);
       if (btn) btn.classList.toggle("active", state.mode === m);
     }
@@ -2314,14 +4192,15 @@
     const m1 = computeM1Model();
     const m2 = computeM2Model();
     const m3 = computeM3Model();
+    const m4 = computeM4Model();
 
-    renderSubbar(m1, m2, m3);
+    renderSubbar(m1, m2, m3, m4);
     renderLegend();
-    renderInspector(m1, m2, m3);
+    renderInspector(m1, m2, m3, m4);
 
     const inner = state.mode === 1
       ? buildMode1SvgInner(m1)
-      : (state.mode === 2 ? buildMode2SvgInner(m2) : buildMode3SvgInner(m3));
+      : (state.mode === 2 ? buildMode2SvgInner(m2) : (state.mode === 3 ? buildMode3SvgInner(m3) : buildMode4SvgInner(m4)));
 
     elSvg.innerHTML = svgDefs() + '<rect x="-600" y="-400" width="2400" height="1600" fill="#09090b"/>' + inner;
     updateViewBox();
@@ -2357,6 +4236,9 @@
         } else if (kind === "m3-agent") {
           state.m3SelectedAgent = id;
           renderAll();
+        } else if (kind === "m4-s1-node" || kind === "m4-s5-pair" || kind === "m4-s6-cand") {
+          state.m4SelectedNode = state.m4SelectedNode === id ? null : id;
+          renderAll();
         }
       });
 
@@ -2384,10 +4266,11 @@
     const m1 = computeM1Model();
     const m2 = computeM2Model();
     const m3 = computeM3Model();
+    const m4 = computeM4Model();
 
     const inner = state.mode === 1
       ? buildMode1SvgInner(m1)
-      : (state.mode === 2 ? buildMode2SvgInner(m2) : buildMode3SvgInner(m3));
+      : (state.mode === 2 ? buildMode2SvgInner(m2) : (state.mode === 3 ? buildMode3SvgInner(m3) : buildMode4SvgInner(m4)));
 
     const metaByMode = {
       1: {
@@ -2424,6 +4307,18 @@
           { col: "#3b82f6", lbl: "Blum-Hardt Boundary (E, B)" },
           { col: "#10b981", lbl: "Verified Mastery" },
           { col: "#f43f5e", lbl: "Greedy Local Peak" }
+        ]
+      },
+      4: {
+        slug: "six-scale-universal-solver",
+        title: "Six-Scale Universal Solver · " + m4.scaleShortTitle,
+        sub: m4.exportSub,
+        stats: m4.exportStats,
+        keys: [
+          { col: "#10b981", lbl: "Verified Optimal" },
+          { col: "#3b82f6", lbl: "Active Frontier" },
+          { col: "#8b5cf6", lbl: "Universal DetProblem" },
+          { col: "#f43f5e", lbl: "Trap / Fault / Reject" }
         ]
       }
     };
@@ -2589,7 +4484,49 @@
   // Expose deterministic test handle on window for headless QA verification
   window.__LINK_EXPLORER__ = {
     state: state,
-    setMode: function (m) { state.mode = m; state.zoom = 1; state.panX = 0; state.panY = 0; renderAll(); },
+    setMode: function (m) {
+      stopM4Playback();
+      state.mode = m;
+      state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    },
+    setScale: function (s) {
+      stopM4Playback();
+      const clamped = Math.max(1, Math.min(6, Number(s) || 1));
+      state.mode = 4;
+      state.m4Scale = clamped;
+      state.m4Step = 0;
+      state.m4SelectedNode = null;
+      state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
+      renderAll();
+    },
+    setScaleStep: function (step) {
+      stopM4Playback();
+      state.mode = 4;
+      const maxS = getM4MaxStep();
+      state.m4Step = Math.max(0, Math.min(maxS, Number(step) || 0));
+      renderAll();
+    },
+    setScaleVariant: function (v) {
+      stopM4Playback();
+      state.mode = 4;
+      if (state.m4Scale === 2) {
+        if (v === 1 || v === "1" || v === "1bit" || v === "1-bit") state.m4SensorFaults = 1;
+        else if (v === 3 || v === "3" || v === "3bit" || v === "3-bit" || v === "breakdown") state.m4SensorFaults = 3;
+        else state.m4SensorFaults = 2;
+      } else if (state.m4Scale === 3) {
+        state.m4BeliefVariant = (v === "box" || v === "trap" || v === "destructive") ? "box" : "vial";
+      } else if (state.m4Scale === 6) {
+        state.m4MetaVariant = (v === "shift" || v === "evict") ? "shift" : "normal";
+      }
+      const maxS = getM4MaxStep();
+      if (state.m4Step > maxS) state.m4Step = maxS;
+      renderAll();
+    },
     renderAll: renderAll,
     exportRetinaPng: exportRetinaPng,
     exportVectorSvg: exportVectorSvg,
@@ -2601,6 +4538,7 @@
    * ===================================================================== */
   document.querySelectorAll("[data-mode]").forEach(function (btn) {
     btn.addEventListener("click", function () {
+      stopM4Playback();
       state.mode = Number(btn.getAttribute("data-mode"));
       state.zoom = 1;
       state.panX = 0;
@@ -2687,7 +4625,8 @@
   window.addEventListener("keydown", function (ev) {
     if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT")) return;
     const key = ev.key;
-    if (key === "1" || key === "2" || key === "3") {
+    if (key === "1" || key === "2" || key === "3" || key === "4") {
+      stopM4Playback();
       state.mode = Number(key);
       state.zoom = 1;
       state.panX = 0;
@@ -2712,6 +4651,17 @@
     } else if (key === "ArrowLeft" && state.mode === 3) {
       state.m3Gen = Math.max(0, state.m3Gen - 1);
       renderAll();
+    } else if (key === "ArrowRight" && state.mode === 4) {
+      stopM4Playback();
+      state.m4Step = Math.min(getM4MaxStep(), state.m4Step + 1);
+      renderAll();
+    } else if (key === "ArrowLeft" && state.mode === 4) {
+      stopM4Playback();
+      state.m4Step = Math.max(0, state.m4Step - 1);
+      renderAll();
+    } else if (key === " " && state.mode === 4) {
+      ev.preventDefault();
+      toggleM4Playback();
     } else if (key === "0" || key === "r" || key === "R") {
       state.zoom = 1;
       state.panX = 0;
