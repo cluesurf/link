@@ -480,12 +480,14 @@ function verifyNegativeControlDestructiveProbeWorld(): string {
   }
 
   // Attempting to execute destructive ['smash'] live fails closed with homing_viability_violated
+  const emptyDestructiveMap = new Map<string, (typeof initialBeliefStates)[number]>()
+  const smashProbe = ['smash'] as const
   const unsafeLive = executeLiveResetFreeHomingAndPlan(
     system,
     'box_a',
     initialBeliefStates,
-    ['smash'],
-    new Map(),
+    smashProbe,
+    emptyDestructiveMap,
   )
   assert(
     unsafeLive.status === 'homing_viability_violated' && !unsafeLive.remainedViable,
@@ -548,9 +550,28 @@ function verifyInputValidationGuards(): void {
     () => buildResetFreeHomingProblem(system, []),
     'empty initialBeliefStates in buildResetFreeHomingProblem',
   )
+  const dipProbe: readonly VialAction[] = ['dip_indicator']
   assertThrowsRangeError(
-    () => executeLiveResetFreeHomingAndPlan(system, 'untested_acid', [], ['dip_indicator'], new Map()),
+    () =>
+      executeLiveResetFreeHomingAndPlan(
+        system,
+        'untested_acid',
+        [],
+        dipProbe,
+        new Map<string, VialState>(),
+      ),
     'empty initialBeliefStates in executeLiveResetFreeHomingAndPlan',
+  )
+  assertThrowsRangeError(
+    () =>
+      executeLiveResetFreeHomingAndPlan(
+        system,
+        'tested_acid',
+        initialBeliefStates,
+        dipProbe,
+        new Map<string, VialState>(),
+      ),
+    'hiddenInitialState outside initialBeliefStates in executeLiveResetFreeHomingAndPlan',
   )
 }
 

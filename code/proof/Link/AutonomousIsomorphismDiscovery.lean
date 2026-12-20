@@ -309,7 +309,7 @@ def isoDiscoveryGraph {n m : Nat} (W1 W2 : DetProblem (Fin n) (Fin m)) :
         let sIdx : Fin n := ⟨st.stateImages.length, hS⟩
         let curOk := if sIdx = W1.current then decide (y = W2.current) else true
         let goalOk := decide (W2.desired y = W1.desired sIdx)
-        let freshOk := !(st.stateImages.contains y)
+        let freshOk := st.stateImages.all fun x => decide (x ≠ y)
         if freshOk && curOk && goalOk then
           some { stateImages := st.stateImages ++ [y], actionImages := st.actionImages }
         else
@@ -320,7 +320,7 @@ def isoDiscoveryGraph {n m : Nat} (W1 W2 : DetProblem (Fin n) (Fin m)) :
       | .assignAction b =>
         let aIdx : Fin m := ⟨st.actionImages.length, hA.2⟩
         let fS := lookupImage st.stateImages
-        let freshOk := !(st.actionImages.contains b)
+        let freshOk := st.actionImages.all fun x => decide (x ≠ b)
         let transOk := (List.finRange n).all fun s =>
           decide (W2.graph.next (fS s) b = (W1.graph.next s aIdx).map fS) &&
           decide (W2.graph.cost (fS s) b = W1.graph.cost s aIdx)
@@ -380,10 +380,12 @@ private theorem prefixImages_getElem? {k : Nat} (f : Fin k → Fin k) :
   | r + 1, hLe, i, hi => by
     unfold prefixImages
     have hLen := prefixImages_length f r (Nat.le_of_succ_le hLe)
-    by_cases hir : i < r
-    · rw [List.getElem?_append_left (by omega)]
+    match Nat.decLt i r with
+    | isTrue hir =>
+      rw [List.getElem?_append_left (by omega)]
       exact prefixImages_getElem? f r (Nat.le_of_succ_le hLe) i hir
-    · have hiEq : i = r := by omega
+    | isFalse hNotLt =>
+      have hiEq : i = r := by omega
       subst hiEq
       rw [List.getElem?_append_right (by omega)]
       simp [hLen]
@@ -402,20 +404,16 @@ private theorem prefixImages_mem {k : Nat} (f : Fin k → Fin k) :
       have hy : y = f ⟨r, hLe⟩ := List.mem_singleton.mp hR
       exact ⟨⟨r, hLe⟩, Nat.lt_succ_self r, hy.symm⟩
 
-private theorem prefixImages_not_contains {k : Nat} (f inv : Fin k → Fin k)
+private theorem prefixImages_not_mem {k : Nat} (f inv : Fin k → Fin k)
     (hLeft : ∀ x, inv (f x) = x) (r : Nat) (hLt : r < k) :
-    (prefixImages f r (Nat.le_of_lt hLt)).contains (f ⟨r, hLt⟩) = false := by
-  cases hC : (prefixImages f r (Nat.le_of_lt hLt)).contains (f ⟨r, hLt⟩) with
-  | false => rfl
-  | true =>
-    have hMem : f ⟨r, hLt⟩ ∈ prefixImages f r (Nat.le_of_lt hLt) := by
-      exact List.contains_iff_mem.mp hC
-    obtain ⟨i, hiLt, hiEq⟩ := prefixImages_mem f r (Nat.le_of_lt hLt) (f ⟨r, hLt⟩) hMem
-    have hBack := congrArg inv hiEq
-    rw [hLeft i, hLeft ⟨r, hLt⟩] at hBack
-    have hVal := congrArg Fin.val hBack
-    dsimp only at hVal
-    omega
+    f ⟨r, hLt⟩ ∉ prefixImages f r (Nat.le_of_lt hLt) := by
+  intro hMem
+  obtain ⟨i, hiLt, hiEq⟩ := prefixImages_mem f r (Nat.le_of_lt hLt) (f ⟨r, hLt⟩) hMem
+  have hBack := congrArg inv hiEq
+  rw [hLeft i, hLeft ⟨r, hLt⟩] at hBack
+  have hVal := congrArg Fin.val hBack
+  dsimp only at hVal
+  omega
 
 private theorem lookupImage_prefixImages_full {k : Nat} (f : Fin k → Fin k) (i : Fin k) :
     lookupImage (prefixImages f k (Nat.le_refl k)) i = f i := by
@@ -424,8 +422,7 @@ private theorem lookupImage_prefixImages_full {k : Nat} (f : Fin k → Fin k) (i
 
 private theorem findIndexAux_of_indexed {k : Nat} (f inv : Fin k → Fin k)
     (hLeft : ∀ x, inv (f x) = x) (hRight : ∀ y, f (inv y) = y) (y : Fin k) :
-    ∀ (xs : List (Fin k)) (base : Nat),
-      base + xs.length ≤ k →
+    ∀ (xs : List (Fin k)) (base : Nat) (hBound : base + xs.length ≤ k),
       (∀ (off : Nat) (hOff : off < xs.length),
         xs[off]? = some (f ⟨base + off, by omega⟩)) →
       base ≤ (inv y).val →
@@ -440,14 +437,16 @@ private theorem findIndexAux_of_indexed {k : Nat} (f inv : Fin k → Fin k)
       simp only [List.getElem?_cons_zero, Nat.add_zero] at h0
       injection h0
     unfold findIndexAux
-    by_cases hBase : base = (inv y).val
-    · have hFin : (⟨base, by simp only [List.length_cons] at hBound; omega⟩ : Fin k) = inv y :=
+    match Nat.decEq base (inv y).val with
+    | isTrue hBase =>
+      have hFin : (⟨base, by simp only [List.length_cons] at hBound; omega⟩ : Fin k) = inv y :=
         Fin.ext hBase
       have hxy : x = y := by
         rw [hxEq, hFin, hRight y]
       have hBaseLt : base < k := by simp only [List.length_cons] at hBound; omega
       simp [hxy, hBaseLt, hFin]
-    · have hNe : x ≠ y := by
+    | isFalse hBase =>
+      have hNe : x ≠ y := by
         intro hxy
         have hBack := congrArg inv (Eq.trans hxEq.symm hxy)
         rw [hLeft] at hBack
@@ -455,15 +454,16 @@ private theorem findIndexAux_of_indexed {k : Nat} (f inv : Fin k → Fin k)
         dsimp only at hVal
         exact hBase hVal
       simp only [hNe, ↓reduceIte]
-      apply findIndexAux_of_indexed f inv hLeft hRight y rest (base + 1)
-      · simp only [List.length_cons] at hBound
+      have hRestBound : base + 1 + rest.length ≤ k := by
+        simp only [List.length_cons] at hBound
         omega
+      apply findIndexAux_of_indexed f inv hLeft hRight y rest (base + 1) hRestBound
       · intro off hOff
         have hStep := hIdx (off + 1) (by simp only [List.length_cons]; omega)
         simp only [List.getElem?_cons_succ] at hStep
         have hAdd : base + (off + 1) = base + 1 + off := by omega
         have hFinEq : (⟨base + (off + 1), by simp only [List.length_cons] at hBound; omega⟩ : Fin k) =
-            ⟨base + 1 + off, by simp only [List.length_cons] at hBound; omega⟩ := Fin.ext hAdd
+            ⟨base + 1 + off, by omega⟩ := Fin.ext hAdd
         rw [← hFinEq]
         exact hStep
       · omega
@@ -475,9 +475,9 @@ private theorem lookupInvImage_prefixImages_full {k : Nat} (f inv : Fin k → Fi
     lookupInvImage (prefixImages f k (Nat.le_refl k)) y = inv y := by
   unfold lookupInvImage
   have hLen := prefixImages_length f k (Nat.le_refl k)
+  have hBound : 0 + (prefixImages f k (Nat.le_refl k)).length ≤ k := by omega
   have hFind : findIndexAux y (prefixImages f k (Nat.le_refl k)) 0 = some (inv y) := by
-    apply findIndexAux_of_indexed f inv hLeft hRight y (prefixImages f k (Nat.le_refl k)) 0
-    · omega
+    apply findIndexAux_of_indexed f inv hLeft hRight y (prefixImages f k (Nat.le_refl k)) 0 hBound
     · intro off hOff
       have hOffK : off < k := by omega
       have hGet := prefixImages_getElem? f k (Nat.le_refl k) off hOffK
@@ -513,7 +513,7 @@ private def isoStatePrefixPath {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
     ActionPath (isoDiscoveryGraph W1 W2).toActionGraph
       { stateImages := [], actionImages := [] }
       { stateImages := prefixImages iso.mapState r hLe, actionImages := [] }
-  | 0, _ => .nil { stateImages := [], actionImages := [] }
+  | 0, _ => .nil ({ stateImages := [], actionImages := [] } : IsoSearchState n m)
   | r + 1, hLe =>
     have hPrevLe : r ≤ n := Nat.le_of_succ_le hLe
     have hLt : r < n := hLe
@@ -523,30 +523,37 @@ private def isoStatePrefixPath {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
     have hStep : (isoDiscoveryGraph W1 W2).toActionGraph.step stPrev (.assignState y) stNext := by
       show (isoDiscoveryGraph W1 W2).next stPrev (.assignState y) = some stNext
       unfold isoDiscoveryGraph
+      dsimp only
       have hLen : stPrev.stateImages.length = r := prefixImages_length iso.mapState r hPrevLe
       have hLenLt : stPrev.stateImages.length < n := by omega
-      rw [dif_pos hLenLt]
-      dsimp only
+      simp only [hLenLt, ↓reduceDIte]
       have hIdxEq : (⟨stPrev.stateImages.length, hLenLt⟩ : Fin n) = ⟨r, hLt⟩ := Fin.ext hLen
-      have hFresh : stPrev.stateImages.contains y = false :=
-        prefixImages_not_contains iso.mapState iso.invState iso.leftInvState r hLt
+      have hNotMem : y ∉ stPrev.stateImages :=
+        prefixImages_not_mem iso.mapState iso.invState iso.leftInvState r hLt
+      have hFresh : (stPrev.stateImages.all fun x => decide (x ≠ y)) = true := by
+        apply List.all_eq_true.mpr
+        intro x hxMem
+        exact decide_eq_true (fun hxy => hNotMem (hxy ▸ hxMem))
       have hCur : (if (⟨stPrev.stateImages.length, hLenLt⟩ : Fin n) = W1.current then
           decide (y = W2.current) else true) = true := by
-        by_cases hEq : (⟨stPrev.stateImages.length, hLenLt⟩ : Fin n) = W1.current
-        · rw [if_pos hEq]
+        match decEq (⟨stPrev.stateImages.length, hLenLt⟩ : Fin n) W1.current with
+        | isTrue hEq =>
+          simp only [hEq, ↓reduceIte]
           have hRCur : (⟨r, hLt⟩ : Fin n) = W1.current := Eq.trans hIdxEq.symm hEq
           have hyCur : y = W2.current := by
             dsimp only [y]
             rw [hRCur]
             exact iso.mapCurrent
-          simp [hyCur]
-        · rw [if_neg hEq]
+          exact decide_eq_true hyCur
+        | isFalse hEq =>
+          simp only [hEq, ↓reduceIte]
       have hGoal : decide (W2.desired y = W1.desired ⟨stPrev.stateImages.length, hLenLt⟩) = true := by
         rw [hIdxEq]
         dsimp only [y]
         rw [iso.preserveGoal ⟨r, hLt⟩]
-        simp
-      simp [hFresh, hCur, hGoal, stPrev, stNext, prefixImages, y]
+        exact decide_eq_true rfl
+      rw [hFresh, hCur, hGoal]
+      rfl
     actionPathAppend (isoStatePrefixPath iso r hPrevLe) (.cons (.assignState y) hStep (.nil stNext))
 
 private theorem isoStatePrefixPath_length {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
@@ -565,7 +572,8 @@ private def isoActionPrefixPath {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
       { stateImages := prefixImages iso.mapState n (Nat.le_refl n), actionImages := [] }
       { stateImages := prefixImages iso.mapState n (Nat.le_refl n),
         actionImages := prefixImages iso.mapAction r hLe }
-  | 0, _ => .nil { stateImages := prefixImages iso.mapState n (Nat.le_refl n), actionImages := [] }
+  | 0, _ =>
+    .nil ({ stateImages := prefixImages iso.mapState n (Nat.le_refl n), actionImages := [] } : IsoSearchState n m)
   | r + 1, hLe =>
     have hPrevLe : r ≤ m := Nat.le_of_succ_le hLe
     have hLt : r < m := hLe
@@ -578,15 +586,20 @@ private def isoActionPrefixPath {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
     have hStep : (isoDiscoveryGraph W1 W2).toActionGraph.step stPrev (.assignAction b) stNext := by
       show (isoDiscoveryGraph W1 W2).next stPrev (.assignAction b) = some stNext
       unfold isoDiscoveryGraph
+      dsimp only
       have hSLen : stPrev.stateImages.length = n := prefixImages_length iso.mapState n (Nat.le_refl n)
       have hALen : stPrev.actionImages.length = r := prefixImages_length iso.mapAction r hPrevLe
       have hNotSLt : ¬ stPrev.stateImages.length < n := by omega
-      have hACond : stPrev.stateImages.length = n ∧ stPrev.actionImages.length < m := by omega
-      rw [dif_neg hNotSLt, dif_pos hACond]
-      dsimp only
+      have hACond : stPrev.stateImages.length = n ∧ stPrev.actionImages.length < m :=
+        ⟨hSLen, by omega⟩
+      rw [dite_eq_right_of_eq_false (eq_false hNotSLt), dite_eq_left_of_eq_true (eq_true hACond)]
       have hIdxEq : (⟨stPrev.actionImages.length, hACond.2⟩ : Fin m) = ⟨r, hLt⟩ := Fin.ext hALen
-      have hFresh : stPrev.actionImages.contains b = false :=
-        prefixImages_not_contains iso.mapAction iso.invAction iso.leftInvAction r hLt
+      have hNotMem : b ∉ stPrev.actionImages :=
+        prefixImages_not_mem iso.mapAction iso.invAction iso.leftInvAction r hLt
+      have hFresh : (stPrev.actionImages.all fun x => decide (x ≠ b)) = true := by
+        apply List.all_eq_true.mpr
+        intro x hxMem
+        exact decide_eq_true (fun hxb => hNotMem (hxb ▸ hxMem))
       have hTrans : ((List.finRange n).all fun s =>
           decide (W2.graph.next (lookupImage stPrev.stateImages s) b =
             (W1.graph.next s ⟨stPrev.actionImages.length, hACond.2⟩).map (lookupImage stPrev.stateImages)) &&
@@ -601,12 +614,27 @@ private def isoActionPrefixPath {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
             (W1.graph.next s ⟨r, hLt⟩).map iso.mapState := by
           cases W1.graph.next s ⟨r, hLt⟩ with
           | none => rfl
-          | some s' => simp [Option.map, hfS s']
-        rw [hfS s, hMapEq]
-        dsimp only [b]
-        rw [iso.preserveNext s ⟨r, hLt⟩, iso.preserveCost s ⟨r, hLt⟩]
-        simp
-      simp [hFresh, hTrans, stPrev, stNext, fullStates, prefixImages, b]
+          | some s' =>
+            show some (lookupImage stPrev.stateImages s') = some (iso.mapState s')
+            rw [hfS s']
+        have hNextEq : W2.graph.next (lookupImage stPrev.stateImages s) b =
+            (W1.graph.next s ⟨r, hLt⟩).map (lookupImage stPrev.stateImages) := by
+          rw [hfS s, hMapEq]
+          exact iso.preserveNext s ⟨r, hLt⟩
+        have hCostEq : W2.graph.cost (lookupImage stPrev.stateImages s) b =
+            W1.graph.cost s ⟨r, hLt⟩ := by
+          rw [hfS s]
+          exact iso.preserveCost s ⟨r, hLt⟩
+        have hDec1 : decide (W2.graph.next (lookupImage stPrev.stateImages s) b =
+            (W1.graph.next s ⟨r, hLt⟩).map (lookupImage stPrev.stateImages)) = true :=
+          decide_eq_true hNextEq
+        have hDec2 : decide (W2.graph.cost (lookupImage stPrev.stateImages s) b =
+            W1.graph.cost s ⟨r, hLt⟩) = true :=
+          decide_eq_true hCostEq
+        rw [hDec1, hDec2]
+        rfl
+      rw [hFresh, hTrans]
+      rfl
     actionPathAppend (isoActionPrefixPath iso r hPrevLe) (.cons (.assignAction b) hStep (.nil stNext))
 
 private theorem isoActionPrefixPath_length {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
@@ -655,8 +683,9 @@ def solutionOfIso {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
 private theorem solutionOfIso_length {n m : Nat} {W1 W2 : DetProblem (Fin n) (Fin m)}
     (iso : ConceptWorldIso W1 W2) :
     (solutionOfIso iso).path.length = n + m := by
-  unfold solutionOfIso
-  dsimp only
+  show (actionPathAppend (G := (isoDiscoveryGraph W1 W2).toActionGraph)
+    (isoStatePrefixPath iso n (Nat.le_refl n))
+    (isoActionPrefixPath iso m (Nat.le_refl m))).length = n + m
   rw [actionPathAppend_length, isoStatePrefixPath_length, isoActionPrefixPath_length]
 
 /-!
@@ -670,16 +699,22 @@ def swapFin {n : Nat} (a b x : Fin n) : Fin n :=
 private theorem swapFin_involutive {n : Nat} (a b x : Fin n) :
     swapFin a b (swapFin a b x) = x := by
   unfold swapFin
-  by_cases hxa : x = a
-  · subst hxa
-    by_cases hba : b = x
-    · subst hba
+  match decEq x a with
+  | isTrue hxa =>
+    subst hxa
+    match decEq b x with
+    | isTrue hba =>
+      subst hba
       simp
-    · simp [hba]
-  · by_cases hxb : x = b
-    · subst hxb
+    | isFalse hba =>
+      simp [hba]
+  | isFalse hxa =>
+    match decEq x b with
+    | isTrue hxb =>
+      subst hxb
       simp [hxa]
-    · simp [hxa, hxb]
+    | isFalse hxb =>
+      simp [hxa, hxb]
 
 private theorem swapFin_left {n : Nat} (a b : Fin n) :
     swapFin a b a = b := by
@@ -689,10 +724,12 @@ private theorem swapFin_left {n : Nat} (a b : Fin n) :
 private theorem swapFin_right {n : Nat} (a b : Fin n) :
     swapFin a b b = a := by
   unfold swapFin
-  by_cases hba : b = a
-  · subst hba
+  match decEq b a with
+  | isTrue hba =>
+    subst hba
     simp
-  · simp [hba]
+  | isFalse hba =>
+    simp [hba]
 
 /-- Lift a map `g : Fin k → Fin k` to `Fin (k + 1) → Fin (k + 1)` fixing `0`. -/
 def liftFin {k : Nat} (g : Fin k → Fin k) : Fin (k + 1) → Fin (k + 1)
@@ -801,22 +838,28 @@ private theorem allFinBijections_complete :
           omega
     have hgLeft : ∀ i : Fin k, invg (g i) = i := by
       intro i
-      apply Fin.ext
-      have hLiftStep : liftFin invg (liftFin g ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩) =
-          ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ := by
-        rw [hgLift, hinvgLift, hhLeft]
-      have hVal := congrArg Fin.val hLiftStep
-      simp only [liftFin] at hVal
-      omega
+      cases i with
+      | mk iv hi =>
+        apply Fin.ext
+        have hLiftStep : liftFin invg (liftFin g ⟨iv + 1, Nat.succ_lt_succ hi⟩) =
+            ⟨iv + 1, Nat.succ_lt_succ hi⟩ := by
+          rw [hgLift, hinvgLift, hhLeft]
+        have hVal : (invg (g ⟨iv, hi⟩)).val + 1 = iv + 1 := by
+          have hRaw := congrArg Fin.val hLiftStep
+          simpa only [liftFin, Fin.eta] using hRaw
+        exact Nat.succ.inj hVal
     have hgRight : ∀ j : Fin k, g (invg j) = j := by
       intro j
-      apply Fin.ext
-      have hLiftStep : liftFin g (liftFin invg ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩) =
-          ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩ := by
-        rw [hinvgLift, hgLift, hhRight]
-      have hVal := congrArg Fin.val hLiftStep
-      simp only [liftFin] at hVal
-      omega
+      cases j with
+      | mk jv hj =>
+        apply Fin.ext
+        have hLiftStep : liftFin g (liftFin invg ⟨jv + 1, Nat.succ_lt_succ hj⟩) =
+            ⟨jv + 1, Nat.succ_lt_succ hj⟩ := by
+          rw [hinvgLift, hgLift, hhRight]
+        have hVal : (g (invg ⟨jv, hj⟩)).val + 1 = jv + 1 := by
+          have hRaw := congrArg Fin.val hLiftStep
+          simpa only [liftFin, Fin.eta] using hRaw
+        exact Nat.succ.inj hVal
     obtain ⟨q, hqMem, hq1, hq2⟩ := allFinBijections_complete k g invg hgLeft hgRight
     let cand : (Fin (k + 1) → Fin (k + 1)) × (Fin (k + 1) → Fin (k + 1)) :=
       (fun x => swapFin zero y0 (liftFin q.1 x),
@@ -912,8 +955,9 @@ private theorem discoverFiniteIso_sound {n m : Nat} (W1 W2 : DetProblem (Fin n) 
   unfold discoverFiniteIso at hDisc
   obtain ⟨pS, _, hInner⟩ := findSome_eq_some_elim hDisc
   obtain ⟨pA, _, hStep⟩ := findSome_eq_some_elim hInner
-  by_cases hChk : checkFiniteIso W1 W2 pS.1 pS.2 pA.1 pA.2 = true
-  · simp only [hChk, ↓reduceIte] at hStep
+  cases hChk : checkFiniteIso W1 W2 pS.1 pS.2 pA.1 pA.2 with
+  | true =>
+    simp only [hChk, ↓reduceIte] at hStep
     injection hStep with hTuple
     have hfS : pS.1 = fS := congrArg (fun t => t.1) hTuple
     have hinvS : pS.2 = invS := congrArg (fun t => t.2.1) hTuple
@@ -921,7 +965,8 @@ private theorem discoverFiniteIso_sound {n m : Nat} (W1 W2 : DetProblem (Fin n) 
     have hinvA : pA.2 = invA := congrArg (fun t => t.2.2.2) hTuple
     rw [← hfS, ← hinvS, ← hfA, ← hinvA]
     exact hChk
-  · simp only [hChk, ↓reduceIte] at hStep
+  | false =>
+    simp only [hChk] at hStep
     cases hStep
 
 private theorem discoverFiniteIso_complete {n m : Nat} (W1 W2 : DetProblem (Fin n) (Fin m))
@@ -959,7 +1004,7 @@ private theorem discoverFiniteIso_eq_none_of_not_nonempty {n m : Nat}
 -/
 
 /-- Concrete 3-stage source chain world (`n = 4` states, `m = 3` operators). -/
-def chain3 : DetProblem (Fin 4) (Fin 3) :=
+abbrev chain3 : DetProblem (Fin 4) (Fin 3) :=
   parametricChainWorld 3
 
 /-- Genuinely scrambled non-identity twin of `chain3` with zero fixed states and zero fixed
@@ -1088,10 +1133,20 @@ private theorem scrambledTwin3_unique_mappings
       | 0, _ => rfl
       | 1, _ =>
         rw [hAct] at hStep2
-        exact False.elim (by revert hStep2; decide)
+        unfold scrambledTwin3Graph at hStep2
+        simp only at hStep2
+        injection hStep2 with hEq
+        have hV := congrArg Fin.val hEq
+        dsimp only at hV
+        omega
       | 2, _ =>
         rw [hAct] at hStep2
-        exact False.elim (by revert hStep2; decide)
+        unfold scrambledTwin3Graph at hStep2
+        simp only at hStep2
+        injection hStep2 with hEq
+        have hV := congrArg Fin.val hEq
+        dsimp only at hV
+        omega
   exact ⟨hS0, hS1, hS2, hS3, hA0, hA1, hA2⟩
 
 /-!
@@ -1224,9 +1279,9 @@ theorem autonomous_isomorphism_discovery_sound_and_complete :
           (chainCanonicalSolution 3).path.actions = 3
         rw [← hIsoCost]
         exact hTwin.2.2.2.1
-      refine ⟨fS, invS, fA, invA, hCheck, hDisc, hS0, hS1, hS2, hS3, hA0, hA1, hA2, hMetaLen, hValid, ?_, ?_⟩
-      · rw [hLen, hSrcLen]
-      · rw [hCost, hSrcCost]
+      refine ⟨fS, invS, fA, invA, hCheck, rfl, hS0, hS1, hS2, hS3, hA0, hA1, hA2, hMetaLen, hValid, ?_, ?_⟩
+      · exact Eq.trans hLen hSrcLen
+      · exact Eq.trans hCost hSrcCost
   · have hNotIso : ¬ Nonempty (ConceptWorldIso chain3 brokenTwin3) :=
       discoverFiniteIso_complete chain3 brokenTwin3 discover_chain3_brokenTwin3_eq_none
     have hNotSol : ¬ Nonempty (Solution (isoDiscoveryProblem chain3 brokenTwin3).toProblem) := by

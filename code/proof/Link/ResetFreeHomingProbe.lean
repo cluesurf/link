@@ -5,7 +5,7 @@ import Link.PureObservationSplitting
 
 This module extends `Link.PureObservationSplitting` from resettable counterfactual
 probing to strictly irreversible, reset-free worlds where executing an active probe
-permanently mutates the live world state and unsafe probes can enter non-viable traps.
+permanently mutates the live world state and hazardous probes can enter non-viable traps.
 
 In Link Theory's scale-invariant problem-solving ontology (`Link.IntelligenceFoundation`),
 reset-free viable homing is itself a standard deterministic problem (`homingBeliefProblem`
@@ -21,7 +21,7 @@ as a `DetProblem (HomingBeliefState S O) A`):
   identified live post-probe state without ever rewinding.
 
 The single public headline theorem (`reset_free_viable_homing_identifies_live_state`)
-establishes five tightly coupled constructive guarantees with zero classical choice:
+establishes four tightly coupled constructive guarantees with zero classical choice:
 1. *General Soundness & Belief-Problem Equivalence*: Every viable homing sequence keeps
    every prefix and landing state viable, any pure-observation decoder matching witness
    traces uniquely recovers the live post-probe state `runProbePath sys s h` without
@@ -43,6 +43,9 @@ establishes five tightly coupled constructive guarantees with zero classical cho
    belief-space problem `homingBeliefProblem` is provably unsolvable (`¬ Solvable`).
 
 Scope:
+- Operates over a known finite deterministic transition/observation/viability model
+  `(sys, V)` and a known initial candidate belief set `initList` for offline
+  belief-space planning prior to executing once live without reset.
 - Formalizes prefix-viable paths (`IsViablePath`), reset-free viable preset homing
   sequences (`IsViableHomingSequence`), the belief-space `DetProblem` formulation
   (`homingBeliefProblem`) and its exact equivalence with `IsViableHomingSequence`,
@@ -51,6 +54,9 @@ Scope:
   concrete destructive-probe impossibility boundary.
 
 Does not prove:
+- Non-resettable black-box model learning (discovering unknown transition, observation,
+  or viability dynamics online without resets; offline homing synthesis here assumes
+  `(sys, V)` and `initList` are known).
 - Adaptive branching homing trees where intermediate probe actions depend on earlier
   observations within the homing phase (this theorem formalizes preset homing sequences
   followed by observation-conditioned closed-loop control).
@@ -124,7 +130,8 @@ def homingBeliefProblem {S A O : Type} [DecidableEq S] [DecidableEq O]
   desired := isResolvedViableBelief V
 
 /-- Standard Link Theory object-level `DetProblem` from an identified live post-probe
-    state `start` to goal predicate `isGoal`, restricted strictly to viable transitions. -/
+    state `start` to viable goal predicate `fun s => V s && isGoal s`, restricted
+    strictly to viable transitions. -/
 def viableGoalProblem {S A O : Type} (sys : ObsSystem S A O) (V : S → Bool)
     (isGoal : S → Bool) (start : S) : DetProblem S A where
   graph := {
@@ -137,13 +144,13 @@ def viableGoalProblem {S A O : Type} (sys : ObsSystem S A O) (V : S → Bool)
     cost := fun _ _ => 1
   }
   current := start
-  desired := isGoal
+  desired := fun s => V s && isGoal s
 
 private theorem viablePath_prefix_viable {S A O : Type} (sys : ObsSystem S A O) (V : S → Bool) :
     ∀ (p q : List A) (s : S),
       IsViablePath sys V s (p ++ q) → V (runProbePath sys s p) = true
-  | [], [], s, hV => hV
-  | [], _ :: _, s, hV => hV.1
+  | [], [], _, hV => hV
+  | [], _ :: _, _, hV => hV.1
   | act :: rest, q, s, hV => viablePath_prefix_viable sys V rest q (sys.step s act) hV.2
 
 private theorem viablePath_landing_viable {S A O : Type} (sys : ObsSystem S A O) (V : S → Bool)
@@ -186,6 +193,11 @@ private theorem probeResponse_head_tail {S A O : Type} (sys : ObsSystem S A O)
   | nil => rfl
   | cons act rest => rfl
 
+private theorem list_map_pair_eta {α β : Type} :
+    ∀ (L : List (α × β)), L.map (fun p => (p.1, p.2)) = L
+  | [] => rfl
+  | (a, b) :: tl => congrArg ((a, b) :: ·) (list_map_pair_eta tl)
+
 private theorem execActions_homingBelief_general {S A O : Type} [DecidableEq S] [DecidableEq O]
     (sys : ObsSystem S A O) (V : S → Bool) (initList : List S) :
     ∀ (h : List A) (belief : HomingBeliefState S O),
@@ -199,11 +211,7 @@ private theorem execActions_homingBelief_general {S A O : Type} [DecidableEq S] 
       exact hAllV p hMem
     · intro _
       simp only [execActions, runProbePath, probeResponse, List.tail_cons, List.append_nil]
-      congr 1
-      induction belief with
-      | nil => rfl
-      | cons hd tl ih =>
-        simp only [List.map_cons, ih]
+      exact congrArg some (list_map_pair_eta belief).symm
   | act :: rest, belief, hAllV => by
     have hAllBool : belief.all (fun p => V p.1) = true :=
       List.all_eq_true.2 hAllV
@@ -218,13 +226,22 @@ private theorem execActions_homingBelief_general {S A O : Type} [DecidableEq S] 
       rw [probeResponse_head_tail sys (sys.step p.1 act) rest]
     constructor
     · intro hExec p hMem
-      simp only [execActions, homingBeliefProblem, hAllBool, ↓reduceIte] at hExec
       cases hNextBool : nextBelief.all (fun q => V q.1) with
       | false =>
-        simp only [nextBelief, hNextBool] at hExec
+        have hNone : (homingBeliefProblem sys V initList).graph.next belief act = none := by
+          change (if belief.all (fun q => V q.1) then
+            if nextBelief.all (fun q => V q.1) then some nextBelief else none else none) = none
+          rw [hAllBool, hNextBool]
+          rfl
+        simp only [execActions, hNone] at hExec
         cases hExec
       | true =>
-        simp only [nextBelief, hNextBool, ↓reduceIte] at hExec
+        have hSome : (homingBeliefProblem sys V initList).graph.next belief act = some nextBelief := by
+          change (if belief.all (fun q => V q.1) then
+            if nextBelief.all (fun q => V q.1) then some nextBelief else none else none) = some nextBelief
+          rw [hAllBool, hNextBool]
+          rfl
+        simp only [execActions, hSome] at hExec
         have hNextAllV : ∀ q ∈ nextBelief, V q.1 = true := List.all_eq_true.1 hNextBool
         have hExecNext :
             execActions (homingBeliefProblem sys V initList).graph nextBelief rest =
@@ -252,12 +269,12 @@ private theorem execActions_homingBelief_general {S A O : Type} [DecidableEq S] 
         exact (hViableAll p hP).2
       have hExecRest :=
         (execActions_homingBelief_general sys V initList rest nextBelief hNextAllV).2 hRestViable
-      simp only [execActions, homingBeliefProblem, hAllBool, ↓reduceIte]
-      change (match (if nextBelief.all (fun q => V q.1) then some nextBelief else none) with
-        | none => none
-        | some s' => execActions (homingBeliefProblem sys V initList).graph s' rest) = _
-      rw [hNextBool]
-      simp only [↓reduceIte]
+      have hSome : (homingBeliefProblem sys V initList).graph.next belief act = some nextBelief := by
+        change (if belief.all (fun q => V q.1) then
+          if nextBelief.all (fun q => V q.1) then some nextBelief else none else none) = some nextBelief
+        rw [hAllBool, hNextBool]
+        rfl
+      simp only [execActions, hSome]
       rw [hExecRest, hMapStep]
 
 private theorem execActions_homingBelief_eq_some_implies_all_viable {S A O : Type}
@@ -324,20 +341,27 @@ private theorem homingBeliefProblem_iff_viableHoming {S A O : Type} [DecidableEq
             injection hE with hEq
             subst hEq
             simp only [runProbePath, probeResponse, List.tail_cons, List.append_nil]
-            induction b with
-            | nil => rfl
-            | cons hd tl ih => simp only [List.map_cons, ih]
+            exact (list_map_pair_eta b).symm
           | cons a rs ih =>
             intro b fin hBV hE
             have hBBool : b.all (fun q => V q.1) = true := List.all_eq_true.2 hBV
             let nb := stepBeliefEntries sys b a
-            simp only [execActions, homingBeliefProblem, hBBool, ↓reduceIte] at hE
             cases hNB : nb.all (fun q => V q.1) with
             | false =>
-              simp only [nb, hNB] at hE
+              have hNone : (homingBeliefProblem sys V initList).graph.next b a = none := by
+                change (if b.all (fun q => V q.1) then
+                  if nb.all (fun q => V q.1) then some nb else none else none) = none
+                rw [hBBool, hNB]
+                rfl
+              simp only [execActions, hNone] at hE
               cases hE
             | true =>
-              simp only [nb, hNB, ↓reduceIte] at hE
+              have hSome : (homingBeliefProblem sys V initList).graph.next b a = some nb := by
+                change (if b.all (fun q => V q.1) then
+                  if nb.all (fun q => V q.1) then some nb else none else none) = some nb
+                rw [hBBool, hNB]
+                rfl
+              simp only [execActions, hSome] at hE
               have hFinEq := ih nb fin (List.all_eq_true.1 hNB) hE
               rw [hFinEq]
               simp only [nb, stepBeliefEntries, List.map_map]
@@ -388,7 +412,7 @@ private theorem homingBeliefProblem_iff_viableHoming {S A O : Type} [DecidableEq
     have hExec := (execActions_homingBelief_general sys V initList h P.current hInitAllV).2 hViableEntries
     rw [hInitMap] at hExec
     refine ⟨initList.map (fun s => (runProbePath sys s h, probeResponse sys s h)), hExec, ?_⟩
-    simp only [P, homingBeliefProblem, isResolvedViableBelief, Bool.and_eq_true]
+    simp only [homingBeliefProblem, isResolvedViableBelief, Bool.and_eq_true]
     refine ⟨List.all_eq_true.2 ?_, List.all_eq_true.2 ?_⟩
     · intro p hMem
       rcases List.mem_map.1 hMem with ⟨s, hS, rfl⟩
@@ -408,7 +432,8 @@ private theorem actionPath_to_execActions {S A : Type} (G : DetGraph S A) :
       execActions G u p.actions = some v
   | _, _, .nil _ => rfl
   | _, _, .cons act hStep rest => by
-    simp only [ActionPath.actions, execActions, hStep]
+    have hNext : G.next _ act = some _ := hStep
+    simp only [ActionPath.actions, execActions, hNext]
     exact actionPath_to_execActions G rest
 
 /-!
@@ -647,7 +672,7 @@ private theorem destructive_viablePath_invariant :
     | wait =>
       have ih := destructive_viablePath_invariant rest hViable.2
       refine ⟨ih.1, ih.2.1, ?_⟩
-      simp only [probeResponse, destructiveBoxSystem, ih.2.2]
+      exact congrArg (DestructiveObservation.sealedBox :: ·) ih.2.2
     | smash =>
       have hSmashedViable : IsViablePath destructiveBoxSystem destructiveViable .smashedA rest :=
         hViable.2

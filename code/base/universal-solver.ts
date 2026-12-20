@@ -17,8 +17,9 @@
  * Scope & Assumptions:
  *   - Pure discrete exact-integer (`bigint`) cost, step, and memory metering (zero floats,
  *     zero PRNGs, zero `Math.*`, zero wall-clock calls).
- *   - Strictly fail-closed under `maxExpansions` and `maxMemoryStates` caps (zero silent
- *     truncation or unbilled exploration).
+ *   - Strictly fail-closed under `maxExpansions` and `maxMemoryStates` caps: if a dropped
+ *     state under `maxMemoryStates` has cost strictly below a popped goal, the solver fails
+ *     closed with `'memory_budget_exhausted'` rather than silently returning a suboptimal path.
  *   - Guarantees minimum-cost optimal solutions for non-negative integer step costs whenever
  *     the optimal path lies within `(maxExpansions, maxMemoryStates)`.
  */
@@ -31,6 +32,7 @@ export interface UniversalTransition<S> {
 export interface UniversalDiscreteProblem<S, A> {
   readonly initialState: S
   readonly encodeState: (state: S) => string
+  readonly encodeAction?: (action: A) => string
   readonly actionsFor: (state: S) => readonly A[]
   readonly step: (state: S, action: A) => UniversalTransition<S> | undefined
   readonly isViable?: (state: S) => boolean
@@ -56,7 +58,6 @@ export interface UniversalSolveResult<S, A> {
   readonly totalCost: bigint
   readonly expansions: bigint
   readonly peakMemoryStates: bigint
-  readonly incumbentCostHistory: readonly bigint[]
 }
 
 function assertPositiveBigInt(value: bigint, label: string): void {
@@ -71,10 +72,59 @@ function assertNonNegativeBigInt(value: bigint, label: string): void {
   }
 }
 
+function canonicalActionString(action: unknown): string {
+  if (typeof action === 'bigint') {
+    return `bigint:${action.toString()}`
+  }
+  if (action === null || typeof action !== 'object') {
+    return `${typeof action}:${String(action)}`
+  }
+  const record = action as Record<string, unknown>
+  const keys = Object.keys(record).sort()
+  const entries: Array<readonly [string, string]> = []
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index]!
+    entries.push([key, canonicalActionString(record[key])])
+  }
+  return `obj:${JSON.stringify(entries)}`
+}
+
+function isActionAdmissible<A>(
+  action: A,
+  admissibleActions: readonly A[],
+  encodeAction?: (candidate: A) => string,
+): boolean {
+  if (encodeAction !== undefined) {
+    const targetKey = encodeAction(action)
+    for (let index = 0; index < admissibleActions.length; index += 1) {
+      if (encodeAction(admissibleActions[index]!) === targetKey) {
+        return true
+      }
+    }
+    return false
+  }
+  for (let index = 0; index < admissibleActions.length; index += 1) {
+    if (Object.is(action, admissibleActions[index]!)) {
+      return true
+    }
+  }
+  if (action !== null && typeof action === 'object') {
+    const targetKey = canonicalActionString(action)
+    for (let index = 0; index < admissibleActions.length; index += 1) {
+      const candidate = admissibleActions[index]!
+      if (candidate !== null && typeof candidate === 'object' && canonicalActionString(candidate) === targetKey) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 /**
  * Execute ONE single domain-agnostic exact-integer best-first (Dijkstra) solver over
  * ANY `UniversalDiscreteProblem<S, A>` at any scale under simultaneous `(maxExpansions,
- * maxMemoryStates)` integer caps, with viability filtering and monotone incumbent tracking.
+ * maxMemoryStates)` integer caps, with viability filtering and fail-closed optimality under
+ * memory truncation.
  */
 export function solveUniversalProblem<S, A>(
   problem: UniversalDiscreteProblem<S, A>,
@@ -95,7 +145,6 @@ export function solveUniversalProblem<S, A>(
       totalCost: 0n,
       expansions: 0n,
       peakMemoryStates: 1n,
-      incumbentCostHistory: [],
     }
   }
 
@@ -108,7 +157,6 @@ export function solveUniversalProblem<S, A>(
       totalCost: 0n,
       expansions: 0n,
       peakMemoryStates: 1n,
-      incumbentCostHistory: [0n],
     }
   }
 
@@ -134,6 +182,7 @@ export function solveUniversalProblem<S, A>(
   let expansions = 0n
   let peakMemoryStates = 1n
   let memoryCapped = false
+  let minDroppedMemoryCost: bigint | undefined
   let expansionCapped = false
 
   while (queue.length > 0) {
@@ -151,12 +200,19 @@ export function solveUniversalProblem<S, A>(
     }
 
     const current = queue.splice(bestIndex, 1)[0]!
-    const recordedBest = bestCostByKey.get(current.key)
-    if (recordedBest !== undefined && current.cost > recordedBest) {
-      continue
-    }
 
     if (problem.isGoal(current.state)) {
+      if (minDroppedMemoryCost !== undefined && current.cost > minDroppedMemoryCost) {
+        return {
+          status: 'memory_budget_exhausted',
+          solved: false,
+          actions: [],
+          finalState: problem.initialState,
+          totalCost: 0n,
+          expansions,
+          peakMemoryStates,
+        }
+      }
       return {
         status: 'solved',
         solved: true,
@@ -165,7 +221,6 @@ export function solveUniversalProblem<S, A>(
         totalCost: current.cost,
         expansions,
         peakMemoryStates,
-        incumbentCostHistory: [current.cost],
       }
     }
 
@@ -194,6 +249,9 @@ export function solveUniversalProblem<S, A>(
       }
       if (existingBest === undefined && BigInt(bestCostByKey.size) >= budget.maxMemoryStates) {
         memoryCapped = true
+        if (minDroppedMemoryCost === undefined || nextCost < minDroppedMemoryCost) {
+          minDroppedMemoryCost = nextCost
+        }
         continue
       }
       bestCostByKey.set(nextKey, nextCost)
@@ -201,14 +259,21 @@ export function solveUniversalProblem<S, A>(
       if (currentMemory > peakMemoryStates) {
         peakMemoryStates = currentMemory
       }
-      queue.push({
+      const updatedNode: QueueNode = {
         key: nextKey,
         state: transition.nextState,
         actions: [...current.actions, action],
         cost: nextCost,
         sequence: nextSequence,
-      })
+      }
       nextSequence += 1n
+      // Update existing queued entry in-place so queue.length stays strictly <= maxMemoryStates
+      const existingQueueIndex = existingBest !== undefined ? queue.findIndex((node) => node.key === nextKey) : -1
+      if (existingQueueIndex >= 0) {
+        queue[existingQueueIndex] = updatedNode
+      } else {
+        queue.push(updatedNode)
+      }
     }
   }
 
@@ -224,7 +289,6 @@ export function solveUniversalProblem<S, A>(
     totalCost: 0n,
     expansions,
     peakMemoryStates,
-    incumbentCostHistory: [],
   }
 }
 
@@ -236,7 +300,8 @@ export interface PlanVerificationResult<S> {
 
 /**
  * Independently verify any proposed action sequence step-by-step against `problem`,
- * enforcing viability at every intermediate state and exact goal satisfaction at termination.
+ * enforcing action admissibility (`problem.actionsFor(currentState)`), viability at every
+ * intermediate state, and exact goal satisfaction at termination.
  */
 export function verifyPlanOnProblem<S, A>(
   problem: UniversalDiscreteProblem<S, A>,
@@ -249,7 +314,12 @@ export function verifyPlanOnProblem<S, A>(
     return { valid: false, finalState: currentState, totalCost: 0n }
   }
   for (let index = 0; index < actions.length; index += 1) {
-    const transition = problem.step(currentState, actions[index]!)
+    const action = actions[index]!
+    const admissibleActions = problem.actionsFor(currentState)
+    if (!isActionAdmissible(action, admissibleActions, problem.encodeAction)) {
+      return { valid: false, finalState: currentState, totalCost }
+    }
+    const transition = problem.step(currentState, action)
     if (transition === undefined) {
       return { valid: false, finalState: currentState, totalCost }
     }
@@ -370,10 +440,16 @@ export function buildSpecializationMetaProblem<S, A>(
  *
  * Starts with ONE general solver (`solveUniversalProblem`). As it solves recurring problem
  * families, it invokes `solveUniversalProblem` on `buildSpecializationMetaProblem` to
- * compile, certify exact-optimality, and cache bounded-`B_dl` specialized solvers in a
- * fixed-capacity LRU registry. Every specialized execution is verified live against the
- * target problem: if a world shift invalidates a cached specializer, it is evicted
- * immediately and execution falls back cleanly to the general solver.
+ * compile, certify exact-optimality across the supplied reference problems, and cache
+ * bounded-`B_dl` specialized solvers in a fixed-capacity LRU registry.
+ *
+ * Live Dispatch Scope:
+ *   `0`-expansion specialized dispatch verifies action admissibility, viability, and goal
+ *   validity in `O(|plan|)` and evicts stale specializers immediately whenever feasibility
+ *   or goal validity fails (falling back to `solveUniversalProblem`). Global minimum-cost
+ *   optimality is certified across `referenceProblems` during compilation; on unseen or
+ *   cost-shifted instances where the cached path remains valid, live dispatch checks
+ *   validity only unless the caller re-runs the general solver or re-specializes.
  */
 export class SelfSpecializingUniversalSolver {
   private readonly maxSpecializedSolvers: bigint
@@ -420,8 +496,10 @@ export class SelfSpecializingUniversalSolver {
   }
 
   /**
-   * Solve `problem` under `budget`: dispatches to an installed verified specialized solver
-   * if one exists for `familySignature` (verifying its output live and evicting on mismatch),
+   * Solve `problem` under `budget`: validates `budget` unconditionally, short-circuits
+   * non-viable or already-at-goal initial states cleanly, dispatches to an installed
+   * specialized solver if one exists for `familySignature` (checking admissibility,
+   * viability, and goal validity live in `O(|plan|)` and evicting on failure), and
    * otherwise runs the single general `solveUniversalProblem` engine.
    */
   public solve<S, A>(
@@ -429,6 +507,37 @@ export class SelfSpecializingUniversalSolver {
     problem: UniversalDiscreteProblem<S, A>,
     budget: UniversalSolverBudget,
   ): UnifiedDispatchResult<S, A> {
+    assertPositiveBigInt(budget.maxExpansions, 'budget.maxExpansions')
+    assertPositiveBigInt(budget.maxMemoryStates, 'budget.maxMemoryStates')
+
+    const isViable = problem.isViable ?? (() => true)
+    if (!isViable(problem.initialState)) {
+      this.totalGeneralSolves += 1n
+      return {
+        status: 'unsolvable',
+        solved: false,
+        actions: [],
+        finalState: problem.initialState,
+        totalCost: 0n,
+        expansions: 0n,
+        peakMemoryStates: 1n,
+        staleSpecializerEvicted: false,
+      }
+    }
+    if (problem.isGoal(problem.initialState)) {
+      this.totalGeneralSolves += 1n
+      return {
+        status: 'solved',
+        solved: true,
+        actions: [],
+        finalState: problem.initialState,
+        totalCost: 0n,
+        expansions: 0n,
+        peakMemoryStates: 1n,
+        staleSpecializerEvicted: false,
+      }
+    }
+
     let staleSpecializerEvicted = false
     const entry = this.registry.find((item) => item.familySignature === familySignature)
     if (entry !== undefined) {
@@ -447,7 +556,6 @@ export class SelfSpecializingUniversalSolver {
             totalCost: verified.totalCost,
             expansions: 0n,
             peakMemoryStates: 1n,
-            incumbentCostHistory: [verified.totalCost],
             usedSpecializedSolverId: typedSpecializer.id,
             staleSpecializerEvicted: false,
           }

@@ -48,6 +48,26 @@
       "types": "./host/code/base/parametric-concept-worlds.d.ts",
       "import": "./host/code/base/parametric-concept-worlds.js"
     },
+    "./noisy-sensor-recovery": {
+      "types": "./host/code/base/noisy-sensor-recovery.d.ts",
+      "import": "./host/code/base/noisy-sensor-recovery.js"
+    },
+    "./reset-free-homing": {
+      "types": "./host/code/base/reset-free-homing.d.ts",
+      "import": "./host/code/base/reset-free-homing.js"
+    },
+    "./raw-stream-discovery": {
+      "types": "./host/code/base/raw-stream-discovery.d.ts",
+      "import": "./host/code/base/raw-stream-discovery.js"
+    },
+    "./autonomous-isomorphism": {
+      "types": "./host/code/base/autonomous-isomorphism.d.ts",
+      "import": "./host/code/base/autonomous-isomorphism.js"
+    },
+    "./universal-solver": {
+      "types": "./host/code/base/universal-solver.d.ts",
+      "import": "./host/code/base/universal-solver.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -161,6 +181,7 @@
     "demo": "tsx --no-warnings=ExperimentalWarning task/demo-discovery.ts",
     "demo:intelligence": "tsx --no-warnings=ExperimentalWarning task/demo-adaptive-intelligence.ts",
     "demo:autonomous": "tsx --no-warnings=ExperimentalWarning task/demo-autonomous-intelligence.ts",
+    "demo:frontiers": "tsx --no-warnings=ExperimentalWarning task/demo-open-frontiers.ts",
     "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",

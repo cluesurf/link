@@ -83,6 +83,71 @@
       "rust_module": "code/rust/src/lib.rs"
     },
     {
+      "id": "noisy_sensor_recovery",
+      "name": "Bounded-Glitch Hamming Sensor Recovery and Spohn Glitch Shielding",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.NoisySensorRecovery",
+      "lean_theorems": [
+        "Link.bounded_glitch_majority_sensor_recovery"
+      ],
+      "ts_module": "code/base/noisy-sensor-recovery.ts",
+      "verify_suite": "test/verify/noisy-sensor-recovery.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "reset_free_homing_probe",
+      "name": "Reset-Free Viable Homing Probes in Irreversible Worlds",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.ResetFreeHomingProbe",
+      "lean_theorems": [
+        "Link.reset_free_viable_homing_identifies_live_state"
+      ],
+      "ts_module": "code/base/reset-free-homing.ts",
+      "verify_suite": "test/verify/reset-free-homing.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "raw_stream_fact_discovery",
+      "name": "Autonomous Raw-Stream Fact Discovery and Exact Sound Quotient Projection",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.RawStreamFactDiscovery",
+      "lean_theorems": [
+        "Link.relevant_feature_projection_is_exact_sound_quotient"
+      ],
+      "ts_module": "code/base/raw-stream-discovery.ts",
+      "verify_suite": "test/verify/raw-stream-discovery.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "autonomous_isomorphism_discovery",
+      "name": "Sound and Complete Zero-Hint Concept-World Isomorphism Discovery",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.AutonomousIsomorphismDiscovery",
+      "lean_theorems": [
+        "Link.autonomous_isomorphism_discovery_sound_and_complete"
+      ],
+      "ts_module": "code/base/autonomous-isomorphism.ts",
+      "verify_suite": "test/verify/autonomous-isomorphism.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "universal_problem_solver",
+      "name": "Scale-Invariant Universal Problem Solver and Recursive Self-Specialization",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.UniversalProblemSolver",
+      "lean_theorems": [
+        "Link.universal_solver_self_specializes_across_every_scale"
+      ],
+      "ts_module": "code/base/universal-solver.ts",
+      "verify_suite": "test/verify/universal-solver.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
       "id": "problem_space_ontology",
       "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",

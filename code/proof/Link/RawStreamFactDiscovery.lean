@@ -52,7 +52,7 @@ custom postulates.
 Scope:
 - Proves scale-invariant meta-level `DetProblem` representation (`featureMaskProblem`)
   and exact constructive object-level quotient lifting (`SpaceCompression` +
-  `liftAbstractSolution`) for any `DetProblem (RawVec m) A` admitting a
+  `liftAbstractSolution`) for any `DetProblem (RawVec m) A` possessing a
   `SufficientFeatureMask`.
 - Proves necessity of every channel carrying an inductive single-channel sensitivity
   witness (`HasSensitivityWitness`), bridging `discoverMaskFromPairs` on goal-contrast
@@ -63,15 +63,18 @@ Scope:
   meta-solution, and single-channel drop refutations on `xorParityWorld`.
 
 Does not prove:
+- Noise-tolerant or stochastic feature discovery: this module assumes strictly
+  noise-free deterministic transitions and deterministic goal labels (no stochastic
+  observation noise or non-deterministic dynamics).
+- Continuous real-valued or infinite-channel sensor streams: every observation vector
+  lives in a finite discrete integer channel space `RawVec m := Fin m → Nat`.
+- Non-axis-aligned latent feature synthesis: linear combinations, polynomial invariants,
+  or general nonlinear coordinate rotations lie outside axis-aligned channel masks
+  `mask : Fin m → Bool`.
 - Sample complexity or passive-log sufficiency for guaranteeing that single-channel
   contrasting pairs appear in an arbitrary uncontrolled observation stream without
-  active probes or sufficient observational coverage.
-- General nonlinear coordinate rotations or non-axis-aligned latent feature extraction
-  (this theorem operates over axis-aligned channel subsets `mask : Fin m → Bool` of
-  raw discrete sensor streams).
-- Tractability of discovering minimal masks when no single-channel contrasts are
-  observed and channels interact only through higher-order multi-bit locks outside
-  observed contrast pairs.
+  active probes or sufficient observational coverage, or tractability when channels
+  interact solely through unobserved higher-order multi-bit locks.
 -/
 
 set_option autoImplicit false
@@ -268,10 +271,24 @@ private theorem liftFeaturePath_preserves {m : Nat} {A : Type}
       rw [hProjNone] at hStepCopy
       cases hStepCopy
     | some sMid =>
-      have hLiftStepEq :
-          ∃ hMid : projectMask mask sMid = qMid,
-            (featureSpaceCompression W mask hSuff).liftStep s a qMid hStep' =
-              ⟨sMid, .cons a hNextS (.nil sMid), ⟨hMid⟩⟩ := by
+      have hMid : projectMask mask sMid = qMid := by
+        have hStepCopy := hStep'
+        dsimp only [DetProblem.toProblem, DetGraph.toActionGraph, projectedProblem,
+          projectedDetGraph] at hStepCopy
+        rw [projectMask_idem] at hStepCopy
+        cases hNextProj : W.graph.next (projectMask mask s) a with
+        | none =>
+          rw [hNextProj] at hStepCopy
+          cases hStepCopy
+        | some q' =>
+          rw [hNextProj] at hStepCopy
+          have hMidEq : projectMask mask q' = qMid := Option.some.inj hStepCopy
+          have hRel := (hSuff s (projectMask mask s) (maskAgree_projectMask_right mask s)).2 a
+          have hAgreeNext : MaskAgree mask sMid q' := hRel.2.2 sMid q' hNextS hNextProj
+          exact (projectMask_eq_of_maskAgree mask sMid q' hAgreeNext).trans hMidEq
+      have hLiftEq :
+          (featureSpaceCompression W mask hSuff).liftStep s a qMid hStep' =
+            ⟨sMid, .cons a hNextS (.nil sMid), ⟨hMid⟩⟩ := by
         dsimp only [featureSpaceCompression]
         split
         · rename_i hNone
@@ -281,8 +298,7 @@ private theorem liftFeaturePath_preserves {m : Nat} {A : Type}
           rw [hNextS] at hSome
           have hEqS : sMid = sMid' := Option.some.inj hSome
           subst hEqS
-          exact ⟨_, rfl⟩
-      rcases hLiftStepEq with ⟨hMid, hLiftEq⟩
+          rfl
       change
         (let x := (featureSpaceCompression W mask hSuff).liftStep s a qMid hStep'
          let y := liftAbstractPath (featureSpaceCompression W mask hSuff) rest x.1 x.2.2.down
@@ -293,11 +309,12 @@ private theorem liftFeaturePath_preserves {m : Nat} {A : Type}
       rw [hLiftEq]
       dsimp only [ActionPath.append, ActionPath.actions, ActionPath.length, ActionPath.execCost]
       have ih := liftFeaturePath_preserves W mask hSuff rest sMid hMid
-      have hCostEq : W.graph.cost s a = (projectedDetGraph W.graph mask).cost q1 a := by
-        dsimp only [projectedDetGraph]
+      have hCostEq : W.toProblem.graph.cost s a = (projectedDetGraph W.graph mask).cost q1 a := by
+        dsimp only [DetProblem.toProblem, DetGraph.toActionGraph, projectedDetGraph]
         rw [← hProj, projectMask_idem]
         exact ((hSuff s (projectMask mask s) (maskAgree_projectMask_right mask s)).2 a).1
-      exact ⟨congrArg (a :: ·) ih.1, congrArg (· + 1) ih.2.1, by rw [hCostEq, ih.2.2]⟩
+      exact ⟨congrArg (a :: ·) ih.1, congrArg (· + 1) ih.2.1,
+        (congrArg (· + _) hCostEq).trans (congrArg (_ + ·) ih.2.2)⟩
 
 /-!
 ## 3. Sensitivity Witnesses, Pure Pair-Based Discovery, and Exact Minimality
@@ -460,6 +477,46 @@ private theorem boolVectors_length (n : Nat) : (boolVectors n).length = 2 ^ n :=
     simp only [boolVectors, List.length_append, List.length_map, ih]
     rw [Nat.pow_succ, Nat.mul_two]
 
+private theorem prependChannel_injective {n : Nat} (b : Nat) :
+    ∀ u v : RawVec n, prependChannel b u = prependChannel b v → u = v := by
+  intro u v hEq
+  funext i
+  have hAt := congrFun hEq ⟨i.val + 1, by omega⟩
+  unfold prependChannel at hAt
+  simpa only [Nat.add_one_ne_zero, ↓reduceDIte, Nat.add_sub_cancel] using hAt
+
+private theorem nodup_map_of_inj {α β : Type} (f : α → β)
+    (hInj : ∀ x y, f x = f y → x = y) :
+    ∀ l : List α, l.Nodup → (l.map f).Nodup
+  | [], _ => List.nodup_nil
+  | x :: xs, hNodup => by
+    rw [List.nodup_cons] at hNodup
+    rw [List.map_cons, List.nodup_cons]
+    refine ⟨?_, nodup_map_of_inj f hInj xs hNodup.2⟩
+    intro hMem
+    rcases List.mem_map.1 hMem with ⟨y, hy, hEq⟩
+    have hXY : y = x := hInj y x hEq
+    subst hXY
+    exact hNodup.1 hy
+
+private theorem boolVectors_nodup (n : Nat) : (boolVectors n).Nodup := by
+  induction n with
+  | zero =>
+    unfold boolVectors
+    exact List.nodup_cons.2 ⟨by simp, List.nodup_nil⟩
+  | succ k ih =>
+    unfold boolVectors
+    rw [List.nodup_append]
+    refine ⟨nodup_map_of_inj (prependChannel 0) (prependChannel_injective 0) (boolVectors k) ih,
+      nodup_map_of_inj (prependChannel 1) (prependChannel_injective 1) (boolVectors k) ih, ?_⟩
+    intro x hx y hy hEq
+    rcases List.mem_map.1 hx with ⟨u, _, rfl⟩
+    rcases List.mem_map.1 hy with ⟨v, _, rfl⟩
+    have hZero := congrFun hEq ⟨0, Nat.zero_lt_succ k⟩
+    unfold prependChannel at hZero
+    simp only [↓reduceDIte] at hZero
+    cases hZero
+
 private theorem projectedBoolImage_length (r d : Nat) :
     (projectedBoolImage r d).length = 2 ^ r := by
   unfold projectedBoolImage
@@ -545,10 +602,26 @@ def distractorUnlockWorld (r d : Nat) : DetProblem (RawVec (r + d)) (Fin r) wher
   current := fun _ => 0
   desired u := (List.finRange r).all (fun i => decide (u ⟨i.val, by omega⟩ = 1))
 
-/-- Meta-level goal predicate for `distractorUnlockWorld r d`: checks that all `r`
-    relevant prefix channels are active in `mask`. -/
+/-- Raw vector with all `r` relevant channels set to `1` and all `d` distractors set to `0`. -/
+def distractorAllOnes (r d : Nat) : RawVec (r + d) :=
+  fun j => if j.val < r then 1 else 0
+
+/-- Raw vector matching `distractorAllOnes r d` except relevant channel `i` is flipped to `0`. -/
+def distractorFlipRelevant (r d : Nat) (i : Fin r) : RawVec (r + d) :=
+  fun j => if j.val = i.val then 0 else distractorAllOnes r d j
+
+/-- Data-driven goal-disagreeing contrast pairs for `distractorUnlockWorld r d`:
+    each pair `(allOnes, flip_i)` disagrees on `desired` (`true` vs `false`) and differs
+    only at channel `i`. -/
+def distractorContrastPairs (r d : Nat) : List (RawVec (r + d) × RawVec (r + d)) :=
+  (List.finRange r).map (fun i => (distractorAllOnes r d, distractorFlipRelevant r d i))
+
+/-- Pure data-driven sample-consistency goal predicate for `featureMaskProblem (r + d)`:
+    returns `true` iff `mask` separates every goal-disagreeing pair in
+    `distractorContrastPairs r d` (mirroring `xorMaskGoal` with zero hardcoded prefix oracle). -/
 def distractorMaskGoal (r d : Nat) (mask : Fin (r + d) → Bool) : Bool :=
-  (List.finRange r).all (fun i => mask ⟨i.val, by omega⟩)
+  (distractorContrastPairs r d).all (fun p =>
+    (List.finRange (r + d)).any (fun j => mask j && decide (p.1 j ≠ p.2 j)))
 
 /-- Canonical `r`-step meta-action sequence adding channels `0, 1, ..., r - 1`. -/
 def prefixMaskActions (r d : Nat) : List (Fin (r + d)) :=
@@ -611,7 +684,7 @@ private theorem prefixMaskActions_exec_and_cost (r d : Nat) :
       simp only [List.finRange_zero, List.map_nil, execActions]
       apply congrArg some
       funext j
-      simp
+      exact (decide_eq_false (Nat.not_lt_zero j.val)).symm
     | succ n ih =>
       intro hNk
       have hFinSucc : List.finRange (n + 1) =
@@ -649,12 +722,18 @@ private theorem prefixMaskActions_exec_and_cost (r d : Nat) :
         cases Nat.decEq j.val n with
         | isTrue hEq =>
           have hFinEq : j = ⟨n, by omega⟩ := Fin.ext hEq
-          simp [hFinEq]
+          simp only [hFinEq, ↓reduceIte]
+          exact (decide_eq_true (Nat.lt_succ_self n)).symm
         | isFalse hNe =>
           have hFinNe : j ≠ ⟨n, by omega⟩ := fun h => hNe (congrArg Fin.val h)
           simp only [hFinNe, ↓reduceIte]
-          rw [decide_eq_decide]
-          omega
+          cases Nat.decLt j.val n with
+          | isTrue hLt =>
+            have hLtS : j.val < n + 1 := Nat.lt_succ_of_lt hLt
+            exact (decide_eq_true hLtS).symm
+          | isFalse hGe =>
+            have hNotLtS : ¬ j.val < n + 1 := by omega
+            exact (decide_eq_false hNotLtS).symm
       refine ⟨?_, ?_⟩
       · rw [execActions_append_det (featureMaskGraph (r + d)) _ _ _ _ hPrev.1]
         simp only [List.map_singleton, execActions, hStepNext]
@@ -663,12 +742,14 @@ private theorem prefixMaskActions_exec_and_cost (r d : Nat) :
         rfl
   exact hAux r (Nat.le_refl r)
 
-private theorem distractorUnlockWorld_sufficient (r d : Nat) :
-    SufficientFeatureMask (distractorUnlockWorld r d) (relevantPrefixMask r d) := by
+private theorem distractorUnlockWorld_sufficient_of_prefix_true (r d : Nat)
+    (mask : Fin (r + d) → Bool)
+    (hPref : ∀ i : Fin r, mask ⟨i.val, by omega⟩ = true) :
+    SufficientFeatureMask (distractorUnlockWorld r d) mask := by
   intro u v hAgree
   have hRelEq : ∀ i : Fin r, u ⟨i.val, by omega⟩ = v ⟨i.val, by omega⟩ := by
     intro i
-    exact hAgree ⟨i.val, by omega⟩ (by unfold relevantPrefixMask; simp [i.isLt])
+    exact hAgree ⟨i.val, by omega⟩ (hPref i)
   refine ⟨?_, ?_⟩
   · dsimp only [distractorUnlockWorld]
     have hPredEq :
@@ -685,43 +766,98 @@ private theorem distractorUnlockWorld_sufficient (r d : Nat) :
     subst hUEq
     subst hVEq
     intro j hMask
-    have hLt : j.val < r := of_decide_eq_true hMask
     dsimp only
-    simp only [hLt, ↓reduceDIte]
-    have hPrereqEq :
-        (List.finRange r).all (fun i => decide (a.val ≤ i.val) || decide (u ⟨i.val, by omega⟩ = 1)) =
-        (List.finRange r).all (fun i => decide (a.val ≤ i.val) || decide (v ⟨i.val, by omega⟩ = 1)) := by
-      have hFun :
-          (fun i : Fin r => decide (a.val ≤ i.val) || decide (u ⟨i.val, by omega⟩ = 1)) =
-          (fun i : Fin r => decide (a.val ≤ i.val) || decide (v ⟨i.val, by omega⟩ = 1)) := by
-        funext i
-        rw [hRelEq i]
-      rw [hFun]
-    rw [hPrereqEq, hAgree j hMask]
+    cases Nat.decLt j.val r with
+    | isTrue hLt =>
+      simp only [hLt, ↓reduceDIte]
+      have hPrereqEq :
+          (List.finRange r).all (fun i => decide (a.val ≤ i.val) || decide (u ⟨i.val, by omega⟩ = 1)) =
+          (List.finRange r).all (fun i => decide (a.val ≤ i.val) || decide (v ⟨i.val, by omega⟩ = 1)) := by
+        have hFun :
+            (fun i : Fin r => decide (a.val ≤ i.val) || decide (u ⟨i.val, by omega⟩ = 1)) =
+            (fun i : Fin r => decide (a.val ≤ i.val) || decide (v ⟨i.val, by omega⟩ = 1)) := by
+          funext i
+          rw [hRelEq i]
+        rw [hFun]
+      rw [hPrereqEq, hAgree j hMask]
+    | isFalse hGe =>
+      simp only [hGe, ↓reduceDIte]
+      rw [hAgree j hMask]
+
+private theorem distractorUnlockWorld_sufficient (r d : Nat) :
+    SufficientFeatureMask (distractorUnlockWorld r d) (relevantPrefixMask r d) :=
+  distractorUnlockWorld_sufficient_of_prefix_true r d (relevantPrefixMask r d)
+    (fun i => by unfold relevantPrefixMask; exact decide_eq_true i.isLt)
 
 private theorem distractorUnlockWorld_relevant_sensitive (r d : Nat)
     (j : Fin (r + d)) (hLt : j.val < r) :
     HasSensitivityWitness (distractorUnlockWorld r d) j := by
-  let u : RawVec (r + d) := fun i => if i.val < r then 1 else 0
-  let v : RawVec (r + d) := fun i => if i = j then 0 else u i
+  let u : RawVec (r + d) := distractorAllOnes r d
+  let v : RawVec (r + d) := distractorFlipRelevant r d ⟨j.val, hLt⟩
   have hOnly : DiffersOnlyAt j u v := by
     intro i hNe
-    simp [v, hNe]
+    have hValNe : i.val ≠ j.val := fun h => hNe (Fin.ext h)
+    unfold v distractorFlipRelevant
+    simp only [hValNe, ↓reduceIte]
+    rfl
   have hDesU : (distractorUnlockWorld r d).desired u = true := by
     dsimp only [distractorUnlockWorld]
     rw [List.all_eq_true]
     intro i _
-    simp [u, i.isLt]
+    unfold u distractorAllOnes
+    simp [i.isLt]
   have hDesV : (distractorUnlockWorld r d).desired v = false := by
     dsimp only [distractorUnlockWorld]
     cases hAll : (List.finRange r).all (fun i => decide (v ⟨i.val, by omega⟩ = 1)) with
     | false => rfl
     | true =>
       have hAtJ := List.all_eq_true.1 hAll ⟨j.val, hLt⟩ (List.mem_finRange ⟨j.val, hLt⟩)
-      have hFinEq : (⟨j.val, by omega⟩ : Fin (r + d)) = j := Fin.ext rfl
-      rw [hFinEq] at hAtJ
-      simp [v] at hAtJ
+      unfold v distractorFlipRelevant at hAtJ
+      simp at hAtJ
   exact HasSensitivityWitness.goalDiff j u v hOnly (by rw [hDesU, hDesV]; decide)
+
+private theorem distractorMaskGoal_iff_sufficient (r d : Nat) (mask : Fin (r + d) → Bool) :
+    distractorMaskGoal r d mask = true ↔
+      SufficientFeatureMask (distractorUnlockWorld r d) mask := by
+  constructor
+  · intro hGoal
+    apply distractorUnlockWorld_sufficient_of_prefix_true r d mask
+    intro i
+    unfold distractorMaskGoal distractorContrastPairs at hGoal
+    have hMemPair :
+        (distractorAllOnes r d, distractorFlipRelevant r d i) ∈
+          (List.finRange r).map (fun k => (distractorAllOnes r d, distractorFlipRelevant r d k)) :=
+      List.mem_map.2 ⟨i, List.mem_finRange i, rfl⟩
+    have hPairSep := List.all_eq_true.1 hGoal _ hMemPair
+    rcases List.any_eq_true.1 hPairSep with ⟨j, _, hSep⟩
+    rw [Bool.and_eq_true] at hSep
+    have hNeVal : distractorAllOnes r d j ≠ distractorFlipRelevant r d i j :=
+      of_decide_eq_true hSep.2
+    cases Nat.decEq j.val i.val with
+    | isTrue hEqVal =>
+      have hFinEq : j = ⟨i.val, by omega⟩ := Fin.ext hEqVal
+      rw [← hFinEq]
+      exact hSep.1
+    | isFalse hNeIdx =>
+      unfold distractorFlipRelevant at hNeVal
+      simp only [hNeIdx, ↓reduceIte] at hNeVal
+      exact False.elim (hNeVal rfl)
+  · intro hSuff
+    unfold distractorMaskGoal distractorContrastPairs
+    rw [List.all_eq_true]
+    intro p hp
+    rcases List.mem_map.1 hp with ⟨i, _, rfl⟩
+    rw [List.any_eq_true]
+    refine ⟨⟨i.val, by omega⟩, List.mem_finRange ⟨i.val, by omega⟩, ?_⟩
+    have hMaskTrue : mask ⟨i.val, by omega⟩ = true :=
+      sensitivity_necessity (distractorUnlockWorld r d) mask hSuff ⟨i.val, by omega⟩
+        (distractorUnlockWorld_relevant_sensitive r d ⟨i.val, by omega⟩ i.isLt)
+    have hDiff : distractorAllOnes r d ⟨i.val, by omega⟩ ≠
+        distractorFlipRelevant r d i ⟨i.val, by omega⟩ := by
+      unfold distractorAllOnes distractorFlipRelevant
+      simp [i.isLt]
+    rw [Bool.and_eq_true]
+    exact ⟨hMaskTrue, decide_eq_true hDiff⟩
 
 private theorem pow2_strict_collapse (r d : Nat) (hd : 1 ≤ d) :
     2 ^ r < 2 ^ (r + d) := by
@@ -808,22 +944,24 @@ private theorem xorMask_twoStep_exec :
     execActions (featureMaskGraph 3) (fun _ => false)
       ([⟨0, by decide⟩, ⟨1, by decide⟩] : List (Fin 3)) =
       some (discoverMaskFromPairs 3 xorContrastPairs) := by
-  have hStep0 :
-      (featureMaskGraph 3).next (fun _ => false) ⟨0, by decide⟩ =
-        some (addMaskChannel (fun _ => false) ⟨0, by decide⟩) := rfl
-  have hStep1 :
-      (featureMaskGraph 3).next (addMaskChannel (fun _ => false) ⟨0, by decide⟩) ⟨1, by decide⟩ =
-        some (addMaskChannel (addMaskChannel (fun _ => false) ⟨0, by decide⟩) ⟨1, by decide⟩) := by
+  let a0 : Fin 3 := ⟨0, by decide⟩
+  let a1 : Fin 3 := ⟨1, by decide⟩
+  let a2 : Fin 3 := ⟨2, by decide⟩
+  let m0 : Fin 3 → Bool := fun _ => false
+  let m1 : Fin 3 → Bool := addMaskChannel m0 a0
+  let m2 : Fin 3 → Bool := addMaskChannel m1 a1
+  have hStep0 : (featureMaskGraph 3).next m0 a0 = some m1 := rfl
+  have hStep1 : (featureMaskGraph 3).next m1 a1 = some m2 := by
     unfold featureMaskGraph
-    have h1False : addMaskChannel (fun _ => false) ⟨0, by decide⟩ ⟨1, by decide⟩ = false := by
-      decide
-    simp [h1False]
-  show (match (featureMaskGraph 3).next (fun _ => false) ⟨0, by decide⟩ with
+    have h1False : m1 a1 = false := by decide
+    simp only [h1False, Bool.false_eq_true, ↓reduceIte]
+    rfl
+  show (match (featureMaskGraph 3).next m0 a0 with
         | none => none
-        | some s' => execActions (featureMaskGraph 3) s' [⟨1, by decide⟩]) =
+        | some s' => execActions (featureMaskGraph 3) s' [a1]) =
       some (discoverMaskFromPairs 3 xorContrastPairs)
   rw [hStep0]
-  show (match (featureMaskGraph 3).next (addMaskChannel (fun _ => false) ⟨0, by decide⟩) ⟨1, by decide⟩ with
+  show (match (featureMaskGraph 3).next m1 a1 with
         | none => none
         | some s' => some s') =
       some (discoverMaskFromPairs 3 xorContrastPairs)
@@ -834,13 +972,13 @@ private theorem xorMask_twoStep_exec :
   match jv with
   | 0 =>
     rw [xorParity_discover_0]
-    exact (by decide : addMaskChannel (addMaskChannel (fun _ => false) ⟨0, by decide⟩) ⟨1, by decide⟩ ⟨0, by decide⟩ = true)
+    exact (by decide : m2 a0 = true)
   | 1 =>
     rw [xorParity_discover_1]
-    exact (by decide : addMaskChannel (addMaskChannel (fun _ => false) ⟨0, by decide⟩) ⟨1, by decide⟩ ⟨1, by decide⟩ = true)
+    exact (by decide : m2 a1 = true)
   | 2 =>
     rw [xorParity_discover_2]
-    exact (by decide : addMaskChannel (addMaskChannel (fun _ => false) ⟨0, by decide⟩) ⟨1, by decide⟩ ⟨2, by decide⟩ = false)
+    exact (by decide : m2 a2 = false)
 
 private theorem xorMaskGoal_discovered_true :
     xorMaskGoal (discoverMaskFromPairs 3 xorContrastPairs) = true := by
@@ -957,6 +1095,9 @@ theorem relevant_feature_projection_is_exact_sound_quotient :
         ∀ j : Fin m, discoverMaskFromPairs m pairs j = true →
           HasSensitivityWitness W j)) ∧
     (∀ (r d : Nat), 1 ≤ d →
+      (∀ mask : Fin (r + d) → Bool,
+        distractorMaskGoal r d mask = true ↔
+          SufficientFeatureMask (distractorUnlockWorld r d) mask) ∧
       execActions (featureMaskProblem (r + d) (distractorMaskGoal r d)).graph
         (featureMaskProblem (r + d) (distractorMaskGoal r d)).current
         (prefixMaskActions r d) = some (relevantPrefixMask r d) ∧
@@ -966,6 +1107,7 @@ theorem relevant_feature_projection_is_exact_sound_quotient :
       (featureMaskProblem (r + d) (distractorMaskGoal r d)).desired (relevantPrefixMask r d) = true ∧
       SufficientFeatureMask (distractorUnlockWorld r d) (relevantPrefixMask r d) ∧
       (∀ j : Fin (r + d), j.val < r → HasSensitivityWitness (distractorUnlockWorld r d) j) ∧
+      (boolVectors (r + d)).Nodup ∧
       (boolVectors (r + d)).length = 2 ^ (r + d) ∧
       (projectedBoolImage r d).length = 2 ^ r ∧
       (∀ u : RawVec (r + d), IsBoolVec u →
@@ -1002,7 +1144,7 @@ theorem relevant_feature_projection_is_exact_sound_quotient :
         solAbs.path.execCost :=
       detExecCost_of_actionPath (projectedProblem W mask).graph solAbs.path
     refine ⟨hPres.1, hPres.2.1, hPres.2.2, ?_, ?_, ?_⟩
-    · rw [hCostConc, hCostAbs, hPres.2.2]
+    · exact hCostConc.trans (hPres.2.2.trans hCostAbs.symm)
     · exact execActions_of_actionPath W.graph
         (liftAbstractPath (featureSpaceCompression W mask hSuff) solAbs.path W.current rfl).2.1
     · exact (featureSpaceCompression W mask hSuff).goalSound _
@@ -1014,16 +1156,16 @@ theorem relevant_feature_projection_is_exact_sound_quotient :
     exact discoverMaskFromPairs_goal_sound W pairs hPairsGoal j hFlag
   · intro r d hd
     have hMeta := prefixMaskActions_exec_and_cost r d
-    have hGoal : distractorMaskGoal r d (relevantPrefixMask r d) = true := by
-      unfold distractorMaskGoal relevantPrefixMask
-      rw [List.all_eq_true]
-      intro i _
-      simp [i.isLt]
-    exact ⟨hMeta.1,
+    have hGoal : distractorMaskGoal r d (relevantPrefixMask r d) = true :=
+      (distractorMaskGoal_iff_sufficient r d (relevantPrefixMask r d)).2
+        (distractorUnlockWorld_sufficient r d)
+    exact ⟨distractorMaskGoal_iff_sufficient r d,
+      hMeta.1,
       hMeta.2,
       hGoal,
       distractorUnlockWorld_sufficient r d,
       distractorUnlockWorld_relevant_sensitive r d,
+      boolVectors_nodup (r + d),
       boolVectors_length (r + d),
       projectedBoolImage_length r d,
       projectMask_mem_projectedBoolImage r d,

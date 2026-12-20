@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 105 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 21 theorem-bearing library modules.
+Referee-auditable manifest referencing all 110 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 26 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -63,6 +63,31 @@ private def manifest_PureObservationSplitting : List Unit := [
 /-- `Link.ParametricConceptWorld` (1 headline theorem). -/
 private def manifest_ParametricConceptWorld : List Unit := [
   checkHeadline (@Link.schema_isomorphic_concept_world_transfer)
+]
+
+/-- `Link.NoisySensorRecovery` (1 headline theorem). -/
+private def manifest_NoisySensorRecovery : List Unit := [
+  checkHeadline (@Link.bounded_glitch_majority_sensor_recovery)
+]
+
+/-- `Link.ResetFreeHomingProbe` (1 headline theorem). -/
+private def manifest_ResetFreeHomingProbe : List Unit := [
+  checkHeadline (@Link.reset_free_viable_homing_identifies_live_state)
+]
+
+/-- `Link.RawStreamFactDiscovery` (1 headline theorem). -/
+private def manifest_RawStreamFactDiscovery : List Unit := [
+  checkHeadline (@Link.relevant_feature_projection_is_exact_sound_quotient)
+]
+
+/-- `Link.AutonomousIsomorphismDiscovery` (1 headline theorem). -/
+private def manifest_AutonomousIsomorphismDiscovery : List Unit := [
+  checkHeadline (@Link.autonomous_isomorphism_discovery_sound_and_complete)
+]
+
+/-- `Link.UniversalProblemSolver` (1 headline theorem). -/
+private def manifest_UniversalProblemSolver : List Unit := [
+  checkHeadline (@Link.universal_solver_self_specializes_across_every_scale)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -769,10 +794,232 @@ private def pinnedTypeChecks : List Unit := [
       let transferredActs :=
         (Link.transferSolution (Link.chainTwinIso k) (Link.chainCanonicalSolution k)).path.actions
       Link.isValidPlan (Link.brokenTwinChainWorld k) transferredActs = false ∧
-      ¬ Nonempty (Link.ConceptWorldIso (Link.parametricChainWorld k) (Link.brokenTwinChainWorld k))))
+      ¬ Nonempty (Link.ConceptWorldIso (Link.parametricChainWorld k) (Link.brokenTwinChainWorld k)))),
+  checkHeadline (Link.bounded_glitch_majority_sensor_recovery :
+    ((∀ a b : List Bool, Link.hammingDist a b = Link.hammingDist b a) ∧
+     (∀ a b : List Bool, a.length = b.length → (Link.hammingDist a b = 0 ↔ a = b)) ∧
+     (∀ a b c : List Bool, a.length = b.length → b.length = c.length →
+       Link.hammingDist a c ≤ Link.hammingDist a b + Link.hammingDist b c) ∧
+     (∀ cw1 cw2 rx : List Bool, ∀ e : Nat,
+       cw1.length = cw2.length →
+       cw1.length = rx.length →
+       2 * e + 1 ≤ Link.hammingDist cw1 cw2 →
+       Link.hammingDist cw1 rx ≤ e →
+       e < Link.hammingDist cw2 rx)) ∧
+    (∀ (S : Type) (e n : Nat) (codebook : List (S × List Bool)) (s : S) (cw rx : List Bool),
+      Link.CodebookWellSeparated e n codebook →
+      (s, cw) ∈ codebook →
+      rx.length = n →
+      Link.hammingDist cw rx ≤ e →
+      Link.decodeBoundedGlitch codebook rx e = some s ∧
+      (∃ sol : Link.Solution (Link.noisyRecoveryProblem codebook rx).toProblem,
+        sol.target = cw ∧
+        sol.path.length = Link.hammingDist cw rx ∧
+        sol.path.execCost = Link.hammingDist cw rx) ∧
+      (∀ sol : Link.Solution (Link.noisyRecoveryProblem codebook rx).toProblem,
+        sol.path.length ≤ e → sol.target = cw)) ∧
+    ((∀ e : Nat, Link.classifyGlitchOrShift 0 e = .consistent) ∧
+     (∀ m e : Nat, 1 ≤ m → m ≤ e → Link.classifyGlitchOrShift m e = .transientGlitch) ∧
+     (∀ m e : Nat, e + 1 ≤ m → Link.classifyGlitchOrShift m e = .persistentShift) ∧
+     (∀ e k : Nat, k ≤ e → (Link.runSpohnShield e ⟨0, 0⟩ (List.replicate k true)).shiftsTriggered = 0) ∧
+     (∀ e : Nat, (Link.runSpohnShield e ⟨0, 0⟩ (List.replicate (e + 1) true)).shiftsTriggered = 1)) ∧
+    (Link.CodebookWellSeparated 1 3 [(0, Link.repCodewordZero), (1, Link.repCodewordOne)] ∧
+     Link.hammingDist Link.repCodewordZero Link.repCodewordOne = 3 ∧
+     Link.hammingDist Link.repCodewordZero Link.repCorruptedReadout = 2 ∧
+     Link.hammingDist Link.repCodewordOne Link.repCorruptedReadout = 1 ∧
+     Link.decodeBoundedGlitch [(0, Link.repCodewordZero), (1, Link.repCodewordOne)] Link.repCorruptedReadout 1 = some 1 ∧
+     (∃ sol : Link.Solution (Link.noisyRecoveryProblem [(0, Link.repCodewordZero), (1, Link.repCodewordOne)] Link.repCorruptedReadout).toProblem,
+       sol.target = Link.repCodewordOne ∧ sol.path.length = 1))),
+  checkHeadline (Link.reset_free_viable_homing_identifies_live_state :
+    ((∀ {S A O : Type} (sys : Link.ObsSystem S A O) (V : S → Bool)
+        (initSet : S → Prop) (h : List A),
+       Link.IsViableHomingSequence sys V initSet h →
+       (∀ s : S, initSet s →
+         V (Link.runProbePath sys s h) = true ∧
+         (∀ p q : List A, p ++ q = h → V (Link.runProbePath sys s p) = true)) ∧
+       (∀ (decode : List O → Option S),
+         (∀ s : S, initSet s →
+           ∃ w : S, initSet w ∧
+             Link.probeResponse sys w h = Link.probeResponse sys s h ∧
+             decode (Link.probeResponse sys s h) = some (Link.runProbePath sys w h)) →
+         ∀ s : S, initSet s →
+           decode (Link.probeResponse sys s h) = some (Link.runProbePath sys s h))) ∧
+     (∀ {S A O : Type} [DecidableEq S] [DecidableEq O]
+        (sys : Link.ObsSystem S A O) (V : S → Bool) (initList : List S) (h : List A),
+       (∃ finalBelief : Link.HomingBeliefState S O,
+         Link.execActions (Link.homingBeliefProblem sys V initList).graph
+           (Link.homingBeliefProblem sys V initList).current h = some finalBelief ∧
+         (Link.homingBeliefProblem sys V initList).desired finalBelief = true) ↔
+       Link.IsViableHomingSequence sys V (fun s => s ∈ initList) h)) ∧
+    (Link.VialState.untestedAcid ≠ Link.VialState.untestedBase ∧
+     Link.consumableVialSystem.obs .untestedAcid = .clearLiquid ∧
+     Link.consumableVialSystem.obs .untestedBase = .clearLiquid ∧
+     (∀ a : Link.VialAction,
+       Link.consumableVialSystem.step .testedAcid a ≠ .untestedAcid ∧
+       Link.consumableVialSystem.step .testedAcid a ≠ .untestedBase ∧
+       Link.consumableVialSystem.step .testedBase a ≠ .untestedAcid ∧
+       Link.consumableVialSystem.step .testedBase a ≠ .untestedBase) ∧
+     Link.HasGap Link.vialHomingProblem.toProblem ∧
+     Link.Solvable Link.vialHomingProblem.toProblem ∧
+     Link.IsViableHomingSequence Link.consumableVialSystem Link.vialViable Link.vialInit Link.vialHomingSequence ∧
+     (∀ s : Link.VialState, Link.vialInit s →
+       let postAct := Link.vialPostHomingAction (Link.probeResponse Link.consumableVialSystem s Link.vialHomingSequence)
+       let livePostState := Link.runProbePath Link.consumableVialSystem s Link.vialHomingSequence
+       let closedLoopPlan := Link.vialHomingSequence ++ [postAct]
+       Link.IsViablePath Link.consumableVialSystem Link.vialViable s closedLoopPlan ∧
+       Link.runProbePath Link.consumableVialSystem s closedLoopPlan = .neutralizedGoal ∧
+       Link.execActions (Link.viableGoalProblem Link.consumableVialSystem Link.vialViable Link.vialIsGoal livePostState).graph
+         livePostState [postAct] = some .neutralizedGoal)) ∧
+    (∀ acts : List Link.VialAction,
+      ¬ (Link.runProbePath Link.consumableVialSystem .untestedAcid acts = .neutralizedGoal ∧
+         Link.runProbePath Link.consumableVialSystem .untestedBase acts = .neutralizedGoal)) ∧
+    (Link.DestructiveState.boxA ≠ Link.DestructiveState.boxB ∧
+     Link.destructiveBoxSystem.obs .boxA = .sealedBox ∧
+     Link.destructiveBoxSystem.obs .boxB = .sealedBox ∧
+     Link.probeResponse Link.destructiveBoxSystem .boxA [.smash] ≠
+       Link.probeResponse Link.destructiveBoxSystem .boxB [.smash] ∧
+     (∀ h : List Link.DestructiveAction,
+       ¬ Link.IsViableHomingSequence Link.destructiveBoxSystem Link.destructiveViable Link.destructiveInit h) ∧
+     ¬ Link.Solvable Link.destructiveHomingProblem.toProblem)),
+  checkHeadline (Link.relevant_feature_projection_is_exact_sound_quotient :
+    (∀ {m : Nat} {A : Type} (W : Link.DetProblem (Link.RawVec m) A) (mask : Fin m → Bool)
+        (hSuff : Link.SufficientFeatureMask W mask)
+        (solAbs : Link.Solution (Link.projectedProblem W mask).toProblem),
+      let C := Link.featureSpaceCompression W mask hSuff
+      let solConc := Link.liftAbstractSolution C rfl solAbs
+      solConc.path.actions = solAbs.path.actions ∧
+      solConc.path.length = solAbs.path.length ∧
+      solConc.path.execCost = solAbs.path.execCost ∧
+      Link.detExecCost W.graph W.current solConc.path.actions =
+        Link.detExecCost (Link.projectedProblem W mask).graph (Link.projectedProblem W mask).current solAbs.path.actions ∧
+      Link.execActions W.graph W.current solConc.path.actions = some solConc.target ∧
+      W.desired solConc.target = true) ∧
+    ((∀ {m : Nat} {A : Type} (W : Link.DetProblem (Link.RawVec m) A) (mask : Fin m → Bool),
+        Link.SufficientFeatureMask W mask →
+        ∀ j : Fin m, Link.HasSensitivityWitness W j → mask j = true) ∧
+      (∀ {m : Nat} {A : Type} (W : Link.DetProblem (Link.RawVec m) A)
+          (pairs : List (Link.RawVec m × Link.RawVec m)),
+        (∀ p ∈ pairs, W.desired p.1 ≠ W.desired p.2) →
+        ∀ j : Fin m, Link.discoverMaskFromPairs m pairs j = true →
+          Link.HasSensitivityWitness W j)) ∧
+    (∀ (r d : Nat), 1 ≤ d →
+      (∀ mask : Fin (r + d) → Bool,
+        Link.distractorMaskGoal r d mask = true ↔
+          Link.SufficientFeatureMask (Link.distractorUnlockWorld r d) mask) ∧
+      Link.execActions (Link.featureMaskProblem (r + d) (Link.distractorMaskGoal r d)).graph
+        (Link.featureMaskProblem (r + d) (Link.distractorMaskGoal r d)).current
+        (Link.prefixMaskActions r d) = some (Link.relevantPrefixMask r d) ∧
+      Link.detExecCost (Link.featureMaskProblem (r + d) (Link.distractorMaskGoal r d)).graph
+        (Link.featureMaskProblem (r + d) (Link.distractorMaskGoal r d)).current
+        (Link.prefixMaskActions r d) = r ∧
+      (Link.featureMaskProblem (r + d) (Link.distractorMaskGoal r d)).desired (Link.relevantPrefixMask r d) = true ∧
+      Link.SufficientFeatureMask (Link.distractorUnlockWorld r d) (Link.relevantPrefixMask r d) ∧
+      (∀ j : Fin (r + d), j.val < r → Link.HasSensitivityWitness (Link.distractorUnlockWorld r d) j) ∧
+      (Link.boolVectors (r + d)).Nodup ∧
+      (Link.boolVectors (r + d)).length = 2 ^ (r + d) ∧
+      (Link.projectedBoolImage r d).length = 2 ^ r ∧
+      (∀ u : Link.RawVec (r + d), Link.IsBoolVec u →
+        Link.projectMask (Link.relevantPrefixMask r d) u ∈ Link.projectedBoolImage r d) ∧
+      2 ^ r < 2 ^ (r + d)) ∧
+    ((Link.xorMarginalGoalCount ⟨0, by decide⟩ 0 = 1 ∧
+      Link.xorMarginalGoalCount ⟨0, by decide⟩ 1 = 1 ∧
+      Link.xorMarginalGoalCount ⟨1, by decide⟩ 0 = 1 ∧
+      Link.xorMarginalGoalCount ⟨1, by decide⟩ 1 = 1) ∧
+      Link.HasGap (Link.featureMaskProblem 3 Link.xorMaskGoal).toProblem ∧
+      (∀ a : Fin 3, Link.xorMaskGoal (Link.addMaskChannel (fun _ => false) a) = false) ∧
+      Link.execActions (Link.featureMaskProblem 3 Link.xorMaskGoal).graph
+        (Link.featureMaskProblem 3 Link.xorMaskGoal).current
+        [⟨0, by decide⟩, ⟨1, by decide⟩] = some (Link.discoverMaskFromPairs 3 Link.xorContrastPairs) ∧
+      (Link.featureMaskProblem 3 Link.xorMaskGoal).desired (Link.discoverMaskFromPairs 3 Link.xorContrastPairs) = true ∧
+      Link.discoverMaskFromPairs 3 Link.xorContrastPairs ⟨0, by decide⟩ = true ∧
+      Link.discoverMaskFromPairs 3 Link.xorContrastPairs ⟨1, by decide⟩ = true ∧
+      Link.discoverMaskFromPairs 3 Link.xorContrastPairs ⟨2, by decide⟩ = false ∧
+      Link.SufficientFeatureMask Link.xorParityWorld (Link.discoverMaskFromPairs 3 Link.xorContrastPairs) ∧
+      (∀ mask : Fin 3 → Bool, mask ⟨0, by decide⟩ = false → ¬ Link.SufficientFeatureMask Link.xorParityWorld mask) ∧
+      (∀ mask : Fin 3 → Bool, mask ⟨1, by decide⟩ = false → ¬ Link.SufficientFeatureMask Link.xorParityWorld mask))),
+  checkHeadline (Link.autonomous_isomorphism_discovery_sound_and_complete :
+    (∀ {n m : Nat} (W1 W2 : Link.DetProblem (Fin n) (Fin m))
+      (fS invS : Fin n → Fin n) (fA invA : Fin m → Fin m),
+      Link.discoverFiniteIso W1 W2 = some (fS, invS, fA, invA) →
+      ∃ (hCheck : Link.checkFiniteIso W1 W2 fS invS fA invA = true),
+        let iso := Link.buildIsoOfChecked W1 W2 fS invS fA invA hCheck
+        (Link.solutionOfIso iso).path.length = n + m ∧
+        ∀ (sol1 : Link.Solution W1.toProblem),
+          let sol2 := Link.transferSolution iso sol1
+          Link.isValidPlan W2 sol2.path.actions = true ∧
+          sol2.path.length = sol1.path.length ∧
+          Link.detExecCost W2.graph W2.current sol2.path.actions =
+            Link.detExecCost W1.graph W1.current sol1.path.actions) ∧
+    (∀ {n m : Nat} (W1 W2 : Link.DetProblem (Fin n) (Fin m)),
+      (Link.discoverFiniteIso W1 W2 = none ↔ ¬ Nonempty (Link.ConceptWorldIso W1 W2)) ∧
+      (Nonempty (Link.Solution (Link.isoDiscoveryProblem W1 W2).toProblem) ↔
+        Nonempty (Link.ConceptWorldIso W1 W2))) ∧
+    (∃ (fS invS : Fin 4 → Fin 4) (fA invA : Fin 3 → Fin 3)
+        (hCheck : Link.checkFiniteIso Link.chain3 Link.scrambledTwin3 fS invS fA invA = true),
+      Link.discoverFiniteIso Link.chain3 Link.scrambledTwin3 = some (fS, invS, fA, invA) ∧
+      fS ⟨0, by omega⟩ = ⟨2, by omega⟩ ∧
+      fS ⟨1, by omega⟩ = ⟨0, by omega⟩ ∧
+      fS ⟨2, by omega⟩ = ⟨3, by omega⟩ ∧
+      fS ⟨3, by omega⟩ = ⟨1, by omega⟩ ∧
+      fA ⟨0, by omega⟩ = ⟨1, by omega⟩ ∧
+      fA ⟨1, by omega⟩ = ⟨2, by omega⟩ ∧
+      fA ⟨2, by omega⟩ = ⟨0, by omega⟩ ∧
+      let iso := Link.buildIsoOfChecked Link.chain3 Link.scrambledTwin3 fS invS fA invA hCheck
+      let metaSol := Link.solutionOfIso iso
+      let sol2 := Link.transferSolution (Link.isoOfSearchSolution metaSol) (Link.chainCanonicalSolution 3)
+      metaSol.path.length = 7 ∧
+      Link.isValidPlan Link.scrambledTwin3 sol2.path.actions = true ∧
+      sol2.path.length = 3 ∧
+      Link.detExecCost Link.scrambledTwin3.graph Link.scrambledTwin3.current sol2.path.actions = 3) ∧
+    (Link.discoverFiniteIso Link.chain3 Link.brokenTwin3 = none ∧
+      ¬ Nonempty (Link.ConceptWorldIso Link.chain3 Link.brokenTwin3) ∧
+      ¬ Nonempty (Link.Solution (Link.isoDiscoveryProblem Link.chain3 Link.brokenTwin3).toProblem))),
+  checkHeadline (Link.universal_solver_self_specializes_across_every_scale :
+    (∀ {S A : Type} (actions : List A) (P : Link.DetProblem S A) (fuel : Nat) (acts : List A),
+      Link.universalBfsSearch actions P fuel = some acts → Link.isValidPlan P acts = true) ∧
+    ((Link.universalBfsSearch (List.finRange 3) Link.chain3 32 =
+        some [⟨0, by decide⟩, ⟨1, by decide⟩, ⟨2, by decide⟩] ∧
+      Link.isValidPlan Link.chain3 [⟨0, by decide⟩, ⟨1, by decide⟩, ⟨2, by decide⟩] = true) ∧
+     (Link.universalBfsSearch [0, 1, 2]
+        (Link.noisyRecoveryProblem [(0, Link.repCodewordZero), (1, Link.repCodewordOne)] [true, false, false]) 8 =
+        some [0] ∧
+      Link.isValidPlan
+        (Link.noisyRecoveryProblem [(0, Link.repCodewordZero), (1, Link.repCodewordOne)] [true, false, false])
+        [0] = true) ∧
+     (Link.universalBfsSearch [.dipIndicator, .addBase, .addAcid] Link.vialHomingProblem 8 =
+        some [.dipIndicator] ∧
+      Link.isValidPlan Link.vialHomingProblem [.dipIndicator] = true) ∧
+     (Link.universalBfsSearch (List.finRange 3) (Link.featureMaskProblem 3 Link.xorMaskGoal) 16 =
+        some [⟨0, by decide⟩, ⟨1, by decide⟩] ∧
+      Link.isValidPlan (Link.featureMaskProblem 3 Link.xorMaskGoal) [⟨0, by decide⟩, ⟨1, by decide⟩] = true) ∧
+     (Link.universalBfsSearch Link.isoActions3 (Link.isoDiscoveryProblem Link.chain3 Link.scrambledTwin3) 16 =
+        some Link.expectedIsoPlan3 ∧
+      Link.isValidPlan (Link.isoDiscoveryProblem Link.chain3 Link.scrambledTwin3) Link.expectedIsoPlan3 = true)) ∧
+    (∀ (m : Nat) (hm : 4 ≤ m) (secretShift : Fin m),
+      let hmPos : 0 < m := by omega
+      let BTight : Link.ResourceBudget := ⟨1, 1, 2 + Link.natBitWidth m⟩
+      let tableProg : Link.SolverProgram m := .lookup (Link.memorizedShiftTable m secretShift)
+      let compactProg : Link.SolverProgram m := .emit secretShift
+      let candidates : List (Link.SolverProgram m) := [tableProg, compactProg]
+      let metaProb := Link.specializationMetaProblem m hmPos secretShift candidates BTight
+      Link.universalBfsSearch (List.finRange 2) metaProb 4 = some [⟨1, by decide⟩] ∧
+      Link.execActions metaProb.graph metaProb.current [⟨1, by simp [candidates]⟩] = some (some compactProg) ∧
+      metaProb.desired (some tableProg) = false ∧
+      metaProb.desired (some compactProg) = true ∧
+      Link.capabilityCount (Link.vmToBoundedSolver compactProg 1) BTight
+        (Link.unseenShiftFamily m hmPos secretShift) = m - 1 ∧
+      (∀ fuelTable : Nat,
+        Link.capabilityCount (Link.vmToBoundedSolver tableProg fuelTable) BTight
+          (Link.unseenShiftFamily m hmPos secretShift) = 0)) ∧
+    (∀ (m : Nat) (hm : 4 ≤ m) (secretShift : Fin m) (fuel : Nat),
+      let hmPos : 0 < m := by omega
+      let BTight : Link.ResourceBudget := ⟨1, 1, 2 + Link.natBitWidth m⟩
+      let tableProg : Link.SolverProgram m := .lookup (Link.memorizedShiftTable m secretShift)
+      let badMetaProb := Link.specializationMetaProblem m hmPos secretShift [tableProg] BTight
+      Link.universalBfsSearch (List.finRange 1) badMetaProb fuel = none))
 ]
 
-/-- Total headline theorem manifest across all 21 Link modules (105 headline theorems). -/
+/-- Total headline theorem manifest across all 26 Link modules (110 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
@@ -780,6 +1027,11 @@ def allManifests : List (List Unit) := [
   manifest_AutonomousSubgoalDiscovery,
   manifest_PureObservationSplitting,
   manifest_ParametricConceptWorld,
+  manifest_NoisySensorRecovery,
+  manifest_ResetFreeHomingProbe,
+  manifest_RawStreamFactDiscovery,
+  manifest_AutonomousIsomorphismDiscovery,
+  manifest_UniversalProblemSolver,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -797,7 +1049,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`105`) and pinned type checks (`30`). -/
+/-- Certified total headline theorem count (`110`) and pinned type checks (`35`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 105 ∧ pinnedTypeChecks.length = 30 :=
+    (allManifests.map List.length).sum = 110 ∧ pinnedTypeChecks.length = 35 :=
   ⟨rfl, rfl⟩

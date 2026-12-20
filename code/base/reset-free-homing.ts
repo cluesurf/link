@@ -22,6 +22,14 @@
  * emitted observation trace via `landingMap`, and executes the planned viable path
  * directly to `isGoal`.
  *
+ * Scope & Non-Coverage:
+ * - `buildResetFreeHomingProblem` and `synthesizeViableHomingSequence` operate over a
+ *   known finite deterministic transition/observation/viability model (`system`) and a
+ *   known initial candidate belief set (`initialBeliefStates`) for offline belief-space
+ *   planning prior to executing once live without reset.
+ * - Does NOT cover stochastic or noisy channels, and does NOT cover non-resettable
+ *   black-box model learning (discovering unknown dynamics online without resets).
+ *
  * Strictly pure discrete `bigint` arithmetic: zero floats, zero PRNGs, zero `Math.*`,
  * zero wall-clock calls, zero `.js` import extensions, zero imports outside `./`.
  */
@@ -461,6 +469,10 @@ export interface HomingSynthesisResult<S, A> {
  * Synthesize a shortest viable preset homing sequence by building the standard
  * belief-space `DetProblem` (`buildResetFreeHomingProblem`) and solving it with
  * the single generic `DetProblem` BFS solver (`solveDetProblemByBfs`).
+ *
+ * Operates offline over a known finite deterministic `(system, initialBeliefStates)`
+ * model prior to single-shot reset-free live execution; does not perform stochastic
+ * filtering or non-resettable black-box model learning of unknown dynamics.
  */
 export function synthesizeViableHomingSequence<S, A, O>(
   system: ResetFreeHomingSystem<S, A, O>,
@@ -560,6 +572,13 @@ export function executeLiveResetFreeHomingAndPlan<S, A, O>(
 ): LiveResetFreeExecutionResult<S, A> {
   if (initialBeliefStates.length === 0) {
     throw new RangeError('initialBeliefStates must be non-empty')
+  }
+  const hiddenInitialKey = system.encodeState(hiddenInitialState)
+  const hiddenStateCoveredByBelief = initialBeliefStates.some(
+    (candidateState) => system.encodeState(candidateState) === hiddenInitialKey,
+  )
+  if (!hiddenStateCoveredByBelief) {
+    throw new RangeError('hiddenInitialState must belong to initialBeliefStates')
   }
 
   const runner = new LiveResetFreeRunner(system, hiddenInitialState)

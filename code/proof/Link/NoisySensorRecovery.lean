@@ -44,12 +44,17 @@ Scope:
      `Solution` to `cw1` in `noisyRecoveryProblem`, proving the `2 * e + 1` bound is tight.
 
 Does not prove:
+- Recovery on uncoded or under-separated raw sensors lacking the `d_H ≥ 2 * e + 1`
+  separation margin (without redundant separation, single-fault corruption can land
+  equidistant between distinct states and fails closed to ambiguity).
+- Continuous analog signal filtering (such as Kalman, Wiener, or low-pass filtering of
+  real-valued waveforms), which uses floating-point or real-analysis state estimation.
+- Unbounded i.i.d. stochastic noise channels or probabilistic channel capacity theorems
+  (Shannon random coding, soft-decision log-likelihood decoding, or stochastic noise
+  distributions), which lie outside Link Theory's strictly discrete, deterministic model.
 - Recovery against unbounded (`> e`) simultaneous channel corruptions or arbitrary Byzantine
-  codeword forging that exceeds the `e`-fault Hamming ball (which Part 4 proves is impossible
+  codeword forging that exceeds the `e`-fault Hamming ball (which Part 4 proves fails
   at `e + 1` faults for distance `2 * e + 1`).
-- Probabilistic channel capacity theorems (Shannon random coding, soft-decision log-likelihood
-  decoding, or stochastic noise distributions), which lie outside Link Theory's strictly
-  discrete, deterministic framework.
 - Automatic construction of optimal high-rate linear codes for arbitrary block lengths
   (well-separated codebooks such as `(2 * e + 1)`-channel repetition or Hadamard codebooks
   are supplied and verified by `CodebookWellSeparated`).
@@ -108,8 +113,7 @@ private theorem eq_of_hammingDist_eq_zero :
       · rfl
     subst hHead
     have hTailZero : hammingDist xs ys = 0 := by
-      change 0 + hammingDist xs ys = 0 at hZero
-      rw [Nat.zero_add] at hZero
+      simp only [hammingDist, ↓reduceIte, Nat.zero_add] at hZero
       exact hZero
     have hTailEq := eq_of_hammingDist_eq_zero xs ys (Nat.succ.inj hLen) hTailZero
     rw [hTailEq]
@@ -253,7 +257,7 @@ private def liftConsRepairPath (x : Bool) :
         subst hW
         simp only [noisyRecoveryGraph, List.length_cons, Nat.succ_lt_succ hLt, ↓reduceIte, flipBitAt]
       exact .cons (i + 1) hStepLift (liftConsRepairPath x rest)
-    · exact absurd hNext (by simp)
+    · cases hNext
 
 private theorem liftConsRepairPath_length (x : Bool) :
     ∀ {u v : List Bool} (p : ActionPath noisyRecoveryGraph.toActionGraph u v),
@@ -295,8 +299,8 @@ private def buildBitRepairPath :
     (u v : List Bool) → u.length = v.length →
     ActionPath noisyRecoveryGraph.toActionGraph u v
   | [], [], _ => .nil []
-  | [], _ :: _, h => absurd h (by simp)
-  | _ :: _, [], h => absurd h (by simp)
+  | [], _ :: _, h => absurd h (Nat.zero_ne_add_one _)
+  | _ :: _, [], h => absurd h (Nat.add_one_ne_zero _)
   | x :: xs, y :: ys, hLen =>
     let tailPath := liftConsRepairPath y (buildBitRepairPath xs ys (Nat.succ.inj hLen))
     match Bool.decEq x y with
@@ -313,8 +317,8 @@ private theorem buildBitRepairPath_length :
     ∀ (u v : List Bool) (hLen : u.length = v.length),
       (buildBitRepairPath u v hLen).length = hammingDist u v
   | [], [], _ => rfl
-  | [], _ :: _, h => absurd h (by simp)
-  | _ :: _, [], h => absurd h (by simp)
+  | [], _ :: _, h => absurd h (Nat.zero_ne_add_one _)
+  | _ :: _, [], h => absurd h (Nat.add_one_ne_zero _)
   | x :: xs, y :: ys, hLen => by
     unfold buildBitRepairPath
     dsimp only
@@ -333,8 +337,8 @@ private theorem buildBitRepairPath_execCost :
     ∀ (u v : List Bool) (hLen : u.length = v.length),
       (buildBitRepairPath u v hLen).execCost = hammingDist u v
   | [], [], _ => rfl
-  | [], _ :: _, h => absurd h (by simp)
-  | _ :: _, [], h => absurd h (by simp)
+  | [], _ :: _, h => absurd h (Nat.zero_ne_add_one _)
+  | _ :: _, [], h => absurd h (Nat.add_one_ne_zero _)
   | x :: xs, y :: ys, hLen => by
     unfold buildBitRepairPath
     dsimp only
@@ -603,9 +607,10 @@ def repCorruptedReadout : List Bool := [true, true, false]
        to `.transientGlitch`, and every sustained run `m ≥ e + 1` to `.persistentShift`;
        moreover `runSpohnShield` incurs `0` shift resets on every transient burst of length
        `k ≤ e` and triggers `1` shift reset on a sustained run of `e + 1` mismatches.
-    4. *Tight Optimality Negative Control (`e + 1` Breakdown)*:
-       On the 3-bit repetition codebook `[(0, [false, false, false]), (1, [true, true, true])]`
-       (`e = 1`, `d_H = 3 = 2 * 1 + 1`), the `2`-bit corrupted readout `[true, true, false]`
+    4. *Non-Vacuity & Tight Optimality Negative Control (`e + 1` Breakdown)*:
+       The concrete 3-bit repetition codebook `[(0, [false, false, false]), (1, [true, true, true])]`
+       explicitly satisfies `CodebookWellSeparated 1 3` (`e = 1`, `d_H = 3 = 2 * 1 + 1`,
+       witnessing non-vacuity of Part 2), while the `2`-bit corrupted readout `[true, true, false]`
        has distance `2` from `cw0` and distance `1 ≤ 1` from `cw1`, causing
        `decodeBoundedGlitch` to return `some 1` (`1 ≠ 0`) and yielding a `1`-step `Solution`
        to `cw1` in `noisyRecoveryProblem`, proving the `2 * e + 1` bound is tight. -/
@@ -637,12 +642,27 @@ theorem bounded_glitch_majority_sensor_recovery :
      (∀ m e : Nat, e + 1 ≤ m → classifyGlitchOrShift m e = .persistentShift) ∧
      (∀ e k : Nat, k ≤ e → (runSpohnShield e ⟨0, 0⟩ (List.replicate k true)).shiftsTriggered = 0) ∧
      (∀ e : Nat, (runSpohnShield e ⟨0, 0⟩ (List.replicate (e + 1) true)).shiftsTriggered = 1)) ∧
-    (hammingDist repCodewordZero repCodewordOne = 3 ∧
+    (CodebookWellSeparated 1 3 [(0, repCodewordZero), (1, repCodewordOne)] ∧
+     hammingDist repCodewordZero repCodewordOne = 3 ∧
      hammingDist repCodewordZero repCorruptedReadout = 2 ∧
      hammingDist repCodewordOne repCorruptedReadout = 1 ∧
      decodeBoundedGlitch [(0, repCodewordZero), (1, repCodewordOne)] repCorruptedReadout 1 = some 1 ∧
      (∃ sol : Solution (noisyRecoveryProblem [(0, repCodewordZero), (1, repCodewordOne)] repCorruptedReadout).toProblem,
        sol.target = repCodewordOne ∧ sol.path.length = 1)) := by
+  have hRepWellSep : CodebookWellSeparated 1 3 [(0, repCodewordZero), (1, repCodewordOne)] := by
+    refine ⟨?_, ?_⟩
+    · intro entry hMem
+      rcases List.mem_cons.1 hMem with rfl | hTl
+      · rfl
+      · rcases List.mem_cons.1 hTl with rfl | hNil
+        · rfl
+        · cases hNil
+    · exact List.Pairwise.cons
+        (fun q hq => by
+          rcases List.mem_cons.1 hq with rfl | hNil
+          · exact Nat.le_refl 3
+          · cases hNil)
+        (List.Pairwise.cons (fun _ h => by cases h) List.Pairwise.nil)
   refine ⟨⟨hammingDist_symm, hammingDist_eq_zero_iff, hammingDist_triangle,
            fun cw1 cw2 rx e h12 h1r hSep hNear =>
              hammingDist_triangle_separation cw1 cw2 rx e h12 h1r hSep hNear⟩,
@@ -654,7 +674,7 @@ theorem bounded_glitch_majority_sensor_recovery :
            classifyGlitchOrShift_persistent,
            runSpohnShield_burst_zero_shifts,
            runSpohnShield_persistent_shift_triggers⟩,
-          ⟨rfl, rfl, rfl, rfl, ?_⟩⟩
+          ⟨hRepWellSep, rfl, rfl, rfl, rfl, ?_⟩⟩
   have hDesOne : (noisyRecoveryProblem [(0, repCodewordZero), (1, repCodewordOne)] repCorruptedReadout).toProblem.desired repCodewordOne = true := by
     decide
   exact ⟨⟨repCodewordOne, buildBitRepairPath repCorruptedReadout repCodewordOne rfl, hDesOne⟩, rfl, rfl⟩

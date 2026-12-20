@@ -20,6 +20,13 @@ export * from './base/autonomous-subgoal'
 export * from './base/pure-observation-splitting'
 export * from './base/parametric-concept-worlds'
 
+// Open Frontiers & Scale-Invariant Self-Specializing Universal Solver
+export * from './base/noisy-sensor-recovery'
+export * from './base/reset-free-homing'
+export * from './base/raw-stream-discovery'
+export * from './base/autonomous-isomorphism'
+export * from './base/universal-solver'
+
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {
   ProblemGraph,
