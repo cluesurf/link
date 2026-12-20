@@ -17,6 +17,7 @@ import {
   type SlotTransitionRecord,
   detectUnlockCycle,
   discoverSlotUnlockSubgoals,
+  encodeTreeSlots,
   runAutonomousHierarchicalTreeSearch,
 } from '../../code/base/autonomous-subgoal'
 import {
@@ -42,13 +43,17 @@ function assert(condition: boolean, message: string): void {
 
 function assertThrows(callback: () => void, label: string): void {
   assertionCount += 1
-  let threw = false
+  let threwRangeError = false
   try {
     callback()
-  } catch {
-    threw = true
+  } catch (error) {
+    if (error instanceof RangeError) {
+      threwRangeError = true
+    } else {
+      throw new Error(`Expected RangeError for ${label}, but caught ${String(error)}`)
+    }
   }
-  if (!threw) {
+  if (!threwRangeError) {
     throw new Error(`Expected RangeError for ${label}, but no error was thrown`)
   }
 }
@@ -101,9 +106,19 @@ function verifyTheorem16AutonomousTreeDiscovery(): readonly string[] {
         `discovered stage depth list matches stages=${stages.toString()}`,
       )
       for (let index = 0; index < autonomous.discoveredStageDepths.length; index += 1) {
+        const expectedDepth = BigInt(index + 1) * stageDepth
         assert(
-          autonomous.discoveredStageDepths[index] === BigInt(index + 1) * stageDepth,
-          `discovered stage ${index.toString()} boundary equals ${((BigInt(index + 1)) * stageDepth).toString()}`,
+          autonomous.discoveredStageDepths[index] === expectedDepth,
+          `discovered stage ${index.toString()} boundary equals ${expectedDepth.toString()}`,
+        )
+        const milestone = autonomous.discovery.milestones[index]!
+        assert(
+          !milestone.predicate(encodeTreeSlots(stages, stageDepth, (1n << expectedDepth) - 1n)),
+          `discovered milestone ${index.toString()} predicate is false immediately before depth ${expectedDepth.toString()}`,
+        )
+        assert(
+          milestone.predicate(encodeTreeSlots(stages, stageDepth, 1n << expectedDepth)),
+          `discovered milestone ${index.toString()} predicate is true at depth ${expectedDepth.toString()}`,
         )
       }
       assert(
@@ -609,8 +624,160 @@ function verifyTheorem17AndNegativeControls(): readonly string[] {
     'already-achieved goal returns discovered single milestone',
   )
 
+  // (G) Negative Control 4 (MAJOR-2): Mutually contradictory milestones on the same slot (`S=A` vs `S=B`)
+  //     must fail closed with `unreachable_goal` rather than emitting contradictory predicates as discovered.
+  const contradictoryTransitions: readonly SlotTransitionRecord[] = [
+    {
+      before: { S: '0', X: '0', G: '0' },
+      action: 'set_s_a',
+      after: { S: 'A', X: '0', G: '0' },
+      cost: 1n,
+    },
+    {
+      before: { S: '0', X: '0', G: '0' },
+      action: 'set_s_b',
+      after: { S: 'B', X: '0', G: '0' },
+      cost: 1n,
+    },
+    {
+      before: { S: 'A', X: '0', G: '0' },
+      action: 'unlock_x_with_a',
+      after: { S: 'A', X: '1', G: '0' },
+      cost: 1n,
+    },
+    {
+      before: { S: 'B', X: '1', G: '0' },
+      action: 'unlock_g_with_b_and_x',
+      after: { S: 'B', X: '1', G: '1' },
+      cost: 1n,
+    },
+  ]
+  const contradictoryResult = discoverSlotUnlockSubgoals(
+    contradictoryTransitions,
+    { S: '0', X: '0', G: '0' },
+    'G',
+    '1',
+  )
+  assert(
+    contradictoryResult.status === 'unreachable_goal' &&
+      contradictoryResult.milestones.length === 0 &&
+      contradictoryResult.dependencies.length === 0 &&
+      contradictoryResult.cycleSlots.length === 0,
+    `mutually contradictory slot requirements (S=A vs S=B) fail closed with unreachable_goal (got ${contradictoryResult.status})`,
+  )
+
+  // (H) Negative Control 5 (MAJOR-3): Bridged cycles (`slotA <-> slotB -> bridge -> slotC <-> slotD`)
+  //     Tarjan SCC must isolate ONLY true cycle members ['slotA', 'slotB', 'slotC', 'slotD'] and exclude 'bridge'.
+  const bridgedCycleTransitions: readonly SlotTransitionRecord[] = [
+    {
+      before: { slotA: '0', slotB: '1', bridge: '0', slotC: '0', slotD: '0' },
+      action: 'unlock_a',
+      after: { slotA: '1', slotB: '1', bridge: '0', slotC: '0', slotD: '0' },
+      cost: 1n,
+    },
+    {
+      before: { slotA: '1', slotB: '0', bridge: '0', slotC: '0', slotD: '0' },
+      action: 'unlock_b',
+      after: { slotA: '1', slotB: '1', bridge: '0', slotC: '0', slotD: '0' },
+      cost: 1n,
+    },
+    {
+      before: { slotA: '0', slotB: '1', bridge: '0', slotC: '0', slotD: '0' },
+      action: 'unlock_bridge',
+      after: { slotA: '0', slotB: '1', bridge: '1', slotC: '0', slotD: '0' },
+      cost: 1n,
+    },
+    {
+      before: { slotA: '0', slotB: '0', bridge: '1', slotC: '0', slotD: '1' },
+      action: 'unlock_c',
+      after: { slotA: '0', slotB: '0', bridge: '1', slotC: '1', slotD: '1' },
+      cost: 1n,
+    },
+    {
+      before: { slotA: '0', slotB: '0', bridge: '0', slotC: '1', slotD: '0' },
+      action: 'unlock_d',
+      after: { slotA: '0', slotB: '0', bridge: '0', slotC: '1', slotD: '1' },
+      cost: 1n,
+    },
+  ]
+  const bridgedCycleResult = discoverSlotUnlockSubgoals(
+    bridgedCycleTransitions,
+    { slotA: '0', slotB: '0', bridge: '0', slotC: '0', slotD: '0' },
+    'slotD',
+    '1',
+  )
+  assert(
+    bridgedCycleResult.status === 'cyclic_dependency',
+    `bridged cycle rejected with status cyclic_dependency (got ${bridgedCycleResult.status})`,
+  )
+  const expectedBridgedCycleSlots = ['slotA', 'slotB', 'slotC', 'slotD']
+  assert(
+    bridgedCycleResult.cycleSlots.length === expectedBridgedCycleSlots.length &&
+      !bridgedCycleResult.cycleSlots.includes('bridge') &&
+      expectedBridgedCycleSlots.every((slot, index) => bridgedCycleResult.cycleSlots[index] === slot),
+    `Tarjan SCC isolates exact cycle slots ['slotA','slotB','slotC','slotD'] excluding 'bridge' (got ${bridgedCycleResult.cycleSlots.join(',')})`,
+  )
+
+  // (I) Multi-parent diamond DAG (`base -> left`, `base -> right`, `{left, right} -> apex`):
+  //     verifies deterministic Kahn ordering and exact Hasse transitive reduction (no redundant `base -> apex`).
+  const diamondTransitions: readonly SlotTransitionRecord[] = [
+    {
+      before: { base: '0', left: '0', right: '0', apex: '0' },
+      action: 'unlock_base',
+      after: { base: '1', left: '0', right: '0', apex: '0' },
+      cost: 1n,
+    },
+    {
+      before: { base: '1', left: '0', right: '0', apex: '0' },
+      action: 'unlock_left',
+      after: { base: '1', left: '1', right: '0', apex: '0' },
+      cost: 1n,
+    },
+    {
+      before: { base: '1', left: '0', right: '0', apex: '0' },
+      action: 'unlock_right',
+      after: { base: '1', left: '0', right: '1', apex: '0' },
+      cost: 1n,
+    },
+    {
+      before: { base: '1', left: '1', right: '1', apex: '0' },
+      action: 'unlock_apex',
+      after: { base: '1', left: '1', right: '1', apex: '1' },
+      cost: 1n,
+    },
+  ]
+  const diamondResult = discoverSlotUnlockSubgoals(
+    diamondTransitions,
+    { base: '0', left: '0', right: '0', apex: '0' },
+    'apex',
+    '1',
+  )
+  const diamondOrder = diamondResult.milestones.map((milestone) => milestone.slot)
+  assert(
+    diamondResult.status === 'discovered' &&
+      diamondOrder.length === 4 &&
+      diamondOrder[0] === 'base' &&
+      diamondOrder[1] === 'left' &&
+      diamondOrder[2] === 'right' &&
+      diamondOrder[3] === 'apex',
+    `diamond DAG Kahn order equals ['base','left','right','apex'] (got ${diamondOrder.join(',')})`,
+  )
+  const diamondEdges = diamondResult.dependencies.map(
+    (dependency) => `${dependency.prerequisiteSlot}->${dependency.targetSlot}`,
+  )
+  const expectedDiamondEdges = ['base->left', 'base->right', 'left->apex', 'right->apex']
+  assert(
+    diamondEdges.length === expectedDiamondEdges.length &&
+      !diamondEdges.includes('base->apex') &&
+      expectedDiamondEdges.every((edge) => diamondEdges.includes(edge)),
+    `diamond DAG Hasse reduction retains exact 4 direct edges and drops redundant base->apex (got ${diamondEdges.join(',')})`,
+  )
+
   trace.push(
     `cyclic_slots=${cyclicResultA.cycleSlots.join(',')}`,
+    `bridged_cycle_slots=${bridgedCycleResult.cycleSlots.join(',')}`,
+    `contradictory_status=${contradictoryResult.status}`,
+    `diamond_order=${diamondOrder.join('->')}`,
     `unreachable_status=${unreachableDirect.status}`,
     `distractor_milestones=${distractorMilestoneNames.join('->')}`,
   )

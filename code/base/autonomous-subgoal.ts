@@ -1,21 +1,36 @@
 /**
  * Autonomous Causal Subgoal Discovery & Cycle Obstruction (Link Theory)
  *
- * Pure-discrete, 100% deterministic TypeScript mirror of
+ * Pure-discrete, 100% deterministic TypeScript runtime companion to
  * `code/proof/Link/AutonomousSubgoalDiscovery.lean` (Theorems 16 and 17).
  *
  * Zero floating-point numbers, zero PRNGs, zero `Math.*`, zero wall-clock calls.
- * All resource counts, indices, depths, costs, and budgets use exact `bigint` arithmetic.
+ * All domain counts, costs, depths, and budgets use exact `bigint` arithmetic
+ * (array indices and internal graph-degree / Tarjan SCC bookkeeping use exact JS integers).
  *
  * Mechanism:
- * - Observes raw discrete slot transitions (`SlotTransitionRecord[]`) with zero hand-supplied
+ * - Observes raw discrete slot transitions (`SlotTransitionRecord[]`) over a world-provided
+ *   factored slot-sensor readout, extracting causal unlock ordering with zero hand-supplied
  *   subgoal predicates.
  * - Rejects non-monotone / clobbering slots (slots overwritten out of a non-initial value).
  * - Intersects non-initial pre-state slot values across all transitions achieving each
  *   `(slot, value)` to infer necessary causal prerequisites.
+ * - Fails closed (`unreachable_goal`) when the goal or any required prerequisite is never
+ *   achieved, or when two required milestones assign contradictory values to the same slot.
  * - Runs deterministic Kahn topological sorting backward from `(goalSlot, goalValue)` to
- *   extract an ordered non-clobbering milestone chain, rejecting cycles (`cyclic_dependency`)
- *   and unachievable targets (`unreachable_goal`) honestly.
+ *   extract a Hasse-reduced non-clobbering milestone DAG, using exact Tarjan SCC over blocked
+ *   nodes to report only true cycle members in `cycleSlots` (`cyclic_dependency`).
+ *
+ * Scope & Limitations Disclosure:
+ * - Observational confounding: passive pre-state intersection requires observational coverage
+ *   and diversity; it cannot rule out coincidental always-on monotone distractors observed on a
+ *   single rollout without counterfactual interventions.
+ * - Lean-vs-TypeScript scope delta: `AutonomousSubgoalDiscovery.lean` formally proves the
+ *   single-prerequisite monotone fragment (guarded by `hInfer` and `monotoneUnlock`, with
+ *   `discoverySteps` metering online hierarchical BFS expansions over a pre-supplied offline
+ *   transition log); this TypeScript runtime extends that core with clobber filtering,
+ *   unobserved-prerequisite and contradictory-slot `unreachable_goal` fail-closure, multi-parent
+ *   DAG Kahn sorting with Hasse transitive reduction, and exact Tarjan SCC cycle isolation.
  */
 
 import {
@@ -26,6 +41,7 @@ import {
 import {
   type DetActionGraph,
   type DetProblem,
+  binaryTreeDepth,
   executeActions,
 } from './intelligence-foundation'
 
@@ -280,6 +296,23 @@ export function discoverSlotUnlockSubgoals(
   const sortedRelevantKeys = Array.from(relevantNodeKeys).sort((leftKey, rightKey) =>
     compareMilestoneNodes(nodeByKey.get(leftKey)!, nodeByKey.get(rightKey)!),
   )
+
+  // Fail closed if two required milestones demand mutually contradictory values on the same slot.
+  const requiredValueBySlot = new Map<string, string>()
+  for (let index = 0; index < sortedRelevantKeys.length; index += 1) {
+    const node = nodeByKey.get(sortedRelevantKeys[index]!)!
+    const existingValue = requiredValueBySlot.get(node.slot)
+    if (existingValue !== undefined && existingValue !== node.value) {
+      return {
+        status: 'unreachable_goal',
+        milestones: [],
+        dependencies: [],
+        cycleSlots: [],
+      }
+    }
+    requiredValueBySlot.set(node.slot, node.value)
+  }
+
   const dependentsByKey = new Map<string, string[]>()
   const prerequisitesInSubgraphByKey = new Map<string, string[]>()
   const inDegreeByKey = new Map<string, number>()
@@ -352,31 +385,16 @@ export function discoverSlotUnlockSubgoals(
       }
     }
 
-    // Reverse Kahn pruning removes downstream sinks so cycleSlots isolates actual cycle members.
-    let pruned = true
-    while (pruned) {
-      pruned = false
-      const snapshot = Array.from(blockedKeys)
-      for (let index = 0; index < snapshot.length; index += 1) {
-        const key = snapshot[index]!
-        const dependents = dependentsByKey.get(key) ?? []
-        let hasBlockedDependent = false
-        for (let depIndex = 0; depIndex < dependents.length; depIndex += 1) {
-          if (blockedKeys.has(dependents[depIndex]!)) {
-            hasBlockedDependent = true
-            break
-          }
-        }
-        if (!hasBlockedDependent) {
-          blockedKeys.delete(key)
-          pruned = true
-        }
-      }
-    }
-
+    // Exact deterministic Tarjan SCC over blockedKeys: keep ONLY true cycle members
+    // (SCC size >= 2 or direct self-loop), never non-cycle bridge or sink nodes.
+    const cycleNodeKeys = extractTarjanCycleNodeKeys(
+      blockedKeys,
+      dependentsByKey,
+      sortedRelevantKeys,
+    )
     const cycleSlotSet = new Set<string>()
-    for (const key of blockedKeys) {
-      cycleSlotSet.add(nodeByKey.get(key)!.slot)
+    for (let index = 0; index < cycleNodeKeys.length; index += 1) {
+      cycleSlotSet.add(nodeByKey.get(cycleNodeKeys[index]!)!.slot)
     }
     const cycleSlots = Array.from(cycleSlotSet).sort(compareStringsLexicographically)
 
@@ -456,6 +474,89 @@ export function discoverSlotUnlockSubgoals(
   }
 }
 
+function extractTarjanCycleNodeKeys(
+  blockedKeys: ReadonlySet<string>,
+  dependentsByKey: ReadonlyMap<string, readonly string[]>,
+  sortedRelevantKeys: readonly string[],
+): string[] {
+  const orderedBlockedKeys: string[] = []
+  for (let index = 0; index < sortedRelevantKeys.length; index += 1) {
+    const key = sortedRelevantKeys[index]!
+    if (blockedKeys.has(key)) {
+      orderedBlockedKeys.push(key)
+    }
+  }
+
+  let nextDiscoveryIndex = 0
+  const discoveryIndexByKey = new Map<string, number>()
+  const lowLinkByKey = new Map<string, number>()
+  const onStack = new Set<string>()
+  const stack: string[] = []
+  const cycleNodeKeys: string[] = []
+
+  const strongConnect = (nodeKey: string): void => {
+    discoveryIndexByKey.set(nodeKey, nextDiscoveryIndex)
+    lowLinkByKey.set(nodeKey, nextDiscoveryIndex)
+    nextDiscoveryIndex += 1
+    stack.push(nodeKey)
+    onStack.add(nodeKey)
+
+    const dependents = dependentsByKey.get(nodeKey) ?? []
+    for (let index = 0; index < dependents.length; index += 1) {
+      const neighborKey = dependents[index]!
+      if (!blockedKeys.has(neighborKey)) {
+        continue
+      }
+      if (!discoveryIndexByKey.has(neighborKey)) {
+        strongConnect(neighborKey)
+        const currentLow = lowLinkByKey.get(nodeKey)!
+        const neighborLow = lowLinkByKey.get(neighborKey)!
+        if (neighborLow < currentLow) {
+          lowLinkByKey.set(nodeKey, neighborLow)
+        }
+      } else if (onStack.has(neighborKey)) {
+        const currentLow = lowLinkByKey.get(nodeKey)!
+        const neighborDiscovery = discoveryIndexByKey.get(neighborKey)!
+        if (neighborDiscovery < currentLow) {
+          lowLinkByKey.set(nodeKey, neighborDiscovery)
+        }
+      }
+    }
+
+    if (lowLinkByKey.get(nodeKey) === discoveryIndexByKey.get(nodeKey)) {
+      const component: string[] = []
+      while (stack.length > 0) {
+        const memberKey = stack.pop()!
+        onStack.delete(memberKey)
+        component.push(memberKey)
+        if (memberKey === nodeKey) {
+          break
+        }
+      }
+      if (component.length >= 2) {
+        for (let index = 0; index < component.length; index += 1) {
+          cycleNodeKeys.push(component[index]!)
+        }
+      } else if (component.length === 1) {
+        const singletonKey = component[0]!
+        const singletonDependents = dependentsByKey.get(singletonKey) ?? []
+        if (singletonDependents.includes(singletonKey)) {
+          cycleNodeKeys.push(singletonKey)
+        }
+      }
+    }
+  }
+
+  for (let index = 0; index < orderedBlockedKeys.length; index += 1) {
+    const key = orderedBlockedKeys[index]!
+    if (!discoveryIndexByKey.has(key)) {
+      strongConnect(key)
+    }
+  }
+
+  return cycleNodeKeys
+}
+
 /**
  * Exact TypeScript mirror of Theorem 17 (`Link.hasUnlockCycle`):
  * returns `true` iff any slot in a functional prerequisite array enters a cycle
@@ -498,24 +599,12 @@ function treeSlotName(stageIndex: bigint): string {
   return `stage_${stageIndex.toString()}`
 }
 
-function parseTreeStageIndex(slotName: string): bigint | undefined {
-  if (!slotName.startsWith('stage_')) {
-    return undefined
-  }
-  const suffix = slotName.slice('stage_'.length)
-  if (suffix.length === 0) {
-    return undefined
-  }
-  for (let index = 0; index < suffix.length; index += 1) {
-    const code = suffix.charCodeAt(index)
-    if (code < 48 || code > 57) {
-      return undefined
-    }
-  }
-  return BigInt(suffix)
-}
-
-function encodeTreeSlots(stages: bigint, stageDepth: bigint, treeState: bigint): Record<string, string> {
+/** World-provided factored slot-sensor readout mapping a binary-tree state to `stages` milestone bits. */
+export function encodeTreeSlots(
+  stages: bigint,
+  stageDepth: bigint,
+  treeState: bigint,
+): Record<string, string> {
   const slots: Record<string, string> = {}
   for (let stageIndex = 0n; stageIndex < stages; stageIndex += 1n) {
     const threshold = 1n << ((stageIndex + 1n) * stageDepth)
@@ -526,9 +615,15 @@ function encodeTreeSlots(stages: bigint, stageDepth: bigint, treeState: bigint):
 
 /**
  * Exact TypeScript mirror of Theorem 16 (`Link.autonomousHierarchicalSolver`):
- * extracts the stage unlock chain purely from raw observed threshold-crossing transitions
- * via `discoverSlotUnlockSubgoals` (zero hand-supplied subgoal predicates), then executes
- * stage-by-stage FIFO BFS strictly over the discovered stage boundaries.
+ *
+ * - The factored world supplies the discrete slot-sensor readout `encodeTreeSlots(stages, stageDepth, state)`,
+ *   while `discoverSlotUnlockSubgoals` autonomously extracts the causal unlock ordering over those `stages`
+ *   slots from a pre-supplied offline transition log witnessing all `stages` threshold crossings (without
+ *   discovering `stageDepth` or the slot-sensor abstraction itself).
+ * - Each sequential FIFO BFS leg evaluates `milestone.predicate(encodeTreeSlots(stages, stageDepth, state))`
+ *   directly as its live stage-target test (never bypassing discovered predicates via slot-name parsing).
+ * - `search.totalExpansions` measures online hierarchical BFS expansions over the discovered chain rather
+ *   than offline log-collection or prerequisite-inference cost.
  */
 export function runAutonomousHierarchicalTreeSearch(
   stages: bigint,
@@ -590,30 +685,20 @@ export function runAutonomousHierarchicalTreeSearch(
   }
 
   const discoveredStageDepths: bigint[] = []
-  for (let index = 0; index < discovery.milestones.length; index += 1) {
-    const stageIndex = parseTreeStageIndex(discovery.milestones[index]!.slot)
-    if (stageIndex === undefined) {
-      const execution = executeActions(problem, [])
-      return {
-        discovery,
-        discoveredStageDepths: [],
-        search: {
-          solved: false,
-          actions: [],
-          execution,
-          totalExpansions: 0n,
-        },
-      }
-    }
-    discoveredStageDepths.push((stageIndex + 1n) * stageDepth)
-  }
-
   const chain: SubgoalStage<bigint, boolean>[] = []
-  for (let index = 0; index < discoveredStageDepths.length; index += 1) {
-    const startThreshold = index === 0 ? 1n : 1n << discoveredStageDepths[index - 1]!
-    const nextThreshold = 1n << discoveredStageDepths[index]!
+  for (let index = 0; index < discovery.milestones.length; index += 1) {
+    const priorMilestones = discovery.milestones.slice(0, index)
+    const targetMilestone = discovery.milestones[index]!
     chain.push({
-      inStage: (state) => state >= startThreshold,
+      inStage: (state) => {
+        const sensorSlots = encodeTreeSlots(stages, stageDepth, state)
+        for (let priorIndex = 0; priorIndex < priorMilestones.length; priorIndex += 1) {
+          if (!priorMilestones[priorIndex]!.predicate(sensorSlots)) {
+            return false
+          }
+        }
+        return true
+      },
       bridge: (startState) => {
         const queue: Array<readonly [bigint, readonly boolean[]]> = [[startState, []]]
         let head = 0
@@ -622,7 +707,9 @@ export function runAutonomousHierarchicalTreeSearch(
           const entry = queue[head]!
           head += 1
           const [state, path] = entry
-          if (state >= nextThreshold) {
+          const sensorSlots = encodeTreeSlots(stages, stageDepth, state)
+          if (targetMilestone.predicate(sensorSlots)) {
+            discoveredStageDepths.push(binaryTreeDepth(state))
             return { actions: path, expansions }
           }
           if (expansions >= fuelCap) {

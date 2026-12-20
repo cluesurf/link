@@ -3,27 +3,31 @@ import Link.AdaptiveRealizability
 /-!
 # Link.AutonomousSubgoalDiscovery: Data-Driven Causal Subgoal Discovery & Cycle Obstruction
 
-This module removes the hand-supplied subgoal-predicate assumption of Theorem 13
+This module removes the hand-supplied subgoal-ordering assumption of Theorem 13
 (`Link.AdaptiveRealizability`) on factored discrete milestone worlds, proving both
-sound autonomous causal chain extraction from raw observed slot-flip transitions and
+sound autonomous causal chain extraction from observed slot-flip transitions and
 the matching negative-control obstruction for cyclic prerequisite locks:
 
 1. **Theorem 16 (`autonomous_causal_subgoal_discovery_soundness`)**:
    - *Data-Driven Non-Clobbering Lifting*: Formalizes `FactoredMilestoneWorld` over an
-     arbitrary `ActionGraph S A` with `k` discrete milestone slots and pure computable
-     discovery functions `inferPrereqMap`, `discoverUnlockOrder`, and
-     `buildDiscoveredSubgoalChain` driven solely by observed slot-flip transitions
-     `obs : List (SlotObservation k)` (zero hand-supplied subgoal predicates). Proves
-     that any acyclic unlock chain extracted from observed transitions satisfies the
-     non-clobbering invariant and lifts via `SubgoalChain` + `solveViaSubgoalChain`
-     into a verified end-to-end `Solution P`.
+     arbitrary `ActionGraph S A` equipped with a `k`-slot sensor readout (`slotVal`),
+     together with pure computable discovery functions `inferPrereqMap`,
+     `discoverUnlockOrder`, and `buildDiscoveredSubgoalChain` driven by observed
+     slot-flip transitions `obs : List (SlotObservation k)`. Proves that any acyclic
+     unlock chain extracted from observed transitions satisfies the non-clobbering
+     invariant and lifts via `SubgoalChain` + `solveViaSubgoalChain` into a verified
+     end-to-end `Solution P`.
    - *Executing Autonomous Horizon Escape*: On the `k`-stage depth-`d` factored
-     milestone binary tree (`k ≥ 2`, `d ≥ 2`), proves that `inferPrereqMap` and
-     `discoverUnlockOrder` autonomously recover the exact `k`-stage milestone chain
-     from observed threshold-crossing transitions, and that `autonomousHierarchicalSolver`
-     (executing sequential BFS strictly over those discovered stage boundaries) solves
-     `binaryTreeProblem (k * d)` in exact executed expansions
-     `k * (2^d - 1) < 2^(k * d) - 1`, whereas flat `blindTreeSolver fuel'` fails that
+     milestone binary tree (`k ≥ 2`, `d ≥ 2`), where the factored world provides the
+     slot-sensor readout `treeSlotState d` and `observedTreeMilestoneTransitions k d`
+     is a pre-supplied offline transition log witnessing all `k` slot crossings
+     (including the goal crossing), proves that `inferPrereqMap` and
+     `discoverUnlockOrder` autonomously extract the exact causal unlock ordering over
+     the `k` slots (without discovering `d` or the state-space slot abstraction itself),
+     and that `autonomousHierarchicalSolver` solves `binaryTreeProblem (k * d)` with
+     online sequential BFS expansions `discoverySteps = k * (2^d - 1) < 2^(k * d) - 1`
+     (measuring online hierarchical BFS expansions rather than offline log-collection
+     or prerequisite-inference cost), whereas flat `blindTreeSolver fuel'` fails that
      step budget for EVERY `fuel' : Nat`.
 2. **Theorem 17 (`dependency_cycle_obstruction_for_monotone_unlock`)**:
    - *Cyclic Unreachability*: In the 2-slot mutual-prerequisite cyclic lock
@@ -39,23 +43,38 @@ All proofs are 100% constructive and kernel-checked with zero classical choice a
 custom postulates.
 
 Scope:
-- Proves sound autonomous prerequisite extraction and non-clobbering `SubgoalChain`
-  lifting on factored discrete milestone worlds whose observed slot-flip transitions
-  expose each slot's direct prerequisite.
-- Proves exact non-vacuous autonomous discovery and exponential step separation against
-  flat blind BFS on the parameterized `k`-stage depth-`d` milestone binary tree.
+- Proves sound autonomous causal unlock-ordering extraction and non-clobbering
+  `SubgoalChain` lifting on factored discrete milestone worlds that supply a slot-sensor
+  readout (`slotVal` / `treeSlotState d`) and an observed slot-flip log `obs` satisfying
+  `hInfer` (`inferPrereqMap k obs = W.prereq`) together with `FactoredMilestoneWorld.monotoneUnlock`.
+- Proves exact non-vacuous autonomous unlock-order recovery from the offline log
+  `observedTreeMilestoneTransitions k d` and exact online BFS expansion separation
+  against flat blind BFS on the parameterized `k`-stage depth-`d` milestone binary tree.
 - Proves unreachability of mutual-prerequisite cyclic monotone locks and exact
   fail-closed behavior of `hasUnlockCycle` on cyclic versus linear prerequisite graphs.
+- Lean-vs-TypeScript scope delta: this Lean module formalizes the single-prerequisite
+  monotone fragment (guarded by `hInfer` and `FactoredMilestoneWorld.monotoneUnlock`,
+  measuring online BFS `discoverySteps` over the discovered chain); the companion
+  TypeScript runtime (`code/base/autonomous-subgoal.ts`) extends this fragment with
+  clobber filtering, unobserved-prerequisite and contradictory-slot `unreachable_goal`
+  fail-closure, multi-parent DAG Kahn topological sorting with Hasse transitive
+  reduction, and exact Tarjan SCC cycle isolation.
 
 Does not prove:
-- Tractable subgoal discovery in opaque unfactored state spaces lacking discrete slot
-  structure or in arbitrary PSPACE-hard planning domains with non-monotone multi-key
-  clobbering cycles.
-- Automatic discovery of unobserved milestone slots that never flip in the exploration
-  transition log `obs`.
-- Completeness of single-prerequisite chains for arbitrary multi-parent DAGs requiring
-  conjunctive parallel forks (handled by Kahn topological sorting in the companion
-  discrete runtime).
+- Discovery of the depth parameter `d` or discovery of state-space slot abstractions in
+  opaque unfactored graphs lacking a factored slot-sensor readout.
+- Online log-collection cost or prerequisite-inference cost inside `discoverySteps`
+  (Theorem 16 Part 2 uses the pre-supplied offline transition log
+  `observedTreeMilestoneTransitions k d` and meters online hierarchical BFS expansions).
+- Elimination of observational confounding on passive logs: pre-state intersection
+  requires observational coverage and diversity, and cannot rule out coincidental
+  always-on monotone distractors seen on a single rollout without counterfactual
+  interventions.
+- Automatic discovery of unobserved milestone slots that never flip in `obs`, or
+  tractability in arbitrary PSPACE-hard domains with non-monotone multi-key clobbering
+  cycles.
+- Completeness of Lean's single-prerequisite chains for arbitrary multi-parent DAGs
+  (handled by Kahn topological sorting and Tarjan SCC in the companion runtime).
 -/
 
 set_option autoImplicit false
@@ -393,9 +412,10 @@ private theorem discoveredSubgoalChain_end_implies_goal {S A : Type} {G : Action
 def treeSlotState {k : Nat} (d s : Nat) (i : Fin k) : Bool :=
   decide (2 ^ ((i.val + 1) * d) ≤ s)
 
-/-- Observed threshold-crossing transitions of the `k`-stage depth-`d` binary tree:
-    each observation `j` records the exact factored slot readout before and after
-    crossing depth `(j + 1) * d` via `2 ^ ((j + 1) * d - 1) ↦ 2 ^ ((j + 1) * d)`. -/
+/-- Pre-supplied offline transition log witnessing all `k` threshold-crossing transitions
+    of the `k`-stage depth-`d` binary tree: each observation `j` records the factored
+    slot-sensor readout `treeSlotState d` before and after crossing depth `(j + 1) * d`
+    via `2 ^ ((j + 1) * d - 1) ↦ 2 ^ ((j + 1) * d)`. -/
 def observedTreeMilestoneTransitions (k d : Nat) : List (SlotObservation k) :=
   (List.finRange k).map (fun j =>
     { before := treeSlotState d (2 ^ ((j.val + 1) * d - 1))
@@ -412,9 +432,11 @@ def runDiscoveredTreeBfs (fuelPerStage : Nat) : List Nat → Nat → List Bool �
       let tail := runDiscoveredTreeBfs fuelPerStage rest nextState
       (res.1 ++ tail.1, res.2 + tail.2)
 
-/-- Executing autonomous hierarchical solver: discovers its stage boundaries purely from
-    `observedTreeMilestoneTransitions k d` via `inferPrereqMap` + `discoverUnlockOrder`
-    (zero hand-supplied predicates) and fails closed if discovery returns `none`. -/
+/-- Executing autonomous hierarchical solver: extracts the causal unlock ordering over the
+    `k` factored slots from the offline log `observedTreeMilestoneTransitions k d` via
+    `inferPrereqMap` + `discoverUnlockOrder`, fails closed if discovery returns `none`,
+    and reports online sequential BFS expansions in `discoverySteps` (offline log
+    collection and prerequisite inference are outside `discoverySteps`). -/
 def autonomousHierarchicalSolver (k d fuelPerStage : Nat) : BoundedSolver Nat Bool :=
   let discoveredRun : List Bool × Nat :=
     if hK : 1 ≤ k then
@@ -919,19 +941,82 @@ private theorem autonomous_eq_hierarchical_run (k d fuelPerStage : Nat)
   · unfold autonomousHierarchicalSolver hierarchicalTreeSolver
     simp only [hk, ↓reduceDIte, hDisc, hRunEq]
 
+private def posTreeLeftSteps (n : Nat) :
+    ∀ (steps : Nat) (s : { x : Nat // 1 ≤ x }),
+      Σ t : { x : Nat // 1 ≤ x },
+        ActionPath (posBinaryTreeProblem n).toProblem.graph s t ×
+          PLift (t.val = 2 ^ steps * s.val)
+  | 0, s => ⟨s, .nil s, ⟨by simp⟩⟩
+  | r + 1, s =>
+    let sNext : { x : Nat // 1 ≤ x } := ⟨2 * s.val, by have := s.property; omega⟩
+    let ⟨t, pRest, ⟨hVal⟩⟩ := posTreeLeftSteps n r sNext
+    ⟨t, .cons false rfl pRest, ⟨by
+      rw [hVal, Nat.pow_succ]
+      show 2 ^ r * (2 * s.val) = 2 ^ r * 2 * s.val
+      rw [Nat.mul_assoc]⟩⟩
+
+/-- Concrete non-vacuity witness showing `FactoredMilestoneWorld` is inhabited by every
+    positive binary tree `posBinaryTreeProblem (k * d)` (`k ≥ 1`, `d ≥ 1`). -/
+private def posBinaryTreeMilestoneWorld (k d : Nat) :
+    FactoredMilestoneWorld (posBinaryTreeProblem (k * d)).toProblem.graph k where
+  slotVal s i := treeSlotState d s.val i
+  prereq := linearPrereq k
+  monotoneUnlock s slot _ :=
+    let steps := (slot.val + 1) * d
+    let ⟨t, path, ⟨hVal⟩⟩ := posTreeLeftSteps (k * d) steps s
+    ⟨t, path, ⟨⟨by
+      unfold treeSlotState
+      rw [decide_eq_true_eq, hVal]
+      have hS : 1 ≤ s.val := s.property
+      have hMul : 2 ^ steps * 1 ≤ 2 ^ steps * s.val := Nat.mul_le_mul_left _ hS
+      simpa using hMul,
+      fun u hU => by
+        unfold treeSlotState at hU ⊢
+        rw [decide_eq_true_eq] at hU ⊢
+        rw [hVal]
+        have hPow : 1 ≤ 2 ^ steps := pow2_pos_auto steps
+        have hLe : 1 * s.val ≤ 2 ^ steps * s.val := Nat.mul_le_mul_right s.val hPow
+        rw [Nat.one_mul] at hLe
+        exact Nat.le_trans hU hLe⟩⟩⟩
+
+private theorem posBinaryTreeMilestoneWorld_nonvacuous (k d : Nat) (hk : 2 ≤ k) (hd : 2 ≤ d) :
+    Solvable (posBinaryTreeProblem (k * d)).toProblem := by
+  let W := posBinaryTreeMilestoneWorld k d
+  let obs := observedTreeMilestoneTransitions k d
+  have hInfer : ∀ j : Fin k, inferPrereqMap k obs j = W.prereq j :=
+    inferPrereqMap_tree k d (by omega)
+  have hDisc : discoverUnlockOrder k (inferPrereqMap k obs) ⟨k - 1, by omega⟩ =
+      some (List.finRange k) :=
+    (autonomous_eq_hierarchical_run k d (2 ^ d) (by omega) (by omega)).2.2
+  let C := buildDiscoveredSubgoalChain W obs hInfer ⟨k - 1, by omega⟩ (List.finRange k) hDisc
+  have hStart : C.stage ⟨0, Nat.zero_lt_succ (List.finRange k).length⟩
+      (posBinaryTreeProblem (k * d)).toProblem.current = true := rfl
+  have hEnd : ∀ s, C.stage ⟨(List.finRange k).length, Nat.lt_succ_self _⟩ s = true →
+      (posBinaryTreeProblem (k * d)).toProblem.desired s = true := by
+    intro s hFin
+    have hSlot := discoveredSubgoalChain_end_implies_goal W obs hInfer ⟨k - 1, by omega⟩
+      (List.finRange k) hDisc s hFin
+    have hK : (k - 1 + 1) * d = k * d := by
+      rw [Nat.sub_add_cancel (by omega : 1 ≤ k)]
+    simpa [W, posBinaryTreeMilestoneWorld, treeSlotState, posBinaryTreeProblem,
+      DetProblem.toProblem, hK] using hSlot
+  exact ⟨solveViaSubgoalChain C hStart hEnd⟩
+
 /-- **Theorem 16 (`autonomous_causal_subgoal_discovery_soundness`)**:
-    1. *Autonomous Non-Clobbering Chain Lifting*: In any `FactoredMilestoneWorld` whose
-       observed transitions `obs` expose each slot's direct prerequisite, any acyclic
-       unlock chain extracted by `discoverUnlockOrder k (inferPrereqMap k obs) goal`
-       (zero hand-supplied subgoal predicates) constructs a non-clobbering `SubgoalChain`
-       and lifts via `solveViaSubgoalChain` into a verified end-to-end `Solution P`.
+    1. *Autonomous Non-Clobbering Chain Lifting*: In any `FactoredMilestoneWorld` equipped
+       with a `k`-slot sensor readout whose observed transitions `obs` satisfy `hInfer`,
+       any acyclic unlock ordering extracted by `discoverUnlockOrder k (inferPrereqMap k obs) goal`
+       constructs a non-clobbering `SubgoalChain` and lifts via `solveViaSubgoalChain`
+       into a verified end-to-end `Solution P`.
     2. *Executing Autonomous Horizon Escape*: For every `k ≥ 2` stages of depth `d ≥ 2`,
-       `discoverUnlockOrder` autonomously recovers the exact `k`-stage chain from raw
-       observed tree transitions, and `autonomousHierarchicalSolver k d (2 ^ d)` solves
-       `binaryTreeProblem (k * d)` within budget
+       given the slot-sensor readout `treeSlotState d` and pre-supplied offline transition
+       log `observedTreeMilestoneTransitions k d`, `discoverUnlockOrder` autonomously
+       recovers the exact causal unlock ordering over the `k` slots, and
+       `autonomousHierarchicalSolver k d (2 ^ d)` solves `binaryTreeProblem (k * d)`
+       within budget
        `B = (k * (2^d - 1), 2^d + k * d, natBitWidth (k+1) + natBitWidth (d+1) + 4)`
-       using exact executed expansions `k * (2^d - 1) < 2^(k * d) - 1`, whereas flat
-       `blindTreeSolver fuel'` fails that step budget for EVERY `fuel' : Nat`. -/
+       with online sequential BFS expansions `discoverySteps = k * (2^d - 1) < 2^(k * d) - 1`,
+       whereas flat `blindTreeSolver fuel'` fails that step budget for EVERY `fuel' : Nat`. -/
 theorem autonomous_causal_subgoal_discovery_soundness :
     (∀ {S A : Type} {P : Problem S A} {k : Nat}
       (W : FactoredMilestoneWorld P.graph k)
