@@ -15,6 +15,11 @@ export * from './base/adaptive-intelligence'
 // Decoupled Factored Concept-Universe Simulator
 export * from './base/concept-universe'
 
+// Autonomous Causal Subgoal Discovery, Pure-Observation Splitting, and Parametric Concept Worlds
+export * from './base/autonomous-subgoal'
+export * from './base/pure-observation-splitting'
+export * from './base/parametric-concept-worlds'
+
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {
   ProblemGraph,

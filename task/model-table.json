@@ -42,6 +42,47 @@
       "rust_module": "code/rust/src/lib.rs"
     },
     {
+      "id": "autonomous_subgoal_discovery",
+      "name": "Autonomous Causal-Unlock Subgoal Discovery and Cycle Obstruction",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.AutonomousSubgoalDiscovery",
+      "lean_theorems": [
+        "Link.autonomous_causal_subgoal_discovery_soundness",
+        "Link.dependency_cycle_obstruction_for_monotone_unlock"
+      ],
+      "ts_module": "code/base/autonomous-subgoal.ts",
+      "verify_suite": "test/verify/autonomous-subgoal.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "pure_observation_splitting",
+      "name": "Pure-Observation Active Probe Splitting and Bisimulation Impossibility",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.PureObservationSplitting",
+      "lean_theorems": [
+        "Link.active_probe_disambiguates_aliased_states_without_state_oracle",
+        "Link.bisimilar_states_inseparable_by_any_probe"
+      ],
+      "ts_module": "code/base/pure-observation-splitting.ts",
+      "verify_suite": "test/verify/pure-observation-splitting.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "parametric_concept_worlds",
+      "name": "Parametric Concept World Families and Isomorphic Schema Transfer",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.ParametricConceptWorld",
+      "lean_theorems": [
+        "Link.schema_isomorphic_concept_world_transfer"
+      ],
+      "ts_module": "code/base/parametric-concept-worlds.ts",
+      "verify_suite": "test/verify/parametric-concept-worlds.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
       "id": "problem_space_ontology",
       "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",

@@ -4,17 +4,19 @@
  * Runs all three Link Theory autonomous-intelligence layers live together with zero
  * physical coordinates, zero floats, zero PRNGs, zero hand-supplied subgoal predicates,
  * and zero hidden `encodeState` oracle calls:
- *   1. Pure-Observation Active Probing (Track B): wraps `"Forge & Beacon"` with a poisoned
- *      `encodeState` trap (`Error('ORACLE_FORBIDDEN')`) and resolves the aliased mine purely
- *      through observable active probes (`totalProbeStepQueries` metered transparently).
- *   2. Autonomous Causal Subgoal Discovery (Track A): collects raw cold-start transitions
- *      with zero hand-supplied milestones, extracts `has_ore -> has_steel -> bridge_repaired
- *      -> beacon_lit` via Kahn topological sort + Hasse reduction, and plugs the discovered
- *      predicates into `AdaptiveGeneralAgent`.
- *   3. Parametric Unseen Concept Worlds & Zero-Exploration Schema Transfer (Track C):
- *      solves a 4-stage Crafting Chain, verifies a 10-state / 50-transition isomorphism to
- *      an unseen `"Orbital Relay"` vocabulary, and transfers the learned skill with `0`
- *      exploration steps (vs cold-start exploration on `"Orbital Relay"`).
+ *   1. Pure-Observation Active Probing (`Link.PureObservationSplitting`): wraps
+ *      `"Forge & Beacon"` with a poisoned `encodeState` trap (`Error('ORACLE_FORBIDDEN')`)
+ *      and resolves the aliased mine purely through observable active probes
+ *      (`totalProbeStepQueries` metered transparently).
+ *   2. Autonomous Causal Subgoal Discovery (`Link.AutonomousSubgoalDiscovery`): collects
+ *      raw cold-start transitions with zero hand-supplied milestones, extracts
+ *      `has_ore -> has_steel -> bridge_repaired -> beacon_lit` via Kahn topological sort
+ *      + Hasse reduction, and plugs the discovered predicates into `AdaptiveGeneralAgent`.
+ *   3. Parametric Unseen Concept Worlds & Zero-Exploration Schema Transfer
+ *      (`Link.ParametricConceptWorld`): solves a 4-stage Crafting Chain, verifies a
+ *      10-state / 50-transition isomorphism to an unseen `"Orbital Relay"` vocabulary,
+ *      and transfers the learned skill with `0` exploration steps (vs cold-start
+ *      exploration on `"Orbital Relay"`).
  *   4. Fail-Closed Negative Control: detects a 2-slot mutual prerequisite deadlock via
  *      Tarjan SCC (`cyclic_dependency`) instead of hallucinating milestones.
  */

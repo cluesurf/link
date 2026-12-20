@@ -36,6 +36,18 @@
       "types": "./host/code/base/concept-universe.d.ts",
       "import": "./host/code/base/concept-universe.js"
     },
+    "./autonomous-subgoal": {
+      "types": "./host/code/base/autonomous-subgoal.d.ts",
+      "import": "./host/code/base/autonomous-subgoal.js"
+    },
+    "./pure-observation-splitting": {
+      "types": "./host/code/base/pure-observation-splitting.d.ts",
+      "import": "./host/code/base/pure-observation-splitting.js"
+    },
+    "./parametric-concept-worlds": {
+      "types": "./host/code/base/parametric-concept-worlds.d.ts",
+      "import": "./host/code/base/parametric-concept-worlds.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -148,12 +160,14 @@
     "verify": "tsx --no-warnings=ExperimentalWarning task/check-verify.ts",
     "demo": "tsx --no-warnings=ExperimentalWarning task/demo-discovery.ts",
     "demo:intelligence": "tsx --no-warnings=ExperimentalWarning task/demo-adaptive-intelligence.ts",
+    "demo:autonomous": "tsx --no-warnings=ExperimentalWarning task/demo-autonomous-intelligence.ts",
+    "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",
     "check:ledger": "tsx --no-warnings=ExperimentalWarning task/generate-closure-ledger.ts --check --strict",
     "check:lean": "cd code/proof && lake build && lake env lean Axioms.lean",
     "check:rust": "cargo test --manifest-path code/rust/Cargo.toml --release",
-    "test:ts": "pnpm check && pnpm check:layers && pnpm check:model-table && pnpm check:ledger && pnpm verify",
+    "test:ts": "pnpm check && pnpm check:math && pnpm check:layers && pnpm check:model-table && pnpm check:ledger && pnpm verify",
     "test": "pnpm test:ts && pnpm check:lean && pnpm check:rust"
   },
   "devDependencies": {
