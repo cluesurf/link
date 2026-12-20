@@ -3,8 +3,11 @@
  *
  * Mirrors `code/proof/Link/PureObservationSplitting.lean` (Theorems 18 and 19) and
  * verifies zero-oracle pure-observation splitting, depth-1 and depth-2 probe synthesis,
- * end-to-end `AdaptiveGeneralAgent` integration on `CraftBeaconConceptUniverse` with a
- * poisoned `encodeState` callback, and paired negative controls.
+ * metered counterfactual simulator queries, injective signature encoding (delimiter and
+ * blocked-sentinel collision immunity), probe-capacity saturation vs rule-shift separation,
+ * probe-action drift detection on predecessor transitions, end-to-end `AdaptiveGeneralAgent`
+ * integration on `CraftBeaconConceptUniverse` with a poisoned `encodeState` callback,
+ * and paired negative controls.
  *
  * Strictly pure discrete `bigint` arithmetic: zero floats, zero PRNGs, zero `Math.*`,
  * zero wall-clock gating.
@@ -53,7 +56,7 @@ function assertThrowsRangeError(action: () => void, label: string): void {
 }
 
 /* ============================================================================
- * 1. Theorem 18 Mirror: Depth-1 Aliased Mine + Zero-Oracle Poison Guard
+ * 1. Theorem 18 Mirror: Depth-1 Aliased Mine + Zero-Oracle Poison Guard + Query Metering
  * ========================================================================== */
 
 type MineState = 'mine_barren' | 'mine_rich' | 'ore_collected'
@@ -96,20 +99,37 @@ function verifyTheorem18AliasedMine(): string {
   // Before probing, mine_barren and mine_rich have identical coarse observation and empty-probe signature
   const coarseBarren = computeProbeSignature(environment, 'mine_barren', [])
   const coarseRich = computeProbeSignature(environment, 'mine_rich', [])
-  assert(coarseBarren === 'at_mine', 'mine_barren coarse observation is at_mine')
-  assert(coarseRich === 'at_mine', 'mine_rich coarse observation is at_mine')
+  assert(coarseBarren === JSON.stringify(['at_mine', []]), 'mine_barren empty-probe signature is canonical JSON tuple')
+  assert(coarseRich === JSON.stringify(['at_mine', []]), 'mine_rich empty-probe signature is canonical JSON tuple')
   assert(coarseBarren === coarseRich, 'empty probe library aliases mine_barren and mine_rich')
 
-  // Active probe synthesis discovers exact length-1 probe ['extract_ore'] without touching encodeState
-  const synthesized = synthesizeDistinguishingProbe(environment, 'mine_barren', 'mine_rich', 2n)
+  // Active probe synthesis discovers exact length-1 probe ['extract_ore'] and meters every step query
+  let standaloneQueries = 0n
+  const synthesized = synthesizeDistinguishingProbe(
+    environment,
+    'mine_barren',
+    'mine_rich',
+    2n,
+    4096n,
+    () => {
+      standaloneQueries += 1n
+    },
+  )
   assert(synthesized !== undefined, 'depth-1 aliased mine yields a distinguishing probe')
   assert(
     synthesized!.length === 1 && synthesized![0] === 'extract_ore',
     `shortest distinguishing probe for aliased mine is ['extract_ore'] (got ${JSON.stringify(synthesized)})`,
   )
+  assert(standaloneQueries === 6n, `standalone synthesis metered exact 6 counterfactual step calls (got ${standaloneQueries.toString()})`)
 
-  const barrenResponse = runObservationProbe(environment, 'mine_barren', synthesized!)
-  const richResponse = runObservationProbe(environment, 'mine_rich', synthesized!)
+  let probeQueries = 0n
+  const barrenResponse = runObservationProbe(environment, 'mine_barren', synthesized!, () => {
+    probeQueries += 1n
+  })
+  const richResponse = runObservationProbe(environment, 'mine_rich', synthesized!, () => {
+    probeQueries += 1n
+  })
+  assert(probeQueries === 2n, 'runObservationProbe metered exact 1 step query per length-1 probe')
   assert(
     barrenResponse.length === 2 && barrenResponse[0] === 'at_mine' && barrenResponse[1] === 'at_mine',
     'mine_barren probeResponse is [at_mine, at_mine]',
@@ -124,19 +144,20 @@ function verifyTheorem18AliasedMine(): string {
   const richSignature = computeProbeSignature(environment, 'mine_rich', [synthesized!])
   assert(barrenSignature !== richSignature, 'probeSignature separates mine_barren and mine_rich')
   assert(
-    barrenSignature === 'at_mine|p0=at_mine->at_mine',
-    `barren probeSignature format exact (got ${barrenSignature})`,
+    barrenSignature === JSON.stringify(['at_mine', [['at_mine', 'at_mine']]]),
+    `barren probeSignature canonical tuple exact (got ${barrenSignature})`,
   )
   assert(
-    richSignature === 'at_mine|p0=at_mine->holding_ore',
-    `rich probeSignature format exact (got ${richSignature})`,
+    richSignature === JSON.stringify(['at_mine', [['at_mine', 'holding_ore']]]),
+    `rich probeSignature canonical tuple exact (got ${richSignature})`,
   )
 
-  // Stateful online splitter disambiguates on live contradiction without touching encodeState
+  // Stateful online splitter disambiguates on live contradiction and meters every counterfactual step query
   const splitter = new PureObservationSplitter(environment, { maxDepth: 2n })
-  assert(splitter.signatureFor('mine_barren') === 'at_mine', 'initial barren signature is coarse')
-  assert(splitter.signatureFor('mine_rich') === 'at_mine', 'initial rich signature is coarse')
-  assert(splitter.signatureFor('ore_collected') === 'holding_ore', 'ore_collected signature is coarse')
+  assert(splitter.signatureFor('mine_barren') === JSON.stringify(['at_mine', []]), 'initial barren signature is unprobed')
+  assert(splitter.signatureFor('mine_rich') === JSON.stringify(['at_mine', []]), 'initial rich signature is unprobed')
+  assert(splitter.signatureFor('ore_collected') === JSON.stringify(['holding_ore', []]), 'ore_collected signature is unprobed')
+  assert(splitter.totalProbeStepQueries === 0n, 'unprobed signatures require 0 counterfactual step queries')
   assert(splitter.maxPartitionClasses === 2n, 'pre-split class count is 2')
 
   const outcome1 = splitter.observeTransition('mine_barren', 'extract_ore', 'mine_barren')
@@ -146,13 +167,14 @@ function verifyTheorem18AliasedMine(): string {
   assert(splitter.totalSplits === 1n, 'exact 1 split performed')
   assert(splitter.probeLibrarySize === 1n, 'probe library size is 1')
   assert(splitter.maxPartitionClasses === 3n, 'post-split partition classes reach exact state count 3')
+  assert(splitter.totalProbeStepQueries > 0n, 'splitter metered counterfactual probe step queries')
   assert(
     splitter.signatureFor('mine_barren') !== splitter.signatureFor('mine_rich'),
     'splitter separates mine_barren and mine_rich after contradiction',
   )
   assert(getOracleCallCount() === 0n, 'ZERO calls to poisoned encodeState oracle on aliased mine')
 
-  return `${barrenSignature}|${richSignature}|splits=${splitter.totalSplits.toString()}`
+  return `${barrenSignature}|${richSignature}|splits=${splitter.totalSplits.toString()}|queries=${splitter.totalProbeStepQueries.toString()}`
 }
 
 /* ============================================================================
@@ -233,16 +255,17 @@ function verifyDepthTwoLatentLock(): string {
   assert(refinedProbe !== undefined && refinedProbe.length === 2, 'splitter refines depth-2 lock pair')
   assert(splitter.totalSplits === 1n, 'depth-2 lock splitter performed exact 1 split')
   assert(splitter.probeLibrarySize === 1n, 'depth-2 lock probe library size is 1')
+  assert(splitter.totalProbeStepQueries > 0n, 'depth-2 lock splitter metered counterfactual step queries')
 
   const armedSignature = splitter.signatureFor('locked_armed')
   const disarmedSignature = splitter.signatureFor('locked_disarmed')
   assert(armedSignature !== disarmedSignature, 'depth-2 lock states have distinct signatures after split')
   assert(
-    armedSignature === 'locked_panel|p0=locked_panel->locked_panel->door_open',
+    armedSignature === JSON.stringify(['locked_panel', [['locked_panel', 'locked_panel', 'door_open']]]),
     `armed lock signature exact (got ${armedSignature})`,
   )
   assert(
-    disarmedSignature === 'locked_panel|p0=locked_panel->locked_panel->door_jammed',
+    disarmedSignature === JSON.stringify(['locked_panel', [['locked_panel', 'locked_panel', 'door_jammed']]]),
     `disarmed lock signature exact (got ${disarmedSignature})`,
   )
 
@@ -252,7 +275,7 @@ function verifyDepthTwoLatentLock(): string {
   assert(splitter.totalSplits === 1n, 'no redundant split on already-separated states')
   assert(oracleCalls === 0n, 'ZERO calls to poisoned encodeState oracle on depth-2 latent lock')
 
-  return `${armedSignature}|${disarmedSignature}`
+  return `${armedSignature}|${disarmedSignature}|queries=${splitter.totalProbeStepQueries.toString()}`
 }
 
 /* ============================================================================
@@ -260,7 +283,10 @@ function verifyDepthTwoLatentLock(): string {
  *    with Poisoned encodeState Oracle Replaced by Pure-Observation Signatures
  * ========================================================================== */
 
-function verifyCraftBeaconZeroOracleIntegration(): string {
+function verifyCraftBeaconZeroOracleIntegration(): {
+  readonly digest: string
+  readonly probeStepQueries: bigint
+} {
   const universe = createCraftBeaconConceptUniverse()
   let oracleCalls = 0n
 
@@ -297,6 +323,7 @@ function verifyCraftBeaconZeroOracleIntegration(): string {
   assert(episode1.shiftResetsTriggered === 0n, 'Forge & Beacon Ep 1 triggers 0 shift_resets')
   assert(splitter.totalSplits === 1n, 'pure-observation splitter registered exact 1 distinguishing probe')
   assert(splitter.probeLibrarySize === 1n, 'pure-observation probe library holds exact 1 probe')
+  assert(splitter.totalShiftDetections === 0n, 'zero false shift detections during Ep 1 alias split')
   assert(episode1.trapActionsBlocked > 0n, 'safety shield still blocks risky_blast traps')
 
   // Episode 2: Uses pure-observation learned model -> 0 exploration steps, optimal 5-step plan, promotes skill
@@ -306,6 +333,7 @@ function verifyCraftBeaconZeroOracleIntegration(): string {
     'Forge & Beacon Ep 2 solves optimally in 5 steps with 0 exploration and zero oracle',
   )
   assert(episode2.skillLibrarySize === 1n, 'Forge & Beacon Ep 2 promotes Camp skill on dwell=2')
+  assert(splitter.totalShiftDetections === 0n, 'zero false shift detections across stationary Ep 2 replay')
 
   // Episode 3: Cached skill replay with 0 exploration and 0 planning expansions
   const episode3 = agent.solveEpisode(pureObservationEnvironment, universe.initialCampState, 80n)
@@ -342,9 +370,13 @@ function verifyCraftBeaconZeroOracleIntegration(): string {
     episode5.solved && episode6.solved && episode6.explorationSteps === 0n && episode6.plannedSteps === 5n,
     'Forge & Beacon Ep 6 solves Regime 1 optimally in 5 steps with zero oracle',
   )
+  assert(splitter.totalProbeStepQueries > 0n, 'Forge & Beacon integration metered counterfactual probe queries')
   assert(oracleCalls === 0n, 'ZERO calls to poisoned encodeState oracle across all 6 Forge & Beacon episodes')
 
-  return `ep1_splits=${episode1.aliasSplitsTriggered.toString()}|ep4_resets=${episode4.shiftResetsTriggered.toString()}|probes=${splitter.probeLibrarySize.toString()}`
+  return {
+    digest: `ep1_splits=${episode1.aliasSplitsTriggered.toString()}|ep4_resets=${episode4.shiftResetsTriggered.toString()}|probes=${splitter.probeLibrarySize.toString()}|queries=${splitter.totalProbeStepQueries.toString()}`,
+    probeStepQueries: splitter.totalProbeStepQueries,
+  }
 }
 
 /* ============================================================================
@@ -441,7 +473,6 @@ function verifyNegativeControlFinitePartitionBound(): string {
         }
         return { nextState: 'room_b' }
       }
-      // room_c stays in room on all pulls
       return { nextState: 'room_c' }
     },
   }
@@ -504,7 +535,247 @@ function verifyNegativeControlFinitePartitionBound(): string {
 }
 
 /* ============================================================================
- * 6. Paired Negative Control 3: Pure Rule Shift Without Aliasing -> shift_reset
+ * 6. Regression (MAJOR-2): Regime Shift Altering an Already-Registered Probe Action
+ *    Detected via Predecessor Transition + Stale Signatures Flushed (<= stateCount)
+ * ========================================================================== */
+
+function verifyProbeActionDriftAndStaleSignatureFlush(): string {
+  // 4-state system: parent, room_a, room_b (aliased as 'room'), exit
+  type DriftState = 'parent' | 'room_a' | 'room_b' | 'exit'
+  type DriftAction = 'enter_a' | 'enter_b' | 'pull_red'
+  const stateCount = 4n
+  const allStates: readonly DriftState[] = ['parent', 'room_a', 'room_b', 'exit']
+  let probeActionRegime: 0 | 1 = 0
+
+  const driftSystem: PureObservationProbeSystem<DriftState, DriftAction, string> = {
+    actions: ['enter_a', 'enter_b', 'pull_red'],
+    observe: (state) => {
+      if (state === 'parent') return 'hall'
+      if (state === 'exit') return 'exit'
+      return 'room'
+    },
+    encodeObservation: (observation) => observation,
+    encodeAction: (action) => action,
+    step: (state, action) => {
+      if (state === 'parent' && action === 'enter_a') return { nextState: 'room_a' }
+      if (state === 'parent' && action === 'enter_b') return { nextState: 'room_b' }
+      if (state === 'room_a' && action === 'pull_red') {
+        // Regime 0: exits cleanly; Regime 1: alters the already-registered probe action itself!
+        return { nextState: probeActionRegime === 0 ? 'exit' : 'parent' }
+      }
+      if (state === 'room_b' && action === 'pull_red') {
+        return { nextState: 'room_b' }
+      }
+      return { nextState: state }
+    },
+  }
+
+  const splitter = new PureObservationSplitter(driftSystem, { maxDepth: 2n })
+
+  // Split room_a vs room_b under Regime 0 -> registers probe ['pull_red'] on coarse 'room'
+  assert(splitter.observeTransition('room_a', 'pull_red', 'exit') === 'consistent', 'drift seed room_a')
+  assert(splitter.observeTransition('room_b', 'pull_red', 'room_b') === 'alias_split', 'drift split room_a vs room_b')
+  assert(splitter.totalSplits === 1n, 'registered 1 probe [pull_red]')
+
+  // Witness predecessor transition (parent, enter_a) -> room_a under Regime 0
+  assert(
+    splitter.observeTransition('parent', 'enter_a', 'room_a') === 'consistent',
+    'predecessor transition (parent, enter_a) -> room_a recorded under Regime 0',
+  )
+  for (const state of allStates) {
+    splitter.signatureFor(state)
+  }
+  assert(splitter.currentPartitionClasses === 4n, 'all 4 states active before probe-action shift')
+
+  // Now trigger regime shift directly on the already-registered probe action `pull_red` at `room_a`!
+  // room_a's coarse observation is STILL 'room', but its probe signature drifted from [room, exit] -> [room, hall]!
+  probeActionRegime = 1
+  const predecessorOutcome = splitter.observeTransition('parent', 'enter_a', 'room_a')
+  assert(
+    predecessorOutcome === 'shift_detected',
+    `predecessor transition detects probe-action drift as shift_detected (got ${predecessorOutcome})`,
+  )
+  assert(splitter.totalShiftDetections === 1n, 'exact 1 shift_detected on probe-action drift')
+  assert(splitter.totalSplits === 1n, 'probe-action drift did not spawn bogus extra splits')
+
+  // Touch all 4 states post-shift -> stale pre-shift room_a signature was flushed so classes stay <= 4!
+  for (const state of allStates) {
+    splitter.signatureFor(state)
+  }
+  assert(
+    splitter.currentPartitionClasses <= stateCount,
+    `post-shift currentPartitionClasses (${splitter.currentPartitionClasses.toString()}) <= stateCount (${stateCount.toString()})`,
+  )
+  assert(
+    splitter.maxPartitionClasses <= stateCount,
+    `maxPartitionClasses (${splitter.maxPartitionClasses.toString()}) <= stateCount (${stateCount.toString()})`,
+  )
+
+  return `drift_outcome=${predecessorOutcome}|drift_classes=${splitter.currentPartitionClasses.toString()}`
+}
+
+/* ============================================================================
+ * 7. Regression (MAJOR-3): Saturated maxProbesPerObservation Returns
+ *    'probe_capacity_reached' Without False 'shift_detected'
+ * ========================================================================== */
+
+function verifyProbeCapacitySaturationNotShift(): string {
+  type ChamberState = 'room_a' | 'room_b' | 'room_c' | 'exit'
+  type ChamberAction = 'pull_red' | 'pull_blue'
+
+  const staticChamber: PureObservationProbeSystem<ChamberState, ChamberAction, string> = {
+    actions: ['pull_red', 'pull_blue'],
+    observe: (state) => (state === 'exit' ? 'exit' : 'room'),
+    encodeObservation: (observation) => observation,
+    encodeAction: (action) => action,
+    step: (state, action) => {
+      if (state === 'exit') return { nextState: 'exit' }
+      if (state === 'room_a' && action === 'pull_red') return { nextState: 'exit' }
+      if (state === 'room_b' && action === 'pull_blue') return { nextState: 'exit' }
+      return { nextState: state }
+    },
+  }
+
+  // Strictly cap probe library to 1 probe per coarse observation
+  const splitter = new PureObservationSplitter(staticChamber, {
+    maxDepth: 2n,
+    maxProbesPerObservation: 1n,
+  })
+
+  // First contradiction uses the single allowed probe slot (['pull_red'])
+  assert(splitter.observeTransition('room_a', 'pull_red', 'exit') === 'consistent', 'cap test seed room_a')
+  assert(splitter.observeTransition('room_b', 'pull_red', 'room_b') === 'alias_split', 'cap test split 1 uses slot 1/1')
+  assert(splitter.totalSplits === 1n && splitter.totalShiftDetections === 0n, '1 split, 0 shifts after slot 1/1')
+
+  // Second genuine contradiction (room_b vs room_c on pull_blue) hits maxProbesPerObservation=1
+  assert(splitter.observeTransition('room_b', 'pull_blue', 'exit') === 'consistent', 'cap test seed room_b pull_blue')
+  const saturatedOutcome = splitter.observeTransition('room_c', 'pull_blue', 'room_c')
+  assert(
+    saturatedOutcome === 'probe_capacity_reached',
+    `saturated maxProbesPerObservation returns probe_capacity_reached (got ${saturatedOutcome})`,
+  )
+  assert(splitter.totalShiftDetections === 0n, 'probe capacity saturation NEVER increments totalShiftDetections')
+  assert(splitter.totalSplits === 1n, 'probe capacity cap strictly enforced at 1')
+
+  // Verify observedTransitions was NOT wiped by probe_capacity_reached:
+  // Re-observing room_a's prior transition remains consistent (and contradicting room_a would still be detected!)
+  assert(
+    splitter.observeTransition('room_a', 'pull_red', 'exit') === 'consistent',
+    'prior witnessed transitions survive probe_capacity_reached intact',
+  )
+
+  return `cap_outcome=${saturatedOutcome}|cap_shifts=${splitter.totalShiftDetections.toString()}`
+}
+
+/* ============================================================================
+ * 8. Regression (MAJOR-4): Strictly Injective Signature & Blocked-Tag Encoding
+ *    (Delimiter Collisions 'b->c' vs 'b','c->d' and Literal '__blocked__' Observation)
+ * ========================================================================== */
+
+function verifyInjectiveEncodingCollisionImmunity(): string {
+  // Part A: Delimiter collision ['a', 'b->c', 'd'] vs ['a', 'b', 'c->d']
+  type DelimState = 's_left_0' | 's_left_1' | 's_left_2' | 's_right_0' | 's_right_1' | 's_right_2'
+  type DelimAction = 'advance'
+  const delimiterSystem: PureObservationProbeSystem<DelimState, DelimAction, string> = {
+    actions: ['advance'],
+    observe: (state) => {
+      if (state === 's_left_0' || state === 's_right_0') return 'a'
+      if (state === 's_left_1') return 'b->c'
+      if (state === 's_left_2') return 'd'
+      if (state === 's_right_1') return 'b'
+      return 'c->d'
+    },
+    encodeObservation: (observation) => observation,
+    encodeAction: (action) => action,
+    step: (state, _action) => {
+      if (state === 's_left_0') return { nextState: 's_left_1' }
+      if (state === 's_left_1') return { nextState: 's_left_2' }
+      if (state === 's_right_0') return { nextState: 's_right_1' }
+      if (state === 's_right_1') return { nextState: 's_right_2' }
+      return { nextState: state }
+    },
+  }
+
+  const probeTwo: readonly DelimAction[] = ['advance', 'advance']
+  const leftTrace = runObservationProbe(delimiterSystem, 's_left_0', probeTwo)
+  const rightTrace = runObservationProbe(delimiterSystem, 's_right_0', probeTwo)
+  assert(
+    JSON.stringify(leftTrace) === JSON.stringify(['a', 'b->c', 'd']),
+    `left trace exact (got ${JSON.stringify(leftTrace)})`,
+  )
+  assert(
+    JSON.stringify(rightTrace) === JSON.stringify(['a', 'b', 'c->d']),
+    `right trace exact (got ${JSON.stringify(rightTrace)})`,
+  )
+  assert(!areProbeResponsesEqual(leftTrace, rightTrace), 'delimiter traces strictly distinct')
+
+  const leftSig = computeProbeSignature(delimiterSystem, 's_left_0', [probeTwo])
+  const rightSig = computeProbeSignature(delimiterSystem, 's_right_0', [probeTwo])
+  assert(leftSig !== rightSig, 'computeProbeSignature is strictly injective against -> delimiter collision')
+
+  const delimSplitter = new PureObservationSplitter(delimiterSystem, { maxDepth: 2n })
+  assert(delimSplitter.signatureFor('s_left_0') === delimSplitter.signatureFor('s_right_0'), 'aliased initially at a')
+  assert(delimSplitter.currentPartitionClasses === 1n, 'initial class count is 1')
+  const discovered = delimSplitter.refinePair('s_left_0', 's_right_0')
+  assert(discovered !== undefined && discovered.length === 1, 'depth-1 probe separates b->c from b')
+  assert(
+    delimSplitter.signatureFor('s_left_0') !== delimSplitter.signatureFor('s_right_0'),
+    'splitter strictly separates delimiter-collision states',
+  )
+  assert(delimSplitter.currentPartitionClasses === 2n, 'strict partition count increase from 1 to 2')
+
+  // Part B: Literal '__blocked__' observation vs genuinely blocked (undefined) transition (`null` tag)
+  type SentinelState = 'emits_literal_blocked' | 'truly_blocked' | 'literal_node'
+  type SentinelAction = 'step'
+  const sentinelSystem: PureObservationProbeSystem<SentinelState, SentinelAction, string> = {
+    actions: ['step'],
+    observe: (state) => (state === 'literal_node' ? '__blocked__' : 'start'),
+    encodeObservation: (observation) => observation,
+    encodeAction: (action) => action,
+    step: (state, _action) => {
+      if (state === 'emits_literal_blocked') return { nextState: 'literal_node' }
+      if (state === 'truly_blocked') return undefined
+      return { nextState: 'literal_node' }
+    },
+  }
+
+  const stepProbe: readonly SentinelAction[] = ['step']
+  const literalResponse = runObservationProbe(sentinelSystem, 'emits_literal_blocked', stepProbe)
+  const blockedResponse = runObservationProbe(sentinelSystem, 'truly_blocked', stepProbe)
+  assert(literalResponse[1] === '__blocked__', 'literal __blocked__ observation stays string "__blocked__"')
+  assert(blockedResponse[1] === null, 'undefined transition emits out-of-band null tag')
+  assert(!areProbeResponsesEqual(literalResponse, blockedResponse), 'literal "__blocked__" never collides with null blocked tag')
+
+  const sentinelProbe = synthesizeDistinguishingProbe(
+    sentinelSystem,
+    'emits_literal_blocked',
+    'truly_blocked',
+    1n,
+  )
+  assert(
+    sentinelProbe !== undefined && sentinelProbe.length === 1 && sentinelProbe[0] === 'step',
+    'synthesizer separates literal "__blocked__" from truly blocked transition',
+  )
+  assert(
+    computeProbeSignature(sentinelSystem, 'emits_literal_blocked', [sentinelProbe!]) !==
+      computeProbeSignature(sentinelSystem, 'truly_blocked', [sentinelProbe!]),
+    'signatures strictly separate literal "__blocked__" from blocked null transition',
+  )
+
+  const sentinelSplitter = new PureObservationSplitter(sentinelSystem, { maxDepth: 1n })
+  assert(sentinelSplitter.signatureFor('emits_literal_blocked') === sentinelSplitter.signatureFor('truly_blocked'), 'aliased at start')
+  assert(sentinelSplitter.refinePair('emits_literal_blocked', 'truly_blocked') !== undefined, 'splitter refines literal vs blocked')
+  assert(
+    sentinelSplitter.signatureFor('emits_literal_blocked') !== sentinelSplitter.signatureFor('truly_blocked'),
+    'splitter signatures separate literal "__blocked__" from truly blocked state',
+  )
+  assert(sentinelSplitter.currentPartitionClasses === 2n, 'sentinel split strictly increases partition count to 2')
+
+  return `injective_ok|delim_classes=${delimSplitter.currentPartitionClasses.toString()}|sentinel_classes=${sentinelSplitter.currentPartitionClasses.toString()}`
+}
+
+/* ============================================================================
+ * 9. Paired Negative Control 3: Pure Rule Shift Without Aliasing -> shift_reset
  * ========================================================================== */
 
 function verifyNegativeControlPureRuleShift(): string {
@@ -558,7 +829,7 @@ function verifyNegativeControlPureRuleShift(): string {
 }
 
 /* ============================================================================
- * 7. Input Validation Guards (Zero Silent Clamps) & Bit-Identical Determinism
+ * 10. Input Validation Guards (Zero Silent Clamps) & Bit-Identical Determinism
  * ========================================================================== */
 
 function verifyInputValidationGuards(): void {
@@ -585,24 +856,43 @@ function verifyInputValidationGuards(): void {
   )
 }
 
-function runDeterministicFingerprint(): string {
+function runDeterministicSuite(): {
+  readonly fingerprint: string
+  readonly craftBeaconProbeStepQueries: bigint
+} {
   const mineDigest = verifyTheorem18AliasedMine()
   const lockDigest = verifyDepthTwoLatentLock()
-  const beaconDigest = verifyCraftBeaconZeroOracleIntegration()
+  const beaconResult = verifyCraftBeaconZeroOracleIntegration()
   const twinDigest = verifyNegativeControlBisimilarTwins()
   const boundDigest = verifyNegativeControlFinitePartitionBound()
+  const driftDigest = verifyProbeActionDriftAndStaleSignatureFlush()
+  const capacityDigest = verifyProbeCapacitySaturationNotShift()
+  const injectiveDigest = verifyInjectiveEncodingCollisionImmunity()
   const shiftDigest = verifyNegativeControlPureRuleShift()
-  return [mineDigest, lockDigest, beaconDigest, twinDigest, boundDigest, shiftDigest].join(' || ')
+  return {
+    fingerprint: [
+      mineDigest,
+      lockDigest,
+      beaconResult.digest,
+      twinDigest,
+      boundDigest,
+      driftDigest,
+      capacityDigest,
+      injectiveDigest,
+      shiftDigest,
+    ].join(' || '),
+    craftBeaconProbeStepQueries: beaconResult.probeStepQueries,
+  }
 }
 
-const firstRunFingerprint = runDeterministicFingerprint()
-const secondRunFingerprint = runDeterministicFingerprint()
+const firstRun = runDeterministicSuite()
+const secondRun = runDeterministicSuite()
 assert(
-  firstRunFingerprint === secondRunFingerprint,
+  firstRun.fingerprint === secondRun.fingerprint,
   'two independent runs of the full pure-observation verification suite are bit-identical',
 )
 verifyInputValidationGuards()
 
 console.log(
-  `PASS pure-observation-splitting | assertions=${assertions} | parameters=(k_continuous=0, k_discrete=3: maxDepth, expansionLimit, maxProbesPerObservation) | deterministic=bit_identical`,
+  `PASS pure-observation-splitting | assertions=${assertions} | craft_beacon_probe_step_queries=${firstRun.craftBeaconProbeStepQueries.toString()} | parameters=(k_continuous=0, k_discrete=3: maxDepth, expansionLimit, maxProbesPerObservation) | deterministic=bit_identical`,
 )

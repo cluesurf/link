@@ -347,13 +347,21 @@ export class PureObservationSplitter<S, A, O> {
     }
   }
 
-  /** Compute the current pure-observation probe signature for `state` without reading state identity. */
-  public signatureFor(state: S): string {
+  private evaluateSignature(state: S): {
+    readonly coarseObservation: string
+    readonly signature: string
+  } {
     const coarseObservation = this.system.encodeObservation(this.system.observe(state))
     const probes = this.probesByCoarseObservation.get(coarseObservation) ?? []
     const signature = computeProbeSignature(this.system, state, probes, this.recordStepQuery)
-    this.recordActiveSignature(coarseObservation, signature)
-    return signature
+    return { coarseObservation, signature }
+  }
+
+  /** Compute the current pure-observation probe signature for `state` without reading state identity. */
+  public signatureFor(state: S): string {
+    const evaluated = this.evaluateSignature(state)
+    this.recordActiveSignature(evaluated.coarseObservation, evaluated.signature)
+    return evaluated.signature
   }
 
   private registerProbeInternal(
@@ -461,15 +469,19 @@ export class PureObservationSplitter<S, A, O> {
    *   fresh post-shift signatures, and returns `'shift_detected'`
    */
   public observeTransition(state: S, action: A, nextState: S): SplitterObservationOutcome {
-    const coarseObservation = this.system.encodeObservation(this.system.observe(state))
-    const currentSignature = this.signatureFor(state)
+    const evaluatedSource = this.evaluateSignature(state)
+    const coarseObservation = evaluatedSource.coarseObservation
+    const currentSignature = evaluatedSource.signature
     const actionKey = this.system.encodeAction(action)
-    const nextObservation = this.system.encodeObservation(this.system.observe(nextState))
-    const nextSignature = this.signatureFor(nextState)
+    const evaluatedNext = this.evaluateSignature(nextState)
+    const nextObservation = evaluatedNext.coarseObservation
+    const nextSignature = evaluatedNext.signature
 
     const edgeKey = this.encodeEdgeKey(currentSignature, actionKey)
     const prior = this.observedTransitions.get(edgeKey)
     if (prior === undefined) {
+      this.recordActiveSignature(coarseObservation, currentSignature)
+      this.recordActiveSignature(nextObservation, nextSignature)
       this.observedTransitions.set(edgeKey, {
         witnessState: state,
         witnessNextState: nextState,
@@ -482,6 +494,8 @@ export class PureObservationSplitter<S, A, O> {
     }
 
     if (prior.nextObservation === nextObservation && prior.nextSignature === nextSignature) {
+      this.recordActiveSignature(coarseObservation, currentSignature)
+      this.recordActiveSignature(nextObservation, nextSignature)
       return 'consistent'
     }
 
@@ -531,6 +545,8 @@ export class PureObservationSplitter<S, A, O> {
         return 'alias_split'
       }
       if (registrationStatus === 'capacity_reached') {
+        this.recordActiveSignature(coarseObservation, currentSignature)
+        this.recordActiveSignature(nextObservation, nextSignature)
         return 'probe_capacity_reached'
       }
     }
@@ -539,15 +555,15 @@ export class PureObservationSplitter<S, A, O> {
     this.totalShiftDetections += 1n
     this.observedTransitions.clear()
     this.activeSignaturesByCoarseObservation.clear()
-    const freshSourceSignature = this.signatureFor(state)
-    const freshNextSignature = this.signatureFor(nextState)
-    this.observedTransitions.set(this.encodeEdgeKey(freshSourceSignature, actionKey), {
+    this.recordActiveSignature(coarseObservation, currentSignature)
+    this.recordActiveSignature(nextObservation, nextSignature)
+    this.observedTransitions.set(edgeKey, {
       witnessState: state,
       witnessNextState: nextState,
       action,
       coarseObservation,
       nextObservation,
-      nextSignature: freshNextSignature,
+      nextSignature,
     })
     return 'shift_detected'
   }
