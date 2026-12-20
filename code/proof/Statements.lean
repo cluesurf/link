@@ -25,14 +25,17 @@ private def manifest_ProblemSpace : List Unit := [
   checkHeadline (@Link.astar_consistent_optimal)
 ]
 
-/-- `Link.IntelligenceFoundation` (6 headline theorems). -/
+/-- `Link.IntelligenceFoundation` (9 headline theorems). -/
 private def manifest_IntelligenceFoundation : List Unit := [
   checkHeadline (@Link.problem_solution_isomorphism_invariance),
   checkHeadline (@Link.lookup_table_dl_obstruction_vs_compact_solver),
   checkHeadline (@Link.blind_traversal_exponential_vs_compressed_linear),
   checkHeadline (@Link.coherence_ascent_without_problem_zero_intelligence),
   checkHeadline (@Link.dynamic_space_reconstruction_recovers_after_shift),
-  checkHeadline (@Link.quotient_macro_lift_soundness_and_monotone_budget)
+  checkHeadline (@Link.quotient_macro_lift_soundness_and_monotone_budget),
+  checkHeadline (@Link.interactive_feedback_policy_strictly_stronger_than_open_loop),
+  checkHeadline (@Link.directed_graph_subsumes_undirected_and_cycles),
+  checkHeadline (@Link.experience_driven_skill_acquisition_generalizes)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -553,7 +556,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`91`) and pinned type checks (`19`). -/
+/-- Certified total headline theorem count (`94`) and pinned type checks (`19`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 91 ∧ pinnedTypeChecks.length = 19 :=
+    (allManifests.map List.length).sum = 94 ∧ pinnedTypeChecks.length = 19 :=
   ⟨rfl, rfl⟩

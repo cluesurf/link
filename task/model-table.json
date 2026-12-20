@@ -14,7 +14,10 @@
         "Link.blind_traversal_exponential_vs_compressed_linear",
         "Link.coherence_ascent_without_problem_zero_intelligence",
         "Link.dynamic_space_reconstruction_recovers_after_shift",
-        "Link.quotient_macro_lift_soundness_and_monotone_budget"
+        "Link.quotient_macro_lift_soundness_and_monotone_budget",
+        "Link.interactive_feedback_policy_strictly_stronger_than_open_loop",
+        "Link.directed_graph_subsumes_undirected_and_cycles",
+        "Link.experience_driven_skill_acquisition_generalizes"
       ],
       "ts_module": "code/base/intelligence-foundation.ts",
       "verify_suite": "test/verify/intelligence-foundation.ts",

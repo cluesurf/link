@@ -1,4 +1,5 @@
 import Link.ProblemSpace
+import Link.GameAndPolicy
 
 set_option autoImplicit false
 
@@ -963,33 +964,206 @@ def adaptiveReconstructingSolver : BoundedSolver (Fin 2) Bool where
     | none => 2
   peakMemory := fun _ => 2
 
-/-- Dynamic Problem-Space Reconstruction Theorem:
-    When the environment shifts from `shiftableProblem false` to `shiftableProblem true`,
-    the static fixed-space solver passes before the shift (`1`) and collapses after the shift (`0`,
-    total `1 / 2`), whereas the adaptive contradiction-driven solver detects the first transition
-    contradiction, updates its internal problem space in `2` steps, and solves BOTH regimes (`2 / 2`)
-    within budget `(2, 2, 4)`. -/
+/-- Generalized `m`-action shifting environment parameterized by unknown target action `targetAct : Fin m`:
+    from state `0`, action `act` transitions to goal `1` iff `act = targetAct`, otherwise stays at `0`. -/
+def shiftableGraphN (m : Nat) (targetAct : Fin m) : DetGraph (Fin 2) (Fin m) where
+  next s act :=
+    if s.val = 0 then
+      if act = targetAct then some ⟨1, by decide⟩ else some ⟨0, by decide⟩
+    else
+      some ⟨1, by decide⟩
+  cost _ _ := 1
+
+/-- Generalized `m`-action shifting problem for unknown target action `targetAct : Fin m`. -/
+def shiftableProblemN (m : Nat) (targetAct : Fin m) : DetProblem (Fin 2) (Fin m) where
+  graph := shiftableGraphN m targetAct
+  current := ⟨0, by decide⟩
+  desired := fun s => s.val == 1
+
+/-- Complete family of all `m` single-action shifted regimes over `Fin m`. -/
+def shiftableFamilyN (m : Nat) : List (DetProblem (Fin 2) (Fin m)) :=
+  (List.finRange m).map (shiftableProblemN m)
+
+/-- Static solver locked to action `0 : Fin m` across all `m` regimes. -/
+def staticFixedSolverN (m : Nat) (hm : 0 < m) : BoundedSolver (Fin 2) (Fin m) where
+  descriptionBits := 1
+  solve := fun _ => [⟨0, hm⟩]
+  discoverySteps := fun _ => 1
+  peakMemory := fun _ => 1
+
+/-- Sequentially probe candidate actions from list `cands` until finding one that reaches `P.desired`,
+    counting exact transition probes taken. -/
+def probeUntilGoal {S A : Type} (P : DetProblem S A) : List A → List A × Nat
+  | [] => ([], 0)
+  | a :: rest =>
+    match P.graph.next P.current a with
+    | some s' =>
+      if P.desired s' then ([a], 1)
+      else
+        let res := probeUntilGoal P rest
+        (res.1, res.2 + 1)
+    | none =>
+      let res := probeUntilGoal P rest
+      (res.1, res.2 + 1)
+
+private theorem probeUntilGoal_steps_le {S A : Type} (P : DetProblem S A) :
+    ∀ cands : List A, (probeUntilGoal P cands).2 ≤ cands.length
+  | [] => Nat.le_refl 0
+  | a :: rest => by
+    unfold probeUntilGoal
+    cases hNext : P.graph.next P.current a with
+    | none =>
+      exact Nat.succ_le_succ (probeUntilGoal_steps_le P rest)
+    | some s' =>
+      dsimp only
+      cases hDes : P.desired s' with
+      | true =>
+        simp only [↓reduceIte]
+        exact Nat.succ_le_succ (Nat.zero_le _)
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        exact Nat.succ_le_succ (probeUntilGoal_steps_le P rest)
+
+private theorem probeUntilGoal_finds_mem {S A : Type} (P : DetProblem S A)
+    (aStar : A) (tStar : S)
+    (hNext : P.graph.next P.current aStar = some tStar)
+    (hDes : P.desired tStar = true) :
+    ∀ cands : List A, aStar ∈ cands →
+      ∃ t : S, execActions P.graph P.current (probeUntilGoal P cands).1 = some t ∧ P.desired t = true
+  | [], hMem => nomatch hMem
+  | a :: rest, hMem => by
+    unfold probeUntilGoal
+    cases hStep : P.graph.next P.current a with
+    | none =>
+      dsimp only
+      rcases List.mem_cons.mp hMem with rfl | hInRest
+      · rw [hNext] at hStep; cases hStep
+      · exact probeUntilGoal_finds_mem P aStar tStar hNext hDes rest hInRest
+    | some s' =>
+      dsimp only
+      cases hGoal : P.desired s' with
+      | true =>
+        simp only [↓reduceIte]
+        exact ⟨s', by simp [execActions, hStep], hGoal⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        rcases List.mem_cons.mp hMem with rfl | hInRest
+        · rw [hNext] at hStep; cases hStep; rw [hDes] at hGoal; cases hGoal
+        · exact probeUntilGoal_finds_mem P aStar tStar hNext hDes rest hInRest
+
+/-- Adaptive contradiction-driven solver probing `Fin m` actions in order and revising its action model
+    on each transition contradiction (`≤ m` probes total). -/
+def adaptiveReconstructingSolverN (m : Nat) : BoundedSolver (Fin 2) (Fin m) where
+  descriptionBits := 3
+  solve := fun P => (probeUntilGoal P (List.finRange m)).1
+  discoverySteps := fun P => (probeUntilGoal P (List.finRange m)).2
+  peakMemory := fun _ => m
+
+private theorem filter_shiftable_static_count (m : Nat) (hm : 0 < m)
+    (B : ResourceBudget) (hSt : 1 ≤ B.maxSteps) (hMem : 1 ≤ B.maxMemory) (hDl : 1 ≤ B.maxDescriptionBits) :
+    capabilityCount (staticFixedSolverN m hm) B (shiftableFamilyN m) = 1 := by
+  have hCount : ∀ (l : List (Fin m)), l.Nodup → (⟨0, hm⟩ : Fin m) ∈ l →
+      ((l.map (shiftableProblemN m)).filter (solvesWithinBudgetBool (staticFixedSolverN m hm) B)).length = 1 := by
+    intro l
+    induction l with
+    | nil => intro _ hIn; nomatch hIn
+    | cons a rest ih =>
+      intro hNd hIn
+      rcases List.nodup_cons.mp hNd with ⟨haNotRest, hRestNd⟩
+      rw [List.map_cons, List.filter_cons]
+      by_cases ha0 : a = ⟨0, hm⟩
+      · subst ha0
+        have hTrue : solvesWithinBudgetBool (staticFixedSolverN m hm) B (shiftableProblemN m ⟨0, hm⟩) = true := by
+          apply (solvesWithinBudgetBool_iff _ _ _).mpr
+          exact ⟨hDl, hSt, hMem, ⟨1, by decide⟩, by simp [staticFixedSolverN, shiftableProblemN, shiftableGraphN, execActions], rfl⟩
+        rw [hTrue]
+        have hRestZero : ((rest.map (shiftableProblemN m)).filter
+            (solvesWithinBudgetBool (staticFixedSolverN m hm) B)).length = 0 := by
+          apply filter_all_false_length
+          intro P hP
+          rcases List.mem_map.mp hP with ⟨x, hxRest, rfl⟩
+          have hxNe : (⟨0, hm⟩ : Fin m) ≠ x := fun hEq => haNotRest (hEq ▸ hxRest)
+          unfold solvesWithinBudgetBool staticFixedSolverN shiftableProblemN shiftableGraphN
+          simp [execActions, hxNe]
+        simp only [↓reduceIte, List.length_cons, hRestZero]
+      · have hFalse : solvesWithinBudgetBool (staticFixedSolverN m hm) B (shiftableProblemN m a) = false := by
+          have hNe : (⟨0, hm⟩ : Fin m) ≠ a := fun hEq => ha0 hEq.symm
+          unfold solvesWithinBudgetBool staticFixedSolverN shiftableProblemN shiftableGraphN
+          simp [execActions, hNe]
+        rw [hFalse]
+        have hInRest : (⟨0, hm⟩ : Fin m) ∈ rest := by
+          rcases List.mem_cons.mp hIn with hEq | hR
+          · exact False.elim (ha0 hEq.symm)
+          · exact hR
+        exact ih hRestNd hInRest
+  exact hCount (List.finRange m) (List.nodup_finRange m) (List.mem_finRange ⟨0, hm⟩)
+
+/-- Dynamic Problem-Space Reconstruction Theorem (2-regime witness + universal `m ≥ 2` action-regime theorem):
+1. On the 2-regime polarity shift, static fixed solver scores `1 / 2` while adaptive reconstruction scores `2 / 2`.
+2. Universally for EVERY action count `m ≥ 2` under budget `B = (m, m, 4)`, the static solver locked to one
+   fixed regime solves only `1` out of `m` regimes (`1 / m`), whereas the contradiction-driven adaptive solver
+   probing at most `m` transitions solves ALL `m` shifted regimes (`m / m`). -/
 theorem dynamic_space_reconstruction_recovers_after_shift :
-    let B : ResourceBudget := { maxSteps := 2, maxMemory := 2, maxDescriptionBits := 4 }
-    let P1 := shiftableProblem false
-    let P2 := shiftableProblem true
-    SolvesWithinBudget staticFixedSolver B P1 ∧
-    ¬ SolvesWithinBudget staticFixedSolver B P2 ∧
-    SolvesWithinBudget adaptiveReconstructingSolver B P1 ∧
-    SolvesWithinBudget adaptiveReconstructingSolver B P2 ∧
-    capabilityCount staticFixedSolver B [P1, P2] = 1 ∧
-    capabilityCount adaptiveReconstructingSolver B [P1, P2] = 2 := by
-  refine ⟨?_, ?_, ?_, ?_, by decide, by decide⟩
-  · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
-  · intro h
-    rcases h.2.2.2 with ⟨t, hExec, hDes⟩
-    have hEq : t = ⟨0, by decide⟩ := by
-      cases hExec
-      rfl
-    rw [hEq] at hDes
-    cases hDes
-  · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
-  · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
+    (let B : ResourceBudget := { maxSteps := 2, maxMemory := 2, maxDescriptionBits := 4 }
+     let P1 := shiftableProblem false
+     let P2 := shiftableProblem true
+     SolvesWithinBudget staticFixedSolver B P1 ∧
+     ¬ SolvesWithinBudget staticFixedSolver B P2 ∧
+     SolvesWithinBudget adaptiveReconstructingSolver B P1 ∧
+     SolvesWithinBudget adaptiveReconstructingSolver B P2 ∧
+     capabilityCount staticFixedSolver B [P1, P2] = 1 ∧
+     capabilityCount adaptiveReconstructingSolver B [P1, P2] = 2) ∧
+    (∀ (m : Nat) (hm : 2 ≤ m),
+      let B : ResourceBudget := { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 }
+      (shiftableFamilyN m).length = m ∧
+      capabilityCount (staticFixedSolverN m (by omega)) B (shiftableFamilyN m) = 1 ∧
+      capabilityCount (adaptiveReconstructingSolverN m) B (shiftableFamilyN m) = m ∧
+      capabilityCount (staticFixedSolverN m (by omega)) B (shiftableFamilyN m) <
+        capabilityCount (adaptiveReconstructingSolverN m) B (shiftableFamilyN m)) := by
+  constructor
+  · refine ⟨?_, ?_, ?_, ?_, by decide, by decide⟩
+    · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
+    · intro h
+      rcases h.2.2.2 with ⟨t, hExec, hDes⟩
+      have hEq : t = ⟨0, by decide⟩ := by
+        cases hExec
+        rfl
+      rw [hEq] at hDes
+      cases hDes
+    · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
+    · refine ⟨by decide, by decide, by decide, ⟨1, by decide⟩, rfl, rfl⟩
+  · intro m hm
+    dsimp only
+    have hFamLen : (shiftableFamilyN m).length = m := by
+      unfold shiftableFamilyN
+      rw [List.length_map, List.length_finRange]
+    have hStatic := filter_shiftable_static_count m (by omega)
+      { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 }
+      (by show 1 ≤ m; omega) (by show 1 ≤ m; omega) (by show 1 ≤ 4; decide)
+    have hAdapt : capabilityCount (adaptiveReconstructingSolverN m)
+        { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 } (shiftableFamilyN m) = m := by
+      unfold capabilityCount
+      have hAllTrue : ((shiftableFamilyN m).filter
+          (solvesWithinBudgetBool (adaptiveReconstructingSolverN m)
+            { maxSteps := m, maxMemory := m, maxDescriptionBits := 4 })).length =
+          (shiftableFamilyN m).length := by
+        apply filter_all_true_length
+        intro P hP
+        unfold shiftableFamilyN at hP
+        rcases List.mem_map.mp hP with ⟨targetAct, _, rfl⟩
+        apply (solvesWithinBudgetBool_iff _ _ _).mpr
+        unfold SolvesWithinBudget adaptiveReconstructingSolverN
+        dsimp only
+        have hSteps : (probeUntilGoal (shiftableProblemN m targetAct) (List.finRange m)).2 ≤ m := by
+          have hLe := probeUntilGoal_steps_le (shiftableProblemN m targetAct) (List.finRange m)
+          rw [List.length_finRange] at hLe
+          exact hLe
+        have hFind := probeUntilGoal_finds_mem (shiftableProblemN m targetAct)
+          targetAct ⟨1, by decide⟩ (by simp [shiftableProblemN, shiftableGraphN]) rfl
+          (List.finRange m) (List.mem_finRange targetAct)
+        exact ⟨by decide, hSteps, Nat.le_refl m, hFind⟩
+      exact hAllTrue.trans hFamLen
+    exact ⟨hFamLen, hStatic, hAdapt, by omega⟩
 
 /-!
 ## 7. Theorem 6: Sound Problem-Space Compression Lift and Monotone Budget Capability
@@ -1068,5 +1242,337 @@ theorem quotient_macro_lift_soundness_and_monotone_budget :
     apply filter_length_mono
     intro P hB1
     exact (solvesWithinBudgetBool_iff solver B2 P).mpr (hStep P ((solvesWithinBudgetBool_iff solver B1 P).mp hB1))
+
+/-!
+## 8. Theorem 7: Reciprocal Closed-Loop Feedback Strictly Subsumes Open-Loop Paths
+-/
+
+/-- Interactive partially observable problem: transition law `step`, observation channel `obs`,
+    set of plausible initial states `initStates`, and desired-state predicate `desired`. -/
+structure InteractiveProblem (S A O : Type) where
+  step : S → A → S
+  obs : S → A → O
+  initStates : List S
+  desired : S → Bool
+
+/-- Closed-loop soundness: a contingent feedback policy tree `π : PolicyTree A O` solves `P`
+    iff executing `π` with live observations reaches `P.desired` from EVERY plausible initial state. -/
+def SolvesInteractive {S A O : Type} (P : InteractiveProblem S A O) (π : PolicyTree A O) : Prop :=
+  ∀ s : S, s ∈ P.initStates → P.desired (execPolicy P.step P.obs π s) = true
+
+/-- Embed any open-loop action path `acts : List A` as an observation-blind `PolicyTree A O`. -/
+def openLoopToPolicy {A O : Type} : List A → PolicyTree A O
+  | [] => .stop
+  | a :: rest => .branch a (fun _ => openLoopToPolicy rest)
+
+theorem execPolicy_openLoopToPolicy {S A O : Type} (T : S → A → S) (obs : S → A → O) :
+    ∀ (acts : List A) (s : S), execPolicy T obs (openLoopToPolicy acts) s = execOpenLoop T acts s
+  | [], _ => rfl
+  | a :: rest, s => execPolicy_openLoopToPolicy T obs rest (T s a)
+
+/-- Canonical Two-Curtain hidden-state problem expressed as an `InteractiveProblem`. -/
+def twoCurtainInteractiveProblem :
+    InteractiveProblem TwoCurtainState TwoCurtainAction TwoCurtainObs where
+  step := twoCurtainStep
+  obs := twoCurtainObs
+  initStates := [.hiddenLeft, .hiddenRight]
+  desired := fun s => s == .won
+
+/-- Reciprocal Closed-Loop Feedback Theorem:
+1. Every open-loop path problem embeds identically inside `InteractiveProblem` via `openLoopToPolicy`
+   (`execPolicy T obs (openLoopToPolicy acts) s = execOpenLoop T acts s`).
+2. Strict separation: on `twoCurtainInteractiveProblem`, NO open-loop action path `γ : List TwoCurtainAction`
+   solves both plausible initial states, whereas the depth-2 reciprocal feedback policy
+   `twoCurtainOptimalPolicy` (`peek`, observe, then grab) solves every initial state. -/
+theorem interactive_feedback_policy_strictly_stronger_than_open_loop :
+    (∀ {S A O : Type} (T : S → A → S) (obs : S → A → O) (acts : List A) (s : S),
+      execPolicy T obs (openLoopToPolicy acts) s = execOpenLoop T acts s) ∧
+    (∀ γ : List TwoCurtainAction,
+      ¬ SolvesInteractive twoCurtainInteractiveProblem (openLoopToPolicy γ)) ∧
+    SolvesInteractive twoCurtainInteractiveProblem twoCurtainOptimalPolicy := by
+  refine ⟨fun T obs acts s => execPolicy_openLoopToPolicy T obs acts s, ?_, ?_⟩
+  · intro γ hSol
+    have hLeft := hSol .hiddenLeft (List.Mem.head _)
+    have hRight := hSol .hiddenRight (List.Mem.tail _ (List.Mem.head _))
+    rw [execPolicy_openLoopToPolicy] at hLeft hRight
+    have hSep := active_sensing_two_curtain_separation.2.2.2.2.2.2.2.2.2.2.2.2.2 γ
+    have hWon : ∀ st : TwoCurtainState, (st == .won) = true → st = .won := by
+      intro st hG
+      cases st <;> simp at hG ⊢
+    rcases hSep with hNeL | hNeR
+    · exact hNeL (hWon _ hLeft)
+    · exact hNeR (hWon _ hRight)
+  · intro s hs
+    rcases List.mem_cons.mp hs with rfl | hTail
+    · rfl
+    · rcases List.mem_cons.mp hTail with rfl | hNil
+      · rfl
+      · cases hNil
+
+/-!
+## 9. Theorem 8: Directed Graphs Subsume Undirected Graphs, Self-Loops, Cycles, and Irreversibility
+-/
+
+/-- Undirected weighted graph with explicit edge symmetry and cost symmetry. -/
+structure UndirectedGraph (S : Type) where
+  edge : S → S → Prop
+  cost : S → S → Nat
+  symm : ∀ u v, edge u v → edge v u
+  costSymm : ∀ u v, cost u v = cost v u
+
+/-- Embed any `UndirectedGraph S` losslessly into a directed `ActionGraph S S`. -/
+def UndirectedGraph.toActionGraph {S : Type} (U : UndirectedGraph S) : ActionGraph S S where
+  step u act v := act = v ∧ U.edge u v
+  cost u act := U.cost u act
+
+private def reverseUndirectedPath {S : Type} (U : UndirectedGraph S) :
+    {u v : S} → ActionPath U.toActionGraph u v → ActionPath U.toActionGraph v u
+  | _, _, .nil s => .nil s
+  | u, _, .cons _ hStep rest =>
+    (reverseUndirectedPath U rest).append (.cons u ⟨rfl, U.symm _ _ hStep.2⟩ (.nil u))
+
+private theorem reverseUndirectedPath_length {S : Type} (U : UndirectedGraph S) :
+    ∀ {u v : S} (p : ActionPath U.toActionGraph u v),
+      (reverseUndirectedPath U p).length = p.length
+  | _, _, .nil _ => rfl
+  | _, _, .cons _ _ rest => by
+    dsimp only [reverseUndirectedPath]
+    rw [actionPath_append_length, reverseUndirectedPath_length U rest]
+    rfl
+
+private theorem reverseUndirectedPath_cost {S : Type} (U : UndirectedGraph S) :
+    ∀ {u v : S} (p : ActionPath U.toActionGraph u v),
+      (reverseUndirectedPath U p).execCost = p.execCost
+  | _, _, .nil _ => rfl
+  | u, _, .cons act hStep rest => by
+    dsimp only [reverseUndirectedPath]
+    rw [actionPath_append_cost, reverseUndirectedPath_cost U rest]
+    rcases hStep with ⟨rfl, _⟩
+    show rest.execCost + (U.cost _ u + 0) = U.cost u _ + rest.execCost
+    rw [U.costSymm _ u, Nat.add_zero, Nat.add_comm]
+
+/-- Self-loop and `n`-cycle graph on `Fin n`: action `false` self-loops (`s → s`),
+    action `true` advances around the cycle (`s → (s + 1) mod n`). -/
+def loopedCycleGraph (n : Nat) (hn : 0 < n) : ActionGraph (Fin n) Bool where
+  step s act s' :=
+    match act with
+    | false => s' = s
+    | true => s' = ⟨(s.val + 1) % n, Nat.mod_lt _ hn⟩
+  cost _ _ := 1
+
+/-- Self-loop path of arbitrary length `L` from `s` back to `s`. -/
+def selfLoopPath (n : Nat) (hn : 0 < n) (s : Fin n) :
+    (L : Nat) → ActionPath (loopedCycleGraph n hn) s s
+  | 0 => .nil s
+  | L + 1 => .cons false rfl (selfLoopPath n hn s L)
+
+private theorem selfLoopPath_length (n : Nat) (hn : 0 < n) (s : Fin n) (L : Nat) :
+    (selfLoopPath n hn s L).length = L := by
+  induction L with
+  | zero => rfl
+  | succ k ih => exact congrArg Nat.succ ih
+
+/-- 2-state irreversible trap: `false` (intact) transitions to `true` (broken), with zero reverse edge. -/
+def irreversibleTrapGraph : ActionGraph Bool Unit where
+  step s _ s' := s = false ∧ s' = true
+  cost _ _ := 1
+
+/-- Directed-Graph Generality Theorem (Loops, Cycles, Undirected Embedding, and Irreversibility):
+1. Self-loops and cycles are native: for any `n ≥ 1`, `loopedCycleGraph n` admits self-loop paths
+   of arbitrary length `L` returning to `s` (`length = L`), and non-trivial cycle steps.
+2. Undirected embedding: every `UndirectedGraph S` embeds into `ActionGraph S S` with exact
+   length-preserving and cost-preserving bidirectional paths (`u →* v ↔ v →* u`).
+3. Irreversibility necessity: on `irreversibleTrapGraph`, the forward problem `false → true` is
+   `Solvable`, whereas the reverse problem `true → false` is NOT `Solvable` (`¬ Solvable`). -/
+theorem directed_graph_subsumes_undirected_and_cycles :
+    (∀ (n : Nat) (hn : 0 < n) (s : Fin n) (L : Nat),
+      ∃ p : ActionPath (loopedCycleGraph n hn) s s, p.length = L) ∧
+    (∀ {S : Type} (U : UndirectedGraph S) (u v : S) (p : ActionPath U.toActionGraph u v),
+      ∃ q : ActionPath U.toActionGraph v u, q.length = p.length ∧ q.execCost = p.execCost) ∧
+    (let pFwd : Problem Bool Unit := { graph := irreversibleTrapGraph, current := false, desired := fun s => s == true }
+     let pRev : Problem Bool Unit := { graph := irreversibleTrapGraph, current := true, desired := fun s => s == false }
+     Solvable pFwd ∧ ¬ Solvable pRev) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n hn s L
+    exact ⟨selfLoopPath n hn s L, selfLoopPath_length n hn s L⟩
+  · intro S U u v p
+    exact ⟨reverseUndirectedPath U p, reverseUndirectedPath_length U p, reverseUndirectedPath_cost U p⟩
+  · dsimp only
+    constructor
+    · exact ⟨{ target := true, path := .cons () ⟨rfl, rfl⟩ (.nil true), reachesDesired := rfl }⟩
+    · rintro ⟨sol⟩
+      have hTrap : ∀ {u v : Bool}, ActionPath irreversibleTrapGraph u v → u = true → v = true := by
+        intro u v p hu
+        cases p with
+        | nil _ => exact hu
+        | cons _ hStep _ =>
+          rw [hu] at hStep
+          cases hStep.1
+      have hTargetTrue : sol.target = true := hTrap sol.path rfl
+      have hDes := sol.reachesDesired
+      rw [hTargetTrue] at hDes
+      cases hDes
+
+/-!
+## 10. Theorem 9: Experience-Driven Skill-Acquisition Efficiency on Disjoint Unseen Problems
+-/
+
+/-- Single observed training experience `(start, action, outcome, goalHit)`. -/
+structure Experience (S A : Type) where
+  start : S
+  action : A
+  outcome : S
+  reachedGoal : Bool
+
+/-- Learning agent mapping finite training experience traces to a compact `BoundedSolver`. -/
+structure LearningAgent (S A : Type) where
+  learn : List (Experience S A) → BoundedSolver S A
+
+/-- Hidden modular shift graph on `Fin m`: action `a` advances `s ↦ (s + a) mod m`. -/
+def hiddenShiftGraph (m : Nat) (hm : 0 < m) : DetGraph (Fin m) (Fin m) where
+  next s act := some ⟨(s.val + act.val) % m, Nat.mod_lt _ hm⟩
+  cost _ _ := 1
+
+/-- Single shift problem: start at `x`, desire `(x + secretShift) mod m`. -/
+def hiddenShiftProblem (m : Nat) (hm : 0 < m) (secretShift x : Fin m) :
+    DetProblem (Fin m) (Fin m) where
+  graph := hiddenShiftGraph m hm
+  current := x
+  desired := fun s => decide (s.val = (x.val + secretShift.val) % m)
+
+/-- Disjoint held-out unseen test family consisting strictly of nonzero start states `x ∈ {1 .. m - 1}`
+    (strictly disjoint from training start state `0`). -/
+def unseenShiftFamily (m : Nat) (hm : 0 < m) (secretShift : Fin m) :
+    List (DetProblem (Fin m) (Fin m)) :=
+  ((List.finRange m).filter (fun x => decide (x.val ≠ 0))).map (hiddenShiftProblem m hm secretShift)
+
+/-- Extract the first successful action observed in experience traces, defaulting to `0 : Fin m`. -/
+def inferWinningAction {S A : Type} (fallback : A) : List (Experience S A) → A
+  | [] => fallback
+  | e :: rest => if e.reachedGoal then e.action else inferWinningAction fallback rest
+
+/-- Compact rule-inducing learning agent: compresses observed winning action into a `1`-bit rule solver. -/
+def shiftRuleLearner (m : Nat) (hm : 0 < m) : LearningAgent (Fin m) (Fin m) where
+  learn exp :=
+    let learnedAct := inferWinningAction ⟨0, hm⟩ exp
+    { descriptionBits := 1
+      solve := fun _ => [learnedAct]
+      discoverySteps := fun _ => 1
+      peakMemory := fun _ => 1 }
+
+private theorem unseen_finRange_length (m : Nat) (hm : 1 ≤ m) :
+    ((List.finRange m).filter (fun x : Fin m => decide (x.val ≠ 0))).length = m - 1 := by
+  have hCount : ∀ (l : List (Fin m)), l.Nodup → (⟨0, by omega⟩ : Fin m) ∈ l →
+      (l.filter (fun x : Fin m => decide (x.val ≠ 0))).length + 1 = l.length := by
+    intro l
+    induction l with
+    | nil => intro _ hIn; nomatch hIn
+    | cons a rest ih =>
+      intro hNd hIn
+      rcases List.nodup_cons.mp hNd with ⟨haNotRest, hRestNd⟩
+      rw [List.filter_cons]
+      by_cases ha0 : a.val = 0
+      · have hEq : a = ⟨0, by omega⟩ := Fin.ext ha0
+        have hF : decide (a.val ≠ 0) = false := by simp [ha0]
+        rw [hF]
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        have hAllRest : (rest.filter (fun x : Fin m => decide (x.val ≠ 0))).length = rest.length := by
+          apply filter_all_true_length
+          intro x hx
+          have hxNe : x.val ≠ 0 := fun hZ => haNotRest ((hEq.trans (Fin.ext hZ).symm) ▸ hx)
+          exact decide_eq_true hxNe
+        rw [hAllRest]
+        rfl
+      · have hT : decide (a.val ≠ 0) = true := decide_eq_true ha0
+        rw [hT]
+        simp only [↓reduceIte, List.length_cons]
+        have hInRest : (⟨0, by omega⟩ : Fin m) ∈ rest := by
+          rcases List.mem_cons.mp hIn with hEq | hR
+          · exact False.elim (ha0 (congrArg Fin.val hEq.symm))
+          · exact hR
+        have hPrev := ih hRestNd hInRest
+        omega
+  have h := hCount (List.finRange m) (List.nodup_finRange m) (List.mem_finRange ⟨0, by omega⟩)
+  rw [List.length_finRange] at h
+  omega
+
+/-- Experience-Driven Skill-Acquisition Generalization Theorem:
+    For every modulus `m ≥ 3` and every nonzero hidden shift `secretShift : Fin m` (`secretShift.val ≠ 0`),
+    let `F_unseen` be the strictly disjoint held-out family of `m - 1` problems starting at states `1 .. m - 1`
+    (zero overlap with training start state `0`):
+1. Before experience (`exp = []`), the untrained solver scores `0 / (m - 1)` on `F_unseen`.
+2. After ONE observed training transition starting at `0`, `shiftRuleLearner` compresses the law into
+   a `1`-bit solver (`descriptionBits = 1 ≤ B_dl`) and scores `(m - 1) / (m - 1)` (`100%`) on the
+   completely disjoint unseen family `F_unseen` under tight budget `B = (1, 1, 2)`. -/
+theorem experience_driven_skill_acquisition_generalizes (m : Nat) (hm : 3 ≤ m)
+    (secretShift : Fin m) (hNonZero : secretShift.val ≠ 0) :
+    let hmPos : 0 < m := by omega
+    let B : ResourceBudget := { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 }
+    let trainExp : List (Experience (Fin m) (Fin m)) :=
+      [{ start := ⟨0, hmPos⟩, action := secretShift, outcome := secretShift, reachedGoal := true }]
+    let F_unseen := unseenShiftFamily m hmPos secretShift
+    let beforeSolver := (shiftRuleLearner m hmPos).learn []
+    let afterSolver := (shiftRuleLearner m hmPos).learn trainExp
+    F_unseen.length = m - 1 ∧
+    (∀ P ∈ F_unseen, P.current.val ≠ 0) ∧
+    capabilityCount beforeSolver B F_unseen = 0 ∧
+    capabilityCount afterSolver B F_unseen = m - 1 ∧
+    capabilityCount beforeSolver B F_unseen < capabilityCount afterSolver B F_unseen := by
+  dsimp only
+  have hmPos : 0 < m := by omega
+  have hLen : (unseenShiftFamily m hmPos secretShift).length = m - 1 := by
+    unfold unseenShiftFamily
+    rw [List.length_map]
+    exact unseen_finRange_length m (by omega)
+  have hDisj : ∀ P ∈ unseenShiftFamily m hmPos secretShift, P.current.val ≠ 0 := by
+    intro P hP
+    unfold unseenShiftFamily at hP
+    rcases List.mem_map.mp hP with ⟨x, hxF, rfl⟩
+    have hx := (List.mem_filter.mp hxF).2
+    exact of_decide_eq_true hx
+  have hBefore : capabilityCount ((shiftRuleLearner m hmPos).learn [])
+      { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 }
+      (unseenShiftFamily m hmPos secretShift) = 0 := by
+    unfold capabilityCount
+    apply filter_all_false_length
+    intro P hP
+    unfold unseenShiftFamily at hP
+    rcases List.mem_map.mp hP with ⟨x, _, rfl⟩
+    unfold solvesWithinBudgetBool shiftRuleLearner inferWinningAction hiddenShiftProblem hiddenShiftGraph
+    simp only [execActions, Nat.add_zero, Nat.mod_eq_of_lt x.isLt]
+    have hNe : x.val ≠ (x.val + secretShift.val) % m := by
+      intro hEq
+      have hLt : x.val + secretShift.val < m + m := Nat.add_lt_add x.isLt secretShift.isLt
+      by_cases hSum : x.val + secretShift.val < m
+      · rw [Nat.mod_eq_of_lt hSum] at hEq
+        omega
+      · have hMod : (x.val + secretShift.val) % m = x.val + secretShift.val - m := by
+          have hStep : (x.val + secretShift.val) % m = (x.val + secretShift.val - m) % m :=
+            Nat.mod_eq_sub_mod (by omega)
+          have hSubLt : x.val + secretShift.val - m < m := by omega
+          rw [Nat.mod_eq_of_lt hSubLt] at hStep
+          exact hStep
+        rw [hMod] at hEq
+        omega
+    simp [hNe]
+  have hAfter : capabilityCount ((shiftRuleLearner m hmPos).learn
+      [{ start := ⟨0, hmPos⟩, action := secretShift, outcome := secretShift, reachedGoal := true }])
+      { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 }
+      (unseenShiftFamily m hmPos secretShift) = m - 1 := by
+    unfold capabilityCount
+    have hAllTrue : ((unseenShiftFamily m hmPos secretShift).filter
+        (solvesWithinBudgetBool
+          ((shiftRuleLearner m hmPos).learn
+            [{ start := ⟨0, hmPos⟩, action := secretShift, outcome := secretShift, reachedGoal := true }])
+          { maxSteps := 1, maxMemory := 1, maxDescriptionBits := 2 })).length =
+        (unseenShiftFamily m hmPos secretShift).length := by
+      apply filter_all_true_length
+      intro P hP
+      unfold unseenShiftFamily at hP
+      rcases List.mem_map.mp hP with ⟨x, _, rfl⟩
+      unfold solvesWithinBudgetBool shiftRuleLearner inferWinningAction hiddenShiftProblem hiddenShiftGraph
+      simp [execActions]
+    exact hAllTrue.trans hLen
+  exact ⟨hLen, hDisj, hBefore, hAfter, by omega⟩
 
 end Link

@@ -10,22 +10,31 @@ import {
   budgetLessOrEqual,
   buildBinaryTreeProblem,
   buildCyclicOffsetFamily,
+  buildShiftableFamilyN,
   buildShiftableRegimeProblem,
+  buildUnseenShiftFamily,
   createAdaptiveReconstructingSolver,
+  createAdaptiveReconstructingSolverN,
   createClockCoherenceWitness,
   createCompactOffsetSolver,
   createLookupTableOffsetSolver,
   createQuotientCompressedTreeSolver,
+  createStaticFixedSolverN,
   createStaticFixedSpaceSolver,
   evaluateSolverCapability,
   evaluateSolverOnProblem,
   hasProblemGap,
+  learnShiftRuleSolver,
   liftAbstractSolution,
+  openLoopToFeedbackPolicy,
   runBlindBfsTreeSolver,
+  solvesInteractiveProblem,
   transportProblemAcrossIsomorphism,
   verifyActionPath,
+  type FeedbackPolicyTree,
   type FormalProblem,
   type IntegerResourceBudget,
+  type InteractiveProblem,
   type SpaceCompressionMorphism,
   type SubstrateIsomorphism,
   type TreeBranchAction,
@@ -173,6 +182,114 @@ function verifyDynamicSpaceReconstructionAfterShift(): void {
   assert.equal(adaptiveEval.reports[0]!.solved, true)
   assert.equal(adaptiveEval.reports[1]!.solved, true)
   assert.equal(adaptiveEval.solvedCount, 2n)
+
+  // Generalized m-action regime shift (m = 7)
+  const family7 = buildShiftableFamilyN(7)
+  const budget7: IntegerResourceBudget = { maxSteps: 7n, maxMemory: 7n, maxDescriptionBits: 4n }
+  const static7 = evaluateSolverCapability(createStaticFixedSolverN(), budget7, family7)
+  const adaptive7 = evaluateSolverCapability(createAdaptiveReconstructingSolverN(7), budget7, family7)
+  assert.equal(static7.solvedCount, 1n)
+  assert.equal(adaptive7.solvedCount, 7n)
+}
+
+function verifyInteractiveFeedbackAndDirectedGenerality(): void {
+  type CurtainState = 'hidden_left' | 'hidden_right' | 'won' | 'lost'
+  type CurtainAct = 'peek' | 'grab_left' | 'grab_right'
+  type CurtainObs = 'none' | 'see_left' | 'see_right'
+
+  const problem: InteractiveProblem<CurtainState, CurtainAct, CurtainObs> = {
+    step: (state, action) => {
+      if (action === 'peek') {
+        return state
+      }
+      if (state === 'hidden_left') {
+        return action === 'grab_left' ? 'won' : 'lost'
+      }
+      if (state === 'hidden_right') {
+        return action === 'grab_right' ? 'won' : 'lost'
+      }
+      return state
+    },
+    observe: (state, action) => {
+      if (action !== 'peek') {
+        return 'none'
+      }
+      if (state === 'hidden_left') {
+        return 'see_left'
+      }
+      if (state === 'hidden_right') {
+        return 'see_right'
+      }
+      return 'none'
+    },
+    initialStates: ['hidden_left', 'hidden_right'],
+    desired: state => state === 'won',
+  }
+
+  // Every open-loop sequence fails on at least one hidden branch
+  for (const seq of [
+    ['grab_left'],
+    ['grab_right'],
+    ['peek', 'grab_left'],
+    ['peek', 'grab_right'],
+    ['grab_left', 'grab_right'],
+  ] as readonly (readonly CurtainAct[])[]) {
+    assert.equal(solvesInteractiveProblem(problem, openLoopToFeedbackPolicy(seq)), false)
+  }
+
+  // Reciprocal feedback policy succeeds on both branches
+  const feedbackPolicy: FeedbackPolicyTree<CurtainAct, CurtainObs> = {
+    kind: 'branch',
+    action: 'peek',
+    next: obs => ({
+      kind: 'branch',
+      action: obs === 'see_left' ? 'grab_left' : 'grab_right',
+      next: () => ({ kind: 'stop' }),
+    }),
+  }
+  assert.equal(solvesInteractiveProblem(problem, feedbackPolicy), true)
+
+  // Directed graph supports self-loops + irreversible trap
+  const trapFwd: FormalProblem<boolean, 'break'> = {
+    id: 'one-way-trap-fwd',
+    graph: {
+      next: (state, _act) => (state === false ? true : undefined),
+      cost: () => 1n,
+    },
+    current: false,
+    desired: state => state === true,
+  }
+  const trapRev: FormalProblem<boolean, 'break'> = {
+    ...trapFwd,
+    id: 'one-way-trap-rev',
+    current: true,
+    desired: state => state === false,
+  }
+  assert.ok(verifyActionPath(trapFwd, ['break']) !== undefined)
+  assert.equal(verifyActionPath(trapRev, ['break']), undefined)
+}
+
+function verifyExperienceDrivenSkillAcquisition(): void {
+  const modulus = 16n
+  const secretShift = 5n
+  const unseenFamily = buildUnseenShiftFamily(modulus, secretShift)
+  assert.equal(unseenFamily.length, 15)
+  for (const problem of unseenFamily) {
+    assert.notEqual(problem.current, 0n)
+  }
+
+  const budget: IntegerResourceBudget = { maxSteps: 1n, maxMemory: 1n, maxDescriptionBits: 2n }
+  const beforeEval = evaluateSolverCapability(learnShiftRuleSolver([]), budget, unseenFamily)
+  const afterEval = evaluateSolverCapability(
+    learnShiftRuleSolver([{ start: 0n, action: secretShift, outcome: secretShift, reachedGoal: true }]),
+    budget,
+    unseenFamily,
+  )
+
+  assert.equal(beforeEval.solvedCount, 0n)
+  assert.equal(afterEval.solvedCount, 15n)
+  assert.equal(afterEval.capabilityRatio.num, 1n)
+  assert.equal(afterEval.capabilityRatio.den, 1n)
 }
 
 function verifyCompressionLiftAndBudgetMonotonicity(): void {
@@ -231,8 +348,10 @@ function main(): void {
   verifyCombinatorialExplosionSeparation()
   verifyCoherenceAscentNotIntelligence()
   verifyDynamicSpaceReconstructionAfterShift()
+  verifyInteractiveFeedbackAndDirectedGenerality()
+  verifyExperienceDrivenSkillAcquisition()
   verifyCompressionLiftAndBudgetMonotonicity()
-  console.log('PASS intelligence-foundation | 6/6 theorems verified + negative-control mutants')
+  console.log('PASS intelligence-foundation | 9/9 theorems verified + negative-control mutants')
 }
 
 main()

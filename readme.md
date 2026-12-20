@@ -45,7 +45,7 @@ The top-level ontology is formalized constructively in [`code/proof/Link/Intelli
 
 ### 1. Action Graph and Three Distances
 
-A discrete transformation space is a directed action graph `G = (S, A, step, cost)` with state carrier `S`, primitive action alphabet `A`, admissible transitions `step : S → A → S → Prop`, and integer step costs `cost : S → A → ℕ`. Every finite admissible path `p : ActionPath G u v` carries strictly additive execution cost `execCost(p ++ q) = execCost(p) + execCost(q)`.
+A discrete transformation space is a directed action graph `G = (S, A, step, cost)` with state carrier `S`, primitive action alphabet `A`, admissible transitions `step : S → A → S → Prop`, and integer step costs `cost : S → A → ℕ`. Loops and cycles are unrestricted (self-loops and cyclic state spaces such as `C_n` are native), and undirected graphs sit inside this definition as the symmetric special case where every transition has a reverse transition of equal cost. Directionality is required in the general case because real actions can be irreversible or asymmetric in cost (locking a door, consuming a resource, breaking an object). Every finite admissible path `p : ActionPath G u v` carries strictly additive execution cost `execCost(p ++ q) = execCost(p) + execCost(q)`.
 
 Link Theory separates three distances that are routinely conflated:
 
@@ -70,7 +70,7 @@ I_B(A, F) = |{ P ∈ F | A deterministically outputs verified path π to G_des w
 
 ## Foundation Theorems
 
-Six constructive Lean `4.35.0` theorems in [`code/proof/Link/IntelligenceFoundation.lean`](code/proof/Link/IntelligenceFoundation.lean) (zero `sorry`, zero `Classical.choice`, zero custom axioms) lock down the boundary between genuine intelligence and degenerate lookalikes:
+Nine constructive Lean `4.35.0` theorems in [`code/proof/Link/IntelligenceFoundation.lean`](code/proof/Link/IntelligenceFoundation.lean) (zero `sorry`, zero `Classical.choice`, zero custom axioms) lock down the boundary between genuine intelligence and degenerate lookalikes:
 
 | Theorem | What It Proves |
 | --- | --- |
@@ -78,8 +78,11 @@ Six constructive Lean `4.35.0` theorems in [`code/proof/Link/IntelligenceFoundat
 | `lookup_table_dl_obstruction_vs_compact_solver` | **Anti-Lookup-Table Barrier.** Constructive pigeonhole counting proves no `B_dl`-bit program with `B_dl < N` can represent arbitrary `N`-bit target tables. On the `2^k` modular-offset family under fixed `B_dl < 2^k`, a lookup table scores `0 / 2^k` while a `1`-bit rule scores `2^k / 2^k`. |
 | `blind_traversal_exponential_vs_compressed_linear` | **Combinatorial Explosion Escape.** On depth-`k` binary branching spaces under linear budget `B = (4k, 4k, 4)` (`k ≥ 5`), blind breadth-first traversal expands `2^k − 1 > 4k` states and fails (`0 / 1`), while quotient compression solves the concrete graph in `k` steps (`1 / 1`). |
 | `coherence_ascent_without_problem_zero_intelligence` | **Coherence Ascent ≠ Intelligence.** An autonomous dynamical system monotonically ascending internal coherence to its strict global maximum can score `0` on an external problem for all time `t`, while a goal-directed solver on the same graph solves it in `1` step. |
-| `dynamic_space_reconstruction_recovers_after_shift` | **Shifting Problem Spaces.** When transition polarity shifts, a static fixed-space solver collapses (`1 / 2`), whereas a contradiction-driven solver detects the first mismatch (`k = 1`), updates its internal space, and solves both regimes (`2 / 2`). |
+| `dynamic_space_reconstruction_recovers_after_shift` | **Shifting Problem Spaces.** Across any `m ≥ 2` shifted action regimes, a static fixed-space solver solves only `1 / m` regimes, whereas a contradiction-driven solver probes at most `m` transitions, updates its map, and solves all `m / m` regimes. |
 | `quotient_macro_lift_soundness_and_monotone_budget` | **Sound Compression and Monotonicity.** Every sound quotient/macro compression morphism `(q, liftStep)` lifts abstract solutions to verified concrete solutions, and larger budgets `B₁ ≤ B₂` in `ℕ³` monotonically preserve `I_B`. |
+| `interactive_feedback_policy_strictly_stronger_than_open_loop` | **Reciprocal Closed-Loop Feedback.** Open-loop paths embed strictly inside `InteractiveProblem`, and on hidden-state tasks no open-loop path solves every branch whereas a depth-2 feedback policy tree solves all of them. |
+| `directed_graph_subsumes_undirected_and_cycles` | **Loops, Cycles, and Irreversibility.** Self-loops and `n`-cycles are native, symmetric undirected graphs embed with bidirectional cost-preserving paths, and irreversible traps prove directionality is necessary in general. |
+| `experience_driven_skill_acquisition_generalizes` | **Skill-Acquisition Generalization.** Across every `m ≥ 3`, compressing a single training transition from state `0` into a `1`-bit rule lifts capability on the strictly disjoint unseen family `{1 .. m − 1}` from `0 / (m − 1)` to `(m − 1) / (m − 1)`. |
 
 ## Minimal Base Architecture
 
