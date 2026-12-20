@@ -4,6 +4,11 @@ import Link.AdaptiveRealizability
 import Link.AutonomousSubgoalDiscovery
 import Link.PureObservationSplitting
 import Link.ParametricConceptWorld
+import Link.NoisySensorRecovery
+import Link.ResetFreeHomingProbe
+import Link.RawStreamFactDiscovery
+import Link.AutonomousIsomorphismDiscovery
+import Link.UniversalProblemSolver
 import Link.ReversibleAssociative
 import Link.CegarRefinement
 import Link.MacroComposition

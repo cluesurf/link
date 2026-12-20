@@ -253,6 +253,51 @@ concept worlds:
 | `bisimilar_states_inseparable_by_any_probe`                      | **Exact Pure-Observation Boundary.** Proves the sharp converse: two states that look the same now and stay indistinguishable after every move (an *observational bisimulation* $R$) remain $R$-related after every finite action probe and produce identical observable responses and probe signatures under every probe library (with a concrete distinct-twin witness). |
 | `schema_isomorphic_concept_world_transfer`                       | **Zero-Exploration Cross-World Transfer.** Proves any bidirectional slot-and-operator isomorphism transports verified solutions with exact length and cost preservation, solves genuinely renamed $k$-stage twin worlds with declarative `discoverySteps = 0` while every valid plan needs at least $k$ steps ($0 < k$), and fails closed when the isomorphism is broken.                                     |
 
+### Open Frontiers and Self-Specializing Universal Solver
+
+Five further constructive theorems across
+[`Link.NoisySensorRecovery`](code/proof/Link/NoisySensorRecovery.lean),
+[`Link.ResetFreeHomingProbe`](code/proof/Link/ResetFreeHomingProbe.lean),
+[`Link.RawStreamFactDiscovery`](code/proof/Link/RawStreamFactDiscovery.lean),
+[`Link.AutonomousIsomorphismDiscovery`](code/proof/Link/AutonomousIsomorphismDiscovery.lean),
+and
+[`Link.UniversalProblemSolver`](code/proof/Link/UniversalProblemSolver.lean)
+(full specification in
+[`note/math/00-open-frontiers-closure.md`](note/math/00-open-frontiers-closure.md))
+close four real-world frontiers without bolting on separate ad-hoc
+algorithms. Every challenge turns into the exact same directed-graph
+problem (`DetProblem`) solved by **a single domain-agnostic universal
+solver** across six scales (five domain scales plus the sixth meta
+scale):
+
+1. **Object scale:** move from a start world state to a goal state.
+2. **Sensor scale:** flip corrupted sensor bits one at a time until the readout lands on the unique valid codeword.
+3. **Belief scale:** take safe irreversible probes that shrink a set of candidate hidden states until every observation trace identifies one live landing state.
+4. **Abstraction scale:** start from an empty channel mask and add raw integer channels until transition and goal contradictions disappear.
+5. **Analogy scale:** start from an empty correspondence and extend state-action pairs until a complete structural bijection passes verification.
+6. **Meta scale (recursive self-specialization):** search over candidate compact solver programs, certify capability and program size, cache the winner for `0`-expansion fast-path dispatch, and evict it automatically if a live world shift invalidates its plan.
+
+Lean proves this unification for unit-cost breadth-first search
+(`universalBfsSearch`), while the TypeScript runtime generalizes it to
+exact integer-cost Dijkstra (`solveUniversalProblem`) minimizing both
+plan cost and specialist program size.
+
+| Theorem                                                    | What It Proves                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bounded_glitch_majority_sensor_recovery`                  | **Noisy Sensor Recovery as a `DetProblem`.** Proves exact Hamming triangle separation ($d_H \ge 2 e + 1$) guarantees unique zero-error decoding under any $\le e$ transient bit flips both directly and via shortest bit-repair paths on `noisyRecoveryProblem`, uses a ranked-surprise filter (`SpohnGlitchShield`) to absorb transient bursts of length $\le e$ with $0$ false shift resets while catching sustained shifts at $e + 1$, and shows that $e + 1$ flipped bits can decode to the wrong state, proving the $2 e + 1$ margin is tight. |
+| `reset_free_viable_homing_identifies_live_state`           | **Irreversible Reset-Free Homing Probes.** Proves solving the belief-space `homingBeliefProblem` is logically equivalent to finding a safe probe sequence whose observations identify where the system landed without rewinding while keeping every intermediate step recoverable. Proves an irreversible consumable vial world is solved with $100\%$ viability while every open-loop sequence fails, and proves a destructive-probe world admits no viable homing sequence. |
+| `relevant_feature_projection_is_exact_sound_quotient`      | **Raw-Stream Fact Discovery.** Casts channel selection on raw unfactored integer vectors as `featureMaskProblem`, proves every sufficient channel mask lifts abstract plans via `SpaceCompression` with exact cost and action preservation, collapses $2^{r + d}$ raw Boolean states to $2^r$, and recovers a balanced 3-channel XOR parity world where each single channel looks like 50/50 noise on its own while dropping either relevant channel fails. |
+| `autonomous_isomorphism_discovery_sound_and_complete`      | **Zero-Hint Structural Analogy Discovery.** Proves soundness and universal completeness of `discoverFiniteIso` and `isoDiscoveryProblem` across finite deterministic worlds, recovers the exact hidden state and action bijections on a fully scrambled twin where no state or action keeps its original label (a derangement, `chain3` to `scrambledTwin3`) with zero hints supplied, transports plans with exact cost, and fails closed on broken worlds. |
+| `universal_solver_self_specializes_across_every_scale`     | **Single Universal Solver and Recursive Self-Specialization.** Proves a single fuel-metered solver (`universalBfsSearch`) is sound across every `DetProblem`, solves concrete witnesses across all five domain scales (object, sensor, belief, abstraction, and analogy), compiles a compact in-budget rule (`.emit`) achieving $(m - 1) / (m - 1)$ capability while rejecting bloated lookup tables ($0 / (m - 1)$) under tight program-size cap $B_{\mathrm{dl}}$ on every $m$-state shift ring ($m \ge 4$), and fails closed when no valid candidate exists. |
+
+Each open-frontier theorem states its exact boundary explicitly:
+
+- **`Link.NoisySensorRecovery`:** recovers deterministic bounded glitches up to $e$ corrupted bits under verified codebook separation $d_H \ge 2 e + 1$ (does not handle uncoded ambiguous channels, continuous analog waveforms, or stochastic i.i.d. noise).
+- **`Link.ResetFreeHomingProbe`:** synthesizes viable reset-free preset homing sequences offline from a known finite model before single-shot irreversible live execution (does not prove online non-resettable black-box model learning from scratch or polynomial-time minimum homing length).
+- **`Link.RawStreamFactDiscovery`:** discovers minimal sufficient axis-aligned channel masks from noise-free deterministic contrast pairs (does not handle stochastic features, continuous streams, or nonlinear coordinate rotations).
+- **`Link.AutonomousIsomorphismDiscovery`:** finds exact finite bijections with zero hints (does not bypass worst-case exponential scaling on highly symmetric unlabeled graphs or approximate non-bijective analogies).
+- **`Link.UniversalProblemSolver`:** unifies all five domain scales plus bounded-pool recursive self-specialization under a single exact solver while respecting the Levin description-length wall $\mathrm{DL}(p^{\ast}) \le \log_2(B_{\mathrm{steps}} / t(p^{\ast})) - 1$, Rice/Gödel incompleteness (`Link.RecursiveKernel`), and adversarial-determinism lower bounds (`Link.GameAndPolicy`) summarized in [Scope and Hard Walls](#scope-and-hard-walls).
+
 ## Discretizing Real-World Domains
 
 Link Theory's base engine never needs floating-point numbers, pixels, or
@@ -308,21 +353,12 @@ learned skill transfers directly across domains linked by an exact
 bidirectional slot-and-operator isomorphism
 (`Link.ParametricConceptWorld`).
 
-**Modeling Assumptions and Scope Boundaries.** Each theorem above states
-its exact boundary explicitly: the factored slot schema ($S, \mathrm{Act}, V, G$)
-is supplied by the domain adapter rather than invented automatically from
-unfactored raw streams. `Link.AutonomousSubgoalDiscovery` requires
-observed unlock-transition coverage and cannot resolve mutual cyclic
-locks or passive coincidental distractors without observational
-diversity. `Link.PureObservationSplitting` assumes deterministic
-dynamics and a pure, side-effect-free, resettable simulator step oracle
-for active probe evaluation (it does not synthesize reset-free homing
-sequences for irreversible physical probes such as consuming a chemical
-reagent, handle stochastic sensor noise, or separate observationally
-bisimilar hidden states). `Link.ParametricConceptWorld` transfers skills
-across a supplied or verified exact bidirectional bijection rather than
-solving worst-case unlabeled graph isomorphism or approximate real-world
-analogies.
+**Discretization Scope.** Real-world domains map into this discrete
+model through the five adapter choices above, and the open-frontier
+theorems above specify the exact mathematical conditions under which
+noisy sensors, irreversible probes, raw integer channels, and renamed
+structural twins can be handled automatically without floating-point
+arithmetic or hidden state oracles.
 
 ## Minimal Base Architecture
 
@@ -353,8 +389,23 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span eleven
+Built directly on this minimal base, the runtime engines span twelve
 focused modules:
+
+- **Universal Self-Specializing Solver and Open-Frontier Reductions
+  (`code/base/universal-solver.ts`,
+  `code/base/noisy-sensor-recovery.ts`,
+  `code/base/reset-free-homing.ts`,
+  `code/base/raw-stream-discovery.ts`,
+  `code/base/autonomous-isomorphism.ts`):** Provides a single exact
+  integer-cost Dijkstra engine (`solveUniversalProblem` and
+  `SelfSpecializingUniversalSolver`) with fail-closed memory-truncation
+  optimality checks, legal-move admissibility verification, and bounded
+  LRU specialist caching. Runs identically across all six scales (object
+  planning, bounded-glitch sensor repair, irreversible reset-free homing
+  via `LiveResetFreeRunner`, raw-stream channel discovery piped into
+  autonomous subgoals, zero-hint isomorphism discovery, and recursive
+  self-specialization) in `pnpm demo:frontiers`.
 
 - **Foundation Ontology (`code/base/intelligence-foundation.ts`):**
   Pure-discrete mirror of the nine foundation theorems above (`Problem`,
@@ -442,7 +493,13 @@ theorems:
 - **Whole-Number Scaling:** With exact integer step costs, you cannot
   shrink a step of size $1$ without collapsing it to $0$, so scaling
   uses exact integer ratios rather than floating-point decimals.
-- **Optional Physics Bridge:** The core model assumes no specific
+- **Self-Verification and Incompleteness Walls:** Protected promotion
+  cannot bypass Rice/Gödel incompleteness or adaptive holdout
+  overfitting without an isolated sealed verifier, formalized via the
+  protected kernel and 1-bit Blum-Hardt Ladder bounds in
+  `Link.RecursiveKernel` and
+  [`note/math/04-recursive-closure-and-incompleteness.md`](note/math/04-recursive-closure-and-incompleteness.md).
+- **Optional Physics Bridge:** The base model assumes no specific
   physical hardware. Reversible physical dynamics plug in cleanly as an
   optional layer whose scratchpad cost counts against the same budget
   $B$ (`Link.ReversibleAssociative`).
@@ -450,22 +507,23 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`21` Lean modules, `105` headline theorems, `30` kernel-pinned
+proofs (`26` Lean modules, `110` headline theorems, `35` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
-and `27` deterministic TypeScript verification suites. Full theorem
+and `32` deterministic TypeScript verification suites. Full theorem
 ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 105 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 110 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 27 deterministic TypeScript verification suites and negative-control mutants
+# Run all 32 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
-# Run the live programmatic AdaptiveGeneralAgent and Autonomous Concept Intelligence demos
+# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, and Six-Scale Frontier demos
 pnpm demo:intelligence
 pnpm demo:autonomous
+pnpm demo:frontiers
 
 # Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:math

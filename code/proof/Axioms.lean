@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 105 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 110 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -50,6 +50,21 @@ set_option autoImplicit false
 
 -- Link.ParametricConceptWorld (1)
 #print axioms Link.schema_isomorphic_concept_world_transfer
+
+-- Link.NoisySensorRecovery (1)
+#print axioms Link.bounded_glitch_majority_sensor_recovery
+
+-- Link.ResetFreeHomingProbe (1)
+#print axioms Link.reset_free_viable_homing_identifies_live_state
+
+-- Link.RawStreamFactDiscovery (1)
+#print axioms Link.relevant_feature_projection_is_exact_sound_quotient
+
+-- Link.AutonomousIsomorphismDiscovery (1)
+#print axioms Link.autonomous_isomorphism_discovery_sound_and_complete
+
+-- Link.UniversalProblemSolver (1)
+#print axioms Link.universal_solver_self_specializes_across_every_scale
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -192,6 +207,11 @@ open Lean in
     ``Link.active_probe_disambiguates_aliased_states_without_state_oracle,
     ``Link.bisimilar_states_inseparable_by_any_probe,
     ``Link.schema_isomorphic_concept_world_transfer,
+    ``Link.bounded_glitch_majority_sensor_recovery,
+    ``Link.reset_free_viable_homing_identifies_live_state,
+    ``Link.relevant_feature_projection_is_exact_sound_quotient,
+    ``Link.autonomous_isomorphism_discovery_sound_and_complete,
+    ``Link.universal_solver_self_specializes_across_every_scale,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,
