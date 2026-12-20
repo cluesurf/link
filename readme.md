@@ -203,7 +203,7 @@ against degenerate baselines:
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `problem_solution_isomorphism_invariance`                      | **Substrate-Independence of Problem and Solution.** Any graph isomorphism between two physical or symbolic representations preserves problem gap, solvability, path length, exact cost, and round-trip action transport in both directions.                                                                                                                                                                                   |
 | `lookup_table_dl_obstruction_vs_compact_solver`                | **Anti-Lookup-Table Barrier.** Pigeonhole counting over all programs of length $\le B_{\mathrm{dl}} < N$ proves no bounded program can represent every $N$-bit table. On a $2^k$-state modular family under $B_{\mathrm{dl}} = 2^k - 1$, an explicit $2^k$-entry lookup table scores $0 / 2^k$ while a uniform $1$-bit rule scores $2^k / 2^k$.                                                                               |
-| `blind_traversal_exponential_vs_compressed_linear`             | **Beating Combinatorial Explosion.** On depth-$k$ binary trees ($k \ge 5$) under budget $B = (k, k + 1, 8)$, executing blind breadth-first search expands $2^k - 1$ states and fails, while a uniform parameter-free quotient descent solves it in $k$ steps with a constant $4$-bit program and lifts the chain solution back onto the tree.                                                                                 |
+| `blind_traversal_exponential_vs_compressed_linear`             | **Beating Combinatorial Explosion.** On depth-$k$ binary trees ($k \ge 5$) under budget $B = (k, k + 1, 8)$, executing blind breadth-first search expands $2^k - 1$ states and fails, while a uniform parameter-free rule on the grouped-state (quotient) chain solves it in $k$ steps with a constant $4$-bit program and maps the chain solution back onto the full tree.                                                           |
 | `coherence_ascent_without_problem_zero_intelligence`           | **Internal Coherence Alone Is Not Intelligence.** Ascending internal coherence to a strict global maximum locks a dynamical system at a fixed point. On a shift-invariant coupled 2-clock system, clocks locked on the wrong time achieve maximum internal agreement yet score $0 / 1$ on the external calibration problem for every horizon and budget.                                                                      |
 | `dynamic_space_reconstruction_recovers_after_shift`            | **Adapting to Shifting Worlds.** Across any $m \ge 2$ shifted transition regimes, a solver holding an explicit internal map detects contradictions on live transitions, revises its map to match every shifted regime, and solves $m / m$ regimes, while a frozen static solver solves only $1 / m$.                                                                                                                          |
 | `quotient_macro_lift_soundness_and_monotone_budget`            | **Sound Shortcuts and Budget Monotonicity.** Every valid shortcut map (`SpaceCompression`) constructively turns a solution in the simplified map back into a working real-world solution, and loosening budgets $B_1 \le B_2$ never lowers capability.                                                                                                                                                                        |
@@ -248,18 +248,21 @@ focused modules:
   `Solution`, `ResourceBudget`, `BoundedSolver`, `SpaceCompression`,
   interactive policies, and state-delta learners).
 - **Interactive Discovery (`code/game/`, `code/search/`,
-  `code/learn/`):** Branching feedback planning under partial
-  observability, deterministic online ski-rental skill caching,
-  equivalence-graph rewriting, and coinductive state grouping.
+  `code/learn/`):** Branching feedback planning under partial sight,
+  deciding when a recurring move chain is used often enough to save as a
+  shortcut (online ski-rental caching), rewriting equivalent move
+  sequences, and grouping states that behave identically across all
+  future moves.
 - **Relational and Compositional Structure (`code/graph/`):** Structured
-  graph-rewriting rules, parallel causal trace compression, and
-  algebraic provenance tracking for multi-object worlds.
+  graph-rewriting rules, parallel causal trace compression, and exact
+  provenance tracking showing which earlier rules produced each derived
+  fact in multi-object worlds.
 - **Active Probing and Conservation Invariants (`code/psr/`):** Minimax
   probe selection that splits hidden worlds cleanly and exact integer
   conservation laws that rule out unreachable goals immediately.
 - **Integer Distance Estimation (`code/metric/`):** Pure-integer
-  distance networks (`Tropical RRTNs`) and cyclic wrap-around
-  coordinates that never inflate estimated step counts.
+  min-plus distance networks and cyclic wrap-around coordinates that
+  never inflate estimated step counts.
 - **Self-Directed Exploration (`code/discover/`):** Multi-scale search
   scheduling, lazy rule unpacking, and complexity-penalized scoring that
   prevents runaway bloat.
@@ -282,15 +285,19 @@ theorems:
   games lacking pure equilibria such as Rock-Paper-Scissors or Matching
   Pennies (linear $\Omega(T)$ regret, proved in `Link.GameAndPolicy`).
 - **Search Complexity Wall:** Discovering a brand-new complex program
-  from scratch still costs effort exponential in its shortest
-  description length, so deep capabilities must be built step by step
-  through progressive curricula
-  ($\mathrm{DL}_L(p^*) \le \log_2(B / t(p^*)) - 1$).
+  from scratch costs effort exponential in its shortest description
+  length. Under step budget $B_{\mathrm{steps}}$, blind search can only
+  reach a target program $p^*$ with description length
+  $\mathrm{DL}(p^*)$ and runtime $t(p^*)$ when
+  $\mathrm{DL}(p^*) \le \log_2(B_{\mathrm{steps}} / t(p^*)) - 1$, so
+  deep capabilities must be built step by step through progressive
+  curricula.
 - **Graph Compression Limits:** Not every graph fits into a small flat
-  distance table. Cycles require wrap-around coordinates, and dense
-  expander graphs mathematically resist compact embeddings (Matoušek's
-  $\Omega(n^{1/2} / \log n)$ lower bound on $C_4$-free graphs, proved in
-  `Link.TropicalUniversality`).
+  distance table. Cycles require wrap-around coordinates, and highly
+  tangled graphs with no short 4-step loops (expander and $C_4$-free
+  graphs) mathematically resist compact coordinate embeddings, hitting
+  an $\Omega(\sqrt{n} / \log n)$ distortion lower bound (Matoušek,
+  proved in `Link.TropicalUniversality`).
 - **Whole-Number Scaling:** With exact integer step costs, you cannot
   shrink a step of size $1$ without collapsing it to $0$, so scaling
   uses exact integer ratios rather than floating-point decimals.
