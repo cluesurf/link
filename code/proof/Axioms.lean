@@ -21,6 +21,14 @@ set_option autoImplicit false
 #print axioms Link.three_distance_strict_separation
 #print axioms Link.astar_consistent_optimal
 
+-- Link.IntelligenceFoundation (6)
+#print axioms Link.problem_solution_isomorphism_invariance
+#print axioms Link.lookup_table_dl_obstruction_vs_compact_solver
+#print axioms Link.blind_traversal_exponential_vs_compressed_linear
+#print axioms Link.coherence_ascent_without_problem_zero_intelligence
+#print axioms Link.dynamic_space_reconstruction_recovers_after_shift
+#print axioms Link.quotient_macro_lift_soundness_and_monotone_budget
+
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
 #print axioms Link.reversibleEmbed_right_inverse
@@ -142,6 +150,12 @@ open Lean in
     ``Link.admissible_heuristic_lower_bound,
     ``Link.three_distance_strict_separation,
     ``Link.astar_consistent_optimal,
+    ``Link.problem_solution_isomorphism_invariance,
+    ``Link.lookup_table_dl_obstruction_vs_compact_solver,
+    ``Link.blind_traversal_exponential_vs_compressed_linear,
+    ``Link.coherence_ascent_without_problem_zero_intelligence,
+    ``Link.dynamic_space_reconstruction_recovers_after_shift,
+    ``Link.quotient_macro_lift_soundness_and_monotone_budget,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,

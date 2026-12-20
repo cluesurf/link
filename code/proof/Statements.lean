@@ -25,6 +25,16 @@ private def manifest_ProblemSpace : List Unit := [
   checkHeadline (@Link.astar_consistent_optimal)
 ]
 
+/-- `Link.IntelligenceFoundation` (6 headline theorems). -/
+private def manifest_IntelligenceFoundation : List Unit := [
+  checkHeadline (@Link.problem_solution_isomorphism_invariance),
+  checkHeadline (@Link.lookup_table_dl_obstruction_vs_compact_solver),
+  checkHeadline (@Link.blind_traversal_exponential_vs_compressed_linear),
+  checkHeadline (@Link.coherence_ascent_without_problem_zero_intelligence),
+  checkHeadline (@Link.dynamic_space_reconstruction_recovers_after_shift),
+  checkHeadline (@Link.quotient_macro_lift_soundness_and_monotone_budget)
+]
+
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
 private def manifest_ReversibleAssociative : List Unit := [
   checkHeadline (@Link.reversibleEmbed_left_inverse),
@@ -522,9 +532,10 @@ private def pinnedTypeChecks : List Unit := [
         (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3))))
 ]
 
-/-- Total headline theorem manifest across all 16 Link modules (85 headline theorems). -/
+/-- Total headline theorem manifest across all 17 Link modules (91 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
+  manifest_IntelligenceFoundation,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -542,7 +553,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`85`) and pinned type checks (`19`). -/
+/-- Certified total headline theorem count (`91`) and pinned type checks (`19`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 85 ∧ pinnedTypeChecks.length = 19 :=
+    (allManifests.map List.length).sum = 91 ∧ pinnedTypeChecks.length = 19 :=
   ⟨rfl, rfl⟩
