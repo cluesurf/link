@@ -233,6 +233,97 @@ working adaptive solver:
 | `bounded_skill_eviction_prevents_lifelong_capacity_lockup`              | **Bounded Skill Memory Without Thrashing.** Using an oracle-free scanner that tests stored skills directly against the problem inside a fixed cap $B_{\mathrm{dl}} = C \cdot \lceil \log_2 m \rceil + 1$ holding $C$ skills, a never-forgetting library fills up and locks at $0 / (m - 1)$ on new tasks. Replacing the least-recently-used (LRU) skill recovers $(m - 1) / (m - 1)$ under the exact same cap, while requiring repeated consecutive confirmations (*dwell hysteresis*) blocks one-off flukes (`streak = 1`) and admits sustained shifts (`streak = dwell`). |
 | `anytime_monotone_planner_and_safe_exploration_viability`               | **Ready-Anytime Backup Plans and Trap Avoidance.** Keeps a valid fallback plan ready if search stops at any step and guarantees every future step $t' \ge t$ retains a valid plan with equal-or-lower cost ($\mathrm{cost}(t') \le \mathrm{cost}(t)$). Proves a general safety theorem keeping any viability-filtered explorer strictly inside survivable states across every horizon, avoiding inescapable dead-end traps permanently. |
 
+### Autonomous Concept Intelligence
+
+Five additional constructive theorems across
+[`Link.AutonomousSubgoalDiscovery`](code/proof/Link/AutonomousSubgoalDiscovery.lean),
+[`Link.PureObservationSplitting`](code/proof/Link/PureObservationSplitting.lean),
+and [`Link.ParametricConceptWorld`](code/proof/Link/ParametricConceptWorld.lean)
+(full specification in
+[`note/math/00-autonomous-concept-intelligence.md`](note/math/00-autonomous-concept-intelligence.md))
+remove manual milestone predicates, remove hidden state-identity oracles,
+and enable zero-exploration schema transfer across unseen discrete
+concept worlds:
+
+| Theorem                                                          | What It Proves                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `autonomous_causal_subgoal_discovery_soundness`                  | **Zero Hand-Supplied Milestones.** Extracts acyclic prerequisite unlock chains directly from observed factored slot transitions, lifts them into verified `SubgoalChain` solutions, and solves depth-$k \cdot d$ milestone trees in $k \cdot (2^d - 1) < 2^{k \cdot d} - 1$ online hierarchical BFS expansions while flat search fails that budget for every fuel setting.                                   |
+| `dependency_cycle_obstruction_for_monotone_unlock`               | **Honest Cyclic-Lock Rejection.** Proves a 2-slot mutual-prerequisite lock starting from `(false, false)` is strictly unsolvable across every finite action sequence, and proves `hasUnlockCycle` returns `true` on every closed cycle while returning `false` on every valid linear unlock chain.                                                                                                          |
+| `active_probe_disambiguates_aliased_states_without_state_oracle` | **Zero State-Identity Oracle.** Whenever two look-alike states share a coarse observation yet diverge on a finite action probe, refining by observable probe signatures separates them without ever reading hidden state identity, strictly raises equivalence-class count, and terminates in at most $n - 1$ splits on any $n$-state system.                                                                  |
+| `bisimilar_states_inseparable_by_any_probe`                      | **Exact Pure-Observation Boundary.** Proves the sharp converse: two states that look the same now and stay indistinguishable after every move (an *observational bisimulation* $R$) remain $R$-related after every finite action probe and produce identical observable responses and probe signatures under every probe library (with a concrete distinct-twin witness). |
+| `schema_isomorphic_concept_world_transfer`                       | **Zero-Exploration Cross-World Transfer.** Proves any bidirectional slot-and-operator isomorphism transports verified solutions with exact length and cost preservation, solves genuinely renamed $k$-stage twin worlds with declarative `discoverySteps = 0` while every valid plan needs at least $k$ steps ($0 < k$), and fails closed when the isomorphism is broken.                                     |
+
+## Discretizing Real-World Domains
+
+Link Theory's base engine never needs floating-point numbers, pixels, or
+a built-in physics engine because real or digital environments can be
+discretized into a factored discrete concept world through five concrete
+adapter choices:
+
+1. **Factored Concept Slots ($S$).** Represent the live world as a
+   finite table of named discrete slots (such as symbolic statuses,
+   thresholded sensor bands, or quantized integer bins). You do not need
+   perfect resolution up front. Start with coarse observable buckets,
+   and whenever two hidden states inside one bucket behave differently
+   under the same action, active probing splits that bucket on demand
+   (`Link.PureObservationSplitting`).
+2. **Primitive Action Operators ($\mathrm{Act}$).** Expose a finite set
+   of bounded atomic moves (a shell command, an API call, a fixed-step
+   actuator command, or a lab procedure). Multi-step workflows emerge
+   automatically as saved skills instead of being hand-coded.
+3. **Exact Integer Step Costs ($\mathrm{cost}$).** Measure every
+   resource (milliseconds, cents, joules, API calls, or material units)
+   in exact non-negative integers scaled to the smallest relevant unit.
+4. **Viability and Goal Predicates ($V, G$).** Specify which states
+   remain safe and recoverable (`isViable` and `isActionSafe`) and which
+   target slot values define success (`isGoal`). Stepping-stone
+   milestones between the current slots and the goal slots can then be
+   extracted directly from observed slot-unlock transitions
+   (`Link.AutonomousSubgoalDiscovery`).
+5. **Blurry Observations and Active Probes ($O$).** Feed the agent only
+   what real sensors or logs actually report (`observe`). Unmeasured
+   hidden variables (hardware wear, latent locks, unseen cache state, or
+   unreported inventory) stay hidden until a short active test probe
+   separates them.
+
+Four illustrative discretization templates show how the same five choices
+apply across different domains (these are modeling schemas illustrating
+the adapter pattern, not deployed physical hardware benchmarks):
+
+| Real-World Domain        | Factored Concept Slots ($S$)                                                   | Primitive Actions ($\mathrm{Act}$)                                               | Blurry Observations & Probes ($O$)                                                     | Integer Cost & Viability ($V$)                                           | Goal ($G$) & Auto-Discovered Milestones                                   |
+| ------------------------ | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| **Software Debugging**   | `build_state`, `failing_suite`, `config_flag`, `migration_applied`, `patch_id` | `run_test`, `toggle_flag`, `apply_patch`, `rollback_patch`, `inspect_log`        | Identical error string hiding two distinct root causes. Probe with a targeted unit test  | Milliseconds or test runs. Never drop production tables or corrupt the repo  | `failing_suite = none` via `reproduced -> isolated -> patched -> green`   |
+| **Robotics Control**     | `arm_zone`, `grip_band`, `object_held`, `fixture_locked`, `force_band`         | `move_zone`, `close_grip`, `open_grip`, `tap_object`, `lock_fixture`             | Identical camera crop for empty vs. heavy box. Probe with a gentle lift (`force_band`)   | Millijoules and control ticks. Stay inside joint torque and collision caps   | `part_seated = 1` via `located -> gripped -> aligned -> locked`           |
+| **Supply-Chain Ops**     | `warehouse_stock_band`, `carrier_slot`, `customs_status`, `route_leg`          | `allocate_unit`, `book_carrier`, `file_customs`, `reroute_hub`, `query_status`   | Delayed port telemetry hiding congestion vs. customs hold. Probe with a status query     | Cents and transit hours. Never breach SLA penalty or cold-chain limits       | `order_delivered = 1` via `allocated -> cleared -> dispatched -> arrived` |
+| **Automated Lab Bench**  | `vial_temp_band`, `reagent_added`, `ph_band`, `precipitate_seen`, `assay_pass` | `heat_step`, `cool_step`, `dispense_reagent`, `stir_cycle`, `read_sensor`        | Clear liquid hiding two distinct reagent concentrations. Probe with a small indicator    | Microliters and seconds. Never exceed thermal runaway or pressure limits     | `assay_pass = 1` via `prepped -> reacted -> stabilized -> verified`       |
+
+Continuous physical reality does not break this discretization. Every
+digital sensor (camera pixels, ADC voltage counts, motor encoder ticks,
+and clock ticks) already enters software as finite integers. Starting
+with coarse factored concept slots and letting contradiction-driven
+splitting add resolution only where behavior actually diverges keeps
+search compact when the domain factors cleanly across slots (bounded by
+at most $n - 1$ splits on an $n$-state deterministic world), and any
+learned skill transfers directly across domains linked by an exact
+bidirectional slot-and-operator isomorphism
+(`Link.ParametricConceptWorld`).
+
+**Modeling Assumptions and Scope Boundaries.** Each theorem above states
+its exact boundary explicitly: the factored slot schema ($S, \mathrm{Act}, V, G$)
+is supplied by the domain adapter rather than invented automatically from
+unfactored raw streams. `Link.AutonomousSubgoalDiscovery` requires
+observed unlock-transition coverage and cannot resolve mutual cyclic
+locks or passive coincidental distractors without observational
+diversity. `Link.PureObservationSplitting` assumes deterministic
+dynamics and a pure, side-effect-free, resettable simulator step oracle
+for active probe evaluation (it does not synthesize reset-free homing
+sequences for irreversible physical probes such as consuming a chemical
+reagent, handle stochastic sensor noise, or separate observationally
+bisimilar hidden states). `Link.ParametricConceptWorld` transfers skills
+across a supplied or verified exact bidirectional bijection rather than
+solving worst-case unlabeled graph isomorphism or approximate real-world
+analogies.
+
 ## Minimal Base Architecture
 
 The full working engine (**Base v2** through **Base v4**) reduces
@@ -262,7 +353,7 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span ten
+Built directly on this minimal base, the runtime engines span eleven
 focused modules:
 
 - **Foundation Ontology (`code/base/intelligence-foundation.ts`):**
@@ -280,12 +371,21 @@ focused modules:
   explicit environment adapter supplying blurry observations, fine-state
   labels for alias splits, a pre-execution safety check, and optional
   subgoal predicates).
-- **Decoupled Concept Universe (`code/base/concept-universe.ts`):**
-  Models world state purely as discrete factored concept slots
-  (`site`, `has_ore`, `has_steel`, `bridge_repaired`, `beacon_lit`)
-  independent of physical spacetime or floating-point numbers, powering
-  the live programmatic adaptive intelligence demo
-  (`pnpm demo:intelligence`).
+- **Decoupled Concept Universe (`code/base/concept-universe.ts`,
+  `code/base/parametric-concept-worlds.ts`):** Models world state purely
+  as discrete factored concept slots (`site`, `has_ore`, `has_steel`,
+  `bridge_repaired`, `beacon_lit`) independent of physical spacetime or
+  floating-point numbers, plus a procedural suite of unseen concept
+  worlds (crafting chains, latent lock chambers, shifting protocol
+  relays, isomorphic twin worlds, and cyclic-lock negative controls)
+  powering `pnpm demo:intelligence` and `pnpm demo:autonomous`.
+- **Autonomous Subgoals and Pure-Observation Probing
+  (`code/base/autonomous-subgoal.ts`,
+  `code/base/pure-observation-splitting.ts`):** Extracts non-clobbering
+  milestone chains directly from observed slot transitions via Kahn
+  topological sorting, Hasse reduction, and Tarjan SCC cycle isolation,
+  and disambiguates aliased concepts via metered active probes with zero
+  hidden `encodeState` oracle access.
 - **Interactive Discovery (`code/agent/`, `code/search/`,
   `code/abstract/`):** Branching feedback planning under partial sight,
   deciding when a recurring move chain is used often enough to save as a
@@ -326,10 +426,10 @@ theorems:
 - **Search Complexity Wall:** Discovering a brand-new complex program
   from scratch costs effort exponential in its shortest description
   length. Under step budget $B_{\mathrm{steps}}$, blind search can only
-  reach a target program $p^*$ with description length
-  $\mathrm{DL}(p^*)$ and runtime $t(p^*)$ when
-  $\mathrm{DL}(p^*) \le \log_2(B_{\mathrm{steps}} / t(p^*)) - 1$, so
-  deep capabilities must be built step by step through progressive
+  reach a target program $p^{\ast}$ with description length
+  $\mathrm{DL}(p^{\ast})$ and runtime $t(p^{\ast})$ when
+  $\mathrm{DL}(p^{\ast}) \le \log_2(B_{\mathrm{steps}} / t(p^{\ast})) - 1$,
+  so deep capabilities must be built step by step through progressive
   curricula.
 - **Graph Compression Limits:** Not every graph fits into a small flat
   distance table. Directed $n$-cycles force linear dimension
@@ -350,23 +450,25 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`18` Lean modules, `100` headline theorems, `25` kernel-pinned
+proofs (`21` Lean modules, `105` headline theorems, `30` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
-and `24` deterministic TypeScript verification suites. Full theorem
+and `27` deterministic TypeScript verification suites. Full theorem
 ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 100 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 105 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 24 deterministic TypeScript verification suites and negative-control mutants
+# Run all 27 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
-# Run the live programmatic AdaptiveGeneralAgent demo on the decoupled ConceptUniverse
+# Run the live programmatic AdaptiveGeneralAgent and Autonomous Concept Intelligence demos
 pnpm demo:intelligence
+pnpm demo:autonomous
 
-# Run discrete-purity, model-table synchronization, and closure-ledger gates
+# Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
+pnpm check:math
 pnpm check:layers
 pnpm check:model-table
 pnpm check:ledger

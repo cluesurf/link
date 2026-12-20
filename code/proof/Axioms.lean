@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 100 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 105 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -39,6 +39,17 @@ set_option autoImplicit false
 #print axioms Link.hierarchical_subgoal_decomposition_exponential_horizon_escape
 #print axioms Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup
 #print axioms Link.anytime_monotone_planner_and_safe_exploration_viability
+
+-- Link.AutonomousSubgoalDiscovery (2)
+#print axioms Link.autonomous_causal_subgoal_discovery_soundness
+#print axioms Link.dependency_cycle_obstruction_for_monotone_unlock
+
+-- Link.PureObservationSplitting (2)
+#print axioms Link.active_probe_disambiguates_aliased_states_without_state_oracle
+#print axioms Link.bisimilar_states_inseparable_by_any_probe
+
+-- Link.ParametricConceptWorld (1)
+#print axioms Link.schema_isomorphic_concept_world_transfer
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -176,6 +187,11 @@ open Lean in
     ``Link.hierarchical_subgoal_decomposition_exponential_horizon_escape,
     ``Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup,
     ``Link.anytime_monotone_planner_and_safe_exploration_viability,
+    ``Link.autonomous_causal_subgoal_discovery_soundness,
+    ``Link.dependency_cycle_obstruction_for_monotone_unlock,
+    ``Link.active_probe_disambiguates_aliased_states_without_state_oracle,
+    ``Link.bisimilar_states_inseparable_by_any_probe,
+    ``Link.schema_isomorphic_concept_world_transfer,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,

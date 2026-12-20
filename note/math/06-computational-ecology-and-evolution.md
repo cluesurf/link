@@ -133,7 +133,7 @@ $$\mathrm{imbalance}(P_{\mathrm{new}}) := \bigl|\, 2 \cdot \mathrm{passCount}(P_
 
 Suppose two frontier agents `A_i` and `A_j` tie across every existing family in `𝒫`, yet there exists an admissible parameter `θ_*` inside the bounded computable enumeration grid `Θ_B` such that `A_i` produces a verified solution within budget while `A_j` exceeds budget:
 
-$$V\bigl(G(\theta_*),\, A_i(G(\theta_*))\bigr) = 1 \quad \land \quad C_{A_i}\bigl(G(\theta_*)\bigr) \le B(\theta_*) < C_{A_j}\bigl(G(\theta_*)\bigr)$$
+$$V\bigl(G(\theta_{\ast}),\, A_i(G(\theta_{\ast}))\bigr) = 1 \quad \land \quad C_{A_i}\bigl(G(\theta_{\ast})\bigr) \le B(\theta_{\ast}) < C_{A_j}\bigl(G(\theta_{\ast})\bigr)$$
 
 1. **Guaranteed Separation Over Bounded `Θ_B`.** Exhaustive canonical enumeration of `Θ_B` discovers an independently admissible distinguishing challenge `P_new = G(θ_*)` satisfying `M_{i,new} = 1 ≠ 0 = M_{j,new}`. (Over unbounded Turing-complete parameter spaces `Θ`, deciding whether ANY separating `θ_*` exists is undecidable in general by Rice's Theorem, so practical co-evolution strictly searches bounded enumerable grids `Θ_B`.)
 2. **Dispatch-Guarded Cross-Branch Transfer.** Suppose `A_i`'s advantage comes from a verified capability `k_win` absent from `A_j`, and grafting `k_win` (together with its verified dependency closure) onto `A_j` satisfies both:

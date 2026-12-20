@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 100 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 18 theorem-bearing library modules.
+Referee-auditable manifest referencing all 105 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 21 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -46,6 +46,23 @@ private def manifest_AdaptiveRealizability : List Unit := [
   checkHeadline (@Link.hierarchical_subgoal_decomposition_exponential_horizon_escape),
   checkHeadline (@Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup),
   checkHeadline (@Link.anytime_monotone_planner_and_safe_exploration_viability)
+]
+
+/-- `Link.AutonomousSubgoalDiscovery` (2 headline theorems). -/
+private def manifest_AutonomousSubgoalDiscovery : List Unit := [
+  checkHeadline (@Link.autonomous_causal_subgoal_discovery_soundness),
+  checkHeadline (@Link.dependency_cycle_obstruction_for_monotone_unlock)
+]
+
+/-- `Link.PureObservationSplitting` (2 headline theorems). -/
+private def manifest_PureObservationSplitting : List Unit := [
+  checkHeadline (@Link.active_probe_disambiguates_aliased_states_without_state_oracle),
+  checkHeadline (@Link.bisimilar_states_inseparable_by_any_probe)
+]
+
+/-- `Link.ParametricConceptWorld` (1 headline theorem). -/
+private def manifest_ParametricConceptWorld : List Unit := [
+  checkHeadline (@Link.schema_isomorphic_concept_world_transfer)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -648,14 +665,121 @@ private def pinnedTypeChecks : List Unit := [
      (∀ acts : List Link.ExploreAction,
        Link.execActions Link.safeExploreGraph .absorbingTrap acts = some .absorbingTrap ∧
        Link.isViableExploreState .absorbingTrap = false ∧
-       Link.safeExploreProblem.desired .absorbingTrap = false)))
+       Link.safeExploreProblem.desired .absorbingTrap = false))),
+  checkHeadline (Link.autonomous_causal_subgoal_discovery_soundness :
+    (∀ {S A : Type} {P : Link.Problem S A} {k : Nat}
+      (W : Link.FactoredMilestoneWorld P.graph k)
+      (obs : List (Link.SlotObservation k)),
+      (∀ j, Link.inferPrereqMap k obs j = W.prereq j) →
+      ∀ (goal : Fin k)
+      (chain : List (Fin k)),
+      Link.discoverUnlockOrder k (Link.inferPrereqMap k obs) goal = some chain →
+      (∀ s, W.slotVal s goal = true → P.desired s = true) →
+      Link.Solvable P) ∧
+    (∀ (k d : Nat) (hk : 2 ≤ k) (hd : 2 ≤ d),
+      let P := Link.binaryTreeProblem (k * d)
+      let B : Link.ResourceBudget :=
+        ⟨k * (2 ^ d - 1), 2 ^ d + k * d, Link.natBitWidth (k + 1) + Link.natBitWidth (d + 1) + 4⟩
+      let aSolver := Link.autonomousHierarchicalSolver k d (2 ^ d)
+      Link.discoverUnlockOrder k (Link.inferPrereqMap k (Link.observedTreeMilestoneTransitions k d))
+        ⟨k - 1, by omega⟩ = some (List.finRange k) ∧
+      Link.SolvesWithinBudget aSolver B P ∧
+      aSolver.discoverySteps P = k * (2 ^ d - 1) ∧
+      k * (2 ^ d - 1) < 2 ^ (k * d) - 1 ∧
+      (∀ fuel' : Nat, ¬ Link.SolvesWithinBudget (Link.blindTreeSolver fuel') B P))),
+  checkHeadline (Link.dependency_cycle_obstruction_for_monotone_unlock :
+    ((∀ acts : List Bool,
+        Link.execActions Link.cyclicLockGraph (false, false) acts = some (false, false) ∧
+        Link.execActions Link.cyclicLockGraph (false, false) acts ≠ some (true, true)) ∧
+      ¬ Link.Solvable Link.cyclicLockProblem) ∧
+    ((∀ {k : Nat} (prereq : Fin k → Option (Fin k)) (inCycle : Fin k → Bool),
+        (∃ s : Fin k, inCycle s = true) →
+        (∀ s : Fin k, inCycle s = true → ∃ p : Fin k, prereq s = some p ∧ inCycle p = true) →
+        Link.hasUnlockCycle k prereq = true) ∧
+      Link.hasUnlockCycle 2 Link.mutualCyclePrereq = true ∧
+      Link.discoverUnlockOrder 2 Link.mutualCyclePrereq ⟨0, by omega⟩ = none ∧
+      Link.discoverUnlockOrder 2 Link.mutualCyclePrereq ⟨1, by omega⟩ = none ∧
+      (∀ k : Nat, Link.hasUnlockCycle k (Link.linearPrereq k) = false))),
+  checkHeadline (Link.active_probe_disambiguates_aliased_states_without_state_oracle :
+    (∀ {S A O : Type} (sys : Link.ObsSystem S A O) (probes : List (List A)) (probe : List A) (s1 s2 : S),
+      sys.obs s1 = sys.obs s2 →
+      Link.probeResponse sys s1 probe ≠ Link.probeResponse sys s2 probe →
+      Link.probeSignature sys [] s1 = Link.probeSignature sys [] s2 ∧
+      Link.probeSignature sys (probe :: probes) s1 ≠ Link.probeSignature sys (probe :: probes) s2) ∧
+    (∀ {n : Nat} {A O : Type} [DecidableEq O] (sys : Link.ObsSystem (Fin n) A O)
+       (probes : List (List A)) (probe : List A) (s1 s2 : Fin n),
+      Link.probeSignature sys probes s1 = Link.probeSignature sys probes s2 →
+      Link.probeResponse sys s1 probe ≠ Link.probeResponse sys s2 probe →
+      Link.probeClassCount sys probes < Link.probeClassCount sys (probe :: probes)) ∧
+    ((∀ {n : Nat} {A O : Type} [DecidableEq O] (sys : Link.ObsSystem (Fin n) A O)
+        (probes : List (List A)),
+        Link.probeClassCount sys probes ≤ n) ∧
+     (∀ {n : Nat} {A O : Type} [DecidableEq O] (sys : Link.ObsSystem (Fin n) A O)
+        (p0 : List (List A)) (rest : List (List (List A))),
+        Link.StrictlyRefiningProbeChain sys (p0 :: rest) →
+        rest.length ≤ n - 1)) ∧
+    (Link.MineState.mineBarren ≠ Link.MineState.mineRich ∧
+     Link.aliasedMineSystem.obs .mineBarren = .atMine ∧
+     Link.aliasedMineSystem.obs .mineRich = .atMine ∧
+     Link.probeSignature Link.aliasedMineSystem [] .mineBarren =
+       Link.probeSignature Link.aliasedMineSystem [] .mineRich ∧
+     Link.probeResponse Link.aliasedMineSystem .mineBarren [.extractOre] ≠
+       Link.probeResponse Link.aliasedMineSystem .mineRich [.extractOre] ∧
+     Link.probeSignature Link.aliasedMineSystem [[.extractOre]] .mineBarren ≠
+       Link.probeSignature Link.aliasedMineSystem [[.extractOre]] .mineRich)),
+  checkHeadline (Link.bisimilar_states_inseparable_by_any_probe :
+    (∀ {S A O : Type} (sys : Link.ObsSystem S A O) (R : S → S → Prop),
+      Link.IsObsBisimulation sys R →
+      ∀ (s1 s2 : S), R s1 s2 →
+        (∀ probe : List A,
+          R (Link.runProbePath sys s1 probe) (Link.runProbePath sys s2 probe) ∧
+          Link.probeResponse sys s1 probe = Link.probeResponse sys s2 probe) ∧
+        (∀ probes : List (List A), Link.probeSignature sys probes s1 = Link.probeSignature sys probes s2)) ∧
+    (Link.TwinState.left ≠ Link.TwinState.right ∧
+     Link.IsObsBisimulation Link.bisimilarTwinSystem Link.twinRelation ∧
+     Link.twinRelation .left .right ∧
+     (∀ probe : List Link.TwinAction,
+       Link.probeResponse Link.bisimilarTwinSystem .left probe =
+       Link.probeResponse Link.bisimilarTwinSystem .right probe) ∧
+     (∀ probes : List (List Link.TwinAction),
+       Link.probeSignature Link.bisimilarTwinSystem probes .left =
+       Link.probeSignature Link.bisimilarTwinSystem probes .right))),
+  checkHeadline (Link.schema_isomorphic_concept_world_transfer :
+    (∀ {S1 A1 S2 A2 : Type} {W1 : Link.DetProblem S1 A1} {W2 : Link.DetProblem S2 A2}
+      (iso : Link.ConceptWorldIso W1 W2) (sol1 : Link.Solution W1.toProblem),
+      let sol2 := Link.transferSolution iso sol1
+      sol2.path.actions = sol1.path.actions.map iso.mapAction ∧
+      sol2.path.length = sol1.path.length ∧
+      sol2.path.execCost = sol1.path.execCost ∧
+      Link.detExecCost W2.graph W2.current sol2.path.actions =
+        Link.detExecCost W1.graph W1.current sol1.path.actions ∧
+      Link.execActions W2.graph W2.current sol2.path.actions = some (iso.mapState sol1.target) ∧
+      W2.desired (iso.mapState sol1.target) = true) ∧
+    (∀ (k : Nat), 2 ≤ k →
+      let transferred := Link.transferSolution (Link.chainTwinIso k) (Link.chainCanonicalSolution k)
+      let solver := Link.transferredTwinSolver k
+      solver.discoverySteps (Link.twinChainWorld k) = 0 ∧
+      Link.isValidPlan (Link.twinChainWorld k) (solver.solve (Link.twinChainWorld k)) = true ∧
+      transferred.path.length = k ∧
+      Link.detExecCost (Link.twinChainWorld k).graph (Link.twinChainWorld k).current transferred.path.actions = k ∧
+      (∀ acts : List (Link.TwinOperator k),
+        Link.isValidPlan (Link.twinChainWorld k) acts = true →
+        solver.discoverySteps (Link.twinChainWorld k) < k ∧ k ≤ acts.length)) ∧
+    (∀ (k : Nat), 2 ≤ k →
+      let transferredActs :=
+        (Link.transferSolution (Link.chainTwinIso k) (Link.chainCanonicalSolution k)).path.actions
+      Link.isValidPlan (Link.brokenTwinChainWorld k) transferredActs = false ∧
+      ¬ Nonempty (Link.ConceptWorldIso (Link.parametricChainWorld k) (Link.brokenTwinChainWorld k))))
 ]
 
-/-- Total headline theorem manifest across all 18 Link modules (100 headline theorems). -/
+/-- Total headline theorem manifest across all 21 Link modules (105 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
   manifest_AdaptiveRealizability,
+  manifest_AutonomousSubgoalDiscovery,
+  manifest_PureObservationSplitting,
+  manifest_ParametricConceptWorld,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -673,7 +797,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`100`) and pinned type checks (`25`). -/
+/-- Certified total headline theorem count (`105`) and pinned type checks (`30`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 100 ∧ pinnedTypeChecks.length = 25 :=
+    (allManifests.map List.length).sum = 105 ∧ pinnedTypeChecks.length = 30 :=
   ⟨rfl, rfl⟩

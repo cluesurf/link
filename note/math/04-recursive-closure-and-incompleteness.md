@@ -49,11 +49,11 @@ $$\hat{I}_B(A'_t, F_{\mathrm{eval}}) > \hat{I}_B(A_{\mathrm{champ}}, F_{\mathrm{
 
 for fixed rational promotion margin `Δ > 0` (matching `Link.RecursiveKernel`, `ImmutableBoundary`, and `ProtectedKernel` strict `ratioGt`, while integer-count Rust and browser harnesses using `>=` with integer `ladder_margin = 1` enforce strict improvement by at least `1` solved task and satisfy the same `⌊1 / Δ⌋` cap). Then at most `K ≤ ⌊1 / Δ⌋` promotions occur across all `T` rounds, the total number of distinct deterministic adaptive transcripts reachable across all possible realizations of `F_eval` is at most `(T + 1)^K`, and with probability at least `1 − δ` over the draw of `F_eval`, every candidate `A_t` (`1 ≤ t ≤ T`) generated during the adaptive run obeys:
 
-$$\max_{1 \le t \le T} \bigl| \hat{I}_B(A_t, F_{\mathrm{eval}}) - I_B^*(A_t) \bigr| \le \eta := \sqrt{\frac{K \ln(T + 1) + \ln(2T / \delta)}{2 n_{\mathrm{eval}}}}$$
+$$\max_{1 \le t \le T} \bigl| \hat{I}_B(A_t, F_{\mathrm{eval}}) - I_B^{\ast}(A_t) \bigr| \le \eta := \sqrt{\frac{K \ln(T + 1) + \ln(2T / \delta)}{2 n_{\mathrm{eval}}}}$$
 
 Separating Ladder suboptimality tolerance `Δ` (missed true gains smaller than `Δ`) from empirical estimation error `η`, achieving total error tolerance `ε = Δ + η` (for instance `Δ = ε / 2` so `K = O(1 / ε)` and `η = ε / 2`) requires holdout sample size:
 
-$$n_{\mathrm{eval}} = O\!\left(\frac{\ln T}{\varepsilon^3} + \frac{\ln(1 / \delta)}{\varepsilon^2}\right)$$
+$$n_{\mathrm{eval}} = O\left(\frac{\ln T}{\varepsilon^3} + \frac{\ln(1 / \delta)}{\varepsilon^2}\right)$$
 
 with **zero PRNGs and zero Differential Privacy noise**. Equivalently, when an external procedural generator supplies **single-use disjoint holdout batches** `F_1, F_2, ...` (retiring each batch permanently after one gate), each batch is fresh and non-adaptive with zero cumulative transcript leakage.
 
@@ -129,13 +129,13 @@ Link commits strictly to 100% determinism (zero random numbers, zero PRNGs) acro
 
 **Theorem 4.6 (Adversarial Determinism Minimax Obstruction).** Consider any finite two-player simultaneous-move indivisible zero-sum game `(A_1, A_2, u)` with payoff matrix `u : A_1 × A_2 → ℤ` lacking a pure-strategy Nash saddle point, so that:
 
-$$\max_{a_1 \in A_1} \min_{a_2 \in A_2} u(a_1, a_2) \;<\; v^* \;:=\; \max_{p \in \Delta(A_1)} \min_{q \in \Delta(A_2)} \mathbb{E}_{p, q}[u]$$
+$$\max_{a_1 \in A_1} \min_{a_2 \in A_2} u(a_1, a_2) \;<\; v^{\ast} \;:=\; \max_{p \in \Delta(A_1)} \min_{q \in \Delta(A_2)} \mathbb{E}_{p, q}[u]$$
 
 (For zero-sum Matching Pennies with `A_1 = A_2 = {0, 1}` and canonical zero-sum payoff `u(a_1, a_2) = +1` if `a_1 = a_2` and `-1` if `a_1 ≠ a_2`, matching `Link.GameAndPolicy`, the pure minimax value is `-1` while the mixed von Neumann value is `v^* = 0`. Under the affine `{0, 1}` win-rate rescaling `u_{01} = (u + 1) / 2`, the pure minimax value is `0` and `v^* = 1 / 2`.)
 
 1. **Strict Single-Shot and Iterated Minimax Gap.** Against a simulating adversary that knows a deterministic agent's state and transition rule, the adversary predicts every pure move `a_{1,t} ∈ A_1` before play and selects a worst-case best response `a_{2,t} ∈ argmin_{a_2} u(a_{1,t}, a_2)`. Across `T` rounds, the deterministic agent's cumulative payoff is at most `T · max_{a_1} min_{a_2} u(a_1, a_2)`, incurring strict linear regret relative to `v^*`:
 
-$$R_T^{\mathrm{det}} \ge T \cdot \Bigl( v^* - \max_{a_1 \in A_1} \min_{a_2 \in A_2} u(a_1, a_2) \Bigr) = \Omega(T)$$
+$$R_T^{\mathrm{det}} \ge T \cdot \Bigl( v^{\ast} - \max_{a_1 \in A_1} \min_{a_2 \in A_2} u(a_1, a_2) \Bigr) = \Omega(T)$$
 
 (On zero-sum `{-1, +1}` Matching Pennies, cumulative payoff is `-T` and regret is `R_T^{det} = T`, or equivalently `R_T^{det} = T / 2` under `{0, 1}` win-rate payoffs, whereas randomized multiplicative-weights strategies attain `O(√T)` external regret.)
 2. **Exact Domain Boundary of Zero-Loss Determinism vs Mixed-Commitment Gaps.** Strict determinism incurs **zero** minimax gap on:
