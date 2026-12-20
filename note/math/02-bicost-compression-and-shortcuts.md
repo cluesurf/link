@@ -28,11 +28,11 @@ $$DL_L(p) := \ell_L(\perp) + \sum_{j=1}^{r} \ell_L(e_j) \in \mathbb{N}$$
 
 **Lemma 2.1 (Global Prefix-Free Kraft Bound).** Over all finite programs `p ∈ L^*`, the induced integer code lengths satisfy:
 
-$$\sum_{p \in L^*} 2^{-DL_L(p)} \le 1$$
+$$\sum_{p \in L^{\ast}} 2^{-DL_L(p)} \le 1$$
 
 **Proof.** Let `q = 2^{-ℓ_L(⊥)} ∈ (0, 1)` and `P = Σ_{e ∈ L} 2^{-ℓ_L(e)}`. By the integer Kraft bound, `P ≤ 1 − q`. Expanding by program length `r ≥ 0` yields:
 
-$$\sum_{p \in L^*} 2^{-DL_L(p)} = \sum_{r=0}^{\infty} q \cdot P^r \le \sum_{r=0}^{\infty} q (1 - q)^r = 1$$
+$$\sum_{p \in L^{\ast}} 2^{-DL_L(p)} = \sum_{r=0}^{\infty} q \cdot P^r \le \sum_{r=0}^{\infty} q (1 - q)^r = 1$$
 
 certifying that `DL_L` defines a valid prefix-free code across all finite operator programs. QED.
 
@@ -87,18 +87,18 @@ Prefix-free integer description length connects library compression directly to 
 
 1. **Stateful Phase-Resumed Bound.** Running phase-resumed Levin search in rounds `k = 1, 2, ...` where every program `p` with `DL_L(p) ≤ k` resumes up to cumulative step limit `⌊2^{k − DL_L(p)}⌋` certifies any valid solution `p^*` within total work:
 
-$$W_{\mathrm{res}} < 2^{DL_L(p^*) + 1} \cdot t(p^*)$$
+$$W_{\mathrm{res}} < 2^{DL_L(p^{\ast}) + 1} \cdot t(p^{\ast})$$
 
 (Stateless restarts multiply the bound by at most `2`: `W_stateless < 2^{DL_L(p^*) + 2} · t(p^*)`.)
 2. **Compression Amplification.** Updating `L` to `L'` with `ΔDL = DL_L(p^*) − DL_{L'}(p^*) > 0` reduces the guaranteed Levin budget by `2^{-ΔDL}`.
 3. **Explicit Exponential Tractability Regime.** Under a hard step budget `B ∈ ℕ`, Levin enumeration is guaranteed to discover `p^*` only within the logarithmic description-length band:
 
-$$DL_L(p^*) \le \log_2\!\left(\frac{B}{t(p^*)}\right) - 1$$
+$$DL_L(p^{\ast}) \le \log_2\left(\frac{B}{t(p^{\ast})}\right) - 1$$
 
 Furthermore, changing the underlying universal reference machine shifts `DL_L` by an additive compiler constant `c_U`, scaling worst-case search work by `2^{c_U}`.
 4. **Incremental Conditional-Complexity Bridge.** Solving a deep target `p_m` with initial description length `DL_{L_0}(p_m) ≫ log_2 B` in polynomial total work strictly requires an incremental curriculum `P_1, ..., P_m` along which updating `L_{i−1} → L_i` keeps every stage inside the logarithmic tractability band with exponent `0 < c_0 < 1`:
 
-$$DL_{L_{i-1}}(p_i) \le \min\left(c_0 \log_2 B,\; \log_2\!\left(\frac{B}{t(p_i)}\right) - 1\right) \qquad \forall i \in \{1, \dots, m\}$$
+$$DL_{L_{i-1}}(p_i) \le \min\left(c_0 \log_2 B,\; \log_2\left(\frac{B}{t(p_i)}\right) - 1\right) \qquad \forall i \in \{1, \dots, m\}$$
 
 Under this bridge condition, each stage finishes strictly inside budget `B` (`W_{res,i} < min(2 · B^{c_0} · t(p_i), B)`), collapsing total cumulative discovery work from exponential `2^{DL_{L_0}(p_m)}` to polynomial `Σ_{i=1}^m O(B^{c_0} · t(p_i))`.
 

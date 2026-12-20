@@ -326,10 +326,10 @@ theorems:
 - **Search Complexity Wall:** Discovering a brand-new complex program
   from scratch costs effort exponential in its shortest description
   length. Under step budget $B_{\mathrm{steps}}$, blind search can only
-  reach a target program $p^*$ with description length
-  $\mathrm{DL}(p^*)$ and runtime $t(p^*)$ when
-  $\mathrm{DL}(p^*) \le \log_2(B_{\mathrm{steps}} / t(p^*)) - 1$, so
-  deep capabilities must be built step by step through progressive
+  reach a target program $p^{\ast}$ with description length
+  $\mathrm{DL}(p^{\ast})$ and runtime $t(p^{\ast})$ when
+  $\mathrm{DL}(p^{\ast}) \le \log_2(B_{\mathrm{steps}} / t(p^{\ast})) - 1$,
+  so deep capabilities must be built step by step through progressive
   curricula.
 - **Graph Compression Limits:** Not every graph fits into a small flat
   distance table. Directed $n$-cycles force linear dimension
