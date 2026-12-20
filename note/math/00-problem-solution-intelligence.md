@@ -39,7 +39,7 @@ with state carrier $S$, primitive action alphabet $\mathrm{Act}$, transition rel
 - **Undirected graphs are a strict special case.** Any symmetric undirected graph embeds canonically into $M$ as bidirectional transitions of equal cost, while directionality remains required in general to model irreversible actions and asymmetric costs.
 - **Admissible paths** $p : \mathrm{ActionPath}\ M\ u\ v$ compose associatively with strictly additive length and execution cost:
 
-$$\mathrm{length}(p \mathbin{+\!+} q) = \mathrm{length}(p) + \mathrm{length}(q), \qquad \mathrm{execCost}(p \mathbin{+\!+} q) = \mathrm{execCost}(p) + \mathrm{execCost}(q).$$
+$$\mathrm{length}(p \cdot q) = \mathrm{length}(p) + \mathrm{length}(q), \qquad \mathrm{execCost}(p \cdot q) = \mathrm{execCost}(p) + \mathrm{execCost}(q).$$
 
 ### Three Distinct Distances
 

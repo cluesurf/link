@@ -148,7 +148,7 @@ $C_n$ are native), and undirected graphs sit inside this definition as
 the symmetric two-way special case. Directionality is needed in general
 because real moves can be irreversible or asymmetric in cost (locking a
 door, consuming fuel, breaking a seal). Path costs add cleanly:
-$\mathrm{execCost}(p \mathbin{+\!+} q) = \mathrm{execCost}(p) + \mathrm{execCost}(q)$.
+$\mathrm{execCost}(p \cdot q) = \mathrm{execCost}(p) + \mathrm{execCost}(q)$.
 
 Link Theory separates three distances that are often mixed up. Imagine
 standing one foot from a locked door when the key sits fifty steps away
@@ -211,6 +211,26 @@ against degenerate baselines:
 | `directed_graph_subsumes_undirected_and_cycles`                | **Loops, Cycles, Undirected Maps, and Traps.** Directed graphs natively support self-loops and genuine multi-step $n$-cycles ($n \ge 2$), embed all two-way undirected graphs with reversible paths, and capture one-way traps impossible in undirected graphs.                                                                                                                                                               |
 | `experience_driven_skill_acquisition_generalizes`              | **Skill Transfer to Unseen Problems.** For every $m \ge 3$, inferring a modular shift law $\Delta = (\text{outcome} - \text{start}) \bmod m$ from a single unlabeled transition $(0 \to \Delta)$ in $\lceil \log_2 m \rceil + 1$ bits (strictly smaller than a per-state lookup table for $m \ge 4$) lifts capability on the strictly disjoint unseen family $\{1, \dots, m - 1\}$ from $0 / (m - 1)$ to $(m - 1) / (m - 1)$. |
 
+### Adaptive Realizability Theorems
+
+Six additional theorems in
+[`code/proof/Link/AdaptiveRealizability.lean`](code/proof/Link/AdaptiveRealizability.lean)
+(specified in
+[`note/math/00-adaptive-realizability.md`](note/math/00-adaptive-realizability.md)
+and implemented as the plug-and-play `AdaptiveGeneralAgent` runtime in
+[`code/base/adaptive-intelligence.ts`](code/base/adaptive-intelligence.ts))
+close the six loopholes between an abstract static definition and a
+realizable adaptive general intelligence:
+
+| Theorem                                                               | What It Proves                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machine_metered_solver_soundness_and_dl_separation`                  | **Unbypassable Metered Solver VM.** Compiles syntactic `SolverProgram` bytecode with exact `programBits` onto a fuel-metered virtual machine whose steps never exceed fuel, preserving the strict bit-size separation ($2 + \lceil \log_2 m \rceil < 2 + 2(m - 1)\lceil \log_2 m \rceil$) between a compact rule and a memorized lookup table.             |
+| `adaptive_learning_capability_strictly_beats_static_under_joint_budget` | **Honest Joint-Budget Adaptive Intelligence.** Charges every learning update and every solve step against one shared ceiling $\mathrm{learnSteps} + |F| \cdot B_{\mathrm{steps}} \le B_{\mathrm{total}}$, proving an adaptive agent paying $1$ learning step beats a frozen static agent on unseen tasks ($0 < m - 1$) inside the exact same total budget. |
+| `online_alias_split_vs_shift_reset_finite_mistake_bound`              | **Alias-Split vs Shift-Reset Online Discovery.** Separates hidden-state aliasing (`.aliasSplit`, never triggering `.shiftReset` on any stationary world) from real dynamics shifts (`.shiftReset`), and proves a tight finite mistake bound $\mathrm{mistakes} \le (R + 1) \cdot n \cdot a$ across arbitrary stream lengths experiencing $R$ shift resets.  |
+| `hierarchical_subgoal_decomposition_exponential_horizon_escape`       | **Hierarchical Subgoal Horizon Escape.** Composes non-clobbering $k$-stage subgoal chains constructively into verified end-to-end solutions on `binaryTreeProblem (k * d)` while reducing search expansions exponentially from $2^{k \cdot d} - 1$ to $k \cdot (2^d - 1)$ for all $k, d \ge 2$.                                                           |
+| `bounded_skill_eviction_prevents_lifelong_capacity_lockup`            | **Bounded Lifelong Skill Eviction and Hysteresis.** Inside a fixed description-length ceiling $B_{\mathrm{dl}} = C \cdot \lceil \log_2 m \rceil + 1$, append-only skill libraries lock up at $0 / (m - 1)$ on new regimes, LRU eviction recovers $(m - 1) / (m - 1)$ within the exact same cap, and dwell hysteresis blocks one-step noise thrashing.      |
+| `anytime_monotone_planner_and_safe_exploration_viability`             | **Anytime Monotone Planning and Safe Exploration.** Proves every anytime incumbent stays valid with monotonically non-increasing execution cost $\mathrm{cost}(t + 1) \le \mathrm{cost}(t)$ at every step, while a viability guard avoids absorbing irreversible traps that permanently strand unguarded explorers.                                            |
+
 ## Minimal Base Architecture
 
 The full working engine (**Base v2** through **Base v4**) reduces
@@ -240,13 +260,20 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span eight
+Built directly on this minimal base, the runtime engines span nine
 focused modules:
 
 - **Foundation Ontology (`code/base/intelligence-foundation.ts`):**
   Pure-discrete mirror of the nine foundation theorems above (`Problem`,
   `Solution`, `ResourceBudget`, `BoundedSolver`, `SpaceCompression`,
   interactive policies, and state-delta learners).
+- **Adaptive General Agent (`code/base/adaptive-intelligence.ts`):**
+  Plug-and-play `AdaptiveGeneralAgent` runtime combining the fuel-metered
+  program VM, joint-budget tracking, online alias-split vs shift-reset
+  world-model discovery with exact quotient edge re-projection,
+  hierarchical subgoal chaining, fixed-capacity LRU skill distillation
+  with dwell hysteresis, anytime monotone planning, and explicit
+  safety-shield trap avoidance.
 - **Interactive Discovery (`code/agent/`, `code/search/`,
   `code/abstract/`):** Branching feedback planning under partial sight,
   deciding when a recurring move chain is used often enough to save as a
@@ -311,17 +338,17 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`17` Lean modules, `94` headline theorems, `19` kernel-pinned
+proofs (`18` Lean modules, `100` headline theorems, `19` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
-and `23` deterministic TypeScript verification suites. Full theorem
+and `24` deterministic TypeScript verification suites. Full theorem
 ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 94 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 100 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 23 deterministic TypeScript verification suites and negative-control mutants
+# Run all 24 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
 # Run discrete-purity, model-table synchronization, and closure-ledger gates

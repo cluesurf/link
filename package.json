@@ -28,6 +28,10 @@
       "types": "./host/code/base/intelligence-foundation.d.ts",
       "import": "./host/code/base/intelligence-foundation.js"
     },
+    "./adaptive-intelligence": {
+      "types": "./host/code/base/adaptive-intelligence.d.ts",
+      "import": "./host/code/base/adaptive-intelligence.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
