@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 85 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 94 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).

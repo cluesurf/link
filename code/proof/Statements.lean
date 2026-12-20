@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 85 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 16 theorem-bearing library modules.
+Referee-auditable manifest referencing all 94 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 17 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -535,7 +535,7 @@ private def pinnedTypeChecks : List Unit := [
         (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3))))
 ]
 
-/-- Total headline theorem manifest across all 17 Link modules (91 headline theorems). -/
+/-- Total headline theorem manifest across all 17 Link modules (94 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,

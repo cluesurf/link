@@ -247,8 +247,8 @@ focused modules:
   Pure-discrete mirror of the nine foundation theorems above (`Problem`,
   `Solution`, `ResourceBudget`, `BoundedSolver`, `SpaceCompression`,
   interactive policies, and state-delta learners).
-- **Interactive Discovery (`code/game/`, `code/search/`,
-  `code/learn/`):** Branching feedback planning under partial sight,
+- **Interactive Discovery (`code/agent/`, `code/search/`,
+  `code/abstract/`):** Branching feedback planning under partial sight,
   deciding when a recurring move chain is used often enough to save as a
   shortcut (online ski-rental caching), rewriting equivalent move
   sequences, and grouping states that behave identically across all
@@ -257,20 +257,20 @@ focused modules:
   graph-rewriting rules, parallel causal trace compression, and exact
   provenance tracking showing which earlier rules produced each derived
   fact in multi-object worlds.
-- **Active Probing and Conservation Invariants (`code/psr/`):** Minimax
+- **Active Probing and Conservation Invariants (`code/model/`):** Minimax
   probe selection that splits hidden worlds cleanly and exact integer
   conservation laws that rule out unreachable goals immediately.
-- **Integer Distance Estimation (`code/metric/`):** Pure-integer
+- **Integer Distance Estimation (`code/guide/`, `code/metric/`):** Pure-integer
   min-plus distance networks and cyclic wrap-around coordinates that
   never inflate estimated step counts.
-- **Self-Directed Exploration (`code/discover/`):** Multi-scale search
-  scheduling, lazy rule unpacking, and complexity-penalized scoring that
-  prevents runaway bloat.
+- **Self-Directed Exploration (`code/discover/`, `code/evolve/`,
+  `code/recurse/`):** Multi-scale search scheduling, lazy rule unpacking,
+  and complexity-penalized scoring that prevents runaway bloat.
 - **Raw Sensory Grounding (`code/sense/`, `code/rust/`):** Converts raw
   integer streams (pixels, audio, telemetry) into discrete world maps
   with lossless integer wavelets and causal delay estimation, requiring
   zero floating-point neural weights.
-- **Visual Explorers and GPU Acceleration (`view/`, `code/gpu/`):**
+- **Visual Explorers and GPU Acceleration (`view/`, `code/rust/src/shaders.rs`):**
   Standalone browser explorers (`view/problem-space-explorer.html`,
   `view/discovery-lab.html`, `view/link-webgpu-sim.html`) and exact
   `u32` WebGPU compute shaders for deterministic parallel search.
@@ -293,11 +293,13 @@ theorems:
   deep capabilities must be built step by step through progressive
   curricula.
 - **Graph Compression Limits:** Not every graph fits into a small flat
-  distance table. Cycles require wrap-around coordinates, and highly
-  tangled graphs with no short 4-step loops (expander and $C_4$-free
-  graphs) mathematically resist compact coordinate embeddings, hitting
-  an $\Omega(\sqrt{n} / \log n)$ distortion lower bound (Matoušek,
-  proved in `Link.TropicalUniversality`).
+  distance table. Directed $n$-cycles force linear dimension
+  $n \le k \cdot \lfloor \beta / \alpha \rfloor$ in flat coordinates
+  unless wrap-around modular coordinates are used (proved in
+  `Link.TropicalUniversality`), and in the broader metric-embedding
+  literature highly tangled graphs without short 4-step loops (expander
+  and $C_4$-free graphs) hit Matoušek's $\Omega(\sqrt{n} / \log n)$
+  distortion lower bound.
 - **Whole-Number Scaling:** With exact integer step costs, you cannot
   shrink a step of size $1$ without collapsing it to $0$, so scaling
   uses exact integer ratios rather than floating-point decimals.
@@ -309,7 +311,7 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`17` models, `94` headline theorems, `19` kernel-pinned
+proofs (`17` Lean modules, `94` headline theorems, `19` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
 and `23` deterministic TypeScript verification suites. Full theorem
 ledger:
@@ -320,7 +322,7 @@ ledger:
 lake --dir code/proof build
 
 # Run all 23 deterministic TypeScript verification suites and negative-control mutants
-pnpm check:verify
+pnpm verify
 
 # Run discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:layers
@@ -330,4 +332,4 @@ pnpm check:ledger
 
 ## License
 
-MIT. See [`license`](license).
+MIT. See [`LICENSE`](LICENSE).

@@ -215,7 +215,7 @@ function verifyTheorem3BlindVsCompressedTree(): void {
     { maxSteps: 100n, maxMemory: 100n, maxDescriptionBits: 8n },
     cyclicUnreachable,
   )
-  assert(!cyclicEval.solved && cyclicEval.discoverySteps === 4n, 'Cycle-safe BFS must terminate in 4 visited states')
+  assert(!cyclicEval.solved && cyclicEval.discoverySteps === 4n && cyclicEval.peakMemory === 4n, 'Cycle-safe BFS must terminate in 4 visited states with peakMemory=4')
 }
 
 function verifyTheorem4CoherenceVsIntelligence(): void {
@@ -277,6 +277,7 @@ function verifyTheorem5DynamicMapRevision(): void {
     desired: (s) => s,
   }
   const traceSolved = reviseMapAndPlan(alreadySolved, 4, 0)
+  assert(!hasProblemGap(alreadySolved), 'Already-solved problem must have HasGap = false')
   assert(traceSolved.actions.length === 0 && traceSolved.discoverySteps === 0n, 'Already-solved must return []')
 }
 
@@ -440,6 +441,19 @@ function verifyInputValidationAndEdgeGuards(): void {
     () => evaluateSolverOnProblem(createQuotientCompressedTreeSolver(), { ...validBudget, maxSteps: -1n }, validProb),
     'negative maxSteps',
   )
+  assertThrows(
+    () => evaluateSolverOnProblem(createQuotientCompressedTreeSolver(), { ...validBudget, maxMemory: -1n }, validProb),
+    'negative maxMemory',
+  )
+  assertThrows(
+    () =>
+      evaluateSolverOnProblem(
+        createQuotientCompressedTreeSolver(),
+        { ...validBudget, maxDescriptionBits: -1n },
+        validProb,
+      ),
+    'negative maxDescriptionBits',
+  )
 
   // Negative descriptionBits / discoverySteps / peakMemory cheating rejection
   assertThrows(
@@ -467,6 +481,29 @@ function verifyInputValidationAndEdgeGuards(): void {
         validProb,
       ),
     'negative discoverySteps',
+  )
+  assertThrows(
+    () =>
+      evaluateSolverOnProblem(
+        {
+          name: 'cheat_neg_mem',
+          descriptionBits: 1n,
+          solve: () => ({ actions: [], discoverySteps: 0n, peakMemory: -1n }),
+        },
+        validBudget,
+        validProb,
+      ),
+    'negative peakMemory',
+  )
+
+  // Asymmetric undirected adjacency map rejection & bitshift cap guard
+  assertThrows(
+    () => embedUndirectedGraph(new Map([['A', new Set(['B'])], ['B', new Set()]])),
+    'asymmetric undirected map',
+  )
+  assertThrows(
+    () => findUnrepresentableBooleanTable(31, 0, () => []),
+    'tableBits > 24 overflow guard',
   )
 
   // Negative edge cost rejection

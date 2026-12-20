@@ -364,8 +364,8 @@ export function findUnrepresentableBooleanTable(
   maxDescriptionBits: number,
   decode: (programBits: readonly boolean[]) => readonly boolean[],
 ): boolean[] {
-  if (!Number.isInteger(tableBits) || tableBits < 1) {
-    throw new RangeError(`tableBits must be an integer >= 1 (got ${tableBits})`)
+  if (!Number.isInteger(tableBits) || tableBits < 1 || tableBits > 24) {
+    throw new RangeError(`tableBits must be an integer in [1, 24] (got ${tableBits})`)
   }
   if (!Number.isInteger(maxDescriptionBits) || maxDescriptionBits < 0 || maxDescriptionBits >= tableBits) {
     throw new RangeError(
@@ -559,9 +559,9 @@ export function createBlindBfsTreeSolver(maxExpansions?: bigint): BoundedSolver<
             queue.push({ state: nextState, path: [...current.path, action] })
           }
         }
-        const frontier = BigInt(queue.length - head)
-        if (frontier > peakMemory) {
-          peakMemory = frontier
+        const liveMemory = BigInt(visited.size)
+        if (liveMemory > peakMemory) {
+          peakMemory = liveMemory
         }
       }
       return { actions: [], discoverySteps: expansions, peakMemory }
@@ -889,6 +889,13 @@ export function buildLoopedCycleGraph(cycleLength: bigint): DetActionGraph<bigin
 export function embedUndirectedGraph<S>(
   edges: ReadonlyMap<S, ReadonlySet<S>>,
 ): DetActionGraph<S, S> {
+  for (const [u, neighbors] of edges) {
+    for (const v of neighbors) {
+      if (!edges.get(v)?.has(u)) {
+        throw new RangeError('Undirected adjacency map must be symmetric: missing reverse edge')
+      }
+    }
+  }
   return {
     next: (u, target) => (edges.get(u)?.has(target) ? target : undefined),
     cost: () => 1n,

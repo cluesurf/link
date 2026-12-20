@@ -984,6 +984,18 @@ private theorem lift_depthChainPath_length (n : Nat) :
     show 1 + r = r + 1
     omega
 
+/-- Real executing FIFO BFS solver returning `(actionPath, expandedCount)` directly from the queue. -/
+def bfsSearch (P : DetProblem Nat Bool) : Nat → List (Nat × List Bool) → Nat → List Bool × Nat
+  | 0, _, expanded => ([], expanded)
+  | _ + 1, [], expanded => ([], expanded)
+  | fuel + 1, (s, revPath) :: rest, expanded =>
+    if P.desired s then (revPath.reverse, expanded)
+    else
+      let children :=
+        (match P.graph.next s false with | some c => [(c, false :: revPath)] | none => []) ++
+        (match P.graph.next s true with | some c => [(c, true :: revPath)] | none => [])
+      bfsSearch P fuel (rest ++ children) (expanded + 1)
+
 /-- Real executing FIFO BFS expansion counter on a deterministic binary-action problem. -/
 def bfsRun (P : DetProblem Nat Bool) : Nat → List Nat → Nat → Nat
   | 0, _, expanded => expanded
@@ -995,6 +1007,80 @@ def bfsRun (P : DetProblem Nat Bool) : Nat → List Nat → Nat → Nat
         (match P.graph.next s false with | some c => [c] | none => []) ++
         (match P.graph.next s true with | some c => [c] | none => [])
       bfsRun P fuel (rest ++ children) (expanded + 1)
+
+private theorem bfsSearch_snd_eq_bfsRun (P : DetProblem Nat Bool) :
+    ∀ (fuel : Nat) (q : List (Nat × List Bool)) (expanded : Nat),
+      (bfsSearch P fuel q expanded).2 = bfsRun P fuel (q.map Prod.fst) expanded
+  | 0, _, _ => rfl
+  | _ + 1, [], _ => rfl
+  | fuel + 1, (s, revPath) :: rest, expanded => by
+    rw [bfsSearch, List.map_cons, bfsRun]
+    cases hDes : P.desired s with
+    | true => simp
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [bfsSearch_snd_eq_bfsRun P fuel _ (expanded + 1)]
+      congr 1
+      rw [List.map_append, List.map_append]
+      cases P.graph.next s false <;> cases P.graph.next s true <;> rfl
+
+private theorem bfsSearch_exhausts_front (k : Nat) :
+    ∀ (fuel : Nat) (front back : List (Nat × List Bool)) (expanded : Nat),
+      fuel ≤ front.length →
+      (∀ x ∈ front, x.1 < 2 ^ k) →
+      bfsSearch (binaryTreeProblem k) fuel (front ++ back) expanded = ([], expanded + fuel)
+  | 0, _, _, expanded, _, _ => by simp [bfsSearch]
+  | f + 1, [], _, _, hLe, _ => by simp at hLe
+  | f + 1, (s, revPath) :: tl, back, expanded, hLe, hAll => by
+    have hLt : s < 2 ^ k := hAll (s, revPath) (by simp)
+    have hDes : (binaryTreeProblem k).desired s = false := by
+      simp only [binaryTreeProblem, decide_eq_false_iff_not]
+      omega
+    rw [List.cons_append, bfsSearch]
+    simp only [hDes, Bool.false_eq_true, ↓reduceIte]
+    rw [List.append_assoc]
+    have hRec := bfsSearch_exhausts_front k f tl
+      (back ++ ((match (binaryTreeProblem k).graph.next s false with | some c => [(c, false :: revPath)] | none => []) ++
+                (match (binaryTreeProblem k).graph.next s true with | some c => [(c, true :: revPath)] | none => [])))
+      (expanded + 1) (by simp at hLe; omega) (fun x hx => hAll x (by simp [hx]))
+    rw [hRec]
+    congr 1
+    omega
+
+private theorem bfsSearch_pop_layer_states (k : Nat) :
+    ∀ (front back : List (Nat × List Bool)) (fuel expanded : Nat),
+      front.length ≤ fuel →
+      (∀ x ∈ front, x.1 < 2 ^ k) →
+      ∃ nextFront : List (Nat × List Bool),
+        nextFront.map Prod.fst = (front.map Prod.fst).flatMap (fun s => [2 * s, 2 * s + 1]) ∧
+        bfsSearch (binaryTreeProblem k) fuel (front ++ back) expanded =
+          bfsSearch (binaryTreeProblem k) (fuel - front.length) (back ++ nextFront) (expanded + front.length)
+  | [], back, fuel, expanded, _, _ =>
+    ⟨[], rfl, by simp⟩
+  | (s, revPath) :: tl, back, fuel, expanded, hFuel, hAll => by
+    cases fuel with
+    | zero => simp at hFuel
+    | succ f =>
+      have hLt : s < 2 ^ k := hAll (s, revPath) (by simp)
+      have hDes : (binaryTreeProblem k).desired s = false := by
+        simp only [binaryTreeProblem, decide_eq_false_iff_not]
+        omega
+      let kids : List (Nat × List Bool) := [(2 * s, false :: revPath), (2 * s + 1, true :: revPath)]
+      have hKidsEq :
+          ((match (binaryTreeProblem k).graph.next s false with | some c => [(c, false :: revPath)] | none => []) ++
+           (match (binaryTreeProblem k).graph.next s true with | some c => [(c, true :: revPath)] | none => [])) = kids := rfl
+      obtain ⟨restKids, hRestMap, hRec⟩ :=
+        bfsSearch_pop_layer_states k tl (back ++ kids) f (expanded + 1)
+          (by simp at hFuel; omega) (fun x hx => hAll x (by simp [hx]))
+      refine ⟨kids ++ restKids, ?_, ?_⟩
+      · simp only [kids, hRestMap, List.map_cons, List.flatMap_cons,
+                   List.cons_append, List.nil_append]
+      · rw [List.cons_append, bfsSearch]
+        simp only [hDes, Bool.false_eq_true, ↓reduceIte, hKidsEq, List.append_assoc]
+        rw [hRec]
+        have hF : f - tl.length = f + 1 - ((s, revPath) :: tl).length := by simp
+        have hE : expanded + 1 + tl.length = expanded + ((s, revPath) :: tl).length := by simp; omega
+        simp only [hF, hE, List.append_assoc]
 
 private def treeChildren (s : Nat) : List Nat := [2 * s, 2 * s + 1]
 
@@ -1175,12 +1261,84 @@ private theorem execActions_binaryTree_left (n s : Nat) :
     congr 1
     rw [Nat.pow_succ, Nat.mul_comm (2 ^ m) 2, ← Nat.mul_assoc, Nat.mul_comm s 2]
 
-/-- Executing blind FIFO BFS solver (uniform in `P`, measures actual `bfsRun` expansions). -/
+private theorem bfsSearch_layer_states (k : Nat) :
+    ∀ (d fuel expanded : Nat),
+      d ≤ k →
+      2 ^ d - 1 ≤ fuel →
+      ∃ q : List (Nat × List Bool),
+        q.map Prod.fst = treeLayer d ∧
+        bfsSearch (binaryTreeProblem k) fuel [(1, [])] expanded =
+          bfsSearch (binaryTreeProblem k) (fuel - (2 ^ d - 1)) q (expanded + (2 ^ d - 1))
+  | 0, fuel, expanded, _, _ =>
+    ⟨[(1, [])], by decide, by simp⟩
+  | d + 1, fuel, expanded, hLe, hFuel => by
+    have hPosD : 1 ≤ 2 ^ d := pow2_pos d
+    have hPowSucc : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by rw [Nat.pow_succ, Nat.mul_two]
+    obtain ⟨qD, hMapD, hPrev⟩ := bfsSearch_layer_states k d fuel expanded (by omega) (by omega)
+    have hLenD : qD.length = 2 ^ d := by
+      have := congrArg List.length hMapD
+      rw [List.length_map, treeLayer_length] at this
+      exact this
+    have hAllLt : ∀ x ∈ qD, x.1 < 2 ^ k := by
+      intro x hx
+      have hMem : x.1 ∈ treeLayer d := hMapD ▸ List.mem_map.2 ⟨x, hx, rfl⟩
+      exact treeLayer_lt (by omega : d < k) x.1 hMem
+    obtain ⟨qNext, hNextMap, hStep⟩ :=
+      bfsSearch_pop_layer_states k qD [] (fuel - (2 ^ d - 1)) (expanded + (2 ^ d - 1))
+        (by rw [hLenD]; omega) hAllLt
+    refine ⟨qNext, ?_, ?_⟩
+    · rw [hNextMap, hMapD]
+      exact treeLayer_flatMap d
+    · rw [hPrev]
+      simp only [List.append_nil, List.nil_append, hLenD] at hStep
+      rw [hStep]
+      have hF : fuel - (2 ^ d - 1) - 2 ^ d = fuel - (2 ^ (d + 1) - 1) := by omega
+      have hE : expanded + (2 ^ d - 1) + 2 ^ d = expanded + (2 ^ (d + 1) - 1) := by omega
+      rw [hF, hE]
+
+/-- Whenever `fuel < 2^k`, executing FIFO BFS exhausts fuel before popping any depth-`k` goal and returns `[]`. -/
+theorem bfsSearch_empty_when_fuel_lt_pow2 (k fuel : Nat) (hLt : fuel < 2 ^ k) :
+    bfsSearch (binaryTreeProblem k) fuel [(1, [])] 0 = ([], fuel) := by
+  have hAux : ∀ (d : Nat), d ≤ k → fuel ≤ 2 ^ d - 1 →
+      bfsSearch (binaryTreeProblem k) fuel [(1, [])] 0 = ([], fuel) := by
+    intro d
+    induction d with
+    | zero =>
+      intro _ hF
+      have h0 : fuel = 0 := by omega
+      subst h0; rfl
+    | succ m ih =>
+      intro hLe hF
+      have hPosM : 1 ≤ 2 ^ m := pow2_pos m
+      have hPowSucc : 2 ^ (m + 1) = 2 ^ m + 2 ^ m := by rw [Nat.pow_succ, Nat.mul_two]
+      match Nat.decLe fuel (2 ^ m - 1) with
+      | isTrue hSmall => exact ih (by omega) hSmall
+      | isFalse hBig =>
+        obtain ⟨qM, hMapM, hReach⟩ := bfsSearch_layer_states k m fuel 0 (by omega) (by omega)
+        have hLenM : qM.length = 2 ^ m := by
+          have := congrArg List.length hMapM
+          rw [List.length_map, treeLayer_length] at this
+          exact this
+        have hAllLt : ∀ x ∈ qM, x.1 < 2 ^ k := by
+          intro x hx
+          have hMem : x.1 ∈ treeLayer m := hMapM ▸ List.mem_map.2 ⟨x, hx, rfl⟩
+          exact treeLayer_lt (by omega : m < k) x.1 hMem
+        rw [hReach]
+        have hEx := bfsSearch_exhausts_front k (fuel - (2 ^ m - 1)) qM [] (0 + (2 ^ m - 1))
+          (by rw [hLenM]; omega) hAllLt
+        simp only [List.append_nil] at hEx
+        rw [hEx]
+        congr 1
+        omega
+  exact hAux k (Nat.le_refl k) (by omega)
+
+/-- Executing blind FIFO BFS solver (uniform in `P`; `solve`, `discoverySteps`, and `peakMemory`
+    all derive directly from `bfsSearch`, with zero delegation to `quotientWalk`). -/
 def blindTreeSolver (fuel : Nat) : BoundedSolver Nat Bool where
   descriptionBits := 4
-  solve P := (quotientWalk P fuel P.current).1
-  discoverySteps P := bfsRun P fuel [P.current] 0
-  peakMemory P := bfsRun P fuel [P.current] 0 + 1
+  solve P := (bfsSearch P fuel [(P.current, [])] 0).1
+  discoverySteps P := (bfsSearch P fuel [(P.current, [])] 0).2
+  peakMemory P := (bfsSearch P fuel [(P.current, [])] 0).2 + 1
 
 /-- Uniform quotient-compressed solver (takes NO `k` parameter, constant `descriptionBits := 4`,
     and measures its actual executed `quotientWalk` step count). -/
@@ -1207,12 +1365,14 @@ private theorem exp_gt_linear_for_ge5 (k : Nat) (hk : 5 ≤ k) : k < 2 ^ k - 1 :
 
 /-- **Theorem 3 (`blind_traversal_exponential_vs_compressed_linear`)**:
     For every depth `k ≥ 5` and sufficient search fuel (`2^k ≤ fuel`):
-    1. Executing FIFO BFS (`bfsRun`) on `binaryTreeProblem k` expands exactly `2^k - 1` states,
-       exceeding budget `B = (k, k + 1, 8)` so `blindTreeSolver` scores `0 / 1`.
-    2. The uniform quotient-compressed solver (`compressedTreeSolver`, zero `k` baked in,
+    1. Executing FIFO BFS (`bfsSearch`) on `binaryTreeProblem k` expands exactly `2^k - 1` states.
+    2. For **EVERY** fuel setting `fuel' : Nat` (whether `fuel' < 2^k` where BFS returns `[]` and
+       fails `desired`, or `2^k ≤ fuel'` where BFS exceeds `B_steps = k`), `blindTreeSolver fuel'`
+       fails budget `B = (k, k + 1, 8)`.
+    3. The uniform quotient-compressed solver (`compressedTreeSolver`, zero `k` baked in,
        constant `descriptionBits = 4`) executes exactly `k` steps and solves `binaryTreeProblem k`
-       within `B = (k, k + 1, 8)` (`1 / 1`).
-    3. The `SpaceCompression` morphism `binaryTreeCompression k` constructively lifts the
+       within `B = (k, k + 1, 8)`.
+    4. The `SpaceCompression` morphism `binaryTreeCompression k` constructively lifts the
        `k`-step depth-chain solution into a concrete `k`-step `Solution` on the tree. -/
 theorem blind_traversal_exponential_vs_compressed_linear (k fuel : Nat)
     (hk : 5 ≤ k) (hFuel : 2 ^ k ≤ fuel) :
@@ -1221,13 +1381,14 @@ theorem blind_traversal_exponential_vs_compressed_linear (k fuel : Nat)
     (blindTreeSolver fuel).discoverySteps P = 2 ^ k - 1 ∧
     (compressedTreeSolver fuel).discoverySteps P = k ∧
     k < 2 ^ k - 1 ∧
-    ¬ SolvesWithinBudget (blindTreeSolver fuel) B P ∧
+    (∀ fuel' : Nat, ¬ SolvesWithinBudget (blindTreeSolver fuel') B P) ∧
     SolvesWithinBudget (compressedTreeSolver fuel) B P ∧
     (liftAbstractSolution (binaryTreeCompression k)
       (by show Nat.log2 1 = 0; decide) (depthChainSolution k)).path.length = k := by
   dsimp only
-  have hBfs : bfsRun (binaryTreeProblem k) fuel [1] 0 = 2 ^ k - 1 :=
-    bfsRun_binaryTree_exact k fuel hFuel
+  have hBfs : (bfsSearch (binaryTreeProblem k) fuel [(1, [])] 0).2 = 2 ^ k - 1 := by
+    rw [bfsSearch_snd_eq_bfsRun]
+    exact bfsRun_binaryTree_exact k fuel hFuel
   have hFk : k ≤ fuel := by
     have hExp := exp_gt_linear_for_ge5 k hk
     omega
@@ -1240,10 +1401,26 @@ theorem blind_traversal_exponential_vs_compressed_linear (k fuel : Nat)
   · exact hBfs
   · show (quotientWalk (binaryTreeProblem k) fuel 1).2 = k
     rw [hWalk]
-  · intro hSol
-    have hStep : bfsRun (binaryTreeProblem k) fuel [1] 0 ≤ k := hSol.2.1
-    rw [hBfs] at hStep
-    omega
+  · intro fuel' hSol
+    match Nat.decLt fuel' (2 ^ k) with
+    | isTrue hSmall =>
+      rcases hSol with ⟨_, _, _, t, hExec, hGoal⟩
+      have hEmpty := bfsSearch_empty_when_fuel_lt_pow2 k fuel' hSmall
+      show False
+      have hExec' : execActions binaryTreeGraph 1 (bfsSearch (binaryTreeProblem k) fuel' [(1, [])] 0).1 = some t := hExec
+      rw [hEmpty] at hExec'
+      simp only [execActions] at hExec'
+      injection hExec' with ht
+      subst ht
+      simp only [binaryTreeProblem, decide_eq_true_eq] at hGoal
+      omega
+    | isFalse hBig =>
+      have hGe : 2 ^ k ≤ fuel' := by omega
+      have hStep : (bfsSearch (binaryTreeProblem k) fuel' [(1, [])] 0).2 ≤ k := hSol.2.1
+      rw [bfsSearch_snd_eq_bfsRun] at hStep
+      simp only [List.map_cons, List.map_nil] at hStep
+      rw [bfsRun_binaryTree_exact k fuel' hGe] at hStep
+      omega
   · refine ⟨by show 4 ≤ 8; decide, ?_, ?_, 2 ^ k, ?_, ?_⟩
     · show (quotientWalk (binaryTreeProblem k) fuel 1).2 ≤ k
       rw [hWalk]; exact Nat.le_refl k
@@ -1403,19 +1580,6 @@ theorem coherence_ascent_without_problem_zero_intelligence :
 /-!
 ## 6. Theorem 5: Stateful Internal-Map Revision Recovers Across Shifted World Regimes
 -/
-
-/-- 2-regime shifted environment: regime `false` wires action `false` to goal `true`;
-    regime `true` flips the wiring so action `true` reaches goal `true`. -/
-def shiftedWorldGraph (regime : Bool) : DetGraph Bool Bool where
-  next s a :=
-    if s then some true
-    else some (a == regime)
-  cost _ _ := 1
-
-def shiftedWorldProblem (regime : Bool) : DetProblem Bool Bool where
-  graph := shiftedWorldGraph regime
-  current := false
-  desired s := s
 
 /-- Parameterized `m`-regime shifted world: in regime `r : Fin m`, action `r` moves `false -> true`. -/
 def shiftedWorldGraphN (m : Nat) (regime : Fin m) : DetGraph Bool (Fin m) where
