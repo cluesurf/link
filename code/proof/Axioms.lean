@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 85 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 94 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -20,6 +20,17 @@ set_option autoImplicit false
 #print axioms Link.admissible_heuristic_lower_bound
 #print axioms Link.three_distance_strict_separation
 #print axioms Link.astar_consistent_optimal
+
+-- Link.IntelligenceFoundation (9)
+#print axioms Link.problem_solution_isomorphism_invariance
+#print axioms Link.lookup_table_dl_obstruction_vs_compact_solver
+#print axioms Link.blind_traversal_exponential_vs_compressed_linear
+#print axioms Link.coherence_ascent_without_problem_zero_intelligence
+#print axioms Link.dynamic_space_reconstruction_recovers_after_shift
+#print axioms Link.quotient_macro_lift_soundness_and_monotone_budget
+#print axioms Link.interactive_feedback_policy_strictly_stronger_than_open_loop
+#print axioms Link.directed_graph_subsumes_undirected_and_cycles
+#print axioms Link.experience_driven_skill_acquisition_generalizes
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -142,6 +153,15 @@ open Lean in
     ``Link.admissible_heuristic_lower_bound,
     ``Link.three_distance_strict_separation,
     ``Link.astar_consistent_optimal,
+    ``Link.problem_solution_isomorphism_invariance,
+    ``Link.lookup_table_dl_obstruction_vs_compact_solver,
+    ``Link.blind_traversal_exponential_vs_compressed_linear,
+    ``Link.coherence_ascent_without_problem_zero_intelligence,
+    ``Link.dynamic_space_reconstruction_recovers_after_shift,
+    ``Link.quotient_macro_lift_soundness_and_monotone_budget,
+    ``Link.interactive_feedback_policy_strictly_stronger_than_open_loop,
+    ``Link.directed_graph_subsumes_undirected_and_cycles,
+    ``Link.experience_driven_skill_acquisition_generalizes,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,

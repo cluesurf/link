@@ -10,8 +10,8 @@ out/
 *.log
 tmp/*
 !tmp/.gitkeep
-node_modules/
-code/proof/.lake/
+node_modules
+code/proof/.lake
 code/rust/target/
 target/
 .env

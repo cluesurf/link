@@ -1,215 +1,335 @@
 <br/>
 <br/>
-<br/>
-<br/>
-<br/>
-<br/>
-<br/>
+
+<p align='center'>
+  <a href='https://clue.surf/link'><img src='https://github.com/cluesurf/link/blob/make/view/link-emblem-net.png?raw=true' alt='Link Theory emblem: a geometric net with blue start nodes, emerald goal nodes, and highlighted paths between them' height='220'/></a>
+</p>
+
+<h3 align='center'>Link Theory</h3>
+<p align='center'>
+  A general formal model of intelligence
+</p>
+<p align='center'>
+  <b>A strictly discrete, 100% deterministic model of intelligence as solving problems under strict step, memory, and program-size limits.</b>
+</p>
+<p align='center'>
+  <a href='#the-idea-in-plain-terms'>How It Works</a> ·
+  <a href='#five-stage-mental-ladder'>Mental Ladder</a> ·
+  <a href='#the-formal-model'>Formal Model</a> ·
+  <a href='#foundation-theorems'>Theorems</a> ·
+  <a href='#minimal-base-architecture'>Architecture</a> ·
+  <a href='#scope-and-hard-walls'>Hard Walls</a> ·
+  <a href='#verification-and-reproduction'>Verify</a>
+</p>
+
 <br/>
 
 <p align='center'>
-  <a href='https://clue.surf/link'><img src='https://github.com/cluesurf/link/blob/make/view/link-emblem.png?raw=true' alt='Link intelligence architecture' height='256'/></a>
+  <img src='https://github.com/cluesurf/link/blob/make/view/link-architecture.png?raw=true' alt='Link Theory architecture: Problem as gap between Start and Goal, Solution as valid path, Intelligence as compressed traversal under strict step, memory, and program-size limits, measured through a sealed test gate on three separate axes' width='100%'/>
 </p>
 
-<h3 align='center'>link</h3>
+## The Idea in Plain Terms
+
+Think of the simplest possible example of a problem. You are standing
+here, and you want to be over there. The problem is simply the fact that
+you are not yet in the final position. Many routes can get you from here
+to there, and some routes cost far less effort than others.
+
+Link Theory turns that plain picture into a formal mathematical system
+without assuming human language, neural networks, biological tissue, or
+conscious feeling.
+
+A **problem** is a gap between your current state $s_0$ and a desired
+goal region $G$ inside a directed map of allowed moves. When you are
+already inside $G$, the gap is zero and there is no problem left to
+solve. A **solution** is a valid sequence of allowed moves that carries
+you from $s_0$ into $G$ (or, when you cannot see the exact state, a
+branching if-then plan that acts, checks what came back, and chooses the
+next move accordingly).
+
+Bare graph traversal is not intelligence. Blind search traverses graphs
+too, and an exponentially large lookup table can answer memorized
+queries in one step. What separates intelligence from brute force and
+memorization is solving problems under tight, simultaneous integer
+resource limits
+$B = (B_{\mathrm{steps}}, B_{\mathrm{mem}}, B_{\mathrm{dl}})$ on
+discovery steps, peak working memory, and program size (description
+length $B_{\mathrm{dl}}$). A lookup table blows past the program-size
+limit $B_{\mathrm{dl}}$. Blind search blows past the step and memory
+limits $B_{\mathrm{steps}}$ and $B_{\mathrm{mem}}$.
+
+It also helps to separate **snapshot intelligence** from **adaptive
+general intelligence**:
+
+- **Snapshot intelligence** ($I_B$) measures what a solver can actually
+  solve _right now_, at a fixed point in time, from where it stands
+  today across a family of problems under budget $B$.
+- **Adaptive general intelligence** is a stronger dynamic capability:
+  revising its own compressed map when the world shifts and extracting
+  reusable rules from experience so its snapshot capability climbs on
+  new problems it has never seen before.
+
+Real environments rarely hand a solver a clean, permanent graph up
+front. Link Theory models how a bounded solver builds, compresses, and
+updates its own effective map as the world changes: grouping equivalent
+states together (`Merge`), splitting hidden differences on the first
+surprise (`Split`), saving recurring move chains as reusable shortcuts
+(`Compose`), and replacing costly paths with proven cheaper ones
+(`Equate`).
+
+Finally, Link Theory keeps three things strictly separate:
+**problem-solving capability** ($I_B$), **internal stability or
+coherence** (a system can settle into a neat, self-consistent state
+without solving any outside problem), and **conscious feeling**. Every
+base proof and verifier uses zero randomness, zero floating-point
+rounding, and zero wall-clock timers so every score is exact and
+reproducible on any machine.
+
+## Five-Stage Mental Ladder
+
+You can build the complete mental picture of Link Theory in five clean
+stages, starting from a simple network of nodes and links and climbing
+up to a self-updating general solver.
+
 <p align='center'>
-  Exploring a general model of intelligence
+  <img src='https://github.com/cluesurf/link/blob/make/view/link-mental-ladder.png?raw=true' alt='Five-stage mental ladder of Link Theory climbing from highlighted nodes and links to budgets and compression, partial visibility branching trees, shifting worlds and map revision, and general skill transfer' width='100%'/>
 </p>
-<br/>
-<br/>
-<br/>
 
-Link explores a strictly discrete, 100% deterministic, substrate-independent
-formal model of general intelligence defined as resource-bounded
-problem-solving capability. The verified base (`code/base/`, `code/proof/`,
-`code/rust/`) uses zero random numbers, zero PRNGs, zero floating-point
-continua, zero wall-clock budget gating, and makes no assumptions about natural
-language, biological brains, neural architectures, physical spacetime
-substrates, or subjective experience.
+1. **States and Links Traversal.** Start with a simple directed network
+   of nodes connected by arrows. One highlighted region marks the
+   current set (where you are), and another highlighted region marks the
+   goal set (where you want to be). The problem is that your current
+   node lies outside the goal set. A solution is any valid path of links
+   carrying you into the goal set. Links can form loops, cycles, two-way
+   corridors, or one-way traps.
+2. **Budgets and Compression.** Now shrink the solver into a tight box
+   limiting discovery steps, working memory, and program size. Giant
+   cheat sheets exceed the size box, and blind trial-and-error exceeds
+   the step and memory box. To fit inside the box, intelligence
+   compresses the sprawling raw web into a small map of equivalent state
+   groups and reusable shortcuts.
+3. **Fog and Branching Plans.** Next, cover the start of the network in
+   fog so two distinct hidden worlds look identical. A single blind
+   straight path now fails in half the worlds. The solution naturally
+   expands from a straight line into a branching if-then feedback tree:
+   take a probe move, read the signal, and branch to reach the goal in
+   every world.
+4. **Shifting Links and Map Revision.** Now let the world rewire its
+   links without warning. A static solver repeats its old route into a
+   dead end. An adaptive solver notices the very first mismatch between
+   its predicted map and reality, discards the stale link, updates its
+   internal map, and reroutes cleanly to the goal.
+5. **General Intelligence and Skill Transfer.** Finally, close the loop
+   across whole families of new tasks. One bounded solver streams live
+   signals, maintains a compressed map and library of reusable skills,
+   branches on feedback, revises its map on surprise, and transfers
+   rules inferred from solved problems onto strictly unseen goal sets
+   checked behind a sealed test gate.
 
-The current working base (**Base v2**) tests whether these mechanisms reduce to
-**three discrete primitive structures**, **two dual structural moves**, **two
-kernel control laws**, and **one self-application recursion**:
+## The Formal Model
 
-- **Structure I: Factored Weighted Action-Game Category `(S, I, (M_i, ∘, ε)_{i ∈ I}, O, τ, λ, c)`**:
-  factored discrete states `S ⊆ X_1 × ... × X_m` acted upon partially by
-  presented operator monoids `(M_i, ∘, ε)` inducing the Grothendieck action
-  category `S ⋊ M` with state-indexed morphism costs `c : Mor(S ⋊ M) → Q_viable`
-  in the viability-collapsed Lexicographic-Pareto cost monoid
-  `Q_viable := (ℕ ×_lex ℕ_∞^m) ∪ {⊤}` (lifted to minimal Pareto antichains
-  `𝒫_↑(Q_viable)` for multi-objective shortest paths, and reducing to
-  `(ℕ ∪ {∞}, ≥, +, 0)` for scalar cost). Under partial observation and noisy
-  sensing (`τ`, action-conditioned `λ : S × M × O → Cost`), states lift to
-  **Spohn/Tropical cost-ranked beliefs** `β ∈ [S_disc, Cost]` updated by
-  min-plus Viterbi relaxation with guarded `Cost.monus` normalization
-  (recovering `Pow(S)` at `{0, ∞}` including `∅` while avoiding empty-set
-  collapse under finite sensor faults), and plans lift to **Contingent Policy
-  Tree Morphisms** `π ::= stop | branch(a, { o ↦ π_o })` with exact
-  `r`-plausible minimax cost over unnormalized `B_r(β̃'_o) ≠ ∅`.
-- **Structure II: Write-Isolated and Readout-Isolated Evidence Boundary `(E, B)`**:
-  formally evaluates pure data-encoded candidate IR (`DiscreteCandidateIr` +
-  `executeCandidateIr`) inside a fuel-metered and memory-metered VM under
-  multi-resource budget `B = (B_steps, B_mem, B_dl) ∈ ℕ^3` (blocking
-  lookup-table memorization), alongside cooperative same-realm TypeScript
-  evaluation via `#private` verifier guards, frozen snapshots, and
-  `createFuelMeteredStep` (with out-of-process WASM/VM sandboxing required for
-  untrusted code). Returns graded discrete evidence
-  `E(β_0, π, G) → (falsified, residualCost, mdlBits)` and prevents adaptive
-  holdout overfitting via the **1-Bit Blum-Hardt Deterministic Ladder**
-  (`> Δ` strict promotion margin, `(T + 1)^K` transcripts) or single-use disjoint
-  procedural holdout batches.
-- **Structure III: Compositional Agent State `(q_G, T̂, L, Φ)` and Two Dual Moves**:
-  a goal-indexed factored quotient `q_G` over compositional discrete predicate
-  grammar `P_DSL` updated by **Move 1** (top-down coinductive Moore partition
-  refinement `Merge` preserving `(G, dom, w)` and immediate `k = 1` `Split`),
-  an explicit abstract transition model `T̂`, a Kraft-valid combinator library
-  `L ⊆ M` updated by **Move 2** (Plotkin AST `Compose` via 2-competitive Online
-  Ski-Rental + full corpus bloat tax, and Stratified **Certified vs Refutable
-  `Equate`**), and structured compositional discrete quasimetrics `Φ`
-  (implemented `[N][K]` forward/reverse landmarks, `k = 1` modular cyclic
-  coordinates `(θ(y) − θ(x)) mod m`, and pure-integer order-preserving
-  `1`-Lipschitz max-plus/min-plus Tropical RRTNs with adaptive fixed-point
-  depth).
-- **Two Kernel Control Laws and Self-Application**: viability admissibility
-  (`Win(G_viable)` and `Win_bel(G_viable)` in `Q_viable` and `𝒫_↑(Q_viable)`)
-  and budget-normalized marginal return (`ΔI_B / ΔB` + `k = 1` split) govern
-  control without ad-hoc emotion waterfalls. Lifting `(q_G, T̂, L, Φ)` onto
-  meta-space `S_meta` with exact integer Bitmask Pareto frontiers (`W ≥ 2`),
-  deterministic `G(θ)` co-evolution minimizing integer split imbalance
-  `|2 · passCount(P) − |F_front||`, and exact integer `do`-ablations tests
-  evolution and meta-learning with zero extra primitives.
+The top-level ontology is proved constructively in
+[`code/proof/Link/IntelligenceFoundation.lean`](code/proof/Link/IntelligenceFoundation.lean),
+mirrored in pure-discrete TypeScript in
+[`code/base/intelligence-foundation.ts`](code/base/intelligence-foundation.ts),
+and specified in
+[`note/math/00-problem-solution-intelligence.md`](note/math/00-problem-solution-intelligence.md).
 
-Built directly on this minimal base, the discrete discovery, sensory grounding,
-and recursive self-improvement engines span these integrated capabilities:
+### 1. Directed Action Graph and Three Distances
 
-- **Adhesive Graph Rewriting and Cospan Decomposition (`code/graph/`):**
-  double-pushout (DPO) typed attributed graph rewriting with dangling-edge
-  gluing guards, Local Church-Rosser commutation, Godefroid sleep-set `(W, D)`
-  partial-order planning, Edmonds-Karp automatic cospan separator discovery,
-  and provenance quantale residuation.
-- **Active Ranked PSR and Representational Atlas (`code/model/`):** sparse
-  `SE(2)` persistent object tracking with Hungarian matching, glitch-surviving
-  Active Minimax Spohn Ranked PSR, dynamic four-chart atlas switching with
-  white-box algebraic conservation certification, and label-blind cross-domain
-  analogy transfer.
-- **Tropical RRTNs and Program Graph Repair (`code/guide/`, `code/rust/`):**
-  order-preserving `1`-Lipschitz max-plus/min-plus/coupled recurrent relational
-  transformation networks with constant graph-size-independent `B_dl`, sparse
-  doorway-portal workspace graphs, residue-uniform admissible A* guidance, and
-  online-trained iterative DAG program repair.
-- **Multi-Domain Compounding Self-Improvement (`code/evolve/`):** bounded
-  E-Graph congruence closure, capture-avoiding Stitch lexical abstraction
-  mining, `.link` Kraft-preserving library merging, disjunctive reverse
-  curriculum rescue, viability-filtered empowerment, compositional Open Games,
-  and sealed Blum-Hardt Ladder `do`-ablations with zero holdout leakage.
-- **Self-Hosting Pure-Data Bytecode VM (`code/vm/`, `code/rust/`):** checked
-  128-bit register + linear-heap bytecode interpreter with memory-metered
-  syscalls, dynamic table layout, and verified reflective CFG rewriting passes
-  certified on held-out tasks.
-- **Automated Science and Metric Skill Indexing (`code/science/`):** raw-stream
-  ontology and symmetry-group induction, closed-loop `GF(2)` and Smith Normal
-  Form invariant discovery and counterexample refutation with sound `O(1)`
-  unreachability pruning, directed Lawvere `TropicalSkillIndex` exact retrieval,
-  global parametric refactoring, and bounded-shadow regime eviction.
-- **Multi-Scale Renormalization and Discovery Speed (`code/discover/`):**
-  exact Levin-MDL bi-cost free energy `F_B` preventing library swamping and
-  frog-boiling, yield-weighted dovetailed structural bias ladders, Spohn lazy
-  `k = 1` contradiction unpacking, recursive renormalization towers, exact
-  `𝔽₂` Gaussian elimination, and honest hard-wall refusal on nonlinear and
-  high-conductance cubic expander controls.
-- **Modality-Agnostic Sensory Grounding (`code/sense/`, `code/rust/`):**
-  strictly discrete `d`-D lossless CDF 5/3 integer lifting wavelets, strictly
-  monotone-invariant `d`-D ordinal Census signatures, memory-bounded
-  asynchronous multi-rate event alignment with causal transport-delay
-  discovery, directed Lawvere and Spohn-ranked Discrete Tropical H-JEPA with
-  anti-collapse dispersion certificates and lazy `k = 1` contradiction
-  unpacking, plus multi-scale `Σ₀ → Σ₁ → Σ₂` world mapping, hybrid law
-  discovery, and three-tier anytime viability control validated across both
-  physical audiovisual and non-spatial telemetry worlds.
+A discrete transformation space is a directed action graph
+$M = (S, \mathrm{Act}, \mathrm{step}, \mathrm{cost})$ with discrete
+states $S$, primitive actions $\mathrm{Act}$, allowed transitions
+$\mathrm{step} : S \to \mathrm{Act} \to S \to \mathrm{Prop}$, and
+whole-number step costs
+$\mathrm{cost} : S \to \mathrm{Act} \to \mathbb{N}$. Loops and cycles
+are completely unrestricted (self-loops and cyclic state spaces such as
+$C_n$ are native), and undirected graphs sit inside this definition as
+the symmetric two-way special case. Directionality is needed in general
+because real moves can be irreversible or asymmetric in cost (locking a
+door, consuming fuel, breaking a seal). Path costs add cleanly:
+$\mathrm{execCost}(p \mathbin{+\!+} q) = \mathrm{execCost}(p) + \mathrm{execCost}(q)$.
 
-Link states its proved mathematical scope boundaries upfront, including the
-Adversarial Determinism Minimax Obstruction (`Ω(T)` regret in simultaneous
-indivisible zero-sum games such as Matching Pennies plus mixed-commitment gaps
-in Stackelberg games without exogenous entropy), Levin's
-`DL_L ≤ log_2(B / t) − 1` tractability band, the `C_n` `k · ⌊D⌋ ≥ n` flat
-tropical wall, Matoušek's `Ω(n^{1/2})` `C_4`-free (1996) and
-`n^{c(d, λ_2)/D}` expander (1997) `L_∞` walls, and Discrete Contraction
-Impossibility on separated `ℕ`-valued spaces. Physical substrates enter only
-via an optional clean-ancilla reversible ternary bijection
-`U_f(x, y) = (x, (y + f(x)) mod 3)` with Bennett pebbling metered inside `B`.
+Link Theory separates three distances that are often mixed up. Imagine
+standing one foot from a locked door when the key sits fifty steps away
+in a maze:
 
-## Start Here
+1. **Surface distance $d_S$**: how close two states look on paper ($1$
+   foot apart).
+2. **Transformational distance $d_T$**: shortest valid move cost to
+   reach the goal ($50$ steps to fetch the key and unlock the door).
+3. **Discovery cost $d_C$**: how many search steps a solver burns trying
+   to _find_ that plan (thousands of blind checks without a map).
 
-Formal specifications, mathematical proofs, architecture specs, and ledgers
-live in [`note/`](note/):
+These three distances can strictly separate ($d_S < d_T < d_C$ is
+witnessed on a concrete 11-state branching chain in
+`Link.ProblemSpace`).
 
-- [The Minimal Base of General Intelligence](note/math/00-minimal-kernel.md)
-  and [Base Mathematics of General Intelligence](note/math/readme.md)
-- [Design of an Evolvable Discrete Intelligent Agent](note/agent-design.md)
-- [Multimodal Perception Cognition and Multi-Agent Control](note/universal-world-and-cognition.md)
-- [Rust and WebGPU Engine](note/rust-webgpu-engine.md) and
-  [Recursive Intelligence Architecture](note/recursive-intelligence-architecture.md)
-- [Master Closure Ledger](note/master-closure-ledger.md) and
-  [Complete Closure Roadmap](note/open/complete-closure-roadmap.md)
-- [Citations and References](note/citations.md)
-- [Separation Decision](note/decision/0001-separation-from-vibe.md)
+### 2. Problem and Solution
 
-## Repository Layout
+- **Problem**: a triple $P = (M, s_0, G)$ pairing a move graph $M$, a
+  current state $s_0 \in S$, and a desired goal predicate
+  $G : S \to \mathrm{Bool}$. A non-trivial gap exists iff
+  $G(s_0) = \mathrm{false}$.
+- **Solution**: a valid finite path $p$ from $s_0$ to a state $t$ with
+  $G(t) = \mathrm{true}$. When the solver cannot see the exact state, it
+  tracks each plausible hidden state with a whole-number surprise rank
+  ($0$ for most plausible, higher for less likely, $\infty$ for ruled
+  out) and outputs a branching if-then plan (`PolicyTree`) that picks
+  the next action from each returned observation.
 
-Every top-level directory follows the four-letter repository vocabulary:
+### 3. Resource Budget and Snapshot Capability
 
-- [`code/`](code/) holds the 100% pure-discrete integer/`BigInt` TypeScript
-  base and modules exported from `code/index.ts` (`code/base/`, `code/metric/`,
-  `code/search/`, `code/model/`, `code/memory/`, `code/abstract/`,
-  `code/recurse/`, `code/ecology/`, `code/agent/`, `code/graph/`, `code/guide/`,
-  `code/evolve/`, `code/vm/`, `code/science/`, `code/discover/`, and
-  `code/sense/`), the pure constructive Lean `4.35.0` formal proof suite
-  (`code/proof/`), and the zero-dependency Rust plus 2D-dispatched WGSL crate
-  (`code/rust/`).
-- [`test/`](test/) holds standalone deterministic verification suites
-  (`test/verify/`) with fail-closed negative-control mutants, falsification
-  probes, and equal-budget ablation benchmarks.
-- [`task/`](task/) holds the fail-closed verification runner, static discrete
-  purity and layer gate, model-table audit, deterministic closure-ledger
-  generator, and live discovery showcase (`task/check-verify.ts`,
-  `task/check-layers.ts`, `task/check-model-table.ts`,
-  `task/generate-closure-ledger.ts`, `task/model-table.json`,
-  `task/demo-discovery.ts`).
-- [`note/`](note/) holds the mathematical treatise, architecture designs,
-  closure ledger, open problem catalog, and decision records.
-- [`text/`](text/) holds formal manuscript sources.
-- [`make/`](make/) holds reproducible build and benchmark scripts.
-- [`view/`](view/) holds visual emblems, figures, and the live WebGPU browser
-  simulator (`view/link-webgpu-sim.html`).
+- **Resource Budget**: an exact integer triple
+  $B = (B_{\mathrm{steps}}, B_{\mathrm{mem}}, B_{\mathrm{dl}}) \in \mathbb{N}^3$
+  capping discovery steps, working memory, and program size in bits.
+- **Snapshot Intelligence Capability ($I_B$)**: across any non-empty
+  finite held-out problem family $F$ ($|F| \ge 1$), the exact fraction
+  (from $0$ to $1$) of problems that solver $\mathrm{Ag}$
+  deterministically solves within budget $B$:
+
+$$I_B(\mathrm{Ag}, F) = \frac{|\{ P \in F \mid \mathrm{Ag}\text{ outputs a valid path to }G\text{ within }B \}|}{|F|} \in \mathbb{Q} \cap [0, 1]$$
+
+## Foundation Theorems
+
+Nine theorems in
+[`code/proof/Link/IntelligenceFoundation.lean`](code/proof/Link/IntelligenceFoundation.lean)
+are machine-checked end-to-end in Lean `4.35.0` with zero unproven gaps
+(`sorry = 0`), zero `Classical.choice`, and zero custom axioms,
+establishing core invariances and parameterized separation witnesses
+against degenerate baselines:
+
+| Theorem                                                        | What It Proves                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `problem_solution_isomorphism_invariance`                      | **Substrate-Independence of Problem and Solution.** Any graph isomorphism between two physical or symbolic representations preserves problem gap, solvability, path length, exact cost, and round-trip action transport in both directions.                                                                                                                                                                                   |
+| `lookup_table_dl_obstruction_vs_compact_solver`                | **Anti-Lookup-Table Barrier.** Pigeonhole counting over all programs of length $\le B_{\mathrm{dl}} < N$ proves no bounded program can represent every $N$-bit table. On a $2^k$-state modular family under $B_{\mathrm{dl}} = 2^k - 1$, an explicit $2^k$-entry lookup table scores $0 / 2^k$ while a uniform $1$-bit rule scores $2^k / 2^k$.                                                                               |
+| `blind_traversal_exponential_vs_compressed_linear`             | **Beating Combinatorial Explosion.** On depth-$k$ binary trees ($k \ge 5$) under budget $B = (k, k + 1, 8)$, executing blind breadth-first search expands $2^k - 1$ states and fails, while a uniform parameter-free rule on the grouped-state (quotient) chain solves it in $k$ steps with a constant $4$-bit program and maps the chain solution back onto the full tree.                                                           |
+| `coherence_ascent_without_problem_zero_intelligence`           | **Internal Coherence Alone Is Not Intelligence.** Ascending internal coherence to a strict global maximum locks a dynamical system at a fixed point. On a shift-invariant coupled 2-clock system, clocks locked on the wrong time achieve maximum internal agreement yet score $0 / 1$ on the external calibration problem for every horizon and budget.                                                                      |
+| `dynamic_space_reconstruction_recovers_after_shift`            | **Adapting to Shifting Worlds.** Across any $m \ge 2$ shifted transition regimes, a solver holding an explicit internal map detects contradictions on live transitions, revises its map to match every shifted regime, and solves $m / m$ regimes, while a frozen static solver solves only $1 / m$.                                                                                                                          |
+| `quotient_macro_lift_soundness_and_monotone_budget`            | **Sound Shortcuts and Budget Monotonicity.** Every valid shortcut map (`SpaceCompression`) constructively turns a solution in the simplified map back into a working real-world solution, and loosening budgets $B_1 \le B_2$ never lowers capability.                                                                                                                                                                        |
+| `interactive_feedback_policy_strictly_stronger_than_open_loop` | **Closed-Loop Feedback Beats Blind Plans.** Pre-planned blind move sequences embed strictly inside interactive problems, and on hidden-state tasks no blind sequence of any length solves every branch whereas a depth-$2$ branching feedback tree solves all of them.                                                                                                                                                        |
+| `directed_graph_subsumes_undirected_and_cycles`                | **Loops, Cycles, Undirected Maps, and Traps.** Directed graphs natively support self-loops and genuine multi-step $n$-cycles ($n \ge 2$), embed all two-way undirected graphs with reversible paths, and capture one-way traps impossible in undirected graphs.                                                                                                                                                               |
+| `experience_driven_skill_acquisition_generalizes`              | **Skill Transfer to Unseen Problems.** For every $m \ge 3$, inferring a modular shift law $\Delta = (\text{outcome} - \text{start}) \bmod m$ from a single unlabeled transition $(0 \to \Delta)$ in $\lceil \log_2 m \rceil + 1$ bits (strictly smaller than a per-state lookup table for $m \ge 4$) lifts capability on the strictly disjoint unseen family $\{1, \dots, m - 1\}$ from $0 / (m - 1)$ to $(m - 1) / (m - 1)$. |
+
+## Minimal Base Architecture
+
+The full working engine (**Base v2** through **Base v4**) reduces
+learning, abstraction, perception, planning, memory, reasoning, and
+self-improvement to **three core structures**, **two structural map
+moves**, **two control rules**, and **one recursive self-improvement
+loop** (full formal definitions live in
+[`note/math/00-minimal-kernel.md`](note/math/00-minimal-kernel.md)):
+
+- **Structure I (World, Moves, and Fog):** Represents states, legal
+  actions, multi-objective integer costs, and noisy observations. When
+  states are partially hidden, it tracks ranked plausibility beliefs and
+  plans with branching feedback trees.
+- **Structure II (Sealed Grader and Metered Sandbox):** Evaluates pure
+  data-encoded candidate programs inside a fuel- and memory-metered VM
+  under $B = (B_{\mathrm{steps}}, B_{\mathrm{mem}}, B_{\mathrm{dl}})$ so
+  solvers cannot tamper with or overfit the verifier.
+- **Structure III (Compact Map and Two Dual Moves):** Stores grouped
+  states, an abstract transition model, reusable shortcut libraries, and
+  integer distance hints. **Move 1** merges equivalent states (`Merge`)
+  and splits hidden distinctions on the first contradiction (`Split`).
+  **Move 2** saves recurring move patterns as reusable skills
+  (`Compose`) and swaps expensive paths for proven cheaper equivalents
+  (`Equate`).
+- **Control and Self-Improvement:** Avoids fatal irreversible traps,
+  spends budget where it yields the highest gain per resource unit, and
+  applies the exact same compression loop to upgrade its own map and
+  search strategy.
+
+Built directly on this minimal base, the runtime engines span eight
+focused modules:
+
+- **Foundation Ontology (`code/base/intelligence-foundation.ts`):**
+  Pure-discrete mirror of the nine foundation theorems above (`Problem`,
+  `Solution`, `ResourceBudget`, `BoundedSolver`, `SpaceCompression`,
+  interactive policies, and state-delta learners).
+- **Interactive Discovery (`code/agent/`, `code/search/`,
+  `code/abstract/`):** Branching feedback planning under partial sight,
+  deciding when a recurring move chain is used often enough to save as a
+  shortcut (online ski-rental caching), rewriting equivalent move
+  sequences, and grouping states that behave identically across all
+  future moves.
+- **Relational and Compositional Structure (`code/graph/`):** Structured
+  graph-rewriting rules, parallel causal trace compression, and exact
+  provenance tracking showing which earlier rules produced each derived
+  fact in multi-object worlds.
+- **Active Probing and Conservation Invariants (`code/model/`):** Minimax
+  probe selection that splits hidden worlds cleanly and exact integer
+  conservation laws that rule out unreachable goals immediately.
+- **Integer Distance Estimation (`code/guide/`, `code/metric/`):** Pure-integer
+  min-plus distance networks and cyclic wrap-around coordinates that
+  never inflate estimated step counts.
+- **Self-Directed Exploration (`code/discover/`, `code/evolve/`,
+  `code/recurse/`):** Multi-scale search scheduling, lazy rule unpacking,
+  and complexity-penalized scoring that prevents runaway bloat.
+- **Raw Sensory Grounding (`code/sense/`, `code/rust/`):** Converts raw
+  integer streams (pixels, audio, telemetry) into discrete world maps
+  with lossless integer wavelets and causal delay estimation, requiring
+  zero floating-point neural weights.
+- **Visual Explorers and GPU Acceleration (`view/`, `code/rust/src/shaders.rs`):**
+  Standalone browser explorers (`view/problem-space-explorer.html`,
+  `view/discovery-lab.html`, `view/link-webgpu-sim.html`) and exact
+  `u32` WebGPU compute shaders for deterministic parallel search.
+
+## Scope and Hard Walls
+
+Link Theory records its own mathematical limits explicitly as proved
+theorems:
+
+- **Adversarial Determinism:** Because the solver never rolls dice, an
+  opponent who knows its exact code can always outguess it in zero-sum
+  games lacking pure equilibria such as Rock-Paper-Scissors or Matching
+  Pennies (linear $\Omega(T)$ regret, proved in `Link.GameAndPolicy`).
+- **Search Complexity Wall:** Discovering a brand-new complex program
+  from scratch costs effort exponential in its shortest description
+  length. Under step budget $B_{\mathrm{steps}}$, blind search can only
+  reach a target program $p^*$ with description length
+  $\mathrm{DL}(p^*)$ and runtime $t(p^*)$ when
+  $\mathrm{DL}(p^*) \le \log_2(B_{\mathrm{steps}} / t(p^*)) - 1$, so
+  deep capabilities must be built step by step through progressive
+  curricula.
+- **Graph Compression Limits:** Not every graph fits into a small flat
+  distance table. Directed $n$-cycles force linear dimension
+  $n \le k \cdot \lfloor \beta / \alpha \rfloor$ in flat coordinates
+  unless wrap-around modular coordinates are used (proved in
+  `Link.TropicalUniversality`), and in the broader metric-embedding
+  literature highly tangled graphs without short 4-step loops (expander
+  and $C_4$-free graphs) hit Matoušek's $\Omega(\sqrt{n} / \log n)$
+  distortion lower bound.
+- **Whole-Number Scaling:** With exact integer step costs, you cannot
+  shrink a step of size $1$ without collapsing it to $0$, so scaling
+  uses exact integer ratios rather than floating-point decimals.
+- **Optional Physics Bridge:** The core model assumes no specific
+  physical hardware. Reversible physical dynamics plug in cleanly as an
+  optional layer whose scratchpad cost counts against the same budget
+  $B$ (`Link.ReversibleAssociative`).
 
 ## Verification and Reproduction
 
-```sh
-# Deterministic TypeScript verification suites and negative-control mutants
+Every claim in this repository is tied to machine-checked Lean `4.35.0`
+proofs (`17` Lean modules, `94` headline theorems, `19` kernel-pinned
+signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
+and `23` deterministic TypeScript verification suites. Full theorem
+ledger:
+[`note/master-closure-ledger.md`](note/master-closure-ledger.md).
+
+```bash
+# Machine-check all 94 Lean 4.35.0 headline theorems and run the axiom audit
+lake --dir code/proof build
+
+# Run all 23 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
-# Live pure-discrete discovery showcase across all engines
-pnpm demo
-
-# Static discrete-purity, zero-PRNG, zero-float, model-table, and ledger gates
+# Run discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:layers
 pnpm check:model-table
 pnpm check:ledger
-
-# Pure Rust crate unit tests and WGSL shader validation
-pnpm check:rust
-
-# Constructive Lean 4.35.0 formal proof suite and automated axiom audit
-pnpm check:lean
 ```
 
 ## License
 
-MIT license. Use, modify, and build on it freely with attribution. See
-[LICENSE](LICENSE). Written results and figures are shared under CC-BY-4.0
-(attribution).
-
-## ClueSurf
-
-Made by [ClueSurf](https://clue.surf) · Interactive explorer at
-[clue.surf/link](https://clue.surf/link).
+MIT. See [`LICENSE`](LICENSE).

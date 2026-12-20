@@ -1,7 +1,7 @@
 {
   "name": "@cluesurf/link",
   "version": "0.1.0",
-  "description": "A general formal model of intelligence defined as problem-solving capability",
+  "description": "Link Theory: a general formal model of intelligence defined as resource-bounded problem-solving capability",
   "license": "MIT",
   "repository": "github:cluesurf/link",
   "keywords": [
@@ -23,6 +23,10 @@
     "./minimal-kernel": {
       "types": "./host/code/base/minimal-kernel.d.ts",
       "import": "./host/code/base/minimal-kernel.js"
+    },
+    "./intelligence-foundation": {
+      "types": "./host/code/base/intelligence-foundation.d.ts",
+      "import": "./host/code/base/intelligence-foundation.js"
     },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
