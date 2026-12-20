@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 94 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 17 theorem-bearing library modules.
+Referee-auditable manifest referencing all 100 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 18 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -36,6 +36,16 @@ private def manifest_IntelligenceFoundation : List Unit := [
   checkHeadline (@Link.interactive_feedback_policy_strictly_stronger_than_open_loop),
   checkHeadline (@Link.directed_graph_subsumes_undirected_and_cycles),
   checkHeadline (@Link.experience_driven_skill_acquisition_generalizes)
+]
+
+/-- `Link.AdaptiveRealizability` (6 headline theorems). -/
+private def manifest_AdaptiveRealizability : List Unit := [
+  checkHeadline (@Link.machine_metered_solver_soundness_and_dl_separation),
+  checkHeadline (@Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget),
+  checkHeadline (@Link.online_alias_split_vs_shift_reset_finite_mistake_bound),
+  checkHeadline (@Link.hierarchical_subgoal_decomposition_exponential_horizon_escape),
+  checkHeadline (@Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup),
+  checkHeadline (@Link.anytime_monotone_planner_and_safe_exploration_viability)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -535,10 +545,11 @@ private def pinnedTypeChecks : List Unit := [
         (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3))))
 ]
 
-/-- Total headline theorem manifest across all 17 Link modules (94 headline theorems). -/
+/-- Total headline theorem manifest across all 18 Link modules (100 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
+  manifest_AdaptiveRealizability,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -556,7 +567,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`94`) and pinned type checks (`19`). -/
+/-- Certified total headline theorem count (`100`) and pinned type checks (`19`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 94 ∧ pinnedTypeChecks.length = 19 :=
+    (allManifests.map List.length).sum = 100 ∧ pinnedTypeChecks.length = 19 :=
   ⟨rfl, rfl⟩

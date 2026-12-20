@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 94 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 100 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -31,6 +31,14 @@ set_option autoImplicit false
 #print axioms Link.interactive_feedback_policy_strictly_stronger_than_open_loop
 #print axioms Link.directed_graph_subsumes_undirected_and_cycles
 #print axioms Link.experience_driven_skill_acquisition_generalizes
+
+-- Link.AdaptiveRealizability (6)
+#print axioms Link.machine_metered_solver_soundness_and_dl_separation
+#print axioms Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget
+#print axioms Link.online_alias_split_vs_shift_reset_finite_mistake_bound
+#print axioms Link.hierarchical_subgoal_decomposition_exponential_horizon_escape
+#print axioms Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup
+#print axioms Link.anytime_monotone_planner_and_safe_exploration_viability
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -162,6 +170,12 @@ open Lean in
     ``Link.interactive_feedback_policy_strictly_stronger_than_open_loop,
     ``Link.directed_graph_subsumes_undirected_and_cycles,
     ``Link.experience_driven_skill_acquisition_generalizes,
+    ``Link.machine_metered_solver_soundness_and_dl_separation,
+    ``Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget,
+    ``Link.online_alias_split_vs_shift_reset_finite_mistake_bound,
+    ``Link.hierarchical_subgoal_decomposition_exponential_horizon_escape,
+    ``Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup,
+    ``Link.anytime_monotone_planner_and_safe_exploration_viability,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,
