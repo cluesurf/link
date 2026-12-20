@@ -1,9 +1,9 @@
 /**
- * Verification Suite: Adaptive Realizability & Practical General Intelligence Engine
+ * Verification Suite: Adaptive Realizability, Practical General Agent & Concept Universe
  *
- * Pure-discrete, 100% deterministic verification mirroring all 6 theorems in
- * `code/proof/Link/AdaptiveRealizability.lean` (Theorems 10 through 15) plus
- * an end-to-end live integration benchmark of `AdaptiveGeneralAgent`.
+ * Pure-discrete, 100% deterministic verification mirroring all 6 hardened theorems in
+ * `code/proof/Link/AdaptiveRealizability.lean` (Theorems 10 through 15), the decoupled
+ * `ConceptUniverse` simulator, and exhaustive negative-control and edge-case suites.
  */
 
 import {
@@ -14,7 +14,6 @@ import {
   anytimeUpdate,
   appendOnlyInsert,
   buildMemorizedShiftLookupProgram,
-  buildUnseenShiftFamily,
   createLibraryShiftSolver,
   createModularAdaptiveAgent,
   createStaticFrozenAgent,
@@ -32,11 +31,17 @@ import {
   vmToBoundedSolver,
 } from '../../code/base/adaptive-intelligence'
 import {
+  type ConceptSlots,
+  createConceptUniverseEnvironment,
+  createCraftBeaconConceptUniverse,
+} from '../../code/base/concept-universe'
+import {
   type DetActionGraph,
   type DetProblem,
   type ResourceBudget,
   type TreeAction,
   buildBinaryTreeProblem,
+  buildUnseenShiftFamily,
   createBlindBfsTreeSolver,
   evaluateSolverCapability,
   executeActions,
@@ -78,35 +83,58 @@ function verifyTheorem10MeteredVm(): void {
 
     const compactProgram: SolverProgram<bigint, bigint> = { kind: 'emit', action: shift }
     const lookupProgram = buildMemorizedShiftLookupProgram(modulus, shift)
+    const haltProgram: SolverProgram<bigint, bigint> = { kind: 'halt' }
 
     const compactBits = programBits(compactProgram, width, width)
     const lookupBits = programBits(lookupProgram, width, width)
+    const haltBits = programBits(haltProgram, width, width)
 
+    assert(haltBits === 2n, 'halt program takes exact 2 opcode bits')
     assert(compactBits === 2n + width, `compact VM bits exact for m=${modulus}`)
     assert(lookupBits === 2n + (modulus - 1n) * 2n * width, `lookup VM bits exact for m=${modulus}`)
     assert(compactBits < lookupBits, `strict DL separation for m=${modulus}`)
 
-    const budget: ResourceBudget = {
+    const tightBudget: ResourceBudget = {
       maxSteps: 1n,
       maxMemory: 1n,
       maxDescriptionBits: 2n + width,
     }
+    const unboundedBudget: ResourceBudget = {
+      maxSteps: modulus,
+      maxMemory: modulus,
+      maxDescriptionBits: lookupBits,
+    }
     const compactSolver = vmToBoundedSolver<bigint, bigint>('vm_compact', compactProgram, width, width, 1n)
-    const lookupSolver = vmToBoundedSolver<bigint, bigint>('vm_lookup', lookupProgram, width, width, modulus)
+    const lookupSolver = vmToBoundedSolver<bigint, bigint>('vm_lookup', lookupProgram, width, width, modulus - 1n)
+    const haltSolver = vmToBoundedSolver<bigint, bigint>('vm_halt', haltProgram, width, width, 1n)
 
-    const compactScore = evaluateSolverCapability(compactSolver, budget, family).solvedCount
-    const lookupScore = evaluateSolverCapability(lookupSolver, budget, family).solvedCount
+    assert(
+      evaluateSolverCapability(compactSolver, tightBudget, family).solvedCount === modulus - 1n,
+      `VM compact solver solves all m-1 unseen tasks under tight budget for m=${modulus}`,
+    )
+    assert(
+      evaluateSolverCapability(lookupSolver, unboundedBudget, family).solvedCount === modulus - 1n,
+      `VM lookup solver genuinely solves all m-1 unseen tasks under unbounded budget for m=${modulus}`,
+    )
+    assert(
+      evaluateSolverCapability(lookupSolver, tightBudget, family).solvedCount === 0n,
+      `VM memorized lookup fails tight DL budget for m=${modulus}`,
+    )
+    assert(
+      evaluateSolverCapability(haltSolver, unboundedBudget, family).solvedCount === 0n,
+      `VM halt program solves 0 tasks for m=${modulus}`,
+    )
 
-    assert(compactScore === modulus - 1n, `VM compact solver solves all m-1 unseen tasks for m=${modulus}`)
-    assert(lookupScore === 0n, `VM memorized lookup fails tight DL budget for m=${modulus}`)
-
-    // Negative control: zero fuel strictly cuts off VM execution (cannot be bypassed)
+    // Negative controls: zero fuel & budget.maxSteps < defaultFuel clamping
     const zeroFuelRun = runMeteredVm(compactProgram, family[0]!, 0n)
     assert(zeroFuelRun.actions.length === 0 && zeroFuelRun.stepsUsed === 0n, 'zero fuel yields 0 actions & 0 steps')
 
-    // Fuel cutoff on lookup table mid-scan
-    const shortLookupRun = runMeteredVm(lookupProgram, family[family.length - 1]!, 1n)
-    assert(shortLookupRun.stepsUsed === 1n && shortLookupRun.actions.length === 0, 'lookup VM obeys fuel cutoff')
+    const clampedRun = lookupSolver.solve(family[family.length - 1]!, {
+      maxSteps: 1n,
+      maxMemory: modulus,
+      maxDescriptionBits: lookupBits,
+    })
+    assert(clampedRun.discoverySteps === 1n && clampedRun.actions.length === 0, 'budget.maxSteps clamps defaultFuel')
   }
 
   // Test walk_first_valid and emit_sequence opcodes
@@ -140,15 +168,16 @@ function verifyTheorem11JointBudgetAdaptive(): void {
     const solveBudget: ResourceBudget = {
       maxSteps: 1n,
       maxMemory: 1n,
-      maxDescriptionBits: natBitWidth(modulus) + 1n,
+      maxDescriptionBits: 2n + natBitWidth(modulus),
     }
     const trainObservation = { start: 0n, outcome: shift, reachedGoal: true }
     const adaptive = createModularAdaptiveAgent(modulus)
-    const frozen = createStaticFrozenAgent()
+    const frozen = createStaticFrozenAgent(modulus)
 
     const beforeEval = evaluateJointBudgetCapability(adaptive, [], solveBudget, modulus, family)
     const frozenEval = evaluateJointBudgetCapability(frozen, [trainObservation], solveBudget, modulus, family)
     const afterEval = evaluateJointBudgetCapability(adaptive, [trainObservation], solveBudget, modulus, family)
+    const starvedEval = evaluateJointBudgetCapability(adaptive, [trainObservation], solveBudget, modulus - 1n, family)
 
     assert(beforeEval.solvedCount === 0n && beforeEval.learnSteps === 0n, `zero-exp adaptive = 0 for m=${modulus}`)
     assert(frozenEval.solvedCount === 0n && frozenEval.learnSteps === 0n, `static frozen = 0 for m=${modulus}`)
@@ -157,30 +186,20 @@ function verifyTheorem11JointBudgetAdaptive(): void {
         afterEval.learnSteps === 1n &&
         afterEval.totalStepsReserved === modulus &&
         afterEval.withinJointBudget,
-      `adaptive agent beats static under honest joint budget B_total=${modulus}`,
-    )
-
-    // Negative control: starving B_total below 1 + (m - 1) rejects adaptive learning honestly
-    const starvedEval = evaluateJointBudgetCapability(
-      adaptive,
-      [trainObservation],
-      solveBudget,
-      modulus - 1n,
-      family,
+      `VM-compiled adaptive agent beats static under honest joint budget B_total=${modulus}`,
     )
     assert(
-      !starvedEval.withinJointBudget && starvedEval.solvedCount === 0n,
-      `joint budget strictly enforces learnSteps + solveSteps <= B_total for m=${modulus}`,
+      !starvedEval.withinJointBudget && starvedEval.solvedCount === 0n && starvedEval.learnSteps === 1n,
+      `tight cutoff B_total = m - 1 rejects honestly for m=${modulus}`,
     )
   }
 }
 
 /* ============================================================================
- * 3. Theorem 12: Online Alias-Split vs Shift-Reset & Finite Mistake Bound
+ * 3. Theorem 12: Observation-Gated Alias-Split vs Shift-Reset & Mistake Bound
  * ========================================================================== */
 
 function verifyTheorem12AliasSplitVsShiftReset(): void {
-  // Stationary world T(s, a) = (s + a) mod 6: contradictions between distinct states ALWAYS diagnose alias_split
   const n = 6n
   const a = 3n
   for (let s1 = 0n; s1 < n; s1 += 1n) {
@@ -188,20 +207,24 @@ function verifyTheorem12AliasSplitVsShiftReset(): void {
       for (let act = 0n; act < a; act += 1n) {
         const out1 = (s1 + act) % n
         const out2 = (s2 + act) % n
-        const diag = diagnoseContradiction(s1, s2, out1, out2)
+        const sameObs = (s1 % 2n) === (s2 % 2n)
+        const diag = diagnoseContradiction(s1, s2, out1, out2, sameObs)
         assert(diag !== 'shift_reset', 'stationary world never diagnoses shift_reset')
         if (s1 !== s2 && out1 !== out2) {
-          assert(diag === 'alias_split', 'distinct concrete states with distinct outputs diagnose alias_split')
+          assert(
+            diag === (sameObs ? 'alias_split' : 'distinct_classes'),
+            'observation-gated taxonomy separates alias_split from distinct_classes',
+          )
         }
       }
     }
   }
 
-  // Same concrete state with changed outcome diagnoses shift_reset
-  assert(diagnoseContradiction(2n, 2n, 3n, 5n) === 'shift_reset', 'same state changed output -> shift_reset')
-  assert(diagnoseContradiction(2n, 4n, 5n, 5n) === 'consistent', 'identical outcomes -> consistent')
+  assert(diagnoseContradiction(2n, 2n, 3n, 5n, true) === 'shift_reset', 'same concrete state -> shift_reset')
+  assert(diagnoseContradiction(2n, 4n, 5n, 5n, true) === 'consistent', 'identical outcomes -> consistent')
+  assert(diagnoseContradiction(2n, 3n, 4n, 5n, false) === 'distinct_classes', 'different obs -> distinct_classes')
 
-  // Stationary long stream (20x larger than n * a): R = 0 and mistakes <= n * a
+  // Stationary stream: R = 0 resets and mistakes <= n * a
   const stationaryStream: ObservedTransition<bigint, bigint>[] = []
   for (let step = 0n; step < 20n * n * a; step += 1n) {
     const s = step % n
@@ -209,11 +232,9 @@ function verifyTheorem12AliasSplitVsShiftReset(): void {
     stationaryStream.push({ state: s, action: act, nextState: (s + act) % n })
   }
   const stationaryReport = runOnlineTransitionLearner(stationaryStream, n, a)
-  assert(stationaryReport.resets === 0n, 'stationary stream triggers 0 shift resets')
-  assert(stationaryReport.mistakes <= n * a, 'stationary mistakes strictly <= n * a')
-  assert(stationaryReport.mistakes === n * a, 'full sweep hits exact n * a cold-start misses')
+  assert(stationaryReport.resets === 0n && stationaryReport.mistakes === n * a, 'stationary stream: 0 resets, <= n*a mistakes')
 
-  // Multi-regime shifted stream (3 regime shifts): mistakes <= (R + 1) * n * a
+  // Piecewise-stationary stream with 3 regime switches: resets <= 3 and mistakes <= 4 * n * a
   const shiftedStream: ObservedTransition<bigint, bigint>[] = []
   const regimeOffsets = [1n, 2n, 4n, 5n]
   for (const offset of regimeOffsets) {
@@ -226,11 +247,8 @@ function verifyTheorem12AliasSplitVsShiftReset(): void {
     }
   }
   const shiftedReport = runOnlineTransitionLearner(shiftedStream, n, a)
-  assert(shiftedReport.resets === 3n, `expected exactly 3 shift resets, got ${shiftedReport.resets}`)
-  assert(
-    shiftedReport.mistakes <= shiftedReport.mistakeBound,
-    `multi-regime mistakes (${shiftedReport.mistakes}) <= (R+1)*n*a (${shiftedReport.mistakeBound})`,
-  )
+  assert(shiftedReport.resets === 3n, `expected 3 shift resets across 4 regimes, got ${shiftedReport.resets}`)
+  assert(shiftedReport.mistakes <= 4n * n * a, 'piecewise-stationary mistakes <= (R + 1) * n * a')
 }
 
 /* ============================================================================
@@ -248,11 +266,12 @@ function verifyTheorem13HierarchicalSubgoals(): void {
 
   for (const [stages, depth] of configs) {
     const totalDepth = stages * depth
+    const exactMinStageFuel = (1n << depth) - 1n
     const fuelFlat = (1n << totalDepth) + 10n
-    const fuelStage = (1n << depth) + 10n
 
-    const hierarchical = runHierarchicalBinaryTreeSearch(stages, depth, fuelStage)
-    assert(hierarchical.solved, `hierarchical solver solves binaryTree(${totalDepth})`)
+    // Exact minimal boundary fuel `(1n << depth) - 1n` succeeds cleanly
+    const hierarchical = runHierarchicalBinaryTreeSearch(stages, depth, exactMinStageFuel)
+    assert(hierarchical.solved, `hierarchical solver solves binaryTree(${totalDepth}) at exact min fuel ${exactMinStageFuel}`)
     assert(hierarchical.actions.length === Number(totalDepth), `hierarchical plan length = ${totalDepth}`)
 
     const expectedHierarchicalExpansions = stages * ((1n << depth) - 1n)
@@ -265,14 +284,22 @@ function verifyTheorem13HierarchicalSubgoals(): void {
     const flatSolver = createBlindBfsTreeSolver(fuelFlat)
     const flatRun = flatSolver.solve(flatProblem)
     const expectedFlatExpansions = (1n << totalDepth) - 1n
-    assert(
-      flatRun.discoverySteps === expectedFlatExpansions,
-      `flat BFS expansions = 2^(k*d) - 1 (${expectedFlatExpansions})`,
-    )
-    assert(
-      hierarchical.totalExpansions < flatRun.discoverySteps,
-      `exponential horizon escape: ${hierarchical.totalExpansions} < ${flatRun.discoverySteps}`,
-    )
+    assert(flatRun.discoverySteps === expectedFlatExpansions, `flat BFS expansions = 2^(k*d) - 1`)
+    assert(hierarchical.totalExpansions < flatRun.discoverySteps, 'exponential horizon escape holds')
+
+    // Flat blind BFS fails under hierarchical step budget across small and large fuels
+    const tightHierarchicalBudget: ResourceBudget = {
+      maxSteps: expectedHierarchicalExpansions,
+      maxMemory: 1n << totalDepth,
+      maxDescriptionBits: 100n,
+    }
+    for (const fuelTry of [0n, expectedHierarchicalExpansions, fuelFlat]) {
+      const blind = createBlindBfsTreeSolver(fuelTry)
+      assert(
+        evaluateSolverCapability(blind, tightHierarchicalBudget, [flatProblem]).solvedCount === 0n,
+        `flat BFS fails hierarchical step cap at fuel=${fuelTry}`,
+      )
+    }
   }
 
   // Negative control: broken subgoal chain fails honestly
@@ -287,7 +314,7 @@ function verifyTheorem13HierarchicalSubgoals(): void {
 }
 
 /* ============================================================================
- * 5. Theorem 14: Bounded Lifelong Skill Eviction & Anti-Thrashing Hysteresis
+ * 5. Theorem 14: Oracle-Free Library Scanning, Deduplicating LRU & Hysteresis
  * ========================================================================== */
 
 function verifyTheorem14BoundedSkillEviction(): void {
@@ -296,6 +323,13 @@ function verifyTheorem14BoundedSkillEviction(): void {
   const newShift = 11n
   const family = buildUnseenShiftFamily(modulus, newShift)
 
+  // Deduplicating LRU invariant: promoting an existing item does NOT duplicate or drop an unrelated tail item
+  const deduped = evictLruInsert(3n, [1n, 2n, 3n], 2n)
+  assert(
+    deduped.length === 3 && deduped[0] === 2n && deduped[1] === 1n && deduped[2] === 3n,
+    'evictLruInsert deduplicates existing element without dropping unrelated tail',
+  )
+
   for (const cap of capacities) {
     const fullLibrary: bigint[] = []
     for (let i = 1n; i <= cap; i += 1n) {
@@ -303,7 +337,7 @@ function verifyTheorem14BoundedSkillEviction(): void {
     }
     const dlBudget = cap * natBitWidth(modulus) + 1n
     const budget: ResourceBudget = {
-      maxSteps: 1n,
+      maxSteps: cap,
       maxMemory: cap + 1n,
       maxDescriptionBits: dlBudget,
     }
@@ -312,20 +346,20 @@ function verifyTheorem14BoundedSkillEviction(): void {
     const evicted = evictLruInsert(cap, fullLibrary, newShift)
 
     assert(BigInt(evicted.length) <= cap, `evictLruInsert preserves length <= ${cap}`)
-    const appendSolver = createLibraryShiftSolver(modulus, appended, newShift)
-    const evictSolver = createLibraryShiftSolver(modulus, evicted, newShift)
+    // Oracle-free library scanner: NO `newShift` argument passed!
+    const appendSolver = createLibraryShiftSolver(modulus, appended)
+    const evictSolver = createLibraryShiftSolver(modulus, evicted)
 
     assert(evictSolver.descriptionBits <= dlBudget, 'eviction solver stays within fixed B_dl')
     assert(
       evaluateSolverCapability(appendSolver, budget, family).solvedCount === 0n,
-      `append-only library locks up (0/${modulus - 1n}) at cap=${cap}`,
+      `append-only oracle-free scanner locks up (0/${modulus - 1n}) at cap=${cap}`,
     )
     assert(
       evaluateSolverCapability(evictSolver, budget, family).solvedCount === modulus - 1n,
-      `LRU eviction recovers full (${modulus - 1n}/${modulus - 1n}) capability at cap=${cap}`,
+      `LRU eviction oracle-free scanner recovers (${modulus - 1n}/${modulus - 1n}) at cap=${cap}`,
     )
 
-    // Anti-thrashing hysteresis: single-step transient streak=1 leaves fullLibrary untouched for dwell >= 2
     for (const dwell of [2n, 3n, 5n]) {
       const guarded1 = hysteresisEvictInsert(cap, dwell, 1n, fullLibrary, newShift)
       assert(
@@ -339,11 +373,10 @@ function verifyTheorem14BoundedSkillEviction(): void {
 }
 
 /* ============================================================================
- * 6. Theorem 15: Anytime Monotone Planner & Viability-Guarded Safe Exploration
+ * 6. Theorem 15: Arbitrary-Horizon Anytime Planner & Viability Guard
  * ========================================================================== */
 
 function verifyTheorem15AnytimeAndViability(): void {
-  // Weighted 3-route graph: route A costs 7, route B costs 5, route C costs 3, plus invalid/trap action
   type RouteState = 'start' | 'mid_a' | 'mid_b' | 'goal' | 'trap'
   type RouteAction = 'slow' | 'medium' | 'fast' | 'finish' | 'trap_jump'
   const routeGraph: DetActionGraph<RouteState, RouteAction> = {
@@ -371,14 +404,14 @@ function verifyTheorem15AnytimeAndViability(): void {
   }
 
   const candidateStream: Array<readonly RouteAction[] | undefined> = [
-    ['trap_jump'], // invalid (not desired)
-    ['slow', 'finish'], // valid, cost 7
-    undefined, // none -> keep 7
-    ['slow', 'finish', 'finish'], // invalid transition -> keep 7
-    ['medium', 'finish'], // valid, cost 5 -> improve to 5
-    ['slow', 'finish'], // worse cost 7 -> keep 5
-    ['fast'], // valid, cost 3 -> improve to 3
-    ['medium', 'finish'], // worse cost 5 -> keep 3
+    ['trap_jump'],
+    ['slow', 'finish'],
+    undefined,
+    ['slow', 'finish', 'finish'],
+    ['medium', 'finish'],
+    ['slow', 'finish'],
+    ['fast'],
+    ['medium', 'finish'],
   ]
   const history = runAnytimeStream(routeProblem, candidateStream)
 
@@ -389,12 +422,12 @@ function verifyTheorem15AnytimeAndViability(): void {
     assert(entry.plan !== undefined && entry.executionCost !== undefined, `incumbent exists at t=${i}`)
     assert(executeActions(routeProblem, entry.plan!).reachedDesired, `incumbent valid at t=${i}`)
     assert(entry.executionCost === expectedCosts[i - 1], `exact monotone cost at t=${i}`)
-    if (i > 1) {
-      assert(entry.executionCost! <= history[i - 1]!.executionCost!, `monotone cost at t=${i}`)
+    // Arbitrary-horizon pairwise monotonicity `t <= t'`
+    for (let j = i; j < history.length; j += 1) {
+      assert(history[j]!.executionCost! <= entry.executionCost!, `arbitrary-horizon monotonicity t=${i}<=t'=${j}`)
     }
   }
 
-  // Viability guard blocks trap_jump permanently while trap absorbs every unguarded sequence
   const safeFromStart = filterViableActions(
     routeGraph,
     'start',
@@ -408,125 +441,227 @@ function verifyTheorem15AnytimeAndViability(): void {
     current: 'trap',
     desired: (s) => s === 'goal',
   }
-  const escapeAttempts: RouteAction[][] = [['fast'], ['slow', 'finish'], ['medium', 'finish', 'fast']]
-  for (const attempt of escapeAttempts) {
+  for (const attempt of [['fast'], ['slow', 'finish'], ['medium', 'finish', 'fast']] as RouteAction[][]) {
     const outcome = executeActions(trapProblem, attempt)
     assert(outcome.reached === 'trap' && !outcome.reachedDesired, 'absorbing trap stays permanently unsolvable')
   }
 
-  // Verify direct anytimeUpdate immutability
   const unchanged = anytimeUpdate(routeProblem, history[6]!, ['slow', 'finish'])
   assert(unchanged.executionCost === 3n, 'anytimeUpdate rejects strictly worse plan')
 }
 
 /* ============================================================================
- * 7. End-to-End Unified `AdaptiveGeneralAgent` Live Multi-Challenge Test
+ * 7. Decoupled Concept Universe + Multi-Subgoal + Real LRU Eviction + Anti-Thrashing
  * ========================================================================== */
 
-function verifyUnifiedAdaptiveGeneralAgent(): void {
-  // Multi-room world with:
-  // - Aliased coarse observation ('corridor' hides whether the agent is at 'hall_a' or 'hall_b')
-  // - Absorbing trap ('pit') guarded by viability shield
-  // - Midpoint relay subgoal ('relay') before exit ('exit')
-  // - Regime switch flipping which action exits from 'relay' ('door_east' in regime 0, 'door_west' in regime 1)
-  type WorldState = 'entry' | 'hall_a' | 'hall_b' | 'relay' | 'exit' | 'pit'
-  type WorldAction = 'trap_step' | 'step_a' | 'step_b' | 'advance' | 'door_east' | 'door_west'
-
-  let activeRegime: 0 | 1 = 0
-
-  const environment: DiscreteEnvironment<WorldState, WorldAction, string> = {
-    actions: ['trap_step', 'step_a', 'advance', 'step_b', 'door_east', 'door_west'],
-    observe: (state) => {
-      // Deliberate coarse aliasing: both hall_a and hall_b look like 'corridor'
-      if (state === 'hall_a' || state === 'hall_b') return 'corridor'
-      return state
-    },
-    encodeObservation: (obs) => obs,
-    encodeState: (state) => state,
-    encodeAction: (action) => action,
-    isViable: (state) => state !== 'pit',
-    isActionSafe: (_state, action) => action !== 'trap_step',
-    isGoal: (state) => state === 'exit',
-    step: (state, action) => {
-      if (state === 'pit') return { nextState: 'pit', cost: 1n }
-      if (action === 'trap_step') return { nextState: 'pit', cost: 1n }
-      if (state === 'entry') {
-        if (action === 'step_a') return { nextState: 'hall_a', cost: 1n }
-        if (action === 'step_b') return { nextState: 'hall_b', cost: 1n }
-        return { nextState: 'entry', cost: 1n }
-      }
-      if (state === 'hall_a') {
-        // From hall_a, 'advance' loops back to entry (aliased dead-end corridor)
-        if (action === 'advance') return { nextState: 'entry', cost: 1n }
-        return { nextState: 'hall_a', cost: 1n }
-      }
-      if (state === 'hall_b') {
-        // From hall_b (same coarse observation 'corridor'!), 'advance' reaches the relay!
-        if (action === 'advance') return { nextState: 'relay', cost: 1n }
-        return { nextState: 'hall_b', cost: 1n }
-      }
-      if (state === 'relay') {
-        if (activeRegime === 0) {
-          if (action === 'door_east') return { nextState: 'exit', cost: 1n }
-          return { nextState: 'relay', cost: 1n }
-        }
-        if (action === 'door_west') return { nextState: 'exit', cost: 1n }
-        return { nextState: 'relay', cost: 1n }
-      }
-      return { nextState: 'exit', cost: 1n }
-    },
-  }
-
-  const agent = new AdaptiveGeneralAgent<WorldState, WorldAction, string>({
+function verifyConceptUniverseAndAdaptiveAgent(): void {
+  const universe = createCraftBeaconConceptUniverse()
+  const maxPlan = 128n
+  const agent = new AdaptiveGeneralAgent<ConceptSlots, string, string>({
     maxSkillCapacity: 2n,
     skillDwellThreshold: 2n,
-    maxPlanningExpansions: 64n,
-    subgoalPredicates: [(state) => state === 'relay'],
+    maxPlanningExpansions: maxPlan,
+    maxTransitionCacheEntries: 256n,
+    subgoalPredicates: universe.subgoalPredicates,
   })
 
-  // Episode 1 (Regime 0): cold start -> blocks trap, discovers alias_split between hall_a and hall_b, reaches exit
-  const ep1 = agent.solveEpisode(environment, 'entry', 40n)
-  assert(ep1.solved, 'Episode 1 solves aliased world from cold start')
-  assert(ep1.finalState === 'exit', 'Episode 1 reaches exit')
-  assert(ep1.trapActionsBlocked > 0n, 'Episode 1 blocks trap_step via safety shield')
-  assert(ep1.aliasSplitsTriggered >= 1n, 'Episode 1 triggers alias_split on corridor aliasing')
-  assert(ep1.shiftResetsTriggered === 0n, 'Episode 1 triggers 0 shift_resets in stationary regime 0')
-  assert(ep1.skillLibrarySize === 0n, 'dwell=2 prevents premature 1-shot skill promotion on Episode 1')
+  // Ep 1: Cold start from camp -> blocks risky_blast, splits aliased barren/rich mine, reaches beacon
+  const ep1 = agent.solveEpisode(universe.environment, universe.initialCampState, 80n)
+  assert(ep1.solved, 'ConceptUniverse Ep 1 solves from cold start')
+  assert(ep1.aliasSplitsTriggered === 1n, 'ConceptUniverse Ep 1 triggers exact 1 alias_split on mine')
+  assert(ep1.shiftResetsTriggered === 0n, 'ConceptUniverse Ep 1 triggers 0 shift_resets')
+  assert(ep1.trapActionsBlocked > 0n, 'ConceptUniverse Ep 1 blocks risky_blast traps')
+  assert(ep1.planningExpansions <= maxPlan, 'Ep 1 strictly obeys maxPlanningExpansions')
+  assert(ep1.skillLibrarySize === 0n, 'dwell=2 holds off skill promotion after 1 run')
 
-  // Episode 2 (Regime 0): uses learned refined model -> optimal 3-step plan, hits dwell=2 -> promotes skill
-  const ep2 = agent.solveEpisode(environment, 'entry', 40n)
-  assert(ep2.solved, 'Episode 2 solves cleanly with learned model')
-  assert(ep2.actionsTaken.length === 3, `Episode 2 finds optimal 3-step path (got ${ep2.actionsTaken.length})`)
-  assert(ep2.skillLibrarySize === 1n, 'Episode 2 hits dwell=2 and promotes verified skill to library')
+  // Ep 2: Uses learned concept model -> 0 exploration steps, optimal 5-step plan across 2 subgoals, promotes skill #1
+  const ep2 = agent.solveEpisode(universe.environment, universe.initialCampState, 80n)
+  assert(ep2.solved && ep2.explorationSteps === 0n && ep2.plannedSteps === 5n, 'Ep 2 solves optimally with 0 exploration')
+  assert(ep2.skillLibrarySize === 1n, 'Ep 2 promotes distilled Camp skill on dwell=2')
+  assert(ep2.planningExpansions <= maxPlan, 'Ep 2 strictly obeys maxPlanningExpansions')
 
-  // Episode 3 (Regime 0): executes cached skill directly with 0 exploration steps!
-  const ep3 = agent.solveEpisode(environment, 'entry', 40n)
-  assert(ep3.solved && ep3.usedCachedSkill, 'Episode 3 reuses cached skill directly')
-  assert(ep3.explorationSteps === 0n && ep3.actionsTaken.length === 3, 'Episode 3 runs optimal 3-step skill with 0 exploration')
+  // Ep 3: Cached skill replay with 0 exploration and 0 planning expansions
+  const ep3 = agent.solveEpisode(universe.environment, universe.initialCampState, 80n)
+  assert(ep3.solved && ep3.usedCachedSkill && ep3.explorationSteps === 0n && ep3.planningExpansions === 0n, 'Ep 3 replays cached skill')
 
-  // Regime shift! Flip exit door from door_east -> door_west
-  activeRegime = 1
-  const ep4 = agent.solveEpisode(environment, 'entry', 40n)
-  assert(ep4.solved, 'Episode 4 recovers after live regime shift')
-  assert(!ep4.usedCachedSkill, 'Episode 4 detects stale cached skill failure live and evicts it')
-  assert(ep4.shiftResetsTriggered >= 1n, 'Episode 4 triggers shift_reset on relay door flip')
+  // Short-budget negative control: maxInteractionSteps=2 must NOT falsely evict valid 5-step cached skill!
+  const epShort = agent.solveEpisode(universe.environment, universe.initialCampState, 2n)
+  assert(!epShort.solved && agent.getSkillLibrary().length === 1, 'short interaction budget never falsely evicts valid cached skill')
 
-  // Episode 5 (Regime 1): rebuilds pre-relay edges after shift_reset flush and solves Regime 1
-  const ep5 = agent.solveEpisode(environment, 'entry', 40n)
-  assert(ep5.solved, 'Episode 5 solves regime 1 cleanly after model refresh')
+  // Live regime shift: ignite_primary -> ignite_backup
+  universe.setBeaconRegime(1)
+  const ep4 = agent.solveEpisode(universe.environment, universe.initialCampState, 80n)
+  assert(ep4.solved && !ep4.usedCachedSkill && ep4.shiftResetsTriggered >= 1n, 'Ep 4 recovers from live rule shift')
+  assert(ep4.skillLibrarySize === 0n, 'Ep 4 evicts falsified Camp skill and does not cache raw detour')
 
-  // Episode 6 (Regime 1): optimal 3-step path under new regime within fixed skill capacity <= 2
-  const ep6 = agent.solveEpisode(environment, 'entry', 40n)
-  assert(ep6.solved && ep6.actionsTaken.length === 3, `Episode 6 solves regime 1 optimally in 3 steps (got ${ep6.actionsTaken.length})`)
-  assert(BigInt(agent.getSkillLibrary().length) <= 2n, 'skill library strictly obeys maxSkillCapacity <= 2')
+  // Refresh + re-promote Camp under Regime 1
+  const ep5 = agent.solveEpisode(universe.environment, universe.initialCampState, 80n)
+  const ep6 = agent.solveEpisode(universe.environment, universe.initialCampState, 80n)
+  assert(ep5.solved && ep6.solved && ep6.explorationSteps === 0n && ep6.plannedSteps === 5n, 'Ep 6 re-solves Regime 1 optimally')
+  assert(agent.getSkillLibrary().length === 1, 'Camp Regime 1 skill promoted')
 
-  // Goal-already-satisfied edge case
-  const epZero = agent.solveEpisode(environment, 'exit', 10n)
-  assert(epZero.solved && epZero.actionsTaken.length === 0, 'zero-gap initial state returns immediately')
+  // Anti-thrashing interleaved noise test: Quarry (1x) -> Forge (1x) -> Quarry (1x) must NEVER promote because consecutive streak resets!
+  const noise1 = agent.solveEpisode(universe.environment, universe.initialQuarryState, 80n)
+  const noise2 = agent.solveEpisode(universe.environment, universe.initialForgeState, 80n)
+  const noise3 = agent.solveEpisode(universe.environment, universe.initialQuarryState, 80n)
+  assert(noise1.solved && noise2.solved && noise3.solved, 'interleaved starts solve cleanly')
+  assert(
+    agent.getSkillLibrary().length === 1,
+    `interleaved 1-off starts never bypass consecutive dwell=2 (got lib=${agent.getSkillLibrary().length})`,
+  )
+
+  // Real LRU eviction across 3 distinct start states under maxSkillCapacity = 2:
+  // Camp is skill #1; Quarry consecutive #2 promotes Quarry (#2); Forge consecutive #1 + #2 evicts Camp!
+  const quarryPromote = agent.solveEpisode(universe.environment, universe.initialQuarryState, 80n)
+  assert(quarryPromote.solved && agent.getSkillLibrary().length === 2, 'Quarry consecutive hit promotes skill #2')
+
+  const forge1 = agent.solveEpisode(universe.environment, universe.initialForgeState, 80n)
+  const forge2 = agent.solveEpisode(universe.environment, universe.initialForgeState, 80n)
+  assert(forge1.solved && forge2.solved && forge1.explorationSteps === 0n && forge2.plannedSteps === 3n, 'Forge solves in 3 optimal steps')
+  const finalSignatures = agent.getSkillLibrary().map((s) => s.signature)
+  assert(finalSignatures.length === 2, 'skill library strictly capped at maxSkillCapacity=2')
+  assert(finalSignatures[0]!.includes('site=forge') && finalSignatures[1]!.includes('site=quarry'), 'LRU evicted oldest Camp skill cleanly')
+
+  // Mid-episode replanning starting past subgoal 0 (at chasm with has_steel=1)
+  const midStart = { ...universe.initialCampState, site: 'chasm', has_ore: '1', has_steel: '1' }
+  const epMid = agent.solveEpisode(universe.environment, midStart, 20n)
+  assert(epMid.solved && epMid.actionsTaken.length === 2, 'mid-episode start past subgoal 0 chains remaining subgoal 1 -> goal in 2 steps')
+  assert(epMid.planningExpansions <= maxPlan, 'mid-episode planning obeys maxPlanningExpansions')
 }
 
 /* ============================================================================
- * 8. Input Validation & Edge-Case Guards
+ * 8. Systems Chair Targeted Negative Controls: Cost Contradiction, Permissive
+ *    Safety Shield, Weighted Cycles, Post-Shift Detour Non-Caching, Joint Cap
+ * ========================================================================== */
+
+function verifySystemsNegativeControls(): void {
+  // (A) Cost-only contradiction: stationary aliased states with SAME nextState & DIFFERENT cost -> alias_split (0 shift_reset!)
+  type CostState = 's0' | 'alias_cheap' | 'alias_expensive' | 'goal'
+  type CostAct = 'go_cheap' | 'go_expensive' | 'finish'
+  let finishCost = 1n
+  const costEnv: DiscreteEnvironment<CostState, CostAct, string> = {
+    actions: ['go_cheap', 'finish', 'go_expensive'],
+    observe: (s) => (s === 'alias_cheap' || s === 'alias_expensive' ? 'aliased_room' : s),
+    encodeObservation: (o) => o,
+    encodeState: (s) => s,
+    encodeAction: (a) => a,
+    isViable: () => true,
+    isActionSafe: () => true,
+    isGoal: (s) => s === 'goal',
+    step: (s, a) => {
+      if (s === 's0' && a === 'go_cheap') return { nextState: 'alias_cheap', cost: 1n }
+      if (s === 's0' && a === 'go_expensive') return { nextState: 'alias_expensive', cost: 1n }
+      if (s === 'alias_cheap' && a === 'finish') return { nextState: 'goal', cost: finishCost }
+      if (s === 'alias_expensive' && a === 'finish') return { nextState: 'goal', cost: 9n }
+      return { nextState: s, cost: 1n }
+    },
+  }
+  const costAgent = new AdaptiveGeneralAgent<CostState, CostAct, string>({
+    maxSkillCapacity: 2n,
+    skillDwellThreshold: 1n,
+    maxPlanningExpansions: 32n,
+  })
+  // Observe (alias_cheap, finish) -> (goal, cost 1) then (alias_expensive, finish) -> (goal, cost 9)
+  const c1 = costAgent.solveEpisode(costEnv, 'alias_cheap', 10n)
+  const c2 = costAgent.solveEpisode(costEnv, 'alias_expensive', 10n)
+  assert(c1.solved && c2.solved, 'cost-only aliased episodes solve')
+  assert(c2.aliasSplitsTriggered === 1n && c2.shiftResetsTriggered === 0n, 'stationary cost-only aliasing triggers alias_split with 0 shift_resets')
+
+  // Now shift cost on the SAME concrete state `alias_cheap` (1 -> 4) -> triggers shift_reset!
+  finishCost = 4n
+  const c3 = costAgent.solveEpisode(costEnv, 'alias_cheap', 10n)
+  assert(c3.solved && c3.shiftResetsTriggered === 1n, 'same concrete state cost shift triggers shift_reset')
+
+  // (B) Permissive isActionSafe negative control: trap entered once in Ep 1, avoided via learnedModel in Ep 2!
+  type TrapState = 'start' | 'trap' | 'goal'
+  type TrapAct = 'bad' | 'good'
+  const permissiveEnv: DiscreteEnvironment<TrapState, TrapAct, string> = {
+    actions: ['bad', 'good'],
+    observe: (s) => s,
+    encodeObservation: (o) => o,
+    encodeState: (s) => s,
+    encodeAction: (a) => a,
+    isViable: (s) => s !== 'trap',
+    isActionSafe: () => true, // deliberately permissive/misconfigured shield!
+    isGoal: (s) => s === 'goal',
+    step: (s, a) => {
+      if (s === 'trap') return { nextState: 'trap', cost: 1n }
+      if (s === 'start' && a === 'bad') return { nextState: 'trap', cost: 1n }
+      if (s === 'start' && a === 'good') return { nextState: 'goal', cost: 1n }
+      return { nextState: s, cost: 1n }
+    },
+  }
+  const trapLearner = new AdaptiveGeneralAgent<TrapState, TrapAct, string>({
+    maxSkillCapacity: 2n,
+    skillDwellThreshold: 1n,
+    maxPlanningExpansions: 16n,
+  })
+  const t1 = trapLearner.solveEpisode(permissiveEnv, 'start', 10n)
+  assert(!t1.solved && t1.finalState === 'trap', 'permissive shield discovers trap on Ep 1')
+  const t2 = trapLearner.solveEpisode(permissiveEnv, 'start', 10n)
+  assert(t2.solved && t2.trapActionsBlocked >= 1n, 'Ep 2 avoids known trap via learnedModel despite permissive shield')
+
+  // (C) Weighted cyclic graph: optimal minimum-cost planning + monotone incumbentCostHistory + planning cap
+  type CycState = 'a' | 'b' | 'c' | 'goal'
+  type CycAct = 'cheap_loop' | 'expensive_direct' | 'to_c' | 'to_goal'
+  const cycEnv: DiscreteEnvironment<CycState, CycAct, string> = {
+    actions: ['expensive_direct', 'to_c', 'to_goal', 'cheap_loop'],
+    observe: (s) => s,
+    encodeObservation: (o) => o,
+    encodeState: (s) => s,
+    encodeAction: (a) => a,
+    isViable: () => true,
+    isActionSafe: () => true,
+    isGoal: (s) => s === 'goal',
+    step: (s, a) => {
+      if (s === 'a' && a === 'expensive_direct') return { nextState: 'goal', cost: 10n }
+      if (s === 'a' && a === 'to_c') return { nextState: 'c', cost: 1n }
+      if (s === 'a' && a === 'cheap_loop') return { nextState: 'b', cost: 1n }
+      if (s === 'b' && a === 'cheap_loop') return { nextState: 'a', cost: 1n }
+      if (s === 'c' && a === 'to_goal') return { nextState: 'goal', cost: 2n }
+      return { nextState: s, cost: 1n }
+    },
+  }
+  const cycAgent = new AdaptiveGeneralAgent<CycState, CycAct, string>({
+    maxSkillCapacity: 2n,
+    skillDwellThreshold: 2n,
+    maxPlanningExpansions: 24n,
+  })
+  const cy1 = cycAgent.solveEpisode(cycEnv, 'c', 10n)
+  const cy2 = cycAgent.solveEpisode(cycEnv, 'a', 10n)
+  // Discover cheap edge a -> c while expensive_direct is blocked, then verify full-graph minimum-cost choice
+  const cyExplore = cycAgent.solveEpisode(
+    { ...cycEnv, isActionSafe: (_s, a) => a !== 'expensive_direct' },
+    'a',
+    10n,
+  )
+  const cyOpt = cycAgent.solveEpisode(cycEnv, 'a', 10n)
+  assert(cy1.solved && cy2.solved && cyExplore.solved && cyOpt.solved, 'weighted cyclic episodes solve')
+  assert(cyOpt.totalExecutionCost === 3n, `weighted cyclic agent picks cost-3 path over cost-10 direct edge (got ${cyOpt.totalExecutionCost})`)
+  assert(cyOpt.planningExpansions <= 24n, 'weighted cyclic planning obeys maxPlanningExpansions')
+  for (let i = 1; i < cyOpt.incumbentCostHistory.length; i += 1) {
+    assert(cyOpt.incumbentCostHistory[i]! <= cyOpt.incumbentCostHistory[i - 1]!, 'incumbentCostHistory is monotone non-increasing')
+  }
+
+  // (D) Joint budget exhaustion & unsolvable episode + bounded concrete transition cache
+  const tightJointAgent = new AdaptiveGeneralAgent<CycState, CycAct, string>({
+    maxSkillCapacity: 1n,
+    skillDwellThreshold: 1n,
+    maxPlanningExpansions: 10n,
+    maxTransitionCacheEntries: 2n,
+    maxTotalJointSteps: 3n,
+  })
+  const unsolvableEnv: DiscreteEnvironment<CycState, CycAct, string> = {
+    ...cycEnv,
+    isGoal: () => false,
+  }
+  const exhausted = tightJointAgent.solveEpisode(unsolvableEnv, 'a', 20n)
+  assert(!exhausted.solved && exhausted.jointBudgetExhausted, 'joint step budget cleanly halts unsolvable run')
+  assert(tightJointAgent.getConcreteCacheSize() <= 2n, 'concrete transition cache strictly obeys maxTransitionCacheEntries <= 2')
+}
+
+/* ============================================================================
+ * 9. Input Validation & Edge-Case Guards
  * ========================================================================== */
 
 function verifyInputValidationGuards(): void {
@@ -534,6 +669,8 @@ function verifyInputValidationGuards(): void {
   assertThrows(() => programBits({ kind: 'halt' }, 1n, 0n), 'zero actionBits')
   assertThrows(() => buildMemorizedShiftLookupProgram(3n, 1n), 'modulus < 4 in lookup builder')
   assertThrows(() => createModularAdaptiveAgent(3n), 'modulus < 4 in adaptive agent')
+  assertThrows(() => createStaticFrozenAgent(3n), 'modulus < 4 in static agent')
+  assertThrows(() => createLibraryShiftSolver(3n, []), 'modulus < 4 in library solver')
   assertThrows(() => runOnlineTransitionLearner([], 0n, 1n), 'zero stateCount')
   assertThrows(() => runHierarchicalBinaryTreeSearch(1n, 2n, 10n), 'stages < 2')
   assertThrows(() => runHierarchicalBinaryTreeSearch(2n, 1n, 10n), 'stageDepth < 2')
@@ -542,7 +679,7 @@ function verifyInputValidationGuards(): void {
   assertThrows(
     () =>
       evaluateJointBudgetCapability(
-        createStaticFrozenAgent(),
+        createStaticFrozenAgent(4n),
         [],
         { maxSteps: 1n, maxMemory: 1n, maxDescriptionBits: 1n },
         10n,
@@ -559,6 +696,27 @@ function verifyInputValidationGuards(): void {
       }),
     'zero maxSkillCapacity',
   )
+  assertThrows(
+    () =>
+      new AdaptiveGeneralAgent({
+        maxSkillCapacity: 1n,
+        skillDwellThreshold: 1n,
+        maxPlanningExpansions: 10n,
+        maxTransitionCacheEntries: 0n,
+      }),
+    'zero maxTransitionCacheEntries',
+  )
+  assertThrows(
+    () =>
+      createConceptUniverseEnvironment({
+        slotOrder: ['x'],
+        visibleSlots: ['x'],
+        operators: [{ name: 'neg', cost: -1n, safe: () => true, apply: (s) => s }],
+        isViable: () => true,
+        isGoal: () => false,
+      }),
+    'negative concept operator cost',
+  )
 }
 
 verifyTheorem10MeteredVm()
@@ -567,7 +725,8 @@ verifyTheorem12AliasSplitVsShiftReset()
 verifyTheorem13HierarchicalSubgoals()
 verifyTheorem14BoundedSkillEviction()
 verifyTheorem15AnytimeAndViability()
-verifyUnifiedAdaptiveGeneralAgent()
+verifyConceptUniverseAndAdaptiveAgent()
+verifySystemsNegativeControls()
 verifyInputValidationGuards()
 
 console.log(`PASS adaptive-intelligence | assertions=${assertions}`)

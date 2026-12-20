@@ -217,19 +217,21 @@ Six additional theorems in
 [`code/proof/Link/AdaptiveRealizability.lean`](code/proof/Link/AdaptiveRealizability.lean)
 (specified in
 [`note/math/00-adaptive-realizability.md`](note/math/00-adaptive-realizability.md)
-and implemented as the plug-and-play `AdaptiveGeneralAgent` runtime in
-[`code/base/adaptive-intelligence.ts`](code/base/adaptive-intelligence.ts))
-close the six loopholes between an abstract static definition and a
-realizable adaptive general intelligence:
+and paired with the runnable `AdaptiveGeneralAgent` engine in
+[`code/base/adaptive-intelligence.ts`](code/base/adaptive-intelligence.ts)
+and decoupled concept-world simulator in
+[`code/base/concept-universe.ts`](code/base/concept-universe.ts))
+close six practical loopholes between a static score on paper and a
+working adaptive solver:
 
-| Theorem                                                               | What It Proves                                                                                                                                                                                                                                                                                                                                           |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `machine_metered_solver_soundness_and_dl_separation`                  | **Unbypassable Metered Solver VM.** Compiles syntactic `SolverProgram` bytecode with exact `programBits` onto a fuel-metered virtual machine whose steps never exceed fuel, preserving the strict bit-size separation ($2 + \lceil \log_2 m \rceil < 2 + 2(m - 1)\lceil \log_2 m \rceil$) between a compact rule and a memorized lookup table.             |
-| `adaptive_learning_capability_strictly_beats_static_under_joint_budget` | **Honest Joint-Budget Adaptive Intelligence.** Charges every learning update and every solve step against one shared ceiling $\mathrm{learnSteps} + |F| \cdot B_{\mathrm{steps}} \le B_{\mathrm{total}}$, proving an adaptive agent paying $1$ learning step beats a frozen static agent on unseen tasks ($0 < m - 1$) inside the exact same total budget. |
-| `online_alias_split_vs_shift_reset_finite_mistake_bound`              | **Alias-Split vs Shift-Reset Online Discovery.** Separates hidden-state aliasing (`.aliasSplit`, never triggering `.shiftReset` on any stationary world) from real dynamics shifts (`.shiftReset`), and proves a tight finite mistake bound $\mathrm{mistakes} \le (R + 1) \cdot n \cdot a$ across arbitrary stream lengths experiencing $R$ shift resets.  |
-| `hierarchical_subgoal_decomposition_exponential_horizon_escape`       | **Hierarchical Subgoal Horizon Escape.** Composes non-clobbering $k$-stage subgoal chains constructively into verified end-to-end solutions on `binaryTreeProblem (k * d)` while reducing search expansions exponentially from $2^{k \cdot d} - 1$ to $k \cdot (2^d - 1)$ for all $k, d \ge 2$.                                                           |
-| `bounded_skill_eviction_prevents_lifelong_capacity_lockup`            | **Bounded Lifelong Skill Eviction and Hysteresis.** Inside a fixed description-length ceiling $B_{\mathrm{dl}} = C \cdot \lceil \log_2 m \rceil + 1$, append-only skill libraries lock up at $0 / (m - 1)$ on new regimes, LRU eviction recovers $(m - 1) / (m - 1)$ within the exact same cap, and dwell hysteresis blocks one-step noise thrashing.      |
-| `anytime_monotone_planner_and_safe_exploration_viability`             | **Anytime Monotone Planning and Safe Exploration.** Proves every anytime incumbent stays valid with monotonically non-increasing execution cost $\mathrm{cost}(t + 1) \le \mathrm{cost}(t)$ at every step, while a viability guard avoids absorbing irreversible traps that permanently strand unguarded explorers.                                            |
+| Theorem                                                                 | What It Proves                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machine_metered_solver_soundness_and_dl_separation`                    | **Unbypassable Metered Runner.** Closes self-reported resource cheating by writing solvers as real instructions (`SolverProgram`) with exact key-plus-action bit size and running them inside a sealed step-counting ("fuel") machine that halts when fuel runs out. On an $m$-state shift ring ($m \ge 4$), a compact rule ($2 + \lceil \log_2 m \rceil$ bits) solves all $m - 1$ unseen tasks while a valid memorized lookup table ($2 + 2(m - 1)\lceil \log_2 m \rceil$ bits) passes when unbounded yet scores $0 / (m - 1)$ under the tight size cap. |
+| `adaptive_learning_capability_strictly_beats_static_under_joint_budget` | **Honest Shared Budget for Learning and Solving.** Prevents hiding unlimited free training before the test by charging every learning update and every test step against one shared ceiling $\mathrm{learnSteps} + \lvert F \rvert \cdot B_{\mathrm{steps}} \le B_{\mathrm{total}}$. Starving the cap by one step ($B_{\mathrm{total}} = m - 1$) rejects cleanly, and inside $B_{\mathrm{total}} = m$ a VM-compiled adaptive solver spending $1$ learning step beats a frozen static solver ($m - 1$ solved vs. $0$). |
+| `online_alias_split_vs_shift_reset_finite_mistake_bound`                | **Blurry Sensors vs. Changing Rules.** Given an explicit observation map, separates two look-alike hidden states behaving differently (*aliasing*, fixed by splitting the state without wiping the map) from the exact same state obeying a new rule (*a world shift*, fixed by resetting that rule). Never falsely resets on a steady world ($0$ resets, at most $n \cdot a$ mistakes), and across any stream with $n$ states, $a$ actions, and $R$ real rule switches makes at most $R$ resets and $(R + 1) \cdot n \cdot a$ total prediction mistakes. |
+| `hierarchical_subgoal_decomposition_exponential_horizon_escape`         | **Stepping-Stone Subgoals Beat Long Horizons.** Flat search explodes exponentially as goals get farther away. Chaining $k$ safe milestones where later stages do not undo earlier progress constructs a verified end-to-end solution, and an executing stage-by-stage breadth-first solver solves a depth-$k \cdot d$ binary tree in $k \cdot (2^d - 1)$ expansions while flat search fails that step cap for every fuel setting ($k \cdot (2^d - 1) < 2^{k \cdot d} - 1$ for all $k, d \ge 2$). |
+| `bounded_skill_eviction_prevents_lifelong_capacity_lockup`              | **Bounded Skill Memory Without Thrashing.** Using an oracle-free scanner that tests stored skills directly against the problem inside a fixed cap $B_{\mathrm{dl}} = C \cdot \lceil \log_2 m \rceil + 1$ holding $C$ skills, a never-forgetting library fills up and locks at $0 / (m - 1)$ on new tasks. Replacing the least-recently-used (LRU) skill recovers $(m - 1) / (m - 1)$ under the exact same cap, while requiring repeated consecutive confirmations (*dwell hysteresis*) blocks one-off flukes (`streak = 1`) and admits sustained shifts (`streak = dwell`). |
+| `anytime_monotone_planner_and_safe_exploration_viability`               | **Ready-Anytime Backup Plans and Trap Avoidance.** Keeps a valid fallback plan ready if search stops at any step and guarantees every future step $t' \ge t$ retains a valid plan with equal-or-lower cost ($\mathrm{cost}(t') \le \mathrm{cost}(t)$). Proves a general safety theorem keeping any viability-filtered explorer strictly inside survivable states across every horizon, avoiding inescapable dead-end traps permanently. |
 
 ## Minimal Base Architecture
 
@@ -260,7 +262,7 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span nine
+Built directly on this minimal base, the runtime engines span ten
 focused modules:
 
 - **Foundation Ontology (`code/base/intelligence-foundation.ts`):**
@@ -268,12 +270,22 @@ focused modules:
   `Solution`, `ResourceBudget`, `BoundedSolver`, `SpaceCompression`,
   interactive policies, and state-delta learners).
 - **Adaptive General Agent (`code/base/adaptive-intelligence.ts`):**
-  Plug-and-play `AdaptiveGeneralAgent` runtime combining the fuel-metered
-  program VM, joint-budget tracking, online alias-split vs shift-reset
-  world-model discovery with exact quotient edge re-projection,
-  hierarchical subgoal chaining, fixed-capacity LRU skill distillation
-  with dwell hysteresis, anytime monotone planning, and explicit
-  safety-shield trap avoidance.
+  Runnable `AdaptiveGeneralAgent` engine plus the standalone metered-VM
+  and joint-budget primitives. Combines live map discovery (splitting
+  look-alike hidden states and rewiring saved arrows cleanly, or
+  resetting rules when the world shifts), single-budget stepping-stone
+  subgoal planning, shortest-path shortcut saving inside a fixed
+  least-recently-used skill cap with consecutive confirmation delay,
+  monotone fallback cost tracking, and dead-end trap blocking (with an
+  explicit environment adapter supplying blurry observations, fine-state
+  labels for alias splits, a pre-execution safety check, and optional
+  subgoal predicates).
+- **Decoupled Concept Universe (`code/base/concept-universe.ts`):**
+  Models world state purely as discrete factored concept slots
+  (`site`, `has_ore`, `has_steel`, `bridge_repaired`, `beacon_lit`)
+  independent of physical spacetime or floating-point numbers, powering
+  the live programmatic adaptive intelligence demo
+  (`pnpm demo:intelligence`).
 - **Interactive Discovery (`code/agent/`, `code/search/`,
   `code/abstract/`):** Branching feedback planning under partial sight,
   deciding when a recurring move chain is used often enough to save as a
@@ -338,7 +350,7 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`18` Lean modules, `100` headline theorems, `19` kernel-pinned
+proofs (`18` Lean modules, `100` headline theorems, `25` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
 and `24` deterministic TypeScript verification suites. Full theorem
 ledger:
@@ -350,6 +362,9 @@ lake --dir code/proof build
 
 # Run all 24 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
+
+# Run the live programmatic AdaptiveGeneralAgent demo on the decoupled ConceptUniverse
+pnpm demo:intelligence
 
 # Run discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:layers

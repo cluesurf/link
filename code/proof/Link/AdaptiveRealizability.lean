@@ -42,8 +42,26 @@ implementable adaptive general intelligence engine:
    theorem (`∀ steps, V (runGuarded G select steps s0) = true`) with a concrete trap
    avoidance corollary using a safe `Option`-returning selector.
 
-All proofs use zero `sorry`, zero `Classical.choice`, zero `native_decide`, and zero
-custom axioms.
+All proofs are 100% constructive and kernel-checked with zero unproven gaps,
+zero classical choice, and zero custom axioms.
+
+Scope:
+- Proves exact finite-horizon and parameterized resource-bounded separation witnesses for
+  the six realizability mechanisms (fuel-metered bytecode VM, joint learning-plus-solving
+  budget, observation-gated contradiction taxonomy with piecewise-stationary mistake bounds,
+  executing sequential hierarchical BFS, oracle-free library scanning with deduplicating LRU
+  and two-sided dwell hysteresis, and arbitrary-horizon anytime monotonicity with polymorphic
+  viability invariance).
+
+Does not prove:
+- General NP-hard / PSPACE-hard automatic subgoal discovery in arbitrary opaque graphs
+  (Theorem 13 assumes a valid non-clobbering `SubgoalChain` or stage predicates are given or
+  discovered).
+- Pure-observation alias splitting without either concrete state discrimination or active
+  homing/distinguishing experiments (handled by `Link.CegarRefinement` and `Link.RankedPsrAndAtlas`).
+- Universal optimality across all possible adaptive learning rules or stochastic/adversarial
+  zero-sum environments (where deterministic agents face the `Ω(T)` minimax obstruction in
+  `Link.GameAndPolicy`).
 -/
 
 set_option autoImplicit false
@@ -189,10 +207,17 @@ private theorem filter_ne_zero_finRange_length (m : Nat) (hm : 1 ≤ m) :
         simp only [hHead]
         have hTail :
             (((List.finRange r).map Fin.succ).filter (fun s : Fin (r + 1) => decide (s.val = 0))) = [] := by
-          rw [List.filter_eq_nil_iff]
-          intro x hx
-          rcases List.mem_map.1 hx with ⟨y, _, rfl⟩
-          simp
+          have hMapNil : ∀ (L : List (Fin r)),
+              ((L.map Fin.succ).filter (fun s : Fin (r + 1) => decide (s.val = 0))) = [] := by
+            intro L
+            induction L with
+            | nil => rfl
+            | cons y ys ih =>
+              simp only [List.map_cons, List.filter_cons]
+              have hF : decide ((Fin.succ y).val = 0) = false := decide_eq_false (Nat.succ_ne_zero y.val)
+              rw [hF]
+              exact ih
+          exact hMapNil (List.finRange r)
         rw [hTail]
         rfl
     exact hGen m hm
@@ -1067,9 +1092,6 @@ private theorem execActions_binaryTree_append (n1 n2 : Nat) :
     | false => exact execActions_binaryTree_append n1 n2 tl p2 (2 * s) mid endS h1 h2
     | true => exact execActions_binaryTree_append n1 n2 tl p2 (2 * s + 1) mid endS h1 h2
 
-private def stageChildren (s : Nat) : List (Nat × List Bool) :=
-  [(2 * s, [false]), (2 * s + 1, [true])]
-
 private theorem bfsSearch_stage_pop_layer (goalDepth : Nat) :
     ∀ (front back : List (Nat × List Bool)) (fuel expanded : Nat),
       front.length ≤ fuel →
@@ -1082,42 +1104,47 @@ private theorem bfsSearch_stage_pop_layer (goalDepth : Nat) :
         bfsSearch (treeStageProblem goalDepth 1) fuel (front ++ back) expanded =
           bfsSearch (treeStageProblem goalDepth 1) (fuel - front.length) (back ++ nextFront) (expanded + front.length)
   | [], back, fuel, expanded, _, _ =>
-    ⟨[], rfl, (fun _ h => by cases h), (fun _ _ _ h => by cases h), by simp⟩
+    ⟨[], rfl, (fun _ h => by cases h), (fun _ _ _ h => by cases h),
+      by simp only [List.nil_append, List.append_nil, List.length_nil, Nat.sub_zero, Nat.add_zero]⟩
   | (s, revPath) :: tl, back, fuel, expanded, hFuel, hAll => by
     cases fuel with
-    | zero => simp at hFuel
+    | zero =>
+      simp only [List.length_cons] at hFuel
+      exact absurd hFuel (Nat.not_succ_le_zero tl.length)
     | succ f =>
-      have hLt : s < 2 ^ goalDepth := hAll (s, revPath) (by simp)
-      have hDes : (treeStageProblem goalDepth 1).desired s = false := by
-        simp only [treeStageProblem, decide_eq_false_iff_not]
-        omega
+      have hLt : s < 2 ^ goalDepth := hAll (s, revPath) (List.mem_cons_self ..)
+      have hDes : (treeStageProblem goalDepth 1).desired s = false :=
+        decide_eq_false (Nat.not_le_of_gt hLt)
       let kids : List (Nat × List Bool) := [(2 * s, false :: revPath), (2 * s + 1, true :: revPath)]
       obtain ⟨restKids, hRestMap, hRestLeft, hRestExec, hRec⟩ :=
         bfsSearch_stage_pop_layer goalDepth tl (back ++ kids) f (expanded + 1)
-          (by simp at hFuel; omega) (fun x hx => hAll x (by simp [hx]))
+          (Nat.le_of_succ_le_succ hFuel)
+          (fun x hx => hAll x (List.mem_cons_of_mem _ hx))
       refine ⟨kids ++ restKids, ?_, ?_, ?_, ?_⟩
       · simp only [kids, hRestMap, List.map_cons, List.flatMap_cons, List.cons_append, List.nil_append]
       · intro x hx
         rcases List.mem_cons.1 hx with rfl | hTl
-        · simp [kids]
+        · exact List.mem_append_left _ (List.mem_cons_self ..)
         · exact List.mem_append_right _ (hRestLeft x hTl)
       · intro s0 hFrontExec y hy
         rcases List.mem_append.1 hy with hInKids | hInRest
         · have hSExec : execActions (binaryTreeProblem goalDepth).graph s0 revPath.reverse = some s :=
-            hFrontExec (s, revPath) (by simp)
+            hFrontExec (s, revPath) (List.mem_cons_self ..)
           simp only [kids, List.mem_cons, List.not_mem_nil, or_false] at hInKids
           rcases hInKids with rfl | rfl
           · rw [List.reverse_cons]
             exact execActions_binaryTree_append goalDepth goalDepth revPath.reverse [false] s0 s (2 * s) hSExec rfl
           · rw [List.reverse_cons]
             exact execActions_binaryTree_append goalDepth goalDepth revPath.reverse [true] s0 s (2 * s + 1) hSExec rfl
-        · exact hRestExec s0 (fun x hx => hFrontExec x (by simp [hx])) y hInRest
+        · exact hRestExec s0 (fun x hx => hFrontExec x (List.mem_cons_of_mem _ hx)) y hInRest
       · rw [List.cons_append, bfsSearch]
         simp only [hDes, Bool.false_eq_true, ↓reduceIte]
         change bfsSearch (treeStageProblem goalDepth 1) f (tl ++ back ++ kids) (expanded + 1) = _
         rw [List.append_assoc, hRec]
-        have hF : f - tl.length = f + 1 - ((s, revPath) :: tl).length := by simp
-        have hE : expanded + 1 + tl.length = expanded + ((s, revPath) :: tl).length := by simp; omega
+        have hF : f - tl.length = f + 1 - ((s, revPath) :: tl).length := by
+          rw [List.length_cons, Nat.succ_sub_succ_eq_sub]
+        have hE : expanded + 1 + tl.length = expanded + ((s, revPath) :: tl).length := by
+          rw [List.length_cons, Nat.add_assoc, Nat.add_comm 1 tl.length]
         simp only [hF, hE, List.append_assoc]
 
 /-- Notice `bfsSearch (treeStageProblem g cur)` only uses `graph` and `desired`, which are

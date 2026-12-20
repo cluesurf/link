@@ -2,11 +2,22 @@
  * Adaptive Realizability & Practical General Intelligence Engine (Link Theory)
  *
  * Pure-discrete, 100% deterministic TypeScript mirror of `code/proof/Link/AdaptiveRealizability.lean`
- * (Theorems 10 through 15) plus a unified, practically realizable `AdaptiveGeneralAgent` runtime
- * that plugs into any discrete environment adapter.
+ * (Theorems 10 through 15) plus a unified `AdaptiveGeneralAgent` runtime.
  *
  * Zero floating-point numbers, zero PRNGs, zero `Math.*`, zero wall-clock gating.
  * All resource counts, costs, capacities, and budgets are validated non-negative exact `bigint` integers.
+ *
+ * Scope & Interface Honesty:
+ * - Standalone primitives (`runMeteredVm`, `programBits`, `evaluateJointBudgetCapability`,
+ *   `diagnoseContradiction`, `runOnlineTransitionLearner`, `runHierarchicalBinaryTreeSearch`,
+ *   `evictLruInsert`, `hysteresisEvictInsert`, `createLibraryShiftSolver`, `anytimeUpdate`,
+ *   `filterViableActions`) mirror Theorems 10 through 15 directly.
+ * - `AdaptiveGeneralAgent<S, A, O>` integrates online world-model discovery (`alias_split` vs
+ *   `shift_reset`), bounded transition caching, multi-stage hierarchical subgoal planning,
+ *   distilled fixed-capacity LRU skill caching with consecutive dwell hysteresis, monotone
+ *   incumbent cost tracking, and safe exploration. Its `DiscreteEnvironment<S, A, O>` adapter
+ *   explicitly supplies fine-state discrimination (`encodeState`) for alias disambiguation, a
+ *   pre-execution safety shield (`isActionSafe`), and optional subgoal predicates.
  */
 
 import {
@@ -17,8 +28,6 @@ import {
   type ResourceBudget,
   type UnlabeledTransition,
   assertValidBudget,
-  buildUnseenShiftFamily,
-  createUntrainedShiftSolver,
   evaluateSolverCapability,
   executeActions,
   inferModularDelta,
@@ -54,7 +63,7 @@ export interface MeteredVmResult<A> {
   readonly peakMemory: bigint
 }
 
-/** Exact syntactic description length in bits of a `SolverProgram`. */
+/** Exact syntactic description length in bits of a `SolverProgram` (charging both keys and actions). */
 export function programBits<S, A>(
   program: SolverProgram<S, A>,
   keyBits: bigint,
@@ -83,7 +92,7 @@ export function programBits<S, A>(
   }
 }
 
-/** Deterministic, fuel-metered virtual machine whose step & memory counts cannot be forged. */
+/** Deterministic, step-by-step fuel-metered virtual machine whose `stepsUsed` never exceeds `fuel`. */
 export function runMeteredVm<S, A>(
   program: SolverProgram<S, A>,
   problem: DetProblem<S, A>,
@@ -213,7 +222,7 @@ export interface ExperienceStreamResult<Mem> {
   readonly totalLearnSteps: bigint
 }
 
-/** deterministically fold an experience stream through an `AdaptiveAgentModel`. */
+/** Deterministically fold an experience stream through an `AdaptiveAgentModel`. */
 export function runExperienceStream<S, A, Obs, Mem>(
   agent: AdaptiveAgentModel<S, A, Obs, Mem>,
   experiences: readonly Obs[],
@@ -286,6 +295,7 @@ export function createModularAdaptiveAgent(
   if (modulus < 4n) {
     throw new RangeError(`modulus must be >= 4 (got ${modulus.toString()})`)
   }
+  const width = natBitWidth(modulus)
   return {
     name: `modular_adaptive_agent_${modulus.toString()}`,
     initialMemory: undefined,
@@ -296,54 +306,70 @@ export function createModularAdaptiveAgent(
       return { memory, learnSteps: 1n }
     },
     compile: (memory) => {
-      if (memory === undefined) {
-        return createUntrainedShiftSolver()
-      }
-      return {
-        name: `compiled_shift_${memory.toString()}`,
-        descriptionBits: natBitWidth(modulus) + 1n,
-        solve: () => ({ actions: [memory], discoverySteps: 1n, peakMemory: 1n }),
-      }
+      const action = memory === undefined ? 0n : memory
+      return vmToBoundedSolver<bigint, bigint>(
+        `compiled_vm_shift_${action.toString()}`,
+        { kind: 'emit', action },
+        width,
+        width,
+        1n,
+      )
     },
   }
 }
 
-export function createStaticFrozenAgent(): AdaptiveAgentModel<bigint, bigint, UnlabeledTransition, null> {
+export function createStaticFrozenAgent(
+  modulus: bigint = 4n,
+): AdaptiveAgentModel<bigint, bigint, UnlabeledTransition, null> {
+  if (modulus < 4n) {
+    throw new RangeError(`modulus must be >= 4 (got ${modulus.toString()})`)
+  }
+  const width = natBitWidth(modulus)
   return {
     name: 'static_frozen_agent',
     initialMemory: null,
     update: () => ({ memory: null, learnSteps: 0n }),
-    compile: () => createUntrainedShiftSolver(),
+    compile: () =>
+      vmToBoundedSolver<bigint, bigint>(
+        'static_vm_zero',
+        { kind: 'emit', action: 0n },
+        width,
+        width,
+        1n,
+      ),
   }
 }
 
 /* ============================================================================
- * Theorem 12: Online Alias-Split vs Shift-Reset & Finite Mistake Bound
+ * Theorem 12: Observation-Gated Alias-Split vs Shift-Reset & Mistake Bound
  * ========================================================================== */
 
-export type ContradictionKind = 'consistent' | 'alias_split' | 'shift_reset'
+export type ContradictionKind = 'consistent' | 'alias_split' | 'shift_reset' | 'distinct_classes'
 
 /**
- * Diagnose a contradiction between two observed transitions `(s1, act -> out1)` and
- * `(s2, act -> out2)` that produced the same coarse observation:
+ * Diagnose two observed transitions `(s1, act -> out1)` and `(s2, act -> out2)` given whether
+ * their coarse observations match (`observationsEqual`):
  * - `out1 === out2` -> `'consistent'`
- * - `out1 !== out2` and `s1 === s2` -> `'shift_reset'` (dynamics changed at same concrete state)
- * - `out1 !== out2` and `s1 !== s2` -> `'alias_split'` (distinct concrete states merged by coarse encoder)
+ * - `out1 !== out2` and `s1 === s2` -> `'shift_reset'` (same concrete state shifted dynamics)
+ * - `out1 !== out2` and `s1 !== s2` and `observationsEqual` -> `'alias_split'`
+ * - `out1 !== out2` and `s1 !== s2` and `!observationsEqual` -> `'distinct_classes'`
  */
-export function diagnoseContradiction<S>(
+export function diagnoseContradiction<S, Outcome = S>(
   firstState: S,
   secondState: S,
-  firstOutcome: S,
-  secondOutcome: S,
+  firstOutcome: Outcome,
+  secondOutcome: Outcome,
+  observationsEqual: boolean = true,
   stateEquals: (left: S, right: S) => boolean = (left, right) => Object.is(left, right),
+  outcomeEquals: (left: Outcome, right: Outcome) => boolean = (left, right) => Object.is(left, right),
 ): ContradictionKind {
-  if (stateEquals(firstOutcome, secondOutcome)) {
+  if (outcomeEquals(firstOutcome, secondOutcome)) {
     return 'consistent'
   }
   if (stateEquals(firstState, secondState)) {
     return 'shift_reset'
   }
-  return 'alias_split'
+  return observationsEqual ? 'alias_split' : 'distinct_classes'
 }
 
 export interface ObservedTransition<S, A> {
@@ -456,8 +482,9 @@ export function solveViaSubgoalChain<S, A>(
 }
 
 /**
- * Concrete stage-by-stage BFS solver on `binaryTreeProblem(stages * stageDepth)`:
+ * Concrete stage-by-stage FIFO BFS solver on `binaryTreeProblem(stages * stageDepth)`:
  * runs `stages` depth-`stageDepth` FIFO BFS legs instead of one flat depth-`stages * stageDepth` BFS.
+ * Succeeds at the exact minimal fuel `(1n << stageDepth) - 1n`.
  */
 export function runHierarchicalBinaryTreeSearch(
   stages: bigint,
@@ -494,16 +521,18 @@ export function runHierarchicalBinaryTreeSearch(
     chain.push({
       inStage: (s) => s >= startThreshold,
       bridge: (startState) => {
-        // Real executing FIFO BFS from `startState` to `s >= nextThreshold`
         const queue: Array<readonly [bigint, readonly boolean[]]> = [[startState, []]]
         let head = 0
         let expansions = 0n
-        while (head < queue.length && expansions < fuelPerStage) {
+        while (head < queue.length) {
           const entry = queue[head]!
           head += 1
           const [state, path] = entry
           if (state >= nextThreshold) {
             return { actions: path, expansions }
+          }
+          if (expansions >= fuelPerStage) {
+            break
           }
           expansions += 1n
           queue.push([2n * state, [...path, false]])
@@ -518,7 +547,7 @@ export function runHierarchicalBinaryTreeSearch(
 }
 
 /* ============================================================================
- * Theorem 14: Bounded Lifelong Skill Eviction & Anti-Thrashing Hysteresis
+ * Theorem 14: Oracle-Free Library Scanning, Deduplicating LRU & Hysteresis
  * ========================================================================== */
 
 /** Append-only fixed-capacity library (freezes permanently once full). */
@@ -530,57 +559,84 @@ export function appendOnlyInsert<T>(capacity: bigint, library: readonly T[], ski
   return [...library]
 }
 
-/** Bounded LRU eviction: inserts `skill` at front and drops oldest dormant skill when full. */
-export function evictLruInsert<T>(capacity: bigint, library: readonly T[], skill: T): T[] {
+/** True deduplicating bounded LRU eviction: promotes `skill` to front without duplicates and enforces `length <= capacity`. */
+export function evictLruInsert<T>(
+  capacity: bigint,
+  library: readonly T[],
+  skill: T,
+  equals: (left: T, right: T) => boolean = (left, right) => Object.is(left, right),
+): T[] {
   assertNonNegative(capacity, 'capacity')
   if (capacity === 0n) {
     return []
   }
-  const keepCount = Number(capacity - 1n)
-  return [skill, ...library.slice(0, keepCount)]
+  const deduplicated: T[] = []
+  let removed = false
+  for (let i = 0; i < library.length; i += 1) {
+    const item = library[i]!
+    if (!removed && equals(item, skill)) {
+      removed = true
+      continue
+    }
+    deduplicated.push(item)
+  }
+  const maxTail = capacity - 1n
+  const dedupLength = BigInt(deduplicated.length)
+  const keepCount = Number(maxTail < dedupLength ? maxTail : dedupLength)
+  return [skill, ...deduplicated.slice(0, keepCount)]
 }
 
-/** Hysteresis-guarded LRU eviction: requires `streak >= dwell` before evicting an established skill. */
+/** Hysteresis-guarded LRU eviction: requires `streak >= dwell` consecutive hits before evicting an established skill. */
 export function hysteresisEvictInsert<T>(
   capacity: bigint,
   dwell: bigint,
   streak: bigint,
   library: readonly T[],
   skill: T,
+  equals: (left: T, right: T) => boolean = (left, right) => Object.is(left, right),
 ): T[] {
   assertNonNegative(capacity, 'capacity')
   assertPositive(dwell, 'dwell')
   assertNonNegative(streak, 'streak')
   if (streak >= dwell) {
-    return evictLruInsert(capacity, library, skill)
+    return evictLruInsert(capacity, library, skill, equals)
   }
   return [...library]
 }
 
+/**
+ * Oracle-free library scanner over `Fin m`: takes ZERO `targetShift` oracle parameter.
+ * Scans its stored skill list directly against `problem.graph.next(problem.current, x)`
+ * and `problem.desired(t)`, billing `1` discovery step per probe.
+ */
 export function createLibraryShiftSolver(
   modulus: bigint,
   library: readonly bigint[],
-  targetShift: bigint,
 ): BoundedSolver<bigint, bigint> {
   if (modulus < 4n) {
     throw new RangeError(`modulus must be >= 4 (got ${modulus.toString()})`)
   }
-  const normalizedTarget = ((targetShift % modulus) + modulus) % modulus
   const snapshot = [...library]
   return {
     name: `library_shift_solver_${snapshot.length}`,
     descriptionBits: BigInt(snapshot.length) * natBitWidth(modulus) + 1n,
-    solve: () => {
-      let found = false
+    solve: (problem) => {
+      let probes = 0n
       for (let i = 0; i < snapshot.length; i += 1) {
-        if (snapshot[i] === normalizedTarget) {
-          found = true
-          break
+        const candidate = snapshot[i]!
+        probes += 1n
+        const nextState = problem.graph.next(problem.current, candidate)
+        if (nextState !== undefined && problem.desired(nextState)) {
+          return {
+            actions: [candidate],
+            discoverySteps: probes,
+            peakMemory: BigInt(snapshot.length) + 1n,
+          }
         }
       }
       return {
-        actions: [found ? normalizedTarget : 0n],
-        discoverySteps: 1n,
+        actions: [],
+        discoverySteps: probes,
         peakMemory: BigInt(snapshot.length) + 1n,
       }
     },
@@ -652,14 +708,6 @@ export function filterViableActions<S, A>(
 
 /* ============================================================================
  * Practical Unified Runtime: `AdaptiveGeneralAgent`
- *
- * Combines all 6 realizability mechanisms into one plug-and-play discrete agent:
- *   1. Exact step/memory/DL metering (Theorem 10)
- *   2. Joint learning + solving step accounting (Theorem 11)
- *   3. Online world-model discovery with Alias-Split vs Shift-Reset (Theorem 12)
- *   4. Hierarchical subgoal chaining when landmarks/stages exist (Theorem 13)
- *   5. Fixed-capacity LRU + dwell-hysteresis skill library (Theorem 14)
- *   6. Anytime monotone plan improvement + viability-guarded safe exploration (Theorem 15)
  * ========================================================================== */
 
 export interface DiscreteEnvironment<S, A, O> {
@@ -678,6 +726,8 @@ export interface AdaptiveAgentConfiguration<S> {
   readonly maxSkillCapacity: bigint
   readonly skillDwellThreshold: bigint
   readonly maxPlanningExpansions: bigint
+  readonly maxTransitionCacheEntries?: bigint
+  readonly maxTotalJointSteps?: bigint
   readonly subgoalPredicates?: ReadonlyArray<(state: S) => boolean>
 }
 
@@ -693,6 +743,7 @@ export interface EpisodeSummary<S, A> {
   readonly actionsTaken: readonly A[]
   readonly totalExecutionCost: bigint
   readonly explorationSteps: bigint
+  readonly plannedSteps: bigint
   readonly planningExpansions: bigint
   readonly aliasSplitsTriggered: bigint
   readonly shiftResetsTriggered: bigint
@@ -700,24 +751,29 @@ export interface EpisodeSummary<S, A> {
   readonly usedCachedSkill: boolean
   readonly skillLibrarySize: bigint
   readonly incumbentCostHistory: readonly bigint[]
+  readonly jointBudgetExhausted: boolean
 }
 
 /**
  * Practically realizable, 100% deterministic, zero-float Adaptive General Intelligence engine.
  *
- * Works against any opaque `DiscreteEnvironment<S, A, O>`:
- * - Starts with a coarse observation model (`observe(s)`).
- * - Whenever the same `(modelState, action)` predicts two different outcomes, diagnoses whether
- *   the underlying state was aliased (`'alias_split'`, refining the observation class with exact
- *   state discrimination) or genuinely shifted dynamics (`'shift_reset'`, flushing stale transitions).
- * - Never steps into non-viable trap states (viability guard).
- * - Plans over its discovered transition graph using hierarchical subgoal stages when configured,
- *   tracking an anytime monotone incumbent plan.
- * - Caches verified macro-skills inside a fixed-capacity LRU + dwell-hysteresis library so it
- *   never locks up under lifelong regime shifts and never thrashes on one-off noise.
+ * Operates over any `DiscreteEnvironment<S, A, O>` adapter (which explicitly provides coarse
+ * observations `observe`, fine-state discrimination `encodeState` for alias resolution, a
+ * pre-execution safety shield `isActionSafe`, and optional `subgoalPredicates`):
+ * - Separates hidden-state aliasing (`alias_split`, re-projecting all cached edges cleanly)
+ *   from concrete dynamics shifts (`shift_reset`, flushing stale rules) over composite
+ *   `(nextKey, cost)` outcomes.
+ * - Enforces hard bounds on `maxPlanningExpansions` (monotonically decremented across all
+ *   hierarchical legs, direct fallback, and post-episode skill distillation), `maxSkillCapacity`,
+ *   `maxTransitionCacheEntries`, and optional `maxTotalJointSteps`.
+ * - Tracks `O(1)` consecutive dwell streaks so interleaved one-off flukes never thrash the
+ *   skill library, and never caches raw un-distilled exploratory detours.
+ * - Avoids traps via both `isActionSafe` and previously discovered `keyToViable === false`
+ *   edges, using frontier-directed planning when all local actions are already known.
  */
 export class AdaptiveGeneralAgent<S, A, O> {
   private readonly configuration: AdaptiveAgentConfiguration<S>
+  private readonly maxTransitionCacheEntries: bigint
   private readonly splitObservations = new Set<string>()
   private readonly learnedModel = new Map<string, Map<string, { readonly nextKey: string; readonly cost: bigint }>>()
   private readonly concreteTransitions = new Map<
@@ -729,7 +785,8 @@ export class AdaptiveGeneralAgent<S, A, O> {
   private readonly keyToGoal = new Map<string, boolean>()
   private readonly keyToViable = new Map<string, boolean>()
   private readonly keyToSubgoalMask = new Map<string, bigint>()
-  private readonly pendingCandidateStreaks = new Map<string, bigint>()
+  private pendingSignature: string | undefined
+  private pendingStreak = 0n
   private skillLibrary: LearnedSkill<A>[] = []
 
   public totalAliasSplits = 0n
@@ -742,7 +799,14 @@ export class AdaptiveGeneralAgent<S, A, O> {
     assertPositive(configuration.maxSkillCapacity, 'configuration.maxSkillCapacity')
     assertPositive(configuration.skillDwellThreshold, 'configuration.skillDwellThreshold')
     assertPositive(configuration.maxPlanningExpansions, 'configuration.maxPlanningExpansions')
+    if (configuration.maxTransitionCacheEntries !== undefined) {
+      assertPositive(configuration.maxTransitionCacheEntries, 'configuration.maxTransitionCacheEntries')
+    }
+    if (configuration.maxTotalJointSteps !== undefined) {
+      assertPositive(configuration.maxTotalJointSteps, 'configuration.maxTotalJointSteps')
+    }
     this.configuration = configuration
+    this.maxTransitionCacheEntries = configuration.maxTransitionCacheEntries ?? 4096n
   }
 
   public getSkillLibrary(): readonly LearnedSkill<A>[] {
@@ -755,6 +819,17 @@ export class AdaptiveGeneralAgent<S, A, O> {
       count += BigInt(edges.size)
     }
     return count
+  }
+
+  public getConcreteCacheSize(): bigint {
+    return BigInt(this.concreteTransitions.size)
+  }
+
+  private isJointBudgetExhausted(): boolean {
+    if (this.configuration.maxTotalJointSteps === undefined) {
+      return false
+    }
+    return this.totalLearningSteps + this.totalPlanningExpansions >= this.configuration.maxTotalJointSteps
   }
 
   private modelKeyFor(environment: DiscreteEnvironment<S, A, O>, state: S): string {
@@ -787,10 +862,28 @@ export class AdaptiveGeneralAgent<S, A, O> {
     return modelKey
   }
 
-  /** Re-project every recorded concrete transition through the current observation partition. */
+  private storeConcreteTransition(
+    concreteEdgeKey: string,
+    record: { readonly state: S; readonly action: A; readonly nextState: S; readonly cost: bigint },
+  ): void {
+    if (this.concreteTransitions.has(concreteEdgeKey)) {
+      this.concreteTransitions.delete(concreteEdgeKey)
+    } else if (BigInt(this.concreteTransitions.size) >= this.maxTransitionCacheEntries) {
+      const oldestKey = this.concreteTransitions.keys().next().value
+      if (oldestKey !== undefined) {
+        this.concreteTransitions.delete(oldestKey)
+      }
+    }
+    this.concreteTransitions.set(concreteEdgeKey, record)
+  }
+
+  /** Re-project every cached concrete transition through the current observation partition. */
   private rebuildLearnedModel(environment: DiscreteEnvironment<S, A, O>): void {
     this.learnedModel.clear()
     this.observedConcreteByClass.clear()
+    this.keyToGoal.clear()
+    this.keyToViable.clear()
+    this.keyToSubgoalMask.clear()
     for (const record of this.concreteTransitions.values()) {
       const sourceKey = this.recordStateMetadata(environment, record.state)
       const targetKey = this.recordStateMetadata(environment, record.nextState)
@@ -830,41 +923,45 @@ export class AdaptiveGeneralAgent<S, A, O> {
       table.set(actionKey, { nextKey: targetKey, cost })
       this.learnedModel.set(sourceKey, table)
       this.observedConcreteByClass.set(`${sourceKey}\u0000${actionKey}`, concrete)
-      this.concreteTransitions.set(concreteEdgeKey, { state, action, nextState, cost })
+      this.storeConcreteTransition(concreteEdgeKey, { state, action, nextState, cost })
       return 'consistent'
     }
 
-    if (prior.nextKey === targetKey && prior.cost === cost) {
-      this.concreteTransitions.set(concreteEdgeKey, { state, action, nextState, cost })
+    const priorCompositeOutcome = `${prior.nextKey}\u0000${prior.cost.toString()}`
+    const currentCompositeOutcome = `${targetKey}\u0000${cost.toString()}`
+
+    if (priorCompositeOutcome === currentCompositeOutcome) {
+      this.storeConcreteTransition(concreteEdgeKey, { state, action, nextState, cost })
       return 'consistent'
     }
 
     const diagnosis = diagnoseContradiction(
       priorConcrete ?? concrete,
       concrete,
-      prior.nextKey,
-      targetKey,
+      priorCompositeOutcome,
+      currentCompositeOutcome,
+      true,
     )
 
     if (diagnosis === 'alias_split' && !this.splitObservations.has(coarse)) {
       this.totalAliasSplits += 1n
       this.splitObservations.add(coarse)
-      this.concreteTransitions.set(concreteEdgeKey, { state, action, nextState, cost })
+      this.storeConcreteTransition(concreteEdgeKey, { state, action, nextState, cost })
       this.rebuildLearnedModel(environment)
       return 'alias_split'
     }
 
-    // Concrete state changed dynamics -> shift_reset
+    // Concrete state changed dynamics (next state or cost) -> shift_reset
     this.totalShiftResets += 1n
     this.concreteTransitions.clear()
-    this.concreteTransitions.set(concreteEdgeKey, { state, action, nextState, cost })
+    this.storeConcreteTransition(concreteEdgeKey, { state, action, nextState, cost })
     this.rebuildLearnedModel(environment)
     return 'shift_reset'
   }
 
   /**
-   * Anytime shortest-path planner over the discovered world model (uniform-cost / BFS frontier
-   * bounded by `maxPlanningExpansions`), optionally targeting a specific subgoal predicate index.
+   * Exact integer Dijkstra over the discovered world model, returning `endKey` in O(1),
+   * skipping stale queue entries, and strictly obeying `maxExpansions`.
    */
   private planOverModel(
     startKey: string,
@@ -872,10 +969,13 @@ export class AdaptiveGeneralAgent<S, A, O> {
     maxExpansions: bigint,
   ): {
     readonly plan?: readonly A[]
+    readonly endKey?: string
     readonly cost?: bigint
     readonly expansions: bigint
-    readonly incumbentCosts: readonly bigint[]
   } {
+    if (maxExpansions <= 0n) {
+      return { expansions: 0n }
+    }
     interface Node {
       readonly key: string
       readonly actions: readonly A[]
@@ -885,11 +985,10 @@ export class AdaptiveGeneralAgent<S, A, O> {
     const bestCostByKey = new Map<string, bigint>([[startKey, 0n]])
     let expansions = 0n
     let bestPlan: readonly A[] | undefined
+    let bestEndKey: string | undefined
     let bestCost: bigint | undefined
-    const incumbentCosts: bigint[] = []
 
-    while (queue.length > 0 && expansions < maxExpansions) {
-      // Deterministic lowest-cost selection (exact Dijkstra on discovered integer graph)
+    while (queue.length > 0) {
       let bestIdx = 0
       for (let i = 1; i < queue.length; i += 1) {
         if (queue[i]!.cost < queue[bestIdx]!.cost) {
@@ -897,16 +996,21 @@ export class AdaptiveGeneralAgent<S, A, O> {
         }
       }
       const current = queue.splice(bestIdx, 1)[0]!
+      const recordedBest = bestCostByKey.get(current.key)
+      if (recordedBest !== undefined && current.cost > recordedBest) {
+        continue
+      }
       if (bestCost !== undefined && current.cost >= bestCost) {
         break
       }
       if (targetPredicate(current.key)) {
-        if (bestCost === undefined || current.cost <= bestCost) {
-          bestPlan = current.actions
-          bestCost = current.cost
-          incumbentCosts.push(bestCost)
-        }
-        continue
+        bestPlan = current.actions
+        bestEndKey = current.key
+        bestCost = current.cost
+        break
+      }
+      if (expansions >= maxExpansions) {
+        break
       }
       expansions += 1n
       const edges = this.learnedModel.get(current.key)
@@ -935,38 +1039,51 @@ export class AdaptiveGeneralAgent<S, A, O> {
       }
     }
 
-    return { plan: bestPlan, cost: bestCost, expansions, incumbentCosts }
+    return { plan: bestPlan, endKey: bestEndKey, cost: bestCost, expansions }
   }
 
-  /** Try hierarchical subgoal chaining first when configured, then fall back to direct planning. */
+  /**
+   * Hierarchical subgoal planner with strict single-budget accounting (`totalExpansions <= budgetCap`):
+   * chains only the remaining unreached subgoal stages (`startStageIndex .. stageCount - 1 -> goal`),
+   * never drops failed-leg expansions, and falls back to direct planning strictly within remaining budget.
+   */
   private planHierarchicalOrDirect(
     startKey: string,
+    startStageIndex: number,
+    budgetCap: bigint,
   ): {
     readonly plan?: readonly A[]
     readonly cost?: bigint
     readonly expansions: bigint
-    readonly incumbentCosts: readonly bigint[]
   } {
+    let remaining = budgetCap
+    let totalExpansions = 0n
     const predicates = this.configuration.subgoalPredicates
-    if (predicates !== undefined && predicates.length > 0) {
-      const stageCount = predicates.length
-      const perStageBudget = this.configuration.maxPlanningExpansions / BigInt(stageCount + 1)
-      const stageBudget = perStageBudget > 0n ? perStageBudget : 1n
+
+    if (predicates !== undefined && startStageIndex < predicates.length && remaining > 0n) {
+      const remainingStages = predicates.length - startStageIndex
+      const legsCount = BigInt(remainingStages + 1)
       let cursorKey = startKey
       const composed: A[] = []
       let totalCost = 0n
-      let totalExpansions = 0n
       let allStagesFound = true
 
-      for (let idx = 0; idx < stageCount; idx += 1) {
+      for (let idx = startStageIndex; idx < predicates.length; idx += 1) {
+        if (remaining <= 0n) {
+          allStagesFound = false
+          break
+        }
+        const share = remaining / legsCount
+        const legCap = share > 0n ? share : remaining
         const bit = 1n << BigInt(idx)
         const leg = this.planOverModel(
           cursorKey,
           (key) => ((this.keyToSubgoalMask.get(key) ?? 0n) & bit) !== 0n,
-          stageBudget,
+          legCap,
         )
         totalExpansions += leg.expansions
-        if (leg.plan === undefined || leg.cost === undefined) {
+        remaining -= leg.expansions
+        if (leg.plan === undefined || leg.cost === undefined || leg.endKey === undefined) {
           allStagesFound = false
           break
         }
@@ -974,38 +1091,17 @@ export class AdaptiveGeneralAgent<S, A, O> {
           composed.push(leg.plan[j]!)
         }
         totalCost += leg.cost
-        // Advance cursorKey through the learned model
-        for (let j = 0; j < leg.plan.length; j += 1) {
-          const edges = this.learnedModel.get(cursorKey)
-          if (edges === undefined) {
-            allStagesFound = false
-            break
-          }
-          let nextKey: string | undefined
-          for (const [actionKey, edge] of edges) {
-            if (Object.is(this.keyToAction.get(actionKey), leg.plan[j])) {
-              nextKey = edge.nextKey
-              break
-            }
-          }
-          if (nextKey === undefined) {
-            allStagesFound = false
-            break
-          }
-          cursorKey = nextKey
-        }
-        if (!allStagesFound) {
-          break
-        }
+        cursorKey = leg.endKey
       }
 
-      if (allStagesFound) {
+      if (allStagesFound && remaining > 0n) {
         const finalLeg = this.planOverModel(
           cursorKey,
           (key) => this.keyToGoal.get(key) === true,
-          stageBudget,
+          remaining,
         )
         totalExpansions += finalLeg.expansions
+        remaining -= finalLeg.expansions
         if (finalLeg.plan !== undefined && finalLeg.cost !== undefined) {
           for (let j = 0; j < finalLeg.plan.length; j += 1) {
             composed.push(finalLeg.plan[j]!)
@@ -1015,19 +1111,31 @@ export class AdaptiveGeneralAgent<S, A, O> {
             plan: composed,
             cost: totalCost,
             expansions: totalExpansions,
-            incumbentCosts: [totalCost],
           }
         }
       }
     }
 
-    return this.planOverModel(
+    if (remaining <= 0n) {
+      return { expansions: totalExpansions }
+    }
+    const direct = this.planOverModel(
       startKey,
       (key) => this.keyToGoal.get(key) === true,
-      this.configuration.maxPlanningExpansions,
+      remaining,
     )
+    totalExpansions += direct.expansions
+    return {
+      plan: direct.plan,
+      cost: direct.cost,
+      expansions: totalExpansions,
+    }
   }
 
+  /**
+   * Consecutive dwell-hysteresis promotion into the deduplicating bounded LRU skill library.
+   * Interleaved different signatures reset the pending streak to prevent transient noise thrashing.
+   */
   private considerSkillPromotion(signature: string, actions: readonly A[], executionCost: bigint): void {
     const existingIdx = this.skillLibrary.findIndex((skill) => skill.signature === signature)
     if (existingIdx >= 0) {
@@ -1035,36 +1143,54 @@ export class AdaptiveGeneralAgent<S, A, O> {
       const updated: LearnedSkill<A> = executionCost <= existing.executionCost
         ? { signature, actions: [...actions], executionCost }
         : existing
-      // Move to front (MRU touch)
-      const rest = this.skillLibrary.filter((_, idx) => idx !== existingIdx)
-      this.skillLibrary = [updated, ...rest]
+      this.skillLibrary = evictLruInsert(
+        this.configuration.maxSkillCapacity,
+        this.skillLibrary,
+        updated,
+        (left, right) => left.signature === right.signature,
+      )
+      this.pendingSignature = undefined
+      this.pendingStreak = 0n
       return
     }
 
-    const nextStreak = (this.pendingCandidateStreaks.get(signature) ?? 0n) + 1n
-    this.pendingCandidateStreaks.set(signature, nextStreak)
+    if (this.pendingSignature === signature) {
+      this.pendingStreak += 1n
+    } else {
+      this.pendingSignature = signature
+      this.pendingStreak = 1n
+    }
+
     const candidate: LearnedSkill<A> = { signature, actions: [...actions], executionCost }
     this.skillLibrary = hysteresisEvictInsert(
       this.configuration.maxSkillCapacity,
       this.configuration.skillDwellThreshold,
-      nextStreak,
+      this.pendingStreak,
       this.skillLibrary,
       candidate,
+      (left, right) => left.signature === right.signature,
     )
-    if (nextStreak >= this.configuration.skillDwellThreshold) {
-      this.pendingCandidateStreaks.delete(signature)
+    if (this.pendingStreak >= this.configuration.skillDwellThreshold) {
+      this.pendingSignature = undefined
+      this.pendingStreak = 0n
     }
+  }
+
+  private updateAchievedStage(state: S, currentAchieved: number): number {
+    const predicates = this.configuration.subgoalPredicates
+    if (predicates === undefined || predicates.length === 0) {
+      return currentAchieved
+    }
+    let nextStage = currentAchieved
+    while (nextStage < predicates.length && predicates[nextStage]!(state)) {
+      nextStage += 1
+    }
+    return nextStage
   }
 
   /**
    * Solve one live episode from `initialState` within `maxInteractionSteps` using ZERO hidden
-   * simulator lookahead (every `environment.step` call is a real executed world action):
-   * 1. If a cached skill matches `startSignature`, executes it live step-by-step under the safety
-   *    shield `isActionSafe`; on any regime shift or failed safety check, immediately aborts the
-   *    stale skill and transitions to online model learning & replanning from the live state.
-   * 2. Otherwise alternates viability-guarded exploration of untried safe actions with
-   *    hierarchical/anytime replanning over the discovered world model.
-   * 3. Promotes verified solutions into the bounded LRU + dwell-hysteresis skill library.
+   * simulator lookahead (every `environment.step` call is a real executed world action).
    */
   public solveEpisode(
     environment: DiscreteEnvironment<S, A, O>,
@@ -1076,12 +1202,22 @@ export class AdaptiveGeneralAgent<S, A, O> {
     const actionsTaken: A[] = []
     let totalExecutionCost = 0n
     let explorationSteps = 0n
+    let plannedSteps = 0n
     let planningExpansions = 0n
     let aliasSplitsTriggered = 0n
     let shiftResetsTriggered = 0n
     let trapActionsBlocked = 0n
     let usedCachedSkill = false
     const incumbentCostHistory: bigint[] = []
+    let bestEpisodeIncumbentCost: bigint | undefined
+    let achievedStage = this.updateAchievedStage(state, 0)
+
+    const recordMonotoneIncumbent = (candidateCost: bigint): void => {
+      if (bestEpisodeIncumbentCost === undefined || candidateCost <= bestEpisodeIncumbentCost) {
+        bestEpisodeIncumbentCost = candidateCost
+        incumbentCostHistory.push(candidateCost)
+      }
+    }
 
     this.recordStateMetadata(environment, state)
     const startSignature = this.modelKeyFor(environment, state)
@@ -1093,6 +1229,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
         actionsTaken,
         totalExecutionCost,
         explorationSteps,
+        plannedSteps,
         planningExpansions,
         aliasSplitsTriggered,
         shiftResetsTriggered,
@@ -1100,6 +1237,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
         usedCachedSkill,
         skillLibrarySize: BigInt(this.skillLibrary.length),
         incumbentCostHistory,
+        jointBudgetExhausted: this.isJointBudgetExhausted(),
       }
     }
 
@@ -1107,36 +1245,43 @@ export class AdaptiveGeneralAgent<S, A, O> {
 
     // 1. Live step-by-step cached skill execution (guarded by safety shield, zero hidden lookahead)
     const cached = this.skillLibrary.find((skill) => skill.signature === startSignature)
-    if (cached !== undefined && cached.actions.length > 0) {
-      let skillClean = true
+    if (cached !== undefined && cached.actions.length > 0 && !this.isJointBudgetExhausted()) {
+      let skillFalsified = false
+      let executedCachedCount = 0
       for (let i = 0; i < cached.actions.length && steps < maxInteractionSteps && !environment.isGoal(state); i += 1) {
+        if (this.isJointBudgetExhausted()) {
+          break
+        }
         const action = cached.actions[i]!
         if (!environment.isActionSafe(state, action)) {
           trapActionsBlocked += 1n
           this.totalTrapActionsBlocked += 1n
-          skillClean = false
+          skillFalsified = true
           break
         }
         const outcome = environment.step(state, action)
         steps += 1n
+        executedCachedCount += 1
         if (outcome === undefined) {
-          skillClean = false
+          skillFalsified = true
           break
         }
         const diagnosis = this.recordTransition(environment, state, action, outcome.nextState, outcome.cost)
         if (diagnosis === 'alias_split') aliasSplitsTriggered += 1n
         if (diagnosis === 'shift_reset') shiftResetsTriggered += 1n
         actionsTaken.push(action)
+        plannedSteps += 1n
         totalExecutionCost += outcome.cost
         state = outcome.nextState
+        achievedStage = this.updateAchievedStage(state, achievedStage)
         if (diagnosis !== 'consistent' || !environment.isViable(state)) {
-          skillClean = false
+          skillFalsified = true
           break
         }
       }
-      if (skillClean && environment.isGoal(state)) {
+      if (!skillFalsified && environment.isGoal(state)) {
         usedCachedSkill = true
-        incumbentCostHistory.push(totalExecutionCost)
+        recordMonotoneIncumbent(totalExecutionCost)
         this.considerSkillPromotion(startSignature, actionsTaken, totalExecutionCost)
         return {
           solved: true,
@@ -1144,6 +1289,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
           actionsTaken,
           totalExecutionCost,
           explorationSteps,
+          plannedSteps,
           planningExpansions,
           aliasSplitsTriggered,
           shiftResetsTriggered,
@@ -1151,36 +1297,67 @@ export class AdaptiveGeneralAgent<S, A, O> {
           usedCachedSkill,
           skillLibrarySize: BigInt(this.skillLibrary.length),
           incumbentCostHistory,
+          jointBudgetExhausted: this.isJointBudgetExhausted(),
         }
       }
-      // Cached skill failed live against the real environment: evict falsified skill immediately
-      this.skillLibrary = this.skillLibrary.filter((skill) => skill.signature !== startSignature)
-      this.pendingCandidateStreaks.delete(startSignature)
+      // Only evict if actually falsified OR completed all cached actions without reaching goal (NOT on short step budget!)
+      const finishedAllWithoutGoal = executedCachedCount === cached.actions.length && !environment.isGoal(state)
+      if (skillFalsified || finishedAllWithoutGoal) {
+        this.skillLibrary = this.skillLibrary.filter((skill) => skill.signature !== startSignature)
+        if (this.pendingSignature === startSignature) {
+          this.pendingSignature = undefined
+          this.pendingStreak = 0n
+        }
+      }
     }
 
-    // 2. Active viability-guarded exploration + online model learning + anytime replanning loop
+    // 2. Active viability-guarded exploration + online model learning + single-budget replanning
     let activePlan: A[] = []
+    let remainingEpisodePlanningBudget = this.configuration.maxPlanningExpansions
 
-    while (steps < maxInteractionSteps && !environment.isGoal(state) && environment.isViable(state)) {
+    const remainingAllowedPlanning = (): bigint => {
+      if (this.configuration.maxTotalJointSteps === undefined) {
+        return remainingEpisodePlanningBudget
+      }
+      const jointLeft = this.configuration.maxTotalJointSteps - (this.totalLearningSteps + this.totalPlanningExpansions)
+      if (jointLeft <= 0n) return 0n
+      return jointLeft < remainingEpisodePlanningBudget ? jointLeft : remainingEpisodePlanningBudget
+    }
+
+    while (
+      steps < maxInteractionSteps &&
+      !environment.isGoal(state) &&
+      environment.isViable(state) &&
+      !this.isJointBudgetExhausted()
+    ) {
       const currentKey = this.recordStateMetadata(environment, state)
 
       if (activePlan.length === 0) {
-        const planResult = this.planHierarchicalOrDirect(currentKey)
-        planningExpansions += planResult.expansions
-        this.totalPlanningExpansions += planResult.expansions
-        for (let i = 0; i < planResult.incumbentCosts.length; i += 1) {
-          incumbentCostHistory.push(planResult.incumbentCosts[i]!)
-        }
-        if (planResult.plan !== undefined && planResult.plan.length > 0) {
-          activePlan = [...planResult.plan]
+        const planCap = remainingAllowedPlanning()
+        if (planCap > 0n) {
+          const planResult = this.planHierarchicalOrDirect(currentKey, achievedStage, planCap)
+          planningExpansions += planResult.expansions
+          this.totalPlanningExpansions += planResult.expansions
+          remainingEpisodePlanningBudget -= planResult.expansions
+          if (planResult.plan !== undefined && planResult.plan.length > 0) {
+            if (planResult.cost !== undefined) {
+              recordMonotoneIncumbent(totalExecutionCost + planResult.cost)
+            }
+            activePlan = [...planResult.plan]
+          }
         }
       }
 
       let chosenAction: A | undefined
+      let fromPlan = false
       if (activePlan.length > 0) {
         const candidate = activePlan.shift()!
-        if (environment.isActionSafe(state, candidate)) {
+        const candidateActionKey = environment.encodeAction(candidate)
+        const knownEdge = this.learnedModel.get(currentKey)?.get(candidateActionKey)
+        const knownTrap = knownEdge !== undefined && this.keyToViable.get(knownEdge.nextKey) === false
+        if (environment.isActionSafe(state, candidate) && !knownTrap) {
           chosenAction = candidate
+          fromPlan = true
         } else {
           trapActionsBlocked += 1n
           this.totalTrapActionsBlocked += 1n
@@ -1189,21 +1366,51 @@ export class AdaptiveGeneralAgent<S, A, O> {
       }
 
       if (chosenAction === undefined) {
-        // Viability-guarded exploration using ONLY the safety shield `isActionSafe`
+        // Viability-guarded exploration: skip both `isActionSafe === false` and known `keyToViable === false` traps
         const knownEdges = this.learnedModel.get(currentKey)
         const safeActions: A[] = []
         for (let i = 0; i < environment.actions.length; i += 1) {
           const candidate = environment.actions[i]!
-          if (!environment.isActionSafe(state, candidate)) {
+          const actionKey = environment.encodeAction(candidate)
+          const knownEdge = knownEdges?.get(actionKey)
+          const knownTrap = knownEdge !== undefined && this.keyToViable.get(knownEdge.nextKey) === false
+          if (!environment.isActionSafe(state, candidate) || knownTrap) {
             trapActionsBlocked += 1n
             this.totalTrapActionsBlocked += 1n
             continue
           }
           safeActions.push(candidate)
-          const actionKey = environment.encodeAction(candidate)
           if (knownEdges === undefined || !knownEdges.has(actionKey)) {
             chosenAction = candidate
             break
+          }
+        }
+        // If all local safe actions are known, plan over learnedModel to nearest frontier state with an untried action
+        if (chosenAction === undefined) {
+          const frontierCap = remainingAllowedPlanning()
+          if (frontierCap > 0n) {
+            const totalActions = environment.actions.length
+            const frontier = this.planOverModel(
+              currentKey,
+              (key) => {
+                if (key === currentKey) return false
+                const edges = this.learnedModel.get(key)
+                return edges === undefined || edges.size < totalActions
+              },
+              frontierCap,
+            )
+            planningExpansions += frontier.expansions
+            this.totalPlanningExpansions += frontier.expansions
+            remainingEpisodePlanningBudget -= frontier.expansions
+            if (frontier.plan !== undefined && frontier.plan.length > 0) {
+              activePlan = [...frontier.plan]
+              const firstMove = activePlan.shift()!
+              if (environment.isActionSafe(state, firstMove)) {
+                chosenAction = firstMove
+              } else {
+                activePlan = []
+              }
+            }
           }
         }
         if (chosenAction === undefined && safeActions.length > 0) {
@@ -1232,25 +1439,36 @@ export class AdaptiveGeneralAgent<S, A, O> {
       }
 
       actionsTaken.push(chosenAction)
+      if (fromPlan) {
+        plannedSteps += 1n
+      } else {
+        explorationSteps += 1n
+      }
       totalExecutionCost += outcome.cost
-      explorationSteps += 1n
       state = outcome.nextState
+      achievedStage = this.updateAchievedStage(state, achievedStage)
     }
 
     const solved = environment.isGoal(state)
     const promotedSignature = this.modelKeyFor(environment, initialState)
     if (solved && actionsTaken.length > 0) {
-      // Distill the shortest verified path over the updated world model instead of caching raw exploration loops
-      const distilled = this.planHierarchicalOrDirect(promotedSignature)
-      if (
-        distilled.plan !== undefined &&
-        distilled.plan.length > 0 &&
-        distilled.cost !== undefined &&
-        distilled.cost <= totalExecutionCost
-      ) {
-        this.considerSkillPromotion(promotedSignature, distilled.plan, distilled.cost)
-      } else {
-        this.considerSkillPromotion(promotedSignature, actionsTaken, totalExecutionCost)
+      recordMonotoneIncumbent(totalExecutionCost)
+      // Only promote a verified distilled shortest plan from the learned model (never raw exploratory detours)
+      const distillCap = remainingAllowedPlanning()
+      if (distillCap > 0n) {
+        const distilled = this.planHierarchicalOrDirect(promotedSignature, 0, distillCap)
+        planningExpansions += distilled.expansions
+        this.totalPlanningExpansions += distilled.expansions
+        remainingEpisodePlanningBudget -= distilled.expansions
+        if (
+          distilled.plan !== undefined &&
+          distilled.plan.length > 0 &&
+          distilled.cost !== undefined &&
+          distilled.cost <= totalExecutionCost
+        ) {
+          recordMonotoneIncumbent(distilled.cost)
+          this.considerSkillPromotion(promotedSignature, distilled.plan, distilled.cost)
+        }
       }
     }
 
@@ -1260,6 +1478,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
       actionsTaken,
       totalExecutionCost,
       explorationSteps,
+      plannedSteps,
       planningExpansions,
       aliasSplitsTriggered,
       shiftResetsTriggered,
@@ -1267,8 +1486,7 @@ export class AdaptiveGeneralAgent<S, A, O> {
       usedCachedSkill,
       skillLibrarySize: BigInt(this.skillLibrary.length),
       incumbentCostHistory,
+      jointBudgetExhausted: this.isJointBudgetExhausted(),
     }
   }
 }
-
-export { buildUnseenShiftFamily }

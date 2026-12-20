@@ -543,7 +543,7 @@ private def pinnedTypeChecks : List Unit := [
       0 < Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 5 ∧
       (∀ δ : Nat, δ ≤ 5 →
         (Link.contradictionCount Link.witnessMultiRateDriver Link.witnessMultiRateObs 2 5 10 δ = 0 ↔ δ = 3)))),
-  checkHeadline (@Link.machine_metered_solver_soundness_and_dl_separation :
+  checkHeadline (Link.machine_metered_solver_soundness_and_dl_separation :
     (∀ (m : Nat) (prog : Link.SolverProgram m) (P : Link.DetProblem (Fin m) (Fin m)) (fuel : Nat),
       (Link.runMeteredVm prog P fuel).stepsUsed ≤ fuel) ∧
     (∀ (m : Nat) (hm : 4 ≤ m) (secretShift : Fin m),
@@ -562,7 +562,7 @@ private def pinnedTypeChecks : List Unit := [
       Link.capabilityCount compactVm BTight F = m - 1 ∧
       Link.capabilityCount tableVm BUnbounded F = m - 1 ∧
       Link.capabilityCount tableVm BTight F = 0)),
-  checkHeadline (@Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget :
+  checkHeadline (Link.adaptive_learning_capability_strictly_beats_static_under_joint_budget :
     ∀ (m : Nat) (hm : 4 ≤ m) (secretShift : Fin m) (_ : secretShift.val ≠ 0),
       let hmPos : 0 < m := Nat.lt_of_lt_of_le (by decide : 0 < 4) hm
       let trainObs : Link.UnlabeledTransition m := ⟨⟨0, hmPos⟩, secretShift, true⟩
@@ -576,7 +576,7 @@ private def pinnedTypeChecks : List Unit := [
       Link.jointBudgetCapability frozen [trainObs] BSolve m FUnseen = 0 ∧
       Link.jointBudgetCapability adapt [trainObs] BSolve m FUnseen = m - 1 ∧
       0 < m - 1),
-  checkHeadline (@Link.online_alias_split_vs_shift_reset_finite_mistake_bound :
+  checkHeadline (Link.online_alias_split_vs_shift_reset_finite_mistake_bound :
     (∀ {S O A : Type} [DecidableEq S] [DecidableEq O] (obs : S → O) (T : S → A → S) (s1 s2 : S) (act : A),
       Link.diagnoseContradiction obs s1 s2 (T s1 act) (T s2 act) ≠ .shiftReset) ∧
     (∀ {S O : Type} [DecidableEq S] [DecidableEq O] (obs : S → O) (s out1 out2 : S),
@@ -598,7 +598,7 @@ private def pinnedTypeChecks : List Unit := [
       let res := Link.runOnlineLearner ⟨[], 0⟩ (seg0 ++ restSegs.flatten)
       res.1.resets ≤ restSegs.length ∧
       res.2 ≤ (restSegs.length + 1) * (n * a))),
-  checkHeadline (@Link.hierarchical_subgoal_decomposition_exponential_horizon_escape :
+  checkHeadline (Link.hierarchical_subgoal_decomposition_exponential_horizon_escape :
     (∀ {S A : Type} {P : Link.Problem S A} {k : Nat} (C : Link.SubgoalChain P.graph k),
       C.stage ⟨0, Nat.zero_lt_succ k⟩ P.current = true →
       (∀ s, C.stage ⟨k, Nat.lt_succ_self k⟩ s = true → P.desired s = true) →
@@ -612,7 +612,7 @@ private def pinnedTypeChecks : List Unit := [
       hSolver.discoverySteps P = k * (2 ^ d - 1) ∧
       k * (2 ^ d - 1) < 2 ^ (k * d) - 1 ∧
       (∀ fuel' : Nat, ¬ Link.SolvesWithinBudget (Link.blindTreeSolver fuel') B P))),
-  checkHeadline (@Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup :
+  checkHeadline (Link.bounded_skill_eviction_prevents_lifelong_capacity_lockup :
     ∀ (cap m : Nat) (_ : 1 ≤ cap) (_ : 4 ≤ m)
       (lib : List (Fin m)) (_ : lib.length = cap)
       (newShift : Fin m) (_ : newShift.val ≠ 0)
@@ -629,7 +629,7 @@ private def pinnedTypeChecks : List Unit := [
       (∀ dwell : Nat, 2 ≤ dwell →
         Link.hysteresisEvictInsert cap dwell 1 lib newShift = lib ∧
         Link.hysteresisEvictInsert cap dwell dwell lib newShift = libEvict)),
-  checkHeadline (@Link.anytime_monotone_planner_and_safe_exploration_viability :
+  checkHeadline (Link.anytime_monotone_planner_and_safe_exploration_viability :
     (∀ {S A : Type} (P : Link.DetProblem S A) (stream : Nat → Option (List A)) (t t' : Nat) (p : List A),
       t ≤ t' →
       Link.anytimeIncumbent P stream t = some p →
