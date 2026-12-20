@@ -612,9 +612,9 @@ private theorem mem_foundationBitStringsUpTo :
     | cons _ _ => simp at hLen
   | k + 1, bs, hLen => by
     simp only [foundationBitStringsUpTo, List.mem_append]
-    by_cases hEq : bs.length = k + 1
-    · exact Or.inr (hEq ▸ mem_foundationBitStrings bs)
-    · exact Or.inl (mem_foundationBitStringsUpTo k bs (by omega))
+    match Nat.decEq bs.length (k + 1) with
+    | isTrue hEq => exact Or.inr (hEq ▸ mem_foundationBitStrings bs)
+    | isFalse hEq => exact Or.inl (mem_foundationBitStringsUpTo k bs (by omega))
 
 /-- Encode a Boolean table `f : Fin N → Bool` into its exact `N`-bit vector. -/
 private def tableToBits : (N : Nat) → (Fin N → Bool) → List Bool
@@ -669,13 +669,15 @@ private theorem exists_missing_bitstring_rec :
             omega
     have hPow : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := by
       rw [Nat.pow_succ, Nat.mul_two]
-    by_cases h0 : L0.length < 2 ^ k
-    · obtain ⟨r, hRLen, hRNot⟩ := exists_missing_bitstring_rec k L0 h0
+    match Nat.decLt L0.length (2 ^ k) with
+    | isTrue h0 =>
+      obtain ⟨r, hRLen, hRNot⟩ := exists_missing_bitstring_rec k L0 h0
       refine ⟨false :: r, by simp [hRLen], ?_⟩
       intro hMem
       apply hRNot
       exact List.mem_filterMap.2 ⟨false :: r, hMem, rfl⟩
-    · have h1 : L1.length < 2 ^ k := by omega
+    | isFalse h0 =>
+      have h1 : L1.length < 2 ^ k := by omega
       obtain ⟨r, hRLen, hRNot⟩ := exists_missing_bitstring_rec k L1 h1
       refine ⟨true :: r, by simp [hRLen], ?_⟩
       intro hMem
@@ -724,14 +726,17 @@ private theorem lookupInTable_map_range (n s : Nat) (hLt : s < n) :
       | cons hd tl ihL =>
         rcases hd with ⟨key, act⟩
         simp only [List.cons_append, lookupInTable] at h1 ⊢
-        by_cases hKey : (key == s) = true
-        · simp only [hKey, ↓reduceIte] at h1 ⊢
+        cases hKey : (key == s) with
+        | true =>
+          simp only [hKey, ↓reduceIte] at h1 ⊢
           exact h1
-        · simp only [hKey] at h1 ⊢
+        | false =>
+          simp only [hKey, Bool.false_eq_true, ↓reduceIte] at h1 ⊢
           exact ihL h1
-    by_cases hIn : s < m
-    · exact hApp _ _ (ih hIn)
-    · have hEq : s = m := by omega
+    match Nat.decLt s m with
+    | isTrue hIn => exact hApp _ _ (ih hIn)
+    | isFalse hIn =>
+      have hEq : s = m := by omega
       subst hEq
       have hNone : ∀ (L : List (Nat × Bool)),
           (∀ p ∈ L, p.1 < s) → lookupInTable (L ++ [(s, true)]) s = some true := by
@@ -862,12 +867,14 @@ theorem lookup_table_dl_obstruction_vs_compact_solver :
         refine ⟨by simp [compactOffsetSolver]; omega,
                 by simp [compactOffsetSolver],
                 by simp [compactOffsetSolver], ?_⟩
-        by_cases hDes : (cyclicOffsetProblem k s).desired s = true
-        · refine ⟨s, ?_, hDes⟩
+        cases hDes : (cyclicOffsetProblem k s).desired s with
+        | true =>
+          refine ⟨s, ?_, hDes⟩
           show execActions (cyclicOffsetGraph k) s
               (if (cyclicOffsetProblem k s).desired s = true then [] else [true]) = some s
           simp [hDes, execActions]
-        · refine ⟨(s + 1) % (2 ^ k), ?_, by simp [cyclicOffsetProblem]⟩
+        | false =>
+          refine ⟨(s + 1) % (2 ^ k), ?_, by simp [cyclicOffsetProblem]⟩
           show execActions (cyclicOffsetGraph k) s
               (if (cyclicOffsetProblem k s).desired s = true then [] else [true]) =
               some ((s + 1) % 2 ^ k)
@@ -943,15 +950,12 @@ def binaryTreeCompression (k : Nat) :
     have h1 : 2 ^ Nat.log2 s.val ≤ s.val := (Nat.le_log2 hPos).1 (Nat.le_refl _)
     have h2 : 2 ^ k ≤ 2 ^ Nat.log2 s.val := Nat.pow_le_pow_right (by decide : 0 < 2) hAbs
     exact Nat.le_trans h2 h1
-  liftStep s _ qMid hStep := by
-    simp only [depthChainProblem, DetProblem.toProblem, DetGraph.toActionGraph, depthChainGraph] at hStep
-    injection hStep with hEq
+  liftStep s _ qMid hStep :=
     let sNext : { s : Nat // 1 ≤ s } := ⟨2 * s.val, by have := s.property; omega⟩
-    have hConcStep : (posBinaryTreeProblem k).toProblem.graph.step s false sNext := rfl
-    have hProjNext : Nat.log2 sNext.val = qMid := by
+    ⟨sNext, .cons false rfl (.nil sNext), ⟨by
+      have hEq : Nat.log2 s.val + 1 = qMid := Option.some.inj hStep
       rw [← hEq]
-      exact log2_two_mul_of_pos s.val s.property
-    exact ⟨sNext, .cons false hConcStep (.nil sNext), ⟨hProjNext⟩⟩
+      exact log2_two_mul_of_pos s.val s.property⟩⟩
 
 /-- Canonical `k`-step solution on the abstract depth chain `0 → 1 → ... → k`. -/
 def depthChainPath (n : Nat) : (k d : Nat) → ActionPath (depthChainProblem n).toProblem.graph d (d + k)
@@ -975,7 +979,11 @@ private theorem lift_depthChainPath_length (n : Nat) :
     have hNext := lift_depthChainPath_length n r (d + 1)
       ⟨2 * s.val, by have := s.property; omega⟩
       (by show Nat.log2 (2 * s.val) = d + 1; rw [log2_two_mul_of_pos s.val s.property]; exact congrArg (· + 1) hP)
-    simp only [binaryTreeCompression, ActionPath.length] at hNext ⊢
+    change (ActionPath.cons false rfl (.nil _)).length +
+        (liftAbstractPath (binaryTreeCompression n) (depthChainPath n r (d + 1))
+          ⟨2 * s.val, by have := s.property; omega⟩ _).2.1.length = r + 1
+    rw [hNext]
+    show 1 + r = r + 1
     omega
 
 /-- Real executing FIFO BFS expansion counter on a deterministic binary-action problem. -/
@@ -1020,9 +1028,9 @@ private theorem bfsRun_pop_layer (k : Nat) :
         (by simp at hFuel; omega)
         (fun x hx => hAll x (by simp [hx]))
       rw [hRec]
-      have hF : f - tl.length = f + 1 - (s :: tl).length := by simp; omega
+      have hF : f - tl.length = f + 1 - (s :: tl).length := by simp
       have hE : expanded + 1 + tl.length = expanded + (s :: tl).length := by simp; omega
-      rw [hF, hE, List.append_assoc]
+      simp only [hF, hE, List.append_assoc, List.flatMap_cons]
 
 private def treeLayer (d : Nat) : List Nat :=
   (List.range (2 ^ d)).map (fun i => 2 ^ d + i)
@@ -1268,13 +1276,14 @@ def iterateStep {S : Type} (C : CoherenceSystem S) : Nat → S → S
   | 0, s => s
   | t + 1, s => iterateStep C t (C.step s)
 
-theorem strict_maximum_is_fixed_point {S : Type} (C : CoherenceSystem S) (xStar : S)
+theorem strict_maximum_is_fixed_point {S : Type} [DecidableEq S] (C : CoherenceSystem S) (xStar : S)
     (hStrictMax : ∀ y : S, y ≠ xStar → C.coherence y < C.coherence xStar) :
     C.step xStar = xStar := by
-  by_cases hEq : C.step xStar = xStar
-  · exact hEq
-  · have hAsc := C.monotoneAscent xStar
-    have hLt := hStrictMax (C.step xStar) hEq
+  match decEq (C.step xStar) xStar with
+  | isTrue hEq => exact hEq
+  | isFalse hNe =>
+    have hAsc := C.monotoneAscent xStar
+    have hLt := hStrictMax (C.step xStar) hNe
     omega
 
 theorem iterateStep_fixed {S : Type} (C : CoherenceSystem S) (xStar : S)
@@ -1291,7 +1300,7 @@ abbrev TwoClockState := Fin 4 × Fin 4
 
 /-- Shift-invariant internal coherence: `1` whenever the two clocks agree, `0` when out of sync. -/
 def twoClockCoherence (s : TwoClockState) : Nat :=
-  if s.1 == s.2 then 1 else 0
+  if s.1.val == s.2.val then 1 else 0
 
 /-- Coupled synchronization dynamics: preserves any agreed phase and snaps discordant clocks together. -/
 def twoClockSyncStep (s : TwoClockState) : TwoClockState :=
@@ -1303,9 +1312,7 @@ def twoClockCoherenceSystem : CoherenceSystem TwoClockState where
   monotoneAscent := by
     intro s
     unfold twoClockCoherence twoClockSyncStep
-    by_cases h : (s.1 == s.2) = true
-    · simp [h]
-    · simp [h]
+    cases h : (s.1.val == s.2.val) <;> simp
 
 /-- Action graph on two coupled clocks: `false` follows autonomous coherence dynamics,
     `true` applies external calibration to true time `(0, 0)`. -/
@@ -1318,7 +1325,7 @@ def twoClockGraph : DetGraph TwoClockState Bool where
 def twoClockTargetProblem : DetProblem TwoClockState Bool where
   graph := twoClockGraph
   current := (⟨1, by decide⟩, ⟨1, by decide⟩)
-  desired s := (s.1 == ⟨0, by decide⟩) && (s.2 == ⟨0, by decide⟩)
+  desired s := (s.1.val == 0) && (s.2.val == 0)
 
 /-- Autonomous coherence-following solver that runs `horizon` steps of internal coherence dynamics (`false`). -/
 def coherenceFollowerSolver (horizon : Nat) : BoundedSolver TwoClockState Bool where
@@ -1347,7 +1354,7 @@ private theorem execActions_twoClock_false (horizon : Nat) :
        internal synchronization, so `coherenceFollowerSolver` scores `capabilityCount = 0` for
        every `horizon` and every budget `B`, even though `twoClockTargetProblem` is solvable in 1 step. -/
 theorem coherence_ascent_without_problem_zero_intelligence :
-    (∀ {S : Type} (C : CoherenceSystem S) (G : S → Bool) (xStar : S),
+    (∀ {S : Type} [DecidableEq S] (C : CoherenceSystem S) (G : S → Bool) (xStar : S),
       (∀ y : S, y ≠ xStar → C.coherence y < C.coherence xStar) →
       G xStar = false →
       C.step xStar = xStar ∧ ∀ t : Nat, G (iterateStep C t xStar) = false) ∧
@@ -1361,7 +1368,7 @@ theorem coherence_ascent_without_problem_zero_intelligence :
        ¬ SolvesWithinBudget (coherenceFollowerSolver horizon) B twoClockTargetProblem ∧
        capabilityCount (coherenceFollowerSolver horizon) B [twoClockTargetProblem] = 0)) := by
   constructor
-  · intro S C G xStar hStrictMax hOut
+  · intro S _ C G xStar hStrictMax hOut
     have hFix : C.step xStar = xStar := strict_maximum_is_fixed_point C xStar hStrictMax
     refine ⟨hFix, fun t => ?_⟩
     rw [iterateStep_fixed C xStar hFix t]
@@ -1370,9 +1377,7 @@ theorem coherence_ascent_without_problem_zero_intelligence :
     · intro a b; simp [twoClockCoherence]
     · intro s
       unfold twoClockCoherence
-      by_cases h : (s.1 == s.2) = true
-      · simp [h]
-      · simp [h]
+      cases h : (s.1.val == s.2.val) <;> simp
     · intro t
       exact iterateStep_fixed twoClockCoherenceSystem (⟨1, by decide⟩, ⟨1, by decide⟩) rfl t
     · rfl
@@ -1414,7 +1419,7 @@ def shiftedWorldProblem (regime : Bool) : DetProblem Bool Bool where
 def shiftedWorldGraphN (m : Nat) (regime : Fin m) : DetGraph Bool (Fin m) where
   next s a :=
     if s then some true
-    else some (a == regime)
+    else some (a.val == regime.val)
   cost _ _ := 1
 
 def shiftedWorldProblemN (m : Nat) (regime : Fin m) : DetProblem Bool (Fin m) where
@@ -1432,7 +1437,7 @@ structure InternalTransitionMap (m : Nat) where
   believedRegime : Fin m
 
 def InternalTransitionMap.predict {m : Nat} (M : InternalTransitionMap m) (s : Bool) (a : Fin m) : Bool :=
-  if s then true else a == M.believedRegime
+  if s then true else a.val == M.believedRegime.val
 
 /-- Stateful predict → detect-contradiction → revise-internal-map → replan loop. -/
 def reviseMapAndPlan {m : Nat} (hm : 0 < m) (P : DetProblem Bool (Fin m)) :
@@ -1489,30 +1494,36 @@ private theorem reviseMapAndPlan_finds_regime (m : Nat) (hm : 0 < m) (r : Fin m)
     have hDesF : (shiftedWorldProblemN m r).desired (shiftedWorldProblemN m r).current = false := rfl
     have hPredT : (InternalTransitionMap.mk k).predict false k = true := by
       simp [InternalTransitionMap.predict]
-    have hNextEq : (shiftedWorldProblemN m r).graph.next false k = some (k == r) := rfl
-    by_cases hEq : k = r
-    · subst hEq
+    have hNextEq : (shiftedWorldProblemN m r).graph.next false k = some (k.val == r.val) := rfl
+    match Nat.decEq k.val r.val with
+    | isTrue hEqVal =>
+      have hEq : k = r := Fin.ext hEqVal
+      subst hEq
       have hNextT : (shiftedWorldProblemN m k).graph.next false k = some true := by
         simp [shiftedWorldProblemN, shiftedWorldGraphN]
       have hHit : reviseMapAndPlan hm (shiftedWorldProblemN m k) (f + 1) ⟨k⟩ = (⟨k⟩, [k], 1) := by
         rw [reviseMapAndPlan]
         simp only [hDesF, Bool.false_eq_true, ↓reduceIte]
+        let kNext : Fin m := ⟨(k.val + 1) % m, Nat.mod_lt _ hm⟩
         change (match (shiftedWorldProblemN m k).graph.next false k with
           | some actual =>
             if actual == (InternalTransitionMap.mk k).predict false k &&
                (shiftedWorldProblemN m k).desired actual then
-              (⟨k⟩, [k], 1)
-            else _
-          | none => _) = _
+              (InternalTransitionMap.mk k, [k], 1)
+            else
+              let res := reviseMapAndPlan hm (shiftedWorldProblemN m k) f ⟨kNext⟩
+              (res.1, res.2.1, res.2.2 + 1)
+          | none =>
+            let res := reviseMapAndPlan hm (shiftedWorldProblemN m k) f ⟨kNext⟩
+            (res.1, res.2.1, res.2.2 + 1)) = _
         rw [hNextT, hPredT]
         rfl
       rw [hHit]
       simp
-    · have hNe : (k == r) = false := by
-        simp only [beq_eq_false_iff_ne]; exact hEq
-      have hLt : k.val < r.val := by
-        have hValNe : k.val ≠ r.val := fun h => hEq (Fin.ext h)
-        omega
+    | isFalse hValNe =>
+      have hNe : (k.val == r.val) = false := by
+        simp only [beq_eq_false_iff_ne]; exact hValNe
+      have hLt : k.val < r.val := by omega
       have hNextVal : (k.val + 1) % m = k.val + 1 := Nat.mod_eq_of_lt (by omega)
       have hNextF : (shiftedWorldProblemN m r).graph.next false k = some false := by
         rw [hNextEq, hNe]
@@ -1530,7 +1541,7 @@ private theorem reviseMapAndPlan_finds_regime (m : Nat) (hm : 0 < m) (r : Fin m)
           | some actual =>
             if actual == (InternalTransitionMap.mk k).predict false k &&
                (shiftedWorldProblemN m r).desired actual then
-              (⟨k⟩, [k], 1)
+              (InternalTransitionMap.mk k, [k], 1)
             else
               let res := reviseMapAndPlan hm (shiftedWorldProblemN m r) f ⟨kNext⟩
               (res.1, res.2.1, res.2.2 + 1)
@@ -1604,8 +1615,9 @@ theorem dynamic_space_reconstruction_recovers_after_shift :
           shiftedWorldProblemN m) =
         (fun r : Fin m => decide (r.val = 0)) := by
       funext r
-      by_cases h0 : r.val = 0
-      · have hr : r = ⟨0, hmPos⟩ := Fin.ext h0
+      match Nat.decEq r.val 0 with
+      | isTrue h0 =>
+        have hr : r = ⟨0, hmPos⟩ := Fin.ext h0
         subst hr
         simp only [Function.comp_apply, decide_true]
         rw [solvesWithinBudgetBool_eq_true_iff]
@@ -1614,7 +1626,8 @@ theorem dynamic_space_reconstruction_recovers_after_shift :
                 by show 1 ≤ m + 1; omega,
                 true, ?_, rfl⟩
         simp [staticFixedSolverN, shiftedWorldProblemN, shiftedWorldGraphN, execActions]
-      · simp only [Function.comp_apply, decide_eq_false h0]
+      | isFalse h0 =>
+        simp only [Function.comp_apply, decide_eq_false h0]
         cases hV : solvesWithinBudgetBool (staticFixedSolverN m hmPos) ⟨m, m + 1, natBitWidth m + 2⟩
             (shiftedWorldProblemN m r) with
         | false => rfl
@@ -1622,10 +1635,9 @@ theorem dynamic_space_reconstruction_recovers_after_shift :
           have hSol := (solvesWithinBudgetBool_eq_true_iff _ _ _).1 hV
           rcases hSol with ⟨_, _, _, t, hExec, hGoal⟩
           simp only [staticFixedSolverN, shiftedWorldProblemN, shiftedWorldGraphN, execActions] at hExec hGoal
-          have hNe : ((⟨0, hmPos⟩ : Fin m) == r) = false := by
+          have hNe : (0 == r.val) = false := by
             simp only [beq_eq_false_iff_ne]
-            intro hEq
-            exact h0 (congrArg Fin.val hEq).symm
+            omega
           rw [hNe] at hExec
           injection hExec with ht
           subst ht
@@ -1966,7 +1978,7 @@ def cyclicShiftProblem (m : Nat) (hm : 0 < m) (secretShift s : Fin m) :
     DetProblem (Fin m) (Fin m) where
   graph := cyclicShiftGraph m hm
   current := s
-  desired t := t == ⟨(s.val + secretShift.val) % m, Nat.mod_lt _ hm⟩
+  desired t := t.val == (s.val + secretShift.val) % m
 
 /-- Strictly disjoint unseen test family (`s ∈ {1, ..., m - 1}`, excluding training state `0`). -/
 def unseenShiftFamily (m : Nat) (hm : 0 < m) (secretShift : Fin m) :
@@ -2015,11 +2027,13 @@ private theorem unseenShiftFamily_length (m : Nat) (hm : 0 < m) (secretShift : F
       induction L with
       | nil => rfl
       | cons hd tl ih =>
-        by_cases h0 : hd.val = 0
-        · have hNe : (hd.val != 0) = false := by simp [h0]
+        match Nat.decEq hd.val 0 with
+        | isTrue h0 =>
+          have hNe : (hd.val != 0) = false := by simp [h0]
           simp only [List.filter_cons, hNe, Bool.false_eq_true, decide_eq_true h0, ↓reduceIte, List.length_cons]
           omega
-        · have hNe : (hd.val != 0) = true := by simp [h0]
+        | isFalse h0 =>
+          have hNe : (hd.val != 0) = true := by simp [h0]
           simp only [List.filter_cons, hNe, decide_eq_false h0, Bool.false_eq_true, ↓reduceIte, List.length_cons]
           omega
     exact hPart (List.finRange m)
@@ -2074,13 +2088,15 @@ theorem experience_driven_skill_acquisition_generalizes (m : Nat) (hm : 3 ≤ m)
       simp only [untrainedShiftSolver, cyclicShiftProblem, cyclicShiftGraph, execActions] at hExec hGoal
       injection hExec with ht
       subst ht
-      simp only [beq_iff_eq, Fin.ext_iff, Nat.add_zero] at hGoal
+      simp only [beq_iff_eq, Nat.add_zero] at hGoal
       have hModLeft : s.val % m = s.val := Nat.mod_eq_of_lt s.isLt
       rw [hModLeft] at hGoal
       have hShift0 : secretShift.val = 0 := by
-        by_cases hWrap : s.val + secretShift.val < m
-        · rw [Nat.mod_eq_of_lt hWrap] at hGoal; omega
-        · have hSub : (s.val + secretShift.val) % m = s.val + secretShift.val - m := by
+        match Nat.decLt (s.val + secretShift.val) m with
+        | isTrue hWrap =>
+          rw [Nat.mod_eq_of_lt hWrap] at hGoal; omega
+        | isFalse hWrap =>
+          have hSub : (s.val + secretShift.val) % m = s.val + secretShift.val - m := by
             have hGe : m ≤ s.val + secretShift.val := by omega
             have hLt2 : s.val + secretShift.val - m < m := by
               have := s.isLt; have := secretShift.isLt; omega
