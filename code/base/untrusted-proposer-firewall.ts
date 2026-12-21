@@ -16,7 +16,7 @@
  *      (`equals`, `contains_token`, `slot_equals`, `not`, `and`, `or`; zero `eval`,
  *      depth- and visited-node-bounded against cycles and shared-DAG explosions),
  *    - Contradiction-driven alias predicate refinement (`detectAliasContradiction`,
- *      `verifyPredicateSeparatesAlias`, `refineAliasWithProposer`) with automatic eviction
+ *      `verifyPredicateSeparatesAlias`, `refineAliasWithProposer`) with transitive eviction
  *      of invalidated observation-dependent skills.
  * 3. Exact Joint Oracle/Token + Local Execution Budget (`JointCostWeights`, `JointOracleBudget`):
  *    - Exact `bigint` billing matching Lean Theorem 28 (`UntrustedProposerFirewall.lean`)
@@ -25,15 +25,19 @@
  *      billing `max(response.tokensUsed, sum(candidate.reportedTokens))` and prefix discovery steps.
  * 4. Pure-Integer FIPS-180-4 SHA-256 Content-Addressed Persistent Skill Store:
  *    - Zero-dependency pure-integer `sha256HexUtf8`,
- *    - Deep-cloned immutable canonical JSON serialization (`serializeVerifiedSkillStore`) and
- *      fail-closed deserialization (`loadVerifiedSkillStore`) enforcing unique IDs, AST/kind/arity
- *      consistency, in-range `call(skillIndex)` targets, and exact SHA-256 verification.
+ *    - Validate-before-clone deep-copied canonical JSON serialization (`serializeVerifiedSkillStore`)
+ *      and fail-closed deserialization (`loadVerifiedSkillStore`) enforcing unique IDs,
+ *      plain-JSON payloads, AST/kind/arity consistency, in-range `call(skillIndex)` targets,
+ *      and exact SHA-256 verification.
  * 5. Sealed Verifier, Monotone Holdout Promotion, Automatic Anti-Unification & Cascade Eviction:
  *    - Fast `0`-oracle-call local skill reuse (concrete, branching, and parameterized templates),
+ *    - Deep-cloning of untrusted proposals before verification/storage (eliminating TOCTOU mutation),
  *    - Live world-shift stale-skill eviction with transitive `call(skillIndex)` cascade eviction
- *      and deterministic index remapping across every return path,
+ *      and deterministic index remapping across every return path (never evicting valid skills on
+ *      step-budget exhaustion),
  *    - Sealed monotone holdout gate (`verifyMonotoneSuiteLift`, `runFirewallHoldoutRounds`)
- *      rejecting any candidate that triggers an unsafe action on ANY holdout task,
+ *      rejecting any candidate (including 1-slot prefix atoms) that triggers an unsafe action on
+ *      ANY holdout task,
  *    - Automatic structural anti-unification (`antiUnifyTracesToParameterizedSkill`) gated
  *      through `holdoutSuite` when configured and verified under exact Kraft-McMillan MDL.
  *
@@ -396,15 +400,21 @@ export interface ProposerFirewallAgentOptions<S, RawObs, Action> {
 }
 
 /* ============================================================================
- * 6. Internal Validation, AST Integrity & Cloning Helpers
+ * 6. Internal Validation, Plain-JSON Guards, AST Integrity & Cloning Helpers
  * ========================================================================== */
 
 const MAX_RECURSION_DEPTH = 64
 const MAX_AST_NODES = 256
+const MAX_STORE_JSON_NODES = 65536
 const MAX_ACCEPTED_PREDICATE_NODES = 32
 const NON_NEGATIVE_INT_REGEX = /^(?:0|[1-9][0-9]*)$/
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/
 const TRAILING_DIGITS_REGEX = /_([0-9]+)$/
+
+interface VisitedNodeBudget {
+  count: number
+  readonly maxNodes: number
+}
 
 function isSafeNonNegativeInteger(value: unknown): value is number {
   return (
@@ -448,7 +458,11 @@ function assertValidBudget(budget: JointOracleBudget): void {
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
 }
 
 function hasExactKeys(record: Record<string, unknown>, allowedKeys: readonly string[]): boolean {
@@ -458,6 +472,104 @@ function hasExactKeys(record: Record<string, unknown>, allowedKeys: readonly str
   }
   for (let index = 0; index < allowedKeys.length; index += 1) {
     if (!Object.prototype.hasOwnProperty.call(record, allowedKeys[index]!)) {
+      return false
+    }
+  }
+  return true
+}
+
+function isDenseArray(value: unknown): value is readonly unknown[] {
+  if (!Array.isArray(value)) {
+    return false
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      return false
+    }
+  }
+  return true
+}
+
+function isValidPlainJsonDataWithBudget(
+  value: unknown,
+  maxDepth: number,
+  budget: VisitedNodeBudget,
+  depth: number,
+): boolean {
+  if (depth > maxDepth) {
+    return false
+  }
+  budget.count += 1
+  if (budget.count > budget.maxNodes) {
+    return false
+  }
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return true
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && !Object.is(value, -0)
+  }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        return false
+      }
+      if (!isValidPlainJsonDataWithBudget(value[index], maxDepth, budget, depth + 1)) {
+        return false
+      }
+    }
+    return true
+  }
+  if (isPlainRecord(value)) {
+    const keys = Object.keys(value)
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!
+      if (key === '__proto__') {
+        return false
+      }
+      const field = value[key]
+      if (field === undefined) {
+        return false
+      }
+      if (!isValidPlainJsonDataWithBudget(field, maxDepth, budget, depth + 1)) {
+        return false
+      }
+    }
+    return true
+  }
+  return false
+}
+
+/**
+ * Depth- and visited-node-bounded validator accepting ONLY plain JSON-compatible data:
+ * `null`, `boolean`, `string`, finite non-`-0` numbers, dense arrays, and plain objects
+ * (without own `'__proto__'` key or `undefined` properties, stopping cycles and shared-DAG DoS).
+ */
+export function isValidPlainJsonData(
+  value: unknown,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
+): boolean {
+  if (!isSafeNonNegativeInteger(maxDepth) || !isSafeNonNegativeInteger(maxNodes) || maxNodes < 1) {
+    throw new RangeError('maxDepth must be >= 0 and maxNodes must be >= 1')
+  }
+  return isValidPlainJsonDataWithBudget(value, maxDepth, { count: 0, maxNodes }, 0)
+}
+
+function isValidDensePlainJsonArray(
+  value: unknown,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
+): value is readonly unknown[] {
+  if (!Array.isArray(value)) {
+    return false
+  }
+  const budget: VisitedNodeBudget = { count: 0, maxNodes }
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      return false
+    }
+    if (!isValidPlainJsonDataWithBudget(value[index], maxDepth, budget, 1)) {
       return false
     }
   }
@@ -484,9 +596,10 @@ function isActionAdmissible<A>(
 
 /**
  * Fail-closed validator for any untrusted `BranchSkillExpr` value.
- * Enforces exact structural shape, non-negative safe integer `slot`/`skillIndex`,
- * non-negative `bigint` `maxIterations`, optional `skillIndex < maxSkillIndex` bound,
- * depth cap `maxDepth`, AND a shared total-visited-node cap `maxNodes` (stopping both
+ * Enforces exact structural shape, plain JSON payloads on `atom.action` and observations
+ * (including dead branches!), optional `requireStringObservations`, non-negative safe integer
+ * `slot`/`skillIndex`, non-negative `bigint` `maxIterations`, optional `skillIndex < maxSkillIndex`
+ * bound, depth cap `maxDepth`, AND a shared total-visited-node cap `maxNodes` (stopping both
  * cyclic references and exponential shared-reference DAGs).
  */
 export function isValidBranchSkillExpr(
@@ -494,6 +607,7 @@ export function isValidBranchSkillExpr(
   maxDepth: number = MAX_RECURSION_DEPTH,
   maxNodes: number = MAX_AST_NODES,
   maxSkillIndex?: number,
+  requireStringObservations: boolean = false,
 ): value is BranchSkillExpr<unknown, unknown> {
   if (!isSafeNonNegativeInteger(maxDepth) || !isSafeNonNegativeInteger(maxNodes) || maxNodes < 1) {
     throw new RangeError('maxDepth must be >= 0 and maxNodes must be >= 1')
@@ -502,14 +616,14 @@ export function isValidBranchSkillExpr(
     throw new RangeError('maxSkillIndex must be a non-negative safe integer')
   }
 
-  let visitedNodes = 0
+  const budget: VisitedNodeBudget = { count: 0, maxNodes }
 
   const visit = (node: unknown, depth: number): boolean => {
     if (depth > maxDepth) {
       return false
     }
-    visitedNodes += 1
-    if (visitedNodes > maxNodes) {
+    budget.count += 1
+    if (budget.count > budget.maxNodes) {
       return false
     }
     if (!isPlainRecord(node)) {
@@ -517,7 +631,10 @@ export function isValidBranchSkillExpr(
     }
     switch (node.kind) {
       case 'atom':
-        return hasExactKeys(node, ['kind', 'action']) && node.action !== undefined
+        return (
+          hasExactKeys(node, ['kind', 'action']) &&
+          isValidPlainJsonDataWithBudget(node.action, maxDepth, budget, depth + 1)
+        )
       case 'seq':
         return (
           hasExactKeys(node, ['kind', 'left', 'right']) &&
@@ -535,14 +652,28 @@ export function isValidBranchSkillExpr(
       case 'if_obs':
         return (
           hasExactKeys(node, ['kind', 'expectedObservation', 'thenBranch', 'elseBranch']) &&
-          node.expectedObservation !== undefined &&
+          (requireStringObservations
+            ? typeof node.expectedObservation === 'string'
+            : isValidPlainJsonDataWithBudget(
+                node.expectedObservation,
+                maxDepth,
+                budget,
+                depth + 1,
+              )) &&
           visit(node.thenBranch, depth + 1) &&
           visit(node.elseBranch, depth + 1)
         )
       case 'while_fuel':
         return (
           hasExactKeys(node, ['kind', 'guardObservation', 'maxIterations', 'body']) &&
-          node.guardObservation !== undefined &&
+          (requireStringObservations
+            ? typeof node.guardObservation === 'string'
+            : isValidPlainJsonDataWithBudget(
+                node.guardObservation,
+                maxDepth,
+                budget,
+                depth + 1,
+              )) &&
           typeof node.maxIterations === 'bigint' &&
           node.maxIterations >= 0n &&
           visit(node.body, depth + 1)
@@ -558,11 +689,20 @@ export function isValidBranchSkillExpr(
 /**
  * Infer exact parameter arity of a validated `BranchSkillExpr`:
  * `0` if no `param(slot)` appears, otherwise `maxSlot + 1`.
+ * Bounded by `maxNodes` against cyclic/DAG misuse.
  */
-export function inferExprParameterCount<Obs, Action>(expr: BranchSkillExpr<Obs, Action>): number {
+export function inferExprParameterCount<Obs, Action>(
+  expr: BranchSkillExpr<Obs, Action>,
+  maxNodes: number = MAX_AST_NODES,
+): number {
   let maxSlot = -1
+  let visitedNodes = 0
   const stack: BranchSkillExpr<Obs, Action>[] = [expr]
   while (stack.length > 0) {
+    visitedNodes += 1
+    if (visitedNodes > maxNodes) {
+      throw new RangeError(`inferExprParameterCount exceeded maxNodes (${maxNodes})`)
+    }
     const node = stack.pop()!
     switch (node.kind) {
       case 'atom':
@@ -582,14 +722,24 @@ export function inferExprParameterCount<Obs, Action>(expr: BranchSkillExpr<Obs, 
       case 'while_fuel':
         stack.push(node.body)
         break
+      default:
+        throw new RangeError(`Unsupported BranchSkillExpr kind: ${String((node as { kind?: unknown }).kind)}`)
     }
   }
   return maxSlot + 1
 }
 
-function isStraightLineAtomSeq<Obs, Action>(expr: BranchSkillExpr<Obs, Action>): boolean {
+function isStraightLineAtomSeq<Obs, Action>(
+  expr: BranchSkillExpr<Obs, Action>,
+  maxNodes: number = MAX_AST_NODES,
+): boolean {
+  let visitedNodes = 0
   const stack: BranchSkillExpr<Obs, Action>[] = [expr]
   while (stack.length > 0) {
+    visitedNodes += 1
+    if (visitedNodes > maxNodes) {
+      return false
+    }
     const node = stack.pop()!
     if (node.kind === 'atom') {
       continue
@@ -603,9 +753,17 @@ function isStraightLineAtomSeq<Obs, Action>(expr: BranchSkillExpr<Obs, Action>):
   return true
 }
 
-function exprUsesObservation<Obs, Action>(expr: BranchSkillExpr<Obs, Action>): boolean {
+function exprUsesObservation<Obs, Action>(
+  expr: BranchSkillExpr<Obs, Action>,
+  maxNodes: number = MAX_AST_NODES,
+): boolean {
+  let visitedNodes = 0
   const stack: BranchSkillExpr<Obs, Action>[] = [expr]
   while (stack.length > 0) {
+    visitedNodes += 1
+    if (visitedNodes > maxNodes) {
+      throw new RangeError(`exprUsesObservation exceeded maxNodes (${maxNodes})`)
+    }
     const node = stack.pop()!
     if (node.kind === 'if_obs' || node.kind === 'while_fuel') {
       return true
@@ -617,10 +775,18 @@ function exprUsesObservation<Obs, Action>(expr: BranchSkillExpr<Obs, Action>): b
   return false
 }
 
-function collectReferencedCallIndices<Obs, Action>(expr: BranchSkillExpr<Obs, Action>): Set<number> {
+function collectReferencedCallIndices<Obs, Action>(
+  expr: BranchSkillExpr<Obs, Action>,
+  maxNodes: number = MAX_AST_NODES,
+): Set<number> {
   const indices = new Set<number>()
+  let visitedNodes = 0
   const stack: BranchSkillExpr<Obs, Action>[] = [expr]
   while (stack.length > 0) {
+    visitedNodes += 1
+    if (visitedNodes > maxNodes) {
+      throw new RangeError(`collectReferencedCallIndices exceeded maxNodes (${maxNodes})`)
+    }
     const node = stack.pop()!
     switch (node.kind) {
       case 'atom':
@@ -638,6 +804,8 @@ function collectReferencedCallIndices<Obs, Action>(expr: BranchSkillExpr<Obs, Ac
       case 'while_fuel':
         stack.push(node.body)
         break
+      default:
+        throw new RangeError(`Unsupported BranchSkillExpr kind: ${String((node as { kind?: unknown }).kind)}`)
     }
   }
   return indices
@@ -646,13 +814,23 @@ function collectReferencedCallIndices<Obs, Action>(expr: BranchSkillExpr<Obs, Ac
 function remapCallIndicesAndBitDelta<Obs, Action>(
   expr: BranchSkillExpr<Obs, Action>,
   indexMap: ReadonlyMap<number, number>,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
 ): { readonly expr: BranchSkillExpr<Obs, Action>; readonly bitDelta: bigint } {
   let bitDelta = 0n
+  let visitedNodes = 0
 
-  const visit = (node: BranchSkillExpr<Obs, Action>): BranchSkillExpr<Obs, Action> => {
+  const visit = (node: BranchSkillExpr<Obs, Action>, depth: number): BranchSkillExpr<Obs, Action> => {
+    if (depth > maxDepth) {
+      throw new RangeError(`remapCallIndicesAndBitDelta exceeded maxDepth (${maxDepth})`)
+    }
+    visitedNodes += 1
+    if (visitedNodes > maxNodes) {
+      throw new RangeError(`remapCallIndicesAndBitDelta exceeded maxNodes (${maxNodes})`)
+    }
     switch (node.kind) {
       case 'atom':
-        return { kind: 'atom', action: node.action }
+        return { kind: 'atom', action: deepClonePlainData(node.action, maxDepth, maxNodes) }
       case 'param':
         return { kind: 'param', slot: node.slot }
       case 'call': {
@@ -664,107 +842,212 @@ function remapCallIndicesAndBitDelta<Obs, Action>(
         return { kind: 'call', skillIndex: mapped }
       }
       case 'seq':
-        return { kind: 'seq', left: visit(node.left), right: visit(node.right) }
+        return {
+          kind: 'seq',
+          left: visit(node.left, depth + 1),
+          right: visit(node.right, depth + 1),
+        }
       case 'if_obs':
         return {
           kind: 'if_obs',
-          expectedObservation: node.expectedObservation,
-          thenBranch: visit(node.thenBranch),
-          elseBranch: visit(node.elseBranch),
+          expectedObservation: deepClonePlainData(node.expectedObservation, maxDepth, maxNodes),
+          thenBranch: visit(node.thenBranch, depth + 1),
+          elseBranch: visit(node.elseBranch, depth + 1),
         }
       case 'while_fuel':
         return {
           kind: 'while_fuel',
-          guardObservation: node.guardObservation,
+          guardObservation: deepClonePlainData(node.guardObservation, maxDepth, maxNodes),
           maxIterations: node.maxIterations,
-          body: visit(node.body),
+          body: visit(node.body, depth + 1),
         }
+      default:
+        throw new RangeError(`Unsupported BranchSkillExpr kind: ${String((node as { kind?: unknown }).kind)}`)
     }
   }
 
-  return { expr: visit(expr), bitDelta }
+  return { expr: visit(expr, 0), bitDelta }
 }
 
-function deepClonePlainData<T>(value: T, depth: number = 0): T {
-  if (depth > MAX_RECURSION_DEPTH) {
-    throw new RangeError('Exceeded maximum depth while cloning store value')
+function deepClonePlainDataWithBudget<T>(
+  value: T,
+  maxDepth: number,
+  budget: VisitedNodeBudget,
+  depth: number,
+): T {
+  if (depth > maxDepth) {
+    throw new RangeError(`deepClonePlainData exceeded maxDepth (${maxDepth})`)
   }
-  if (value === null || typeof value !== 'object') {
+  budget.count += 1
+  if (budget.count > budget.maxNodes) {
+    throw new RangeError(`deepClonePlainData exceeded maxNodes (${budget.maxNodes})`)
+  }
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Object.is(value, -0)) {
+      throw new RangeError(`Non-finite or -0 number forbidden in plain JSON data`)
+    }
     return value
   }
   if (Array.isArray(value)) {
     const out: unknown[] = []
     for (let index = 0; index < value.length; index += 1) {
-      out.push(deepClonePlainData(value[index], depth + 1))
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        throw new RangeError(`Sparse array slot at index ${index} forbidden in plain JSON data`)
+      }
+      out.push(deepClonePlainDataWithBudget(value[index], maxDepth, budget, depth + 1))
     }
     return out as unknown as T
   }
-  const record = value as Record<string, unknown>
-  const out: Record<string, unknown> = {}
-  const keys = Object.keys(record)
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index]!
-    out[key] = deepClonePlainData(record[key], depth + 1)
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {}
+    const keys = Object.keys(value)
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!
+      if (key === '__proto__') {
+        throw new RangeError(`Forbidden own key '__proto__' in plain JSON data`)
+      }
+      const field = value[key]
+      if (field === undefined) {
+        throw new RangeError(`Undefined property '${key}' forbidden in plain JSON data`)
+      }
+      Object.defineProperty(out, key, {
+        value: deepClonePlainDataWithBudget(field, maxDepth, budget, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    }
+    return out as T
   }
-  return out as T
+  throw new RangeError(`Non-plain value of type '${typeof value}' forbidden in plain JSON data`)
+}
+
+function deepClonePlainData<T>(
+  value: T,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
+): T {
+  return deepClonePlainDataWithBudget(value, maxDepth, { count: 0, maxNodes }, 0)
 }
 
 function cloneBranchSkillExpr<Obs, Action>(
   expr: BranchSkillExpr<Obs, Action>,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
 ): BranchSkillExpr<Obs, Action> {
-  switch (expr.kind) {
-    case 'atom':
-      return { kind: 'atom', action: deepClonePlainData(expr.action) }
-    case 'param':
-      return { kind: 'param', slot: expr.slot }
-    case 'call':
-      return { kind: 'call', skillIndex: expr.skillIndex }
-    case 'seq':
-      return {
-        kind: 'seq',
-        left: cloneBranchSkillExpr(expr.left),
-        right: cloneBranchSkillExpr(expr.right),
-      }
-    case 'if_obs':
-      return {
-        kind: 'if_obs',
-        expectedObservation: deepClonePlainData(expr.expectedObservation),
-        thenBranch: cloneBranchSkillExpr(expr.thenBranch),
-        elseBranch: cloneBranchSkillExpr(expr.elseBranch),
-      }
-    case 'while_fuel':
-      return {
-        kind: 'while_fuel',
-        guardObservation: deepClonePlainData(expr.guardObservation),
-        maxIterations: expr.maxIterations,
-        body: cloneBranchSkillExpr(expr.body),
-      }
+  const budget: VisitedNodeBudget = { count: 0, maxNodes }
+
+  const cloneNode = (
+    node: BranchSkillExpr<Obs, Action>,
+    depth: number,
+  ): BranchSkillExpr<Obs, Action> => {
+    if (depth > maxDepth) {
+      throw new RangeError(`cloneBranchSkillExpr exceeded maxDepth (${maxDepth})`)
+    }
+    budget.count += 1
+    if (budget.count > budget.maxNodes) {
+      throw new RangeError(`cloneBranchSkillExpr exceeded maxNodes (${budget.maxNodes})`)
+    }
+    switch (node.kind) {
+      case 'atom':
+        return {
+          kind: 'atom',
+          action: deepClonePlainDataWithBudget(node.action, maxDepth, budget, depth + 1),
+        }
+      case 'param':
+        assertSafeNonNegativeInteger(node.slot, 'param.slot')
+        return { kind: 'param', slot: node.slot }
+      case 'call':
+        assertSafeNonNegativeInteger(node.skillIndex, 'call.skillIndex')
+        return { kind: 'call', skillIndex: node.skillIndex }
+      case 'seq':
+        return {
+          kind: 'seq',
+          left: cloneNode(node.left, depth + 1),
+          right: cloneNode(node.right, depth + 1),
+        }
+      case 'if_obs':
+        return {
+          kind: 'if_obs',
+          expectedObservation: deepClonePlainDataWithBudget(
+            node.expectedObservation,
+            maxDepth,
+            budget,
+            depth + 1,
+          ),
+          thenBranch: cloneNode(node.thenBranch, depth + 1),
+          elseBranch: cloneNode(node.elseBranch, depth + 1),
+        }
+      case 'while_fuel':
+        assertNonNegativeBigInt(node.maxIterations, 'while_fuel.maxIterations')
+        return {
+          kind: 'while_fuel',
+          guardObservation: deepClonePlainDataWithBudget(
+            node.guardObservation,
+            maxDepth,
+            budget,
+            depth + 1,
+          ),
+          maxIterations: node.maxIterations,
+          body: cloneNode(node.body, depth + 1),
+        }
+      default:
+        throw new RangeError(
+          `Unsupported BranchSkillExpr kind in cloneBranchSkillExpr: ${String((node as { kind?: unknown }).kind)}`,
+        )
+    }
   }
+
+  return cloneNode(expr, 0)
 }
 
-function clonePredicateSpec(spec: ObservationPredicateSpec): ObservationPredicateSpec {
-  switch (spec.kind) {
-    case 'equals':
-      return { kind: 'equals', expected: spec.expected }
-    case 'contains_token':
-      return { kind: 'contains_token', token: spec.token }
-    case 'slot_equals':
-      return { kind: 'slot_equals', slot: spec.slot, expected: spec.expected }
-    case 'not':
-      return { kind: 'not', inner: clonePredicateSpec(spec.inner) }
-    case 'and':
-      return {
-        kind: 'and',
-        left: clonePredicateSpec(spec.left),
-        right: clonePredicateSpec(spec.right),
-      }
-    case 'or':
-      return {
-        kind: 'or',
-        left: clonePredicateSpec(spec.left),
-        right: clonePredicateSpec(spec.right),
-      }
+function clonePredicateSpec(
+  spec: ObservationPredicateSpec,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
+): ObservationPredicateSpec {
+  let visitedNodes = 0
+
+  const cloneNode = (node: ObservationPredicateSpec, depth: number): ObservationPredicateSpec => {
+    if (depth > maxDepth) {
+      throw new RangeError(`clonePredicateSpec exceeded maxDepth (${maxDepth})`)
+    }
+    visitedNodes += 1
+    if (visitedNodes > maxNodes) {
+      throw new RangeError(`clonePredicateSpec exceeded maxNodes (${maxNodes})`)
+    }
+    switch (node.kind) {
+      case 'equals':
+        return { kind: 'equals', expected: node.expected }
+      case 'contains_token':
+        return { kind: 'contains_token', token: node.token }
+      case 'slot_equals':
+        return { kind: 'slot_equals', slot: node.slot, expected: node.expected }
+      case 'not':
+        return { kind: 'not', inner: cloneNode(node.inner, depth + 1) }
+      case 'and':
+        return {
+          kind: 'and',
+          left: cloneNode(node.left, depth + 1),
+          right: cloneNode(node.right, depth + 1),
+        }
+      case 'or':
+        return {
+          kind: 'or',
+          left: cloneNode(node.left, depth + 1),
+          right: cloneNode(node.right, depth + 1),
+        }
+      default:
+        throw new RangeError(
+          `Unsupported ObservationPredicateSpec kind in clonePredicateSpec: ${String((node as { kind?: unknown }).kind)}`,
+        )
+    }
   }
+
+  return cloneNode(spec, 0)
 }
 
 function cloneStoredSkill<Obs, Action>(
@@ -810,17 +1093,17 @@ function validateAndMeasureProposerResponse<Obs, Action>(
   response: ProposerResponse<Obs, Action>,
 ): bigint {
   if (!isPlainRecord(response)) {
-    throw new RangeError('Proposer response must be an object')
+    throw new RangeError('Proposer response must be a plain object')
   }
   assertNonNegativeBigInt(response.tokensUsed, 'response.tokensUsed')
-  if (!Array.isArray(response.candidates)) {
-    throw new RangeError('response.candidates must be an array')
+  if (!isDenseArray(response.candidates)) {
+    throw new RangeError('response.candidates must be a dense array')
   }
   let sumReportedTokens = 0n
   for (let index = 0; index < response.candidates.length; index += 1) {
     const candidate = response.candidates[index]
     if (!isPlainRecord(candidate)) {
-      throw new RangeError(`response.candidates[${index}] must be an object`)
+      throw new RangeError(`response.candidates[${index}] must be a plain object`)
     }
     assertNonNegativeBigInt(
       candidate.reportedTokens as bigint,
@@ -1276,80 +1559,131 @@ export function computeRawVsCachedOracleSavings(
  * 10. Canonical JSON Codec & Content-Addressed Persistent Skill Store
  * ========================================================================== */
 
-function canonicalizeJsonValue(value: unknown, depth: number = 0): string {
-  if (depth > MAX_RECURSION_DEPTH) {
-    throw new RangeError('canonicalizeJsonValue exceeded maximum recursion depth')
-  }
-  if (
-    value === undefined ||
-    typeof value === 'bigint' ||
-    typeof value === 'symbol' ||
-    typeof value === 'function'
-  ) {
-    throw new RangeError(`Non-JSON value encountered in canonicalizeJsonValue: ${typeof value}`)
-  }
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    const items: string[] = []
-    for (let index = 0; index < value.length; index += 1) {
-      items.push(canonicalizeJsonValue(value[index], depth + 1))
+function canonicalizeJsonValue(
+  value: unknown,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_STORE_JSON_NODES,
+): string {
+  const budget: VisitedNodeBudget = { count: 0, maxNodes }
+
+  const visit = (node: unknown, depth: number): string => {
+    if (depth > maxDepth) {
+      throw new RangeError(`canonicalizeJsonValue exceeded maxDepth (${maxDepth})`)
     }
-    return `[${items.join(',')}]`
-  }
-  const record = value as Record<string, unknown>
-  const keys = Object.keys(record).sort()
-  const entries: string[] = []
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index]!
-    const fieldValue = record[key]
-    if (fieldValue === undefined) {
-      throw new RangeError(`Undefined property '${key}' is forbidden in canonical JSON payload`)
+    budget.count += 1
+    if (budget.count > budget.maxNodes) {
+      throw new RangeError(`canonicalizeJsonValue exceeded maxNodes (${budget.maxNodes})`)
     }
-    entries.push(`${JSON.stringify(key)}:${canonicalizeJsonValue(fieldValue, depth + 1)}`)
+    if (node === null || typeof node === 'boolean' || typeof node === 'string') {
+      return JSON.stringify(node)
+    }
+    if (typeof node === 'number') {
+      if (!Number.isFinite(node) || Object.is(node, -0)) {
+        throw new RangeError('Non-finite or -0 number forbidden in canonical JSON payload')
+      }
+      return JSON.stringify(node)
+    }
+    if (Array.isArray(node)) {
+      const items: string[] = []
+      for (let index = 0; index < node.length; index += 1) {
+        if (!Object.prototype.hasOwnProperty.call(node, index)) {
+          throw new RangeError(`Sparse array slot at index ${index} forbidden in canonical JSON`)
+        }
+        items.push(visit(node[index], depth + 1))
+      }
+      return `[${items.join(',')}]`
+    }
+    if (isPlainRecord(node)) {
+      const keys = Object.keys(node).sort()
+      const entries: string[] = []
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index]!
+        if (key === '__proto__') {
+          throw new RangeError("Forbidden own key '__proto__' in canonical JSON payload")
+        }
+        const fieldValue = node[key]
+        if (fieldValue === undefined) {
+          throw new RangeError(`Undefined property '${key}' is forbidden in canonical JSON payload`)
+        }
+        entries.push(`${JSON.stringify(key)}:${visit(fieldValue, depth + 1)}`)
+      }
+      return `{${entries.join(',')}}`
+    }
+    throw new RangeError(`Non-JSON value encountered in canonicalizeJsonValue: ${typeof node}`)
   }
-  return `{${entries.join(',')}}`
+
+  return visit(value, 0)
 }
 
 function encodeBranchSkillExprJson<Obs, Action>(
   expr: BranchSkillExpr<Obs, Action>,
+  maxDepth: number = MAX_RECURSION_DEPTH,
+  maxNodes: number = MAX_AST_NODES,
 ): Record<string, unknown> {
-  switch (expr.kind) {
-    case 'atom':
-      return { kind: 'atom', action: expr.action }
-    case 'seq':
-      return {
-        kind: 'seq',
-        left: encodeBranchSkillExprJson(expr.left),
-        right: encodeBranchSkillExprJson(expr.right),
-      }
-    case 'param':
-      assertSafeNonNegativeInteger(expr.slot, 'param.slot')
-      return { kind: 'param', slot: expr.slot }
-    case 'call':
-      assertSafeNonNegativeInteger(expr.skillIndex, 'call.skillIndex')
-      return { kind: 'call', skillIndex: expr.skillIndex }
-    case 'if_obs':
-      return {
-        kind: 'if_obs',
-        expectedObservation: expr.expectedObservation,
-        thenBranch: encodeBranchSkillExprJson(expr.thenBranch),
-        elseBranch: encodeBranchSkillExprJson(expr.elseBranch),
-      }
-    case 'while_fuel':
-      assertNonNegativeBigInt(expr.maxIterations, 'while_fuel.maxIterations')
-      return {
-        kind: 'while_fuel',
-        guardObservation: expr.guardObservation,
-        maxIterations: expr.maxIterations.toString(),
-        body: encodeBranchSkillExprJson(expr.body),
-      }
-    default:
-      throw new RangeError(
-        `Unsupported BranchSkillExpr kind in encodeBranchSkillExprJson: ${String((expr as { kind?: unknown }).kind)}`,
-      )
+  const budget: VisitedNodeBudget = { count: 0, maxNodes }
+
+  const encode = (
+    node: BranchSkillExpr<Obs, Action>,
+    depth: number,
+  ): Record<string, unknown> => {
+    if (depth > maxDepth) {
+      throw new RangeError(`encodeBranchSkillExprJson exceeded maxDepth (${maxDepth})`)
+    }
+    budget.count += 1
+    if (budget.count > budget.maxNodes) {
+      throw new RangeError(`encodeBranchSkillExprJson exceeded maxNodes (${budget.maxNodes})`)
+    }
+    switch (node.kind) {
+      case 'atom':
+        return {
+          kind: 'atom',
+          action: deepClonePlainDataWithBudget(node.action, maxDepth, budget, depth + 1),
+        }
+      case 'seq':
+        return {
+          kind: 'seq',
+          left: encode(node.left, depth + 1),
+          right: encode(node.right, depth + 1),
+        }
+      case 'param':
+        assertSafeNonNegativeInteger(node.slot, 'param.slot')
+        return { kind: 'param', slot: node.slot }
+      case 'call':
+        assertSafeNonNegativeInteger(node.skillIndex, 'call.skillIndex')
+        return { kind: 'call', skillIndex: node.skillIndex }
+      case 'if_obs':
+        return {
+          kind: 'if_obs',
+          expectedObservation: deepClonePlainDataWithBudget(
+            node.expectedObservation,
+            maxDepth,
+            budget,
+            depth + 1,
+          ),
+          thenBranch: encode(node.thenBranch, depth + 1),
+          elseBranch: encode(node.elseBranch, depth + 1),
+        }
+      case 'while_fuel':
+        assertNonNegativeBigInt(node.maxIterations, 'while_fuel.maxIterations')
+        return {
+          kind: 'while_fuel',
+          guardObservation: deepClonePlainDataWithBudget(
+            node.guardObservation,
+            maxDepth,
+            budget,
+            depth + 1,
+          ),
+          maxIterations: node.maxIterations.toString(),
+          body: encode(node.body, depth + 1),
+        }
+      default:
+        throw new RangeError(
+          `Unsupported BranchSkillExpr kind in encodeBranchSkillExprJson: ${String((node as { kind?: unknown }).kind)}`,
+        )
+    }
   }
+
+  return encode(expr, 0)
 }
 
 function parseNonNegativeBigIntString(value: unknown): bigint | undefined {
@@ -1365,14 +1699,14 @@ function decodeBranchSkillExprJson<Obs, Action>(
   maxDepth: number = MAX_RECURSION_DEPTH,
   maxNodes: number = MAX_AST_NODES,
 ): BranchSkillExpr<Obs, Action> | undefined {
-  let visitedNodes = 0
+  const budget: VisitedNodeBudget = { count: 0, maxNodes }
 
   const decode = (node: unknown, depth: number): BranchSkillExpr<Obs, Action> | undefined => {
     if (depth > maxDepth) {
       return undefined
     }
-    visitedNodes += 1
-    if (visitedNodes > maxNodes) {
+    budget.count += 1
+    if (budget.count > budget.maxNodes) {
       return undefined
     }
     if (!isPlainRecord(node)) {
@@ -1380,7 +1714,10 @@ function decodeBranchSkillExprJson<Obs, Action>(
     }
     switch (node.kind) {
       case 'atom':
-        if (!hasExactKeys(node, ['kind', 'action']) || node.action === undefined) {
+        if (
+          !hasExactKeys(node, ['kind', 'action']) ||
+          !isValidPlainJsonDataWithBudget(node.action, maxDepth, budget, depth + 1)
+        ) {
           return undefined
         }
         return { kind: 'atom', action: node.action as Action }
@@ -1412,7 +1749,7 @@ function decodeBranchSkillExprJson<Obs, Action>(
       case 'if_obs': {
         if (
           !hasExactKeys(node, ['kind', 'expectedObservation', 'thenBranch', 'elseBranch']) ||
-          node.expectedObservation === undefined
+          !isValidPlainJsonDataWithBudget(node.expectedObservation, maxDepth, budget, depth + 1)
         ) {
           return undefined
         }
@@ -1431,7 +1768,7 @@ function decodeBranchSkillExprJson<Obs, Action>(
       case 'while_fuel': {
         if (
           !hasExactKeys(node, ['kind', 'guardObservation', 'maxIterations', 'body']) ||
-          node.guardObservation === undefined
+          !isValidPlainJsonDataWithBudget(node.guardObservation, maxDepth, budget, depth + 1)
         ) {
           return undefined
         }
@@ -1456,10 +1793,13 @@ function decodeBranchSkillExprJson<Obs, Action>(
 }
 
 function validateStoredSkillInvariants<Obs, Action>(
-  skill: StoredVerifiedSkill<Obs, Action>,
+  skill: unknown,
   libraryLength: number,
   indexLabel: string,
 ): string | undefined {
+  if (!isPlainRecord(skill)) {
+    return `${indexLabel} must be a plain object`
+  }
   if (typeof skill.id !== 'string' || skill.id.length === 0) {
     return `${indexLabel}.id must be a non-empty string`
   }
@@ -1486,8 +1826,8 @@ function validateStoredSkillInvariants<Obs, Action>(
   if (typeof skill.descriptionBits !== 'bigint' || skill.descriptionBits < 1n) {
     return `${indexLabel}.descriptionBits must be a bigint >= 1`
   }
-  if (!Array.isArray(skill.verifiedOnTasks)) {
-    return `${indexLabel}.verifiedOnTasks must be an array`
+  if (!isDenseArray(skill.verifiedOnTasks)) {
+    return `${indexLabel}.verifiedOnTasks must be a dense array`
   }
   for (let taskIndex = 0; taskIndex < skill.verifiedOnTasks.length; taskIndex += 1) {
     if (typeof skill.verifiedOnTasks[taskIndex] !== 'string') {
@@ -1497,12 +1837,13 @@ function validateStoredSkillInvariants<Obs, Action>(
   if (!isValidBranchSkillExpr(skill.expr, MAX_RECURSION_DEPTH, MAX_AST_NODES, libraryLength)) {
     return `${indexLabel}.expr failed AST validation or call index range check`
   }
-  const inferredArity = inferExprParameterCount(skill.expr)
+  const typedExpr = skill.expr as BranchSkillExpr<Obs, Action>
+  const inferredArity = inferExprParameterCount(typedExpr)
   if (skill.parameterCount !== inferredArity) {
     return `${indexLabel}.parameterCount (${skill.parameterCount}) !== inferred AST arity (${inferredArity})`
   }
   if (skill.kind === 'concrete_plan') {
-    if (skill.parameterCount !== 0 || !isStraightLineAtomSeq(skill.expr)) {
+    if (skill.parameterCount !== 0 || !isStraightLineAtomSeq(typedExpr)) {
       return `${indexLabel} with kind='concrete_plan' must contain only atom/seq nodes and parameterCount === 0`
     }
   }
@@ -1517,6 +1858,15 @@ function buildSerializableStorePayload<Obs, Action>(
   predicates: readonly ActiveObservationPredicate[],
   telemetry: SkillStoreTelemetry,
 ): Record<string, unknown> {
+  if (!isDenseArray(skills)) {
+    throw new RangeError('store.skills must be a dense array')
+  }
+  if (!isDenseArray(predicates)) {
+    throw new RangeError('store.predicates must be a dense array')
+  }
+  if (!isPlainRecord(telemetry)) {
+    throw new RangeError('store.telemetry must be a plain object')
+  }
   assertNonNegativeBigInt(telemetry.oracleCallsSaved, 'telemetry.oracleCallsSaved')
   assertNonNegativeBigInt(telemetry.verifiedSolves, 'telemetry.verifiedSolves')
   assertNonNegativeBigInt(telemetry.staleEvictions, 'telemetry.staleEvictions')
@@ -1525,7 +1875,7 @@ function buildSerializableStorePayload<Obs, Action>(
   const encodedSkills: Record<string, unknown>[] = []
   for (let index = 0; index < skills.length; index += 1) {
     const skill = skills[index]!
-    const err = validateStoredSkillInvariants(skill, skills.length, `skills[${index}]`)
+    const err = validateStoredSkillInvariants<Obs, Action>(skill, skills.length, `skills[${index}]`)
     if (err !== undefined) {
       throw new RangeError(err)
     }
@@ -1548,7 +1898,10 @@ function buildSerializableStorePayload<Obs, Action>(
   const seenPredicateIds = new Set<string>()
   const encodedPredicates: Record<string, unknown>[] = []
   for (let index = 0; index < predicates.length; index += 1) {
-    const pred = predicates[index]!
+    const pred = predicates[index]
+    if (!isPlainRecord(pred)) {
+      throw new RangeError(`predicates[${index}] must be a plain object`)
+    }
     if (typeof pred.id !== 'string' || pred.id.length === 0) {
       throw new RangeError(`predicates[${index}].id must be a non-empty string`)
     }
@@ -1584,18 +1937,18 @@ function buildSerializableStorePayload<Obs, Action>(
 /**
  * Deterministically serialize a verified skill store to canonical JSON with an exact
  * pure-integer FIPS-180-4 SHA-256 content digest (`contentSha256`).
- * Deep-clones returned `store` fields so subsequent caller mutations never alias snapshots.
+ * Validates all inputs (depth/node bounds, AST/kind/arity, plain JSON data, uniqueness)
+ * BEFORE cloning so pathological inputs fail closed immediately with `RangeError`.
  */
 export function serializeVerifiedSkillStore<Obs, Action>(input: {
   readonly skills: readonly StoredVerifiedSkill<Obs, Action>[]
   readonly predicates: readonly ActiveObservationPredicate[]
   readonly telemetry: SkillStoreTelemetry
 }): SerializedSkillStoreEnvelope<Obs, Action> {
-  const clonedSkills = input.skills.map((skill) => cloneStoredSkill(skill))
-  const clonedPredicates = input.predicates.map((predicate) => cloneActivePredicate(predicate))
-  const clonedTelemetry = cloneTelemetry(input.telemetry)
-
-  const payload = buildSerializableStorePayload(clonedSkills, clonedPredicates, clonedTelemetry)
+  if (!isPlainRecord(input)) {
+    throw new RangeError('serializeVerifiedSkillStore input must be a plain object')
+  }
+  const payload = buildSerializableStorePayload(input.skills, input.predicates, input.telemetry)
   const canonicalPayload = canonicalizeJsonValue(payload)
   const contentSha256 = sha256HexUtf8(canonicalPayload)
   const fullEnvelope = {
@@ -1603,6 +1956,12 @@ export function serializeVerifiedSkillStore<Obs, Action>(input: {
     contentSha256,
   }
   const json = canonicalizeJsonValue(fullEnvelope)
+
+  // Deep-clone only after full validation so exported snapshot is deeply immutable
+  const clonedSkills = input.skills.map((skill) => cloneStoredSkill(skill))
+  const clonedPredicates = input.predicates.map((predicate) => cloneActivePredicate(predicate))
+  const clonedTelemetry = cloneTelemetry(input.telemetry)
+
   const store: ContentAddressedSkillStore<Obs, Action> = {
     schemaVersion: 1,
     skills: clonedSkills,
@@ -1770,7 +2129,7 @@ export function loadVerifiedSkillStore<Obs, Action>(
       verifiedOnTasks,
       origin: rawSkill.origin as StoredSkillOrigin,
     }
-    const invariantErr = validateStoredSkillInvariants(
+    const invariantErr = validateStoredSkillInvariants<Obs, Action>(
       decodedSkill,
       libraryLength,
       `skills[${index}]`,
@@ -2071,18 +2430,34 @@ export function verifySafeBranchSkill<S, RawObs, Action>(
 /**
  * Discover safe candidate argument actions for a 1-slot parameterized template by walking
  * its deterministic prefix up to the first `param(0)` node without invoking any oracle.
- * Returns both the safe candidates and the exact number of local prefix steps executed.
+ * Returns candidates, exact prefix steps executed, and fail-closed `unsafeActionBlocked`
+ * / `prefixBudgetExhausted` signals.
  */
 function discoverSingleSlotCandidateArgs<S, RawObs, Action>(
   env: VerifiedTaskEnvironment<S, RawObs, Action>,
   expr: BranchSkillExpr<string, Action>,
   maxPrefixSteps: bigint,
-): { readonly candidates: readonly Action[]; readonly stepsExecuted: bigint } {
+): {
+  readonly candidates: readonly Action[]
+  readonly stepsExecuted: bigint
+  readonly unsafeActionBlocked: boolean
+  readonly prefixBudgetExhausted: boolean
+} {
   const prefixAtoms: Action[] = []
   const stack: BranchSkillExpr<string, Action>[] = [expr]
   let foundParam0 = false
+  let visitedNodes = 0
 
   while (stack.length > 0) {
+    visitedNodes += 1
+    if (visitedNodes > MAX_AST_NODES) {
+      return {
+        candidates: [],
+        stepsExecuted: 0n,
+        unsafeActionBlocked: false,
+        prefixBudgetExhausted: false,
+      }
+    }
     const node = stack.pop()!
     if (node.kind === 'seq') {
       stack.push(node.right)
@@ -2098,30 +2473,60 @@ function discoverSingleSlotCandidateArgs<S, RawObs, Action>(
   }
 
   if (!foundParam0) {
-    return { candidates: [], stepsExecuted: 0n }
+    return {
+      candidates: [],
+      stepsExecuted: 0n,
+      unsafeActionBlocked: false,
+      prefixBudgetExhausted: false,
+    }
   }
 
   const isViable = env.problem.isViable ?? (() => true)
   let currentState = env.problem.initialState
   if (!isViable(currentState)) {
-    return { candidates: [], stepsExecuted: 0n }
+    return {
+      candidates: [],
+      stepsExecuted: 0n,
+      unsafeActionBlocked: false,
+      prefixBudgetExhausted: false,
+    }
   }
   let stepsExecuted = 0n
   for (let index = 0; index < prefixAtoms.length; index += 1) {
-    if (stepsExecuted >= maxPrefixSteps) {
-      return { candidates: [], stepsExecuted }
-    }
     const action = prefixAtoms[index]!
     if (!env.isActionSafe(currentState, action)) {
-      return { candidates: [], stepsExecuted }
+      return {
+        candidates: [],
+        stepsExecuted,
+        unsafeActionBlocked: true,
+        prefixBudgetExhausted: false,
+      }
+    }
+    if (stepsExecuted >= maxPrefixSteps) {
+      return {
+        candidates: [],
+        stepsExecuted,
+        unsafeActionBlocked: false,
+        prefixBudgetExhausted: true,
+      }
     }
     const admissible = env.problem.actionsFor(currentState)
     if (!isActionAdmissible(action, admissible, env.problem.encodeAction)) {
-      return { candidates: [], stepsExecuted }
+      return {
+        candidates: [],
+        stepsExecuted,
+        unsafeActionBlocked: false,
+        prefixBudgetExhausted: false,
+      }
     }
     const transition = env.problem.step(currentState, action)
     if (transition === undefined || !isViable(transition.nextState)) {
-      return { candidates: [], stepsExecuted }
+      return {
+        candidates: [],
+        stepsExecuted,
+        unsafeActionBlocked: false,
+        prefixBudgetExhausted: false,
+      }
     }
     stepsExecuted += 1n
     currentState = transition.nextState
@@ -2135,7 +2540,12 @@ function discoverSingleSlotCandidateArgs<S, RawObs, Action>(
       safeCandidates.push(candidate)
     }
   }
-  return { candidates: safeCandidates, stepsExecuted }
+  return {
+    candidates: safeCandidates,
+    stepsExecuted,
+    unsafeActionBlocked: false,
+    prefixBudgetExhausted: false,
+  }
 }
 
 function evaluateSkillOnHoldoutTask<S, RawObs, Action>(
@@ -2184,6 +2594,9 @@ function evaluateSkillOnHoldoutTask<S, RawObs, Action>(
 
   if (skill.parameterCount === 1) {
     const discovered = discoverSingleSlotCandidateArgs(task.env, skill.expr, maxTotalSteps)
+    if (discovered.unsafeActionBlocked) {
+      unsafeBlocked = true
+    }
     for (let index = 0; index < discovered.candidates.length; index += 1) {
       const outcome = verifySafeBranchSkill(task.env, skill.expr, {
         activePredicates,
@@ -2208,7 +2621,8 @@ function evaluateSkillOnHoldoutTask<S, RawObs, Action>(
 /**
  * Sealed Blum-Hardt / monotone holdout verifier: tests whether adding `candidateSkill` to
  * `currentSkills` strictly increases verified safe capability on `holdoutSuite` with ZERO
- * regressions AND ZERO unsafe actions triggered by `candidateSkill` on ANY holdout task.
+ * regressions AND ZERO unsafe actions triggered by `candidateSkill` (including 1-slot
+ * prefix atoms) on ANY holdout task.
  */
 export function verifyMonotoneSuiteLift<S, RawObs, Action>(
   holdoutSuite: readonly HoldoutTaskSpec<S, RawObs, Action>[],
@@ -2252,7 +2666,7 @@ export function verifyMonotoneSuiteLift<S, RawObs, Action>(
       }
     }
 
-    // Always evaluate candidateSkill explicitly on every holdout task so unsafe branches are caught
+    // Always evaluate candidateSkill explicitly on every holdout task so unsafe branches/prefixes are caught
     const candidateEval = evaluateSkillOnHoldoutTask(
       candidateSkill,
       task,
@@ -2309,9 +2723,9 @@ export function verifyMonotoneSuiteLift<S, RawObs, Action>(
 /**
  * Multi-round sealed holdout firewall loop mirroring Lean Theorem 28 Part 2
  * (`runFirewallRounds`): queries an arbitrary untrusted proposer for `rounds` rounds,
- * validates untrusted candidate shapes/ASTs, enforces `isActionSafe`, `maxDescriptionBits`,
- * and strict monotone holdout lift with zero unsafe actions, proving zero unsound promotions
- * and zero capability regressions across all rounds.
+ * validates and deep-clones untrusted candidate shapes/ASTs before execution, enforces
+ * `isActionSafe`, `maxDescriptionBits`, and strict monotone holdout lift with zero unsafe
+ * actions, proving zero unsound promotions and zero capability regressions across all rounds.
  */
 export function runFirewallHoldoutRounds<S, RawObs, Action>(options: {
   readonly holdoutSuite: readonly HoldoutTaskSpec<S, RawObs, Action>[]
@@ -2348,6 +2762,21 @@ export function runFirewallHoldoutRounds<S, RawObs, Action>(options: {
   let totalRejected = 0n
   let totalUnsafeBlocked = 0n
   let capabilityMonotone = true
+
+  const allocateHoldoutSkillId = (roundIndex: bigint, candidateId: string): string => {
+    const base = `holdout_skill_${roundIndex.toString()}_${candidateId}`
+    if (!skills.some((item) => item.id === base)) {
+      return base
+    }
+    let suffix = 1n
+    while (true) {
+      const candidate = `${base}_${suffix.toString()}`
+      if (!skills.some((item) => item.id === candidate)) {
+        return candidate
+      }
+      suffix += 1n
+    }
+  }
 
   const measureCapability = (): bigint => {
     const exprs = skills.map((item) => item.expr)
@@ -2411,6 +2840,10 @@ export function runFirewallHoldoutRounds<S, RawObs, Action>(options: {
 
     for (let candIndex = 0; candIndex < response.candidates.length; candIndex += 1) {
       const candidate = response.candidates[candIndex]!
+      const safeCandidateId =
+        typeof candidate.id === 'string' && candidate.id.length > 0
+          ? candidate.id
+          : `candidate_${candIndex}`
       let expr: BranchSkillExpr<string, Action> | undefined
       let descriptionBits = 0n
       let kind: StoredSkillKind = 'concrete_plan'
@@ -2418,27 +2851,37 @@ export function runFirewallHoldoutRounds<S, RawObs, Action>(options: {
 
       if (
         candidate.kind === 'action_plan' &&
-        Array.isArray(candidate.actions) &&
-        candidate.actions.length > 0 &&
-        candidate.actions.every((item) => item !== undefined)
+        isValidDensePlainJsonArray(candidate.actions, MAX_RECURSION_DEPTH, MAX_AST_NODES) &&
+        candidate.actions.length > 0
       ) {
-        descriptionBits = computeFlatSequenceBits(BigInt(candidate.actions.length), options.actionBits)
-        expr = buildFlatBranchSkillExpr<string, Action>(candidate.actions)
+        const clonedActions = candidate.actions.map((item) =>
+          deepClonePlainData(item, MAX_RECURSION_DEPTH, MAX_AST_NODES),
+        ) as Action[]
+        descriptionBits = computeFlatSequenceBits(BigInt(clonedActions.length), options.actionBits)
+        expr = buildFlatBranchSkillExpr<string, Action>(clonedActions)
         kind = 'concrete_plan'
         parameterCount = 0
       } else if (
         candidate.kind === 'branch_skill' &&
-        isValidBranchSkillExpr(candidate.skill, MAX_RECURSION_DEPTH, MAX_AST_NODES, skills.length)
+        isValidBranchSkillExpr(
+          candidate.skill,
+          MAX_RECURSION_DEPTH,
+          MAX_AST_NODES,
+          skills.length,
+          true,
+        )
       ) {
-        const validExpr = candidate.skill as BranchSkillExpr<string, Action>
+        const clonedExpr = cloneBranchSkillExpr(
+          candidate.skill as BranchSkillExpr<string, Action>,
+        )
         descriptionBits = computeBranchSkillBits(
-          validExpr,
+          clonedExpr,
           options.actionBits,
           options.observationBits,
         )
-        expr = validExpr
+        expr = clonedExpr
         kind = 'branching_skill'
-        parameterCount = inferExprParameterCount(validExpr)
+        parameterCount = inferExprParameterCount(clonedExpr)
       } else {
         rejectedCount += 1n
         continue
@@ -2450,7 +2893,7 @@ export function runFirewallHoldoutRounds<S, RawObs, Action>(options: {
       }
 
       const candidateSkill: StoredVerifiedSkill<string, Action> = {
-        id: `holdout_skill_${roundIndex.toString()}_${candidate.id}`,
+        id: allocateHoldoutSkillId(roundIndex, safeCandidateId),
         familyId: representative?.familyId ?? 'holdout_suite',
         kind,
         expr,
@@ -2542,7 +2985,7 @@ interface VerifiedTraceRecord<Action> {
  * - Pre-admissibility destructive-action blocking (`isActionSafe`),
  * - Exact joint oracle-call / token / local-step budget enforcement,
  * - Sealed monotone holdout promotion gating (including anti-unified templates),
- * - Contradiction-driven alias predicate refinement with stale observation-skill eviction,
+ * - Contradiction-driven alias predicate refinement with transitive observation-skill eviction,
  * - Automatic structural anti-unification (`antiUnifyTracesToParameterizedSkill`) under
  *   exact Kraft-McMillan two-part MDL, and
  * - Immutable SHA-256 content-addressed persistent store save/reload across sessions.
@@ -2591,9 +3034,19 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       const candidateStore = options.initialStore
       if (
         !isPlainRecord(candidateStore) ||
+        !hasExactKeys(candidateStore, [
+          'schemaVersion',
+          'skills',
+          'predicates',
+          'telemetry',
+          'contentSha256',
+        ]) ||
         candidateStore.schemaVersion !== 1 ||
         typeof candidateStore.contentSha256 !== 'string' ||
-        !SHA256_HEX_REGEX.test(candidateStore.contentSha256)
+        !SHA256_HEX_REGEX.test(candidateStore.contentSha256) ||
+        !isDenseArray(candidateStore.skills) ||
+        !isDenseArray(candidateStore.predicates) ||
+        !isPlainRecord(candidateStore.telemetry)
       ) {
         throw new RangeError('options.initialStore failed envelope header validation')
       }
@@ -2714,6 +3167,8 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
    * skill whose `expr` contains `call(k)` referencing an evicted skill index `k`, then
    * deterministically remap every surviving `call(skillIndex)` and its exact Elias-gamma
    * `descriptionBits` delta to match the compacted library indices.
+   * Clears `verifiedTracesByFamily` for any family whose `parameterized_template` or
+   * `concrete_plan` is evicted.
    */
   private evictSkillsWithCascadeAndRemap(initialEvictIds: ReadonlySet<string>): readonly string[] {
     if (initialEvictIds.size === 0) {
@@ -2750,15 +3205,15 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
 
     const oldToNewIndex = new Map<number, number>()
     const evictedSkillIds: string[] = []
-    const familiesWithEvictedTemplates = new Set<string>()
+    const familiesToResetTraces = new Set<string>()
     let nextNewIndex = 0
 
     for (let index = 0; index < this.skills.length; index += 1) {
       const skill = this.skills[index]!
       if (evictedIndices.has(index)) {
         evictedSkillIds.push(skill.id)
-        if (skill.kind === 'parameterized_template') {
-          familiesWithEvictedTemplates.add(skill.familyId)
+        if (skill.kind === 'parameterized_template' || skill.kind === 'concrete_plan') {
+          familiesToResetTraces.add(skill.familyId)
         }
       } else {
         oldToNewIndex.set(index, nextNewIndex)
@@ -2792,7 +3247,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     }
 
     this.staleEvictions += BigInt(evictedSkillIds.length)
-    for (const familyId of familiesWithEvictedTemplates) {
+    for (const familyId of familiesToResetTraces) {
       this.verifiedTracesByFamily.delete(familyId)
     }
     return evictedSkillIds
@@ -2820,11 +3275,15 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     return bySteps < byWeighted ? bySteps : byWeighted
   }
 
+  private stepOrWeightedBudgetReason(): BudgetExhaustionReason {
+    return this.localStepsUsed >= this.budget.maxLocalSteps
+      ? 'step_budget_exhausted'
+      : 'weighted_budget_exhausted'
+  }
+
   private checkBeforeOracleCall(requireLocalStepCapacity: boolean = true): BudgetExhaustionReason | undefined {
     if (requireLocalStepCapacity && this.remainingLocalStepsBudget() === 0n) {
-      return this.localStepsUsed >= this.budget.maxLocalSteps
-        ? 'step_budget_exhausted'
-        : 'weighted_budget_exhausted'
+      return this.stepOrWeightedBudgetReason()
     }
     if (this.oracleCallsUsed + 1n > this.budget.maxOracleCalls) {
       return 'oracle_budget_exhausted'
@@ -2940,15 +3399,11 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       const remainingSteps = this.remainingLocalStepsBudget()
       if (remainingSteps === 0n) {
         flushEvictions()
-        const reason: BudgetExhaustionReason =
-          this.localStepsUsed >= this.budget.maxLocalSteps
-            ? 'step_budget_exhausted'
-            : 'weighted_budget_exhausted'
         return {
           localStepsSpent,
           unsafeActionsBlocked,
           evictedSkillIds,
-          budgetFailure: reason,
+          budgetFailure: this.stepOrWeightedBudgetReason(),
         }
       }
 
@@ -2965,6 +3420,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
         const stepBudgetErr = this.chargeLocalSteps(execution.stepsExecuted)
         if (execution.unsafeActionBlocked) {
           unsafeActionsBlocked += 1n
+          toEvict.add(skill.id)
         }
         if (stepBudgetErr !== undefined) {
           flushEvictions()
@@ -2973,6 +3429,15 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
             unsafeActionsBlocked,
             evictedSkillIds,
             budgetFailure: stepBudgetErr,
+          }
+        }
+        if (!execution.unsafeActionBlocked && execution.status === 'step_budget_exhausted') {
+          flushEvictions()
+          return {
+            localStepsSpent,
+            unsafeActionsBlocked,
+            evictedSkillIds,
+            budgetFailure: this.stepOrWeightedBudgetReason(),
           }
         }
         if (execution.valid) {
@@ -2991,11 +3456,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
             evictedSkillIds,
           }
         }
-        if (
-          skill.kind === 'branching_skill' ||
-          skill.verifiedOnTasks.includes(task.taskId) ||
-          execution.unsafeActionBlocked
-        ) {
+        if (skill.kind === 'branching_skill' || skill.verifiedOnTasks.includes(task.taskId)) {
           toEvict.add(skill.id)
         }
       } else {
@@ -3006,6 +3467,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
         ) {
           argVectors.push(task.candidateParameterArgs)
         }
+        let prefixUnsafe = false
         if (skill.parameterCount === 1) {
           const discovered = discoverSingleSlotCandidateArgs(
             task.env,
@@ -3014,6 +3476,11 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
           )
           localStepsSpent += discovered.stepsExecuted
           const prefixBudgetErr = this.chargeLocalSteps(discovered.stepsExecuted)
+          if (discovered.unsafeActionBlocked) {
+            unsafeActionsBlocked += 1n
+            prefixUnsafe = true
+            toEvict.add(skill.id)
+          }
           if (prefixBudgetErr !== undefined) {
             flushEvictions()
             return {
@@ -3023,9 +3490,24 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
               budgetFailure: prefixBudgetErr,
             }
           }
-          for (let candIndex = 0; candIndex < discovered.candidates.length; candIndex += 1) {
-            argVectors.push([discovered.candidates[candIndex]!])
+          if (!discovered.unsafeActionBlocked && discovered.prefixBudgetExhausted) {
+            flushEvictions()
+            return {
+              localStepsSpent,
+              unsafeActionsBlocked,
+              evictedSkillIds,
+              budgetFailure: this.stepOrWeightedBudgetReason(),
+            }
           }
+          if (!discovered.unsafeActionBlocked) {
+            for (let candIndex = 0; candIndex < discovered.candidates.length; candIndex += 1) {
+              argVectors.push([discovered.candidates[candIndex]!])
+            }
+          }
+        }
+
+        if (prefixUnsafe) {
+          continue
         }
 
         let templateMatched = false
@@ -3034,15 +3516,11 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
           const curRemaining = this.remainingLocalStepsBudget()
           if (curRemaining === 0n) {
             flushEvictions()
-            const reason: BudgetExhaustionReason =
-              this.localStepsUsed >= this.budget.maxLocalSteps
-                ? 'step_budget_exhausted'
-                : 'weighted_budget_exhausted'
             return {
               localStepsSpent,
               unsafeActionsBlocked,
               evictedSkillIds,
-              budgetFailure: reason,
+              budgetFailure: this.stepOrWeightedBudgetReason(),
             }
           }
           attemptsForSkill += 1
@@ -3058,6 +3536,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
           const stepBudgetErr = this.chargeLocalSteps(execution.stepsExecuted)
           if (execution.unsafeActionBlocked) {
             unsafeActionsBlocked += 1n
+            toEvict.add(skill.id)
           }
           if (stepBudgetErr !== undefined) {
             flushEvictions()
@@ -3066,6 +3545,15 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
               unsafeActionsBlocked,
               evictedSkillIds,
               budgetFailure: stepBudgetErr,
+            }
+          }
+          if (!execution.unsafeActionBlocked && execution.status === 'step_budget_exhausted') {
+            flushEvictions()
+            return {
+              localStepsSpent,
+              unsafeActionsBlocked,
+              evictedSkillIds,
+              budgetFailure: this.stepOrWeightedBudgetReason(),
             }
           }
           if (execution.valid) {
@@ -3108,9 +3596,12 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     if (verifiedActions.length === 0) {
       return undefined
     }
+    const clonedTrace = verifiedActions.map((action) =>
+      deepClonePlainData(action, MAX_RECURSION_DEPTH, MAX_AST_NODES),
+    ) as Action[]
     const existingList = this.verifiedTracesByFamily.get(task.familyId) ?? []
     const newTraceKey = JSON.stringify(
-      verifiedActions.map((action) => actionKeyOf(action, this.encodeAction)),
+      clonedTrace.map((action) => actionKeyOf(action, this.encodeAction)),
     )
     let duplicate = false
     for (let index = 0; index < existingList.length; index += 1) {
@@ -3123,7 +3614,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       }
     }
     if (!duplicate) {
-      existingList.push({ taskId: task.taskId, actions: verifiedActions })
+      existingList.push({ taskId: task.taskId, actions: clonedTrace })
       this.verifiedTracesByFamily.set(task.familyId, existingList)
     }
 
@@ -3138,7 +3629,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     const equalLengthTaskIds: string[] = []
     for (let index = 0; index < existingList.length; index += 1) {
       const item = existingList[index]!
-      if (item.actions.length === verifiedActions.length) {
+      if (item.actions.length === clonedTrace.length) {
         equalLengthTraces.push(item.actions)
         equalLengthTaskIds.push(item.taskId)
       }
@@ -3155,15 +3646,16 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       return undefined
     }
 
+    const clonedTemplate = cloneBranchSkillExpr(antiUnified.template)
     const actionBits = inferActionBits(task.env)
     const observationBits = inferObservationBits(task.env)
-    const templateBits = computeBranchSkillBits(antiUnified.template, actionBits, observationBits)
+    const templateBits = computeBranchSkillBits(clonedTemplate, actionBits, observationBits)
     if (templateBits > this.budget.maxDescriptionBits) {
       return undefined
     }
 
     const liveLibraryInsertionIndex = this.skills.length
-    const flatTaskBits = computeFlatSequenceBits(BigInt(verifiedActions.length), actionBits)
+    const flatTaskBits = computeFlatSequenceBits(BigInt(clonedTrace.length), actionBits)
     const perTaskInvocationBits = computeBranchInvocationBits(
       liveLibraryInsertionIndex,
       antiUnified.parameterCount,
@@ -3179,7 +3671,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     }
 
     const isolatedLibraryBits = computeBranchLibraryBits(
-      [antiUnified.template],
+      [clonedTemplate],
       actionBits,
       observationBits,
     )
@@ -3192,7 +3684,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     }))
     const flatLengths = equalLengthTraces.map((trace) => BigInt(trace.length))
     const isolatedSingleTemplateMdl = computeParameterizedFamilyMdlReport(
-      [antiUnified.template],
+      [clonedTemplate],
       isolatedInvocations,
       flatLengths,
       actionBits,
@@ -3204,7 +3696,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       id: skillId,
       familyId: task.familyId,
       kind: 'parameterized_template',
-      expr: antiUnified.template,
+      expr: clonedTemplate,
       parameterCount: antiUnified.parameterCount,
       descriptionBits: templateBits,
       verifiedOnTasks: equalLengthTaskIds,
@@ -3236,9 +3728,11 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       flatTaskBits,
       isolatedSingleTemplateMdl,
       breakEvenTaskCount,
-      formattedTemplate: formatBranchSkillExpr(antiUnified.template),
+      formattedTemplate: formatBranchSkillExpr(clonedTemplate),
       tracesUsed: equalLengthTraces.length,
-      sampleArgs: antiUnified.extractedArgsPerTrace,
+      sampleArgs: antiUnified.extractedArgsPerTrace.map((vec) =>
+        vec.map((item) => deepClonePlainData(item, MAX_RECURSION_DEPTH, MAX_AST_NODES)) as Action[],
+      ),
     }
   }
 
@@ -3269,7 +3763,10 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
 
     for (let index = 0; index < response.candidates.length; index += 1) {
       const candidate = response.candidates[index]!
-      const candidateId = typeof candidate.id === 'string' ? candidate.id : `candidate_${index}`
+      const candidateId =
+        typeof candidate.id === 'string' && candidate.id.length > 0
+          ? candidate.id
+          : `candidate_${index}`
 
       if (candidate.kind === 'observation_predicate') {
         rejectedProposals.push({ candidateId, reason: 'not_applicable' })
@@ -3278,30 +3775,31 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
 
       const remainingSteps = this.remainingLocalStepsBudget()
       if (remainingSteps === 0n) {
-        const reason: BudgetExhaustionReason =
-          this.localStepsUsed >= this.budget.maxLocalSteps
-            ? 'step_budget_exhausted'
-            : 'weighted_budget_exhausted'
-        return { localStepsSpent, unsafeActionsBlocked, budgetFailure: reason }
+        return {
+          localStepsSpent,
+          unsafeActionsBlocked,
+          budgetFailure: this.stepOrWeightedBudgetReason(),
+        }
       }
 
       if (candidate.kind === 'action_plan') {
-        if (
-          !Array.isArray(candidate.actions) ||
-          candidate.actions.some((item) => item === undefined)
-        ) {
+        if (!isValidDensePlainJsonArray(candidate.actions, MAX_RECURSION_DEPTH, MAX_AST_NODES)) {
           rejectedProposals.push({ candidateId, reason: 'invalid_candidate_shape' })
           failedAttempts.push(`${candidateId}:invalid_candidate_shape`)
           continue
         }
-        const descriptionBits = computeFlatSequenceBits(BigInt(candidate.actions.length), actionBits)
+        // Deep-clone untrusted action elements BEFORE verification and storage (TOCTOU immunity)
+        const clonedActions = candidate.actions.map((item) =>
+          deepClonePlainData(item, MAX_RECURSION_DEPTH, MAX_AST_NODES),
+        ) as Action[]
+        const descriptionBits = computeFlatSequenceBits(BigInt(clonedActions.length), actionBits)
         if (descriptionBits > this.budget.maxDescriptionBits) {
           rejectedProposals.push({ candidateId, reason: 'over_description_budget' })
           failedAttempts.push(`${candidateId}:over_description_budget`)
           continue
         }
 
-        const verified = verifySafeActionPlan(task.env, candidate.actions, remainingSteps)
+        const verified = verifySafeActionPlan(task.env, clonedActions, remainingSteps)
         localStepsSpent += verified.stepsExecuted
         const stepBudgetErr = this.chargeLocalSteps(verified.stepsExecuted)
         if (verified.unsafeActionBlocked) {
@@ -3324,8 +3822,8 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
 
         let promotedSkillId: string | undefined
         let holdoutLift: MonotoneSuiteLiftReport | undefined
-        if (candidate.actions.length > 0) {
-          const expr = buildFlatBranchSkillExpr<string, Action>(candidate.actions)
+        if (clonedActions.length > 0) {
+          const expr = buildFlatBranchSkillExpr<string, Action>(clonedActions)
           const proposedSkill: StoredVerifiedSkill<string, Action> = {
             id: this.allocateUniqueSkillId(`skill_${task.familyId}`),
             familyId: task.familyId,
@@ -3352,15 +3850,12 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
           }
         }
 
-        const antiUnifiedTemplate = this.recordVerifiedTraceAndTryAntiUnify(
-          task,
-          candidate.actions,
-        )
+        const antiUnifiedTemplate = this.recordVerifiedTraceAndTryAntiUnify(task, clonedActions)
         this.verifiedSolves += 1n
 
         return {
           accepted: {
-            actionsExecuted: candidate.actions,
+            actionsExecuted: clonedActions,
             finalState: verified.finalState,
             totalCost: verified.totalCost,
             promotedSkillId,
@@ -3379,28 +3874,38 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
             MAX_RECURSION_DEPTH,
             MAX_AST_NODES,
             this.skills.length,
+            true,
           )
         ) {
           rejectedProposals.push({ candidateId, reason: 'invalid_candidate_shape' })
           failedAttempts.push(`${candidateId}:invalid_candidate_shape`)
           continue
         }
-        if (candidate.skillArgs !== undefined && !Array.isArray(candidate.skillArgs)) {
+        if (
+          candidate.skillArgs !== undefined &&
+          !isValidDensePlainJsonArray(candidate.skillArgs, MAX_RECURSION_DEPTH, MAX_AST_NODES)
+        ) {
           rejectedProposals.push({ candidateId, reason: 'invalid_candidate_shape' })
           failedAttempts.push(`${candidateId}:invalid_candidate_shape`)
           continue
         }
-        const validExpr = candidate.skill as BranchSkillExpr<string, Action>
-        const requiredParams = inferExprParameterCount(validExpr)
-        const args = candidate.skillArgs ?? task.candidateParameterArgs ?? []
-        if (args.length < requiredParams) {
+        // Deep-clone untrusted AST and arguments BEFORE verification and storage (TOCTOU immunity)
+        const clonedExpr = cloneBranchSkillExpr(
+          candidate.skill as BranchSkillExpr<string, Action>,
+        )
+        const requiredParams = inferExprParameterCount(clonedExpr)
+        const rawArgs = candidate.skillArgs ?? task.candidateParameterArgs ?? []
+        if (rawArgs.length < requiredParams) {
           rejectedProposals.push({ candidateId, reason: 'invalid_candidate_shape' })
           failedAttempts.push(`${candidateId}:insufficient_skill_args`)
           continue
         }
+        const clonedArgs = rawArgs.map((item) =>
+          deepClonePlainData(item, MAX_RECURSION_DEPTH, MAX_AST_NODES),
+        ) as Action[]
 
         const descriptionBits = computeBranchSkillBits(
-          validExpr,
+          clonedExpr,
           actionBits,
           observationBits,
         )
@@ -3410,11 +3915,11 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
           continue
         }
 
-        const execution = verifySafeBranchSkill(task.env, validExpr, {
+        const execution = verifySafeBranchSkill(task.env, clonedExpr, {
           activePredicates: this.predicates,
           familyId: task.familyId,
           library: libraryExprs,
-          args,
+          args: clonedArgs,
           maxCallDepth: this.maxCallDepth,
           maxTotalSteps: remainingSteps,
         })
@@ -3442,7 +3947,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
           id: this.allocateUniqueSkillId(`branch_${task.familyId}`),
           familyId: task.familyId,
           kind: 'branching_skill',
-          expr: validExpr,
+          expr: clonedExpr,
           parameterCount: requiredParams,
           descriptionBits,
           verifiedOnTasks: [task.taskId],
@@ -3519,9 +4024,9 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
   /**
    * Solve a task synchronously through the complete firewall pipeline:
    * 1. Try local verified skills / templates (`0` oracle calls, `0` tokens),
-   * 2. Evict any stale skill (with transitive `call` cascade & index remap),
-   * 3. Query `proposer` within `JointOracleBudget`, screen all candidates through
-   *    AST validation, `isActionSafe`, sealed verification, Kraft-McMillan description cap,
+   * 2. Evict any stale skill (with transitive `call` cascade & index remap; never on step exhaustion),
+   * 3. Query `proposer` within `JointOracleBudget`, validate & deep-clone all candidates through
+   *    plain-JSON/AST checks, `isActionSafe`, sealed verification, Kraft-McMillan description cap,
    *    and monotone holdout gating,
    * 4. Automatically anti-unify parameterized templates once `2+` traces accumulate.
    */
@@ -3882,8 +4387,8 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
    * candidate `observation_predicate` specs (capped at `<= 32` AST nodes), deterministically
    * verifies separation on `(witness.rawObservationA, witness.rawObservationB)`, rejects
    * bogus/constant/oversized predicates, activates the first verified separating predicate,
-   * and evicts any existing observation-dependent (`if_obs`/`while_fuel`) skills for
-   * `witness.familyId` whose observation strings have changed.
+   * and transitively evicts any existing observation-dependent (`if_obs`/`while_fuel`,
+   * including transitive `call(k)` dependents) skills for `witness.familyId`.
    */
   public refineAliasWithProposer(
     env: VerifiedTaskEnvironment<S, RawObs, Action>,
@@ -3935,7 +4440,10 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     const rejectedCandidateIds: string[] = []
     for (let index = 0; index < response.candidates.length; index += 1) {
       const candidate = response.candidates[index]!
-      const candidateId = typeof candidate.id === 'string' ? candidate.id : `candidate_${index}`
+      const candidateId =
+        typeof candidate.id === 'string' && candidate.id.length > 0
+          ? candidate.id
+          : `candidate_${index}`
       if (candidate.kind !== 'observation_predicate' || candidate.predicateSpec === undefined) {
         rejectedCandidateIds.push(candidateId)
         continue
@@ -3958,11 +4466,35 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       }
       this.predicates.push(acceptedPredicate)
 
-      // Evict observation-dependent skills for this family whose observation strings just changed
-      const obsDependentIds = new Set<string>()
+      // Compute transitive observation-dependent skills across call(k) references
+      const obsDependentIndices = new Set<number>()
       for (let skillIndex = 0; skillIndex < this.skills.length; skillIndex += 1) {
+        if (exprUsesObservation(this.skills[skillIndex]!.expr)) {
+          obsDependentIndices.add(skillIndex)
+        }
+      }
+      let changed = true
+      while (changed) {
+        changed = false
+        for (let skillIndex = 0; skillIndex < this.skills.length; skillIndex += 1) {
+          if (obsDependentIndices.has(skillIndex)) {
+            continue
+          }
+          const refs = collectReferencedCallIndices(this.skills[skillIndex]!.expr)
+          for (const targetIndex of refs) {
+            if (obsDependentIndices.has(targetIndex)) {
+              obsDependentIndices.add(skillIndex)
+              changed = true
+              break
+            }
+          }
+        }
+      }
+
+      const obsDependentIds = new Set<string>()
+      for (const skillIndex of obsDependentIndices) {
         const skill = this.skills[skillIndex]!
-        if (skill.familyId === witness.familyId && exprUsesObservation(skill.expr)) {
+        if (skill.familyId === witness.familyId) {
           obsDependentIds.add(skill.id)
         }
       }
@@ -3971,7 +4503,7 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
       return {
         refined: true,
         status: 'refined',
-        acceptedPredicate,
+        acceptedPredicate: cloneActivePredicate(acceptedPredicate),
         evictedObservationSkillIds,
         rejectedCandidateIds,
         oracleCallsUsed: 1n,

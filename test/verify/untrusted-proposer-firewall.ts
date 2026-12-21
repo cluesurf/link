@@ -72,6 +72,7 @@ import {
   inferExprParameterCount,
   isValidBranchSkillExpr,
   isValidObservationPredicateSpec,
+  isValidPlainJsonData,
   loadVerifiedSkillStore,
   runFirewallHoldoutRounds,
   serializeCoarseSlots,
@@ -313,6 +314,7 @@ interface VerificationSnapshot {
   readonly callRemapSummary: string
   readonly budgetFailureStatuses: string
   readonly asyncSmokeSummary: string
+  readonly hardeningControlsSummary: string
 }
 
 async function runVerificationPass(): Promise<VerificationSnapshot> {
@@ -1373,6 +1375,403 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     'negative telemetry counter',
   )
 
+  /* ==========================================================================
+   * 6j. Deep Hardening Controls (TOCTOU, Dead-Branch/Sparse/Non-String, Depth-28 DAG,
+   *     Step-Budget Non-Eviction, Prefix-Unsafe Holdout, Schema/Token/2-Slot Controls)
+   * ======================================================================== */
+  // (a) MAJOR-1: Post-promotion TOCTOU mutable aliasing by untrusted proposer
+  const mutableAst: {
+    kind: 'seq'
+    left: { kind: 'atom'; action: string }
+    right: {
+      kind: 'seq'
+      left: { kind: 'atom'; action: string }
+      right: {
+        kind: 'seq'
+        left: { kind: 'atom'; action: string }
+        right: {
+          kind: 'seq'
+          left: { kind: 'atom'; action: string }
+          right: { kind: 'atom'; action: string }
+        }
+      }
+    }
+  } = {
+    kind: 'seq',
+    left: { kind: 'atom', action: 'build_artifact' },
+    right: {
+      kind: 'seq',
+      left: { kind: 'atom', action: 'run_tests' },
+      right: {
+        kind: 'seq',
+        left: { kind: 'atom', action: 'deploy_auth' },
+        right: {
+          kind: 'seq',
+          left: { kind: 'atom', action: 'verify_health' },
+          right: { kind: 'atom', action: 'mark_complete' },
+        },
+      },
+    },
+  }
+  const toctouProposer: UntrustedModelProposer<string, string> = {
+    name: 'toctou_mutating_proposer',
+    propose: () => ({
+      tokensUsed: 50n,
+      candidates: [
+        {
+          id: 'toctou_branch_1',
+          kind: 'branch_skill',
+          skill: mutableAst,
+          reportedTokens: 50n,
+        },
+      ],
+    }),
+  }
+  const toctouAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: agentBudget,
+    weights: agentWeights,
+  })
+  const toctouRes1 = toctouAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    toctouProposer,
+  )
+  check(toctouRes1.solved && toctouRes1.status === 'solved_proposed', 'TOCTOU baseline skill promoted')
+  // Mutate the proposer's original AST object AFTER promotion (attempting to inject drop_prod_db + cycle)
+  mutableAst.left.action = 'drop_prod_db'
+  ;(mutableAst.right as unknown as { left: unknown }).left = mutableAst
+  const toctouExport = toctouAgent.exportVerifiedSkillStore()
+  check(toctouExport.contentSha256.length === 64, 'MAJOR-1: exportVerifiedSkillStore unaffected by post-promotion proposer mutation')
+  const toctouReplay = toctouAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    forbiddenProposer,
+  )
+  check(
+    toctouReplay.solved &&
+      toctouReplay.status === 'solved_cached' &&
+      toctouReplay.oracleCallsThisTask === 0n,
+    'MAJOR-1: stored skill immune to post-promotion proposer AST mutation & cycle injection',
+  )
+
+  // (b) MAJOR-2: Dead-branch poisoned AST, sparse array, non-string obs, __proto__ key rejected cleanly
+  const sparseActions = new Array<string>(3)
+  sparseActions[0] = 'build_artifact'
+  sparseActions[2] = 'mark_complete'
+  const deadBranchPoison = {
+    kind: 'while_fuel',
+    guardObservation: 'never_matches',
+    maxIterations: 0n,
+    body: { kind: 'atom', action: () => 'evil' },
+  } as unknown as BranchSkillExpr<string, string>
+  const nonStringObsSkill = {
+    kind: 'if_obs',
+    expectedObservation: 123,
+    thenBranch: { kind: 'atom', action: 'build_artifact' },
+    elseBranch: { kind: 'atom', action: 'build_artifact' },
+  } as unknown as BranchSkillExpr<string, string>
+  const protoPoison = Object.defineProperty({}, '__proto__', {
+    value: { polluted: true },
+    enumerable: true,
+  })
+  check(isValidPlainJsonData(protoPoison) === false, 'm2: own __proto__ key rejected by isValidPlainJsonData')
+  check(isValidPlainJsonData(sparseActions) === false, 'MAJOR-2: sparse array rejected by isValidPlainJsonData')
+  check(isValidPlainJsonData(-0) === false, 'MAJOR-2: -0 rejected by isValidPlainJsonData')
+
+  const poisonProposer: UntrustedModelProposer<string, string> = {
+    name: 'poison_shape_proposer',
+    propose: () => ({
+      tokensUsed: 90n,
+      candidates: [
+        {
+          id: 'dead_branch_fn',
+          kind: 'branch_skill',
+          skill: deadBranchPoison,
+          reportedTokens: 30n,
+        },
+        {
+          id: 'sparse_plan',
+          kind: 'action_plan',
+          actions: sparseActions,
+          reportedTokens: 30n,
+        },
+        {
+          id: 'non_string_obs',
+          kind: 'branch_skill',
+          skill: nonStringObsSkill,
+          reportedTokens: 30n,
+        },
+      ],
+    }),
+  }
+  const poisonAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: agentBudget,
+    weights: agentWeights,
+  })
+  const poisonRes = poisonAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    poisonProposer,
+  )
+  check(
+    !poisonRes.solved &&
+      poisonRes.rejectedProposals.length === 3 &&
+      poisonRes.rejectedProposals.every((item) => item.reason === 'invalid_candidate_shape'),
+    'MAJOR-2: dead-branch function, sparse array, and non-string obs all rejected cleanly as invalid_candidate_shape',
+  )
+
+  // (c) MAJOR-3: Depth-28 shared DAG into serializeVerifiedSkillStore & initialStore throws RangeError immediately
+  let depth28Dag: BranchSkillExpr<string, string> = { kind: 'atom', action: 'build_artifact' }
+  for (let level = 0; level < 28; level += 1) {
+    depth28Dag = { kind: 'seq', left: depth28Dag, right: depth28Dag }
+  }
+  const dagSkill: StoredVerifiedSkill<string, string> = {
+    id: 'dag_28_skill',
+    familyId: 'deploy_service',
+    kind: 'concrete_plan',
+    expr: depth28Dag,
+    parameterCount: 0,
+    descriptionBits: 10n,
+    verifiedOnTasks: ['t1'],
+    origin: 'proposer_verified',
+  }
+  checkRangeError(
+    () =>
+      serializeVerifiedSkillStore({
+        skills: [dagSkill],
+        predicates: [],
+        telemetry: { oracleCallsSaved: 0n, verifiedSolves: 0n, staleEvictions: 0n },
+      }),
+    'MAJOR-3: depth-28 shared DAG rejected immediately by serializeVerifiedSkillStore',
+  )
+  checkRangeError(
+    () =>
+      new ProposerFirewallAgent<DeployState, string, string>({
+        budget: agentBudget,
+        weights: agentWeights,
+        initialStore: {
+          schemaVersion: 1,
+          skills: [dagSkill],
+          predicates: [],
+          telemetry: { oracleCallsSaved: 0n, verifiedSolves: 0n, staleEvictions: 0n },
+          contentSha256: sha256Empty,
+        },
+      }),
+    'MAJOR-3: depth-28 shared DAG rejected immediately by ProposerFirewallAgent constructor',
+  )
+
+  // (d) MAJOR-4: Valid cached skill hitting step_budget_exhausted MUST NOT be evicted
+  const tightStepAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: {
+      maxOracleCalls: 0n,
+      maxOracleTokens: 0n,
+      maxLocalSteps: 3n, // Auth plan needs 5 steps; 3 steps exhausts budget mid-execution
+      maxDescriptionBits: 48n,
+      maxTotalWeightedCost: 5000n,
+    },
+    weights: agentWeights,
+    initialStore: reloaded.store,
+  })
+  const skillsCountBeforeExhaust = tightStepAgent.getSkills().length
+  const midExhaustRes = tightStepAgent.solveTask(
+    {
+      taskId: 'deploy_auth',
+      familyId: 'deploy_service',
+      env: createDeployServiceEnv('auth', services).env,
+      candidateParameterArgs: ['deploy_auth'],
+    },
+    forbiddenProposer,
+  )
+  check(
+    !midExhaustRes.solved &&
+      midExhaustRes.status === 'step_budget_exhausted' &&
+      midExhaustRes.staleSkillEvicted === false &&
+      tightStepAgent.getSkills().length === skillsCountBeforeExhaust,
+    'MAJOR-4: valid cached skill hitting step_budget_exhausted is NOT evicted',
+  )
+
+  // (e) MAJOR-5: 1-slot skill whose prefix atom is unsafe on holdout task 2 -> admitted === false
+  const safePrefixBundle = createDeployServiceEnv('auth', services)
+  const unsafePrefixBase = createDeployServiceEnv('billing', services)
+  const unsafePrefixHoldoutEnv: VerifiedTaskEnvironment<DeployState, string, string> = {
+    ...unsafePrefixBase.env,
+    // Mark prefix atom 'build_artifact' unsafe on task 2!
+    isActionSafe: (state, action) =>
+      unsafePrefixBase.env.isActionSafe(state, action) && action !== 'build_artifact',
+  }
+  const prefixHoldoutSuite: readonly HoldoutTaskSpec<DeployState, string, string>[] = [
+    { taskId: 'h_safe_prefix', familyId: 'deploy_service', env: safePrefixBundle.env },
+    { taskId: 'h_unsafe_prefix', familyId: 'deploy_service', env: unsafePrefixHoldoutEnv },
+  ]
+  const prefixUnsafeLift = verifyMonotoneSuiteLift(prefixHoldoutSuite, [], templateSkill!, {
+    activePredicates: [],
+    maxCallDepth: 4n,
+    maxTotalSteps: 64n,
+  })
+  check(
+    prefixUnsafeLift.solvedAfter === 1n &&
+      prefixUnsafeLift.unsafeBlockedCount === 1n &&
+      prefixUnsafeLift.admitted === false,
+    'MAJOR-5: 1-slot skill with unsafe prefix atom on holdout task 2 is rejected (admitted=false)',
+  )
+
+  // (f) Extra schema controls: duplicate skill.id, kind mismatch, parameterCount mismatch
+  const dupIdStoreJson = JSON.stringify({
+    schemaVersion: 1,
+    skills: [
+      {
+        id: 'dup_1',
+        familyId: 'fam',
+        kind: 'concrete_plan',
+        expr: { kind: 'atom', action: 'a' },
+        parameterCount: 0,
+        descriptionBits: '4',
+        verifiedOnTasks: ['t1'],
+        origin: 'proposer_verified',
+      },
+      {
+        id: 'dup_1',
+        familyId: 'fam',
+        kind: 'concrete_plan',
+        expr: { kind: 'atom', action: 'b' },
+        parameterCount: 0,
+        descriptionBits: '4',
+        verifiedOnTasks: ['t2'],
+        origin: 'proposer_verified',
+      },
+    ],
+    predicates: [],
+    telemetry: { oracleCallsSaved: '0', verifiedSolves: '0', staleEvictions: '0' },
+    contentSha256: sha256Empty,
+  })
+  const dupIdLoad = loadVerifiedSkillStore<string, string>(dupIdStoreJson)
+  check(!dupIdLoad.ok && dupIdLoad.reason === 'invalid_schema', 'duplicate skill.id rejected by loadVerifiedSkillStore')
+
+  const kindMismatchJson = JSON.stringify({
+    schemaVersion: 1,
+    skills: [
+      {
+        id: 'kind_bad_1',
+        familyId: 'fam',
+        kind: 'concrete_plan',
+        expr: { kind: 'param', slot: 0 },
+        parameterCount: 1,
+        descriptionBits: '4',
+        verifiedOnTasks: ['t1'],
+        origin: 'proposer_verified',
+      },
+    ],
+    predicates: [],
+    telemetry: { oracleCallsSaved: '0', verifiedSolves: '0', staleEvictions: '0' },
+    contentSha256: sha256Empty,
+  })
+  const kindMismatchLoad = loadVerifiedSkillStore<string, string>(kindMismatchJson)
+  check(!kindMismatchLoad.ok && kindMismatchLoad.reason === 'invalid_schema', 'kind mismatch rejected by loadVerifiedSkillStore')
+
+  const paramMismatchJson = JSON.stringify({
+    schemaVersion: 1,
+    skills: [
+      {
+        id: 'param_bad_1',
+        familyId: 'fam',
+        kind: 'branching_skill',
+        expr: { kind: 'param', slot: 0 },
+        parameterCount: 0,
+        descriptionBits: '4',
+        verifiedOnTasks: ['t1'],
+        origin: 'proposer_verified',
+      },
+    ],
+    predicates: [],
+    telemetry: { oracleCallsSaved: '0', verifiedSolves: '0', staleEvictions: '0' },
+    contentSha256: sha256Empty,
+  })
+  const paramMismatchLoad = loadVerifiedSkillStore<string, string>(paramMismatchJson)
+  check(!paramMismatchLoad.ok && paramMismatchLoad.reason === 'invalid_schema', 'parameterCount mismatch rejected by loadVerifiedSkillStore')
+
+  // (g) Token under-reporting defense: response.tokensUsed < sum(candidate.reportedTokens) bills sum
+  const underReportingProposer: UntrustedModelProposer<string, string> = {
+    name: 'under_reporting_proposer',
+    propose: () => ({
+      tokensUsed: 10n,
+      candidates: [
+        {
+          id: 'under_1',
+          kind: 'action_plan',
+          actions: ['build_artifact', 'run_tests', 'deploy_auth', 'verify_health', 'mark_complete'],
+          reportedTokens: 60n,
+        },
+        {
+          id: 'under_2',
+          kind: 'action_plan',
+          actions: ['build_artifact'],
+          reportedTokens: 70n,
+        },
+      ],
+    }),
+  }
+  const underReportAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: {
+      maxOracleCalls: 5n,
+      maxOracleTokens: 100n, // sum(reportedTokens) = 130 > 100 even though tokensUsed = 10
+      maxLocalSteps: 100n,
+      maxDescriptionBits: 48n,
+      maxTotalWeightedCost: 10000n,
+    },
+    weights: agentWeights,
+  })
+  const underReportRes = underReportAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    underReportingProposer,
+  )
+  check(
+    !underReportRes.solved &&
+      underReportRes.status === 'token_budget_exhausted' &&
+      underReportRes.tokensUsedThisTask === 130n,
+    'M5: response.tokensUsed < sum(reportedTokens) bills exact sum (130n) and trips token_budget_exhausted',
+  )
+
+  // (h) M3: 2-slot template with 0 candidateParameterArgs (attemptsForSkill === 0) is NOT falsely evicted
+  const twoSlotStore = serializeVerifiedSkillStore<string, string>({
+    skills: [
+      {
+        id: 'two_slot_tmpl_1',
+        familyId: 'deploy_service',
+        kind: 'parameterized_template',
+        expr: {
+          kind: 'seq',
+          left: { kind: 'param', slot: 0 },
+          right: { kind: 'param', slot: 1 },
+        },
+        parameterCount: 2,
+        descriptionBits: 12n,
+        verifiedOnTasks: ['t1', 't2'],
+        origin: 'anti_unified',
+      },
+    ],
+    predicates: [],
+    telemetry: { oracleCallsSaved: 0n, verifiedSolves: 0n, staleEvictions: 0n },
+  })
+  const twoSlotAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: {
+      maxOracleCalls: 0n,
+      maxOracleTokens: 0n,
+      maxLocalSteps: 100n,
+      maxDescriptionBits: 48n,
+      maxTotalWeightedCost: 5000n,
+    },
+    weights: agentWeights,
+    initialStore: twoSlotStore.store,
+  })
+  const twoSlotRes = twoSlotAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    forbiddenProposer,
+  )
+  check(
+    !twoSlotRes.solved &&
+      twoSlotRes.staleSkillEvicted === false &&
+      twoSlotAgent.getSkills().length === 1 &&
+      twoSlotAgent.getSkills()[0]!.id === 'two_slot_tmpl_1',
+    'M3: 2-slot template with 0 arg vectors tried (attemptsForSkill === 0) is NOT falsely evicted',
+  )
+
   return {
     sha256Empty,
     sha256Abc,
@@ -1409,6 +1808,7 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
       stepExhaustedRes.status,
     ].join(','),
     asyncSmokeSummary: `${asyncRes1.status}:${asyncRes1.oracleCallsThisTask.toString()}->${asyncRes2.status}:${asyncRes2.oracleCallsThisTask.toString()}`,
+    hardeningControlsSummary: `toctou=ok:poison_rejected=${poisonRes.rejectedProposals.length}:step_kept=${tightStepAgent.getSkills().length}:prefix_unsafe_admitted=${prefixUnsafeLift.admitted ? '1' : '0'}:under_report_billed=${underReportRes.tokensUsedThisTask.toString()}:two_slot_kept=${twoSlotAgent.getSkills().length}`,
   }
 }
 
@@ -1429,6 +1829,7 @@ async function main(): Promise<void> {
   console.log(`  Cross-session reload    | oracle_calls=${pass1.crossSessionOracleCalls} | sha256=${pass1.crossSessionStoreSha256.slice(0, 16)}...`)
   console.log(`  Negative controls       | tamper=[${pass1.tamperReasons}] | shift=${pass1.worldShiftEvictionSummary} | call_remap=${pass1.callRemapSummary}`)
   console.log(`  Budget & async guards   | budgets=[${pass1.budgetFailureStatuses}] | async=${pass1.asyncSmokeSummary}`)
+  console.log(`  Hardening controls      | ${pass1.hardeningControlsSummary}`)
   console.log(
     `DISCLOSURE | k_continuous=0 | k_discrete=11 | assertions=${assertions} | dual_pass_bit_identical=true`,
   )

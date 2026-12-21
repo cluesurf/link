@@ -175,7 +175,7 @@
     },
     {
       "id": "untrusted_proposer_firewall",
-      "name": "Untrusted-Proposer Safety Firewall, Joint Oracle/Token Collapse, Alias Predicate Refinement, and SHA-256 Skill Store",
+      "name": "Untrusted-Proposer Safety Firewall, Joint Oracle/Token Collapse, Persistent Envelope, and Live Shift Eviction",
       "group": "problem-space",
       "verdict": "proved",
       "lean_module": "Link.UntrustedProposerFirewall",
