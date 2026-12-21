@@ -262,11 +262,14 @@ private theorem runFirewallRounds_monotone {S A : Type}
     subst ht1
     exact Nat.le_refl _
   | t1, m + 1, hLe => by
-    by_cases hEq : t1 = m + 1
-    · subst hEq
+    cases Nat.lt_or_eq_of_le hLe with
+    | inr hEq =>
+      subst hEq
       exact Nat.le_refl _
-    · have hPrev :=
-        runFirewallRounds_monotone initLib V suite actionBits maxBits proposer t1 m (by omega)
+    | inl hLt =>
+      have hPrev :=
+        runFirewallRounds_monotone initLib V suite actionBits maxBits proposer t1 m
+          (Nat.le_of_lt_succ hLt)
       have hStep :
           libraryCapability (runFirewallRounds initLib V suite actionBits maxBits proposer m) V suite ≤
           libraryCapability (runFirewallRounds initLib V suite actionBits maxBits proposer (m + 1)) V suite :=
@@ -457,7 +460,10 @@ def loadSkillEnvelope (env : PersistentSkillEnvelope) : Option (List (List Nat))
 private theorem loadSkillEnvelope_save (skills : List (List Nat)) :
     loadSkillEnvelope (saveSkillEnvelope skills) = some skills := by
   unfold loadSkillEnvelope saveSkillEnvelope
-  simp
+  change (if Nat.beq (skillRecordDigest skills) (skillRecordDigest skills) then some skills else none) =
+    some skills
+  rw [Nat.beq_refl]
+  rfl
 
 private theorem loadSkillEnvelope_tampered_none (env : PersistentSkillEnvelope)
     (hNe : env.digest ≠ skillRecordDigest env.skills) :
