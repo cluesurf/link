@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 111 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 27 theorem-bearing library modules.
+Referee-auditable manifest referencing all 113 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 29 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -93,6 +93,16 @@ private def manifest_UniversalProblemSolver : List Unit := [
 /-- `Link.RecursiveSelfSpecialization` (1 headline theorem). -/
 private def manifest_RecursiveSelfSpecialization : List Unit := [
   checkHeadline (@Link.recursive_self_specialization_curriculum_scaling)
+]
+
+/-- `Link.BranchingParameterizedSkills` (1 headline theorem). -/
+private def manifest_BranchingParameterizedSkills : List Unit := [
+  checkHeadline (@Link.branching_parameterized_skills_sound_and_compress)
+]
+
+/-- `Link.UntrustedProposerFirewall` (1 headline theorem). -/
+private def manifest_UntrustedProposerFirewall : List Unit := [
+  checkHeadline (@Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/

@@ -43,6 +43,7 @@ import {
   type ParameterizedTargetAction,
   antiUnifyTracesToParameterizedSkill,
   buildFlatBranchSkillExpr,
+  canonicalValueKey,
   computeBranchInvocationBits,
   computeBranchLibraryBits,
   computeBranchSkillBits,
@@ -50,6 +51,7 @@ import {
   createBranchingGateWorld,
   createCountdownLoopWorld,
   createParameterizedTargetTaskWorld,
+  defaultValuesEqual,
   executeBranchSkill,
   formatBranchSkillExpr,
   instantiateStraightLineSkill,
@@ -380,7 +382,7 @@ function runVerificationPass(): PassSnapshot {
     'synthesized if_obs solves right_gate cleanly',
   )
 
-  // Verify 3-way branch synthesis and identical-subplan collapse
+  // Verify 3-way branch synthesis, live execution on all 3 observations, and identical-subplan collapse
   const threeWaySynth = synthesizeBranchingGateSkill<string, string>([
     { observation: 'red', subplan: ['stop'] },
     { observation: 'yellow', subplan: ['slow', 'stop'] },
@@ -392,6 +394,66 @@ function runVerificationPass(): PassSnapshot {
       threeWaySynth.branchDepth === 2,
     '3-way synthesizeBranchingGateSkill produces nested 2-deep if_obs chain',
   )
+
+  type SignalColor = 'red' | 'yellow' | 'green'
+  interface SignalState {
+    readonly signal: SignalColor
+    readonly phase: 'ready' | 'slowed' | 'cleared'
+  }
+  const makeSignalProblem = (
+    signal: SignalColor,
+  ): UniversalDiscreteProblem<SignalState, string> => ({
+    initialState: { signal, phase: 'ready' },
+    encodeState: (state) => `${state.signal}:${state.phase}`,
+    encodeAction: (action) => action,
+    actionsFor: (state) => (state.phase === 'cleared' ? [] : ['stop', 'slow', 'go']),
+    step: (state, action) => {
+      if (state.signal === 'red' && state.phase === 'ready' && action === 'stop') {
+        return { nextState: { signal, phase: 'cleared' }, cost: 1n }
+      }
+      if (state.signal === 'yellow' && state.phase === 'ready' && action === 'slow') {
+        return { nextState: { signal, phase: 'slowed' }, cost: 1n }
+      }
+      if (state.signal === 'yellow' && state.phase === 'slowed' && action === 'stop') {
+        return { nextState: { signal, phase: 'cleared' }, cost: 1n }
+      }
+      if (state.signal === 'green' && state.phase === 'ready' && action === 'go') {
+        return { nextState: { signal, phase: 'cleared' }, cost: 1n }
+      }
+      return undefined
+    },
+    isGoal: (state) => state.phase === 'cleared',
+  })
+
+  const signalExpectations: ReadonlyArray<readonly [SignalColor, readonly string[]]> = [
+    ['red', ['stop']],
+    ['yellow', ['slow', 'stop']],
+    ['green', ['go']],
+  ]
+  for (let index = 0; index < signalExpectations.length; index += 1) {
+    const [signal, expectedActions] = signalExpectations[index]!
+    const signalExec = executeBranchSkill(
+      {
+        problem: makeSignalProblem(signal),
+        observe: (state): string => state.signal,
+        library: [],
+        args: [],
+        maxCallDepth: 2n,
+        maxTotalSteps: 8n,
+      },
+      threeWaySynth.skill,
+    )
+    check(
+      signalExec.status === 'ok' &&
+        signalExec.reachedGoal &&
+        signalExec.finalState.signal === signal &&
+        signalExec.finalState.phase === 'cleared' &&
+        signalExec.actionsExecuted.length === expectedActions.length &&
+        signalExec.actionsExecuted.every((act, pos) => act === expectedActions[pos]),
+      `threeWaySynth executes cleanly to goal on signal=${signal}`,
+    )
+  }
+
   const collapsedSynth = synthesizeBranchingGateSkill<string, string>([
     { observation: 'a', subplan: ['step'] },
     { observation: 'b', subplan: ['step'] },
@@ -842,7 +904,282 @@ function runVerificationPass(): PassSnapshot {
     'maxTotalSteps=2 halts 5-step skill cleanly with step_budget_exhausted',
   )
 
-  // 5g. Exhaustive RangeError input validation guards
+  // 5g. CRITICAL-1 paired negative controls: zero-step while_fuel spin, nested non-progressing
+  //     while_fuel body, and exponential zero-step seq(call, call) call-DAG (depth 24)
+  const zeroStepSpinExec = executeBranchSkill(
+    {
+      problem: foreverGuardProblem,
+      observe: () => true,
+      library: [],
+      args: [],
+      maxCallDepth: 4n,
+      maxTotalSteps: 16n,
+    },
+    {
+      kind: 'while_fuel',
+      guardObservation: true,
+      maxIterations: 1000000000000n,
+      body: {
+        kind: 'while_fuel',
+        guardObservation: true,
+        maxIterations: 0n,
+        body: { kind: 'atom', action: 'noop' },
+      },
+    },
+  )
+  check(
+    zeroStepSpinExec.status === 'non_progressing_loop' &&
+      zeroStepSpinExec.reachedGoal === false &&
+      zeroStepSpinExec.whileIterationsExecuted === 1n &&
+      zeroStepSpinExec.actionsExecuted.length === 0 &&
+      zeroStepSpinExec.controlStepsExecuted <= 8n,
+    `zero-step while_fuel rejected immediately with non_progressing_loop (controlSteps=${zeroStepSpinExec.controlStepsExecuted.toString()})`,
+  )
+
+  const nestedZeroStepExec = executeBranchSkill(
+    {
+      problem: foreverGuardProblem,
+      observe: () => true,
+      library: [],
+      args: [],
+      maxCallDepth: 4n,
+      maxTotalSteps: 16n,
+    },
+    {
+      kind: 'while_fuel',
+      guardObservation: true,
+      maxIterations: 1000000000000n,
+      body: {
+        kind: 'while_fuel',
+        guardObservation: true,
+        maxIterations: 1000000000000n,
+        body: {
+          kind: 'while_fuel',
+          guardObservation: true,
+          maxIterations: 0n,
+          body: { kind: 'atom', action: 'noop' },
+        },
+      },
+    },
+  )
+  check(
+    nestedZeroStepExec.status === 'non_progressing_loop' &&
+      nestedZeroStepExec.reachedGoal === false &&
+      nestedZeroStepExec.actionsExecuted.length === 0 &&
+      nestedZeroStepExec.controlStepsExecuted <= 16n,
+    `nested zero-step while_fuel rejected immediately with non_progressing_loop (controlSteps=${nestedZeroStepExec.controlStepsExecuted.toString()})`,
+  )
+
+  const exponentialDagLibrary: BranchSkillExpr<boolean, 'noop'>[] = []
+  for (let level = 0; level < 24; level += 1) {
+    exponentialDagLibrary.push({
+      kind: 'seq',
+      left: { kind: 'call', skillIndex: level + 1 },
+      right: { kind: 'call', skillIndex: level + 1 },
+    })
+  }
+  exponentialDagLibrary.push({
+    kind: 'while_fuel',
+    guardObservation: true,
+    maxIterations: 0n,
+    body: { kind: 'atom', action: 'noop' },
+  })
+  const exponentialDagExec = executeBranchSkill(
+    {
+      problem: foreverGuardProblem,
+      observe: () => true,
+      library: exponentialDagLibrary,
+      args: [],
+      maxCallDepth: 32n,
+      maxTotalSteps: 16n,
+    },
+    { kind: 'call', skillIndex: 0 },
+  )
+  check(
+    exponentialDagExec.status === 'control_budget_exhausted' &&
+      exponentialDagExec.reachedGoal === false &&
+      exponentialDagExec.controlStepsExecuted === 512n &&
+      exponentialDagExec.actionsExecuted.length === 0,
+    `depth-24 exponential zero-step call-DAG fails closed at controlSteps=${exponentialDagExec.controlStepsExecuted.toString()} (well before 2^24)`,
+  )
+
+  // 5h. MAJOR-1 collision regression test for canonicalValueKey / defaultValuesEqual
+  const arraySingleComma: readonly string[] = ['a,string:b']
+  const arrayTwoStrings: readonly string[] = ['a', 'b']
+  check(
+    canonicalValueKey(arraySingleComma) !== canonicalValueKey(arrayTwoStrings),
+    'canonicalValueKey distinguishes ["a,string:b"] from ["a", "b"] without delimiter collision',
+  )
+  check(
+    defaultValuesEqual(arraySingleComma, arrayTwoStrings) === false &&
+      defaultValuesEqual(arrayTwoStrings, ['a', 'b']) === true,
+    'defaultValuesEqual rejects array delimiter collision and accepts structurally equal arrays',
+  )
+  const collisionAntiUnify = antiUnifyTracesToParameterizedSkill<
+    readonly string[],
+    readonly string[]
+  >([
+    [arraySingleComma, ['same']],
+    [arrayTwoStrings, ['same']],
+  ])
+  check(
+    collisionAntiUnify.parameterCount === 1 &&
+      collisionAntiUnify.roundTripVerified &&
+      collisionAntiUnify.template.kind === 'seq' &&
+      collisionAntiUnify.template.left.kind === 'param' &&
+      collisionAntiUnify.template.right.kind === 'atom',
+    'antiUnifyTracesToParameterizedSkill treats ["a,string:b"] and ["a", "b"] as distinct actions',
+  )
+  const collisionBranchSynth = synthesizeBranchingGateSkill<readonly string[], string>([
+    { observation: arraySingleComma, subplan: ['branch_single'] },
+    { observation: arrayTwoStrings, subplan: ['branch_pair'] },
+  ])
+  check(
+    collisionBranchSynth.skill.kind === 'if_obs' &&
+      collisionBranchSynth.distinctObservationCount === 2 &&
+      collisionBranchSynth.branchDepth === 1,
+    'synthesizeBranchingGateSkill distinguishes ["a,string:b"] from ["a", "b"] observations cleanly',
+  )
+  const makeArrayObsProblem = (
+    obs: readonly string[],
+    requiredAction: string,
+  ): UniversalDiscreteProblem<{ readonly obs: readonly string[]; readonly done: boolean }, string> => ({
+    initialState: { obs, done: false },
+    encodeState: (state) => `${canonicalValueKey(state.obs)}:${state.done ? '1' : '0'}`,
+    actionsFor: (state) => (state.done ? [] : ['branch_single', 'branch_pair']),
+    step: (state, action) =>
+      !state.done && action === requiredAction
+        ? { nextState: { obs: state.obs, done: true }, cost: 1n }
+        : undefined,
+    isGoal: (state) => state.done,
+  })
+  const singleObsExec = executeBranchSkill(
+    {
+      problem: makeArrayObsProblem(arraySingleComma, 'branch_single'),
+      observe: (state) => state.obs,
+      library: [],
+      args: [],
+      maxCallDepth: 1n,
+      maxTotalSteps: 4n,
+    },
+    collisionBranchSynth.skill,
+  )
+  const pairObsExec = executeBranchSkill(
+    {
+      problem: makeArrayObsProblem(arrayTwoStrings, 'branch_pair'),
+      observe: (state) => state.obs,
+      library: [],
+      args: [],
+      maxCallDepth: 1n,
+      maxTotalSteps: 4n,
+    },
+    collisionBranchSynth.skill,
+  )
+  check(
+    singleObsExec.status === 'ok' &&
+      singleObsExec.reachedGoal &&
+      pairObsExec.status === 'ok' &&
+      pairObsExec.reachedGoal,
+    'collision-free synthesized branch skill executes cleanly on both ["a,string:b"] and ["a", "b"]',
+  )
+
+  // 5i. MINOR-1 deep-nesting regression test (depth 2000 iterative computeBranchSkillBits & formatBranchSkillExpr)
+  const deepActions: string[] = []
+  for (let index = 0; index < 2000; index += 1) {
+    deepActions.push('s')
+  }
+  const deepRightNestedExpr = buildFlatBranchSkillExpr<boolean, string>(deepActions)
+  const deepBits = computeBranchSkillBits(deepRightNestedExpr, 2n, 1n)
+  check(
+    deepBits === 1999n * 2n + 2000n * 4n && deepBits === 11998n,
+    `iterative computeBranchSkillBits handles depth-2000 seq tree (bits=${deepBits.toString()})`,
+  )
+  const deepFormatted = formatBranchSkillExpr(deepRightNestedExpr)
+  check(
+    deepFormatted.startsWith('seq(atom(s), seq(atom(s), ') &&
+      deepFormatted.endsWith(`atom(s)${')'.repeat(1999)}`) &&
+      deepFormatted.length === 1999 * 7 + 2000 * 7,
+    'iterative formatBranchSkillExpr formats depth-2000 seq tree without stack overflow',
+  )
+
+  // 5j. MINOR-2 runtime negative & non-integer param.slot / call.skillIndex fail-closed guards
+  const fractionalIndex = 1 / 2
+  const negParamExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [],
+      args: ['go_left'],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'param', slot: -1 },
+  )
+  const nonIntParamExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [],
+      args: ['go_left'],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'param', slot: fractionalIndex },
+  )
+  const negCallExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [{ kind: 'atom', action: 'go_left' }],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'call', skillIndex: -1 },
+  )
+  const nonIntCallExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [{ kind: 'atom', action: 'go_left' }],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'call', skillIndex: fractionalIndex },
+  )
+  check(
+    negParamExec.status === 'oob_param' &&
+      nonIntParamExec.status === 'oob_param' &&
+      negCallExec.status === 'oob_call' &&
+      nonIntCallExec.status === 'oob_call',
+    'negative and non-integer param.slot / call.skillIndex fail closed cleanly at runtime',
+  )
+
+  // 5k. MINOR-3 leading-zero malformed target action rejection (target_00, target_01)
+  check(
+    sampleTargetWorld.problem.step({ stage: 2n, failed: false }, 'target_00') === undefined &&
+      sampleTargetWorld.problem.step({ stage: 2n, failed: false }, 'target_01') === undefined,
+    'parseTargetActionIndex rejects leading-zero malformed target actions target_00 and target_01',
+  )
+  const leadingZeroTargetExec = executeBranchSkill(
+    {
+      problem: sampleTargetWorld.problem,
+      observe: sampleTargetWorld.observeStage,
+      library: [],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    buildFlatBranchSkillExpr<bigint, ParameterizedTargetAction>(['setup', 'setup', 'target_00']),
+  )
+  check(
+    leadingZeroTargetExec.status === 'illegal_action' &&
+      leadingZeroTargetExec.reachedGoal === false,
+    'target_00 fails closed with illegal_action during live execution',
+  )
+
+  // 5l. Exhaustive RangeError input validation guards
   checkRangeError(
     () => computeBranchSkillBits(atomExpr, 0n, 1n),
     'computeBranchSkillBits actionBits=0n',
@@ -856,8 +1193,16 @@ function runVerificationPass(): PassSnapshot {
     'computeBranchSkillBits negative param.slot',
   )
   checkRangeError(
+    () => computeBranchSkillBits({ kind: 'param', slot: fractionalIndex }, 2n, 1n),
+    'computeBranchSkillBits non-integer param.slot',
+  )
+  checkRangeError(
     () => computeBranchSkillBits({ kind: 'call', skillIndex: -2 }, 2n, 1n),
     'computeBranchSkillBits negative call.skillIndex',
+  )
+  checkRangeError(
+    () => computeBranchSkillBits({ kind: 'call', skillIndex: fractionalIndex }, 2n, 1n),
+    'computeBranchSkillBits non-integer call.skillIndex',
   )
   checkRangeError(
     () =>
@@ -989,6 +1334,22 @@ function runVerificationPass(): PassSnapshot {
     'synthesizeBranchingGateSkill contradictory observation subplans',
   )
   checkRangeError(
+    () =>
+      executeBranchSkill(
+        {
+          problem: leftGateWorld.problem,
+          observe: leftGateWorld.observeIsLeft,
+          library: [],
+          args: [],
+          maxCallDepth: 1n,
+          maxTotalSteps: 4n,
+          maxControlSteps: -1n,
+        },
+        { kind: 'atom', action: 'go_left' },
+      ),
+    'executeBranchSkill negative maxControlSteps',
+  )
+  checkRangeError(
     () => createCountdownLoopWorld(-1n),
     'createCountdownLoopWorld negative startCount',
   )
@@ -1005,7 +1366,7 @@ function runVerificationPass(): PassSnapshot {
     'createParameterizedTargetTaskWorld negative targetIndex',
   )
 
-  const negativeControlSummary = `oob_param=${oobParamExec.status} | oob_call=${oobCallExec.status} | depth0=${zeroDepthCallExec.status} | cyclic=${cyclicCallExec.status} | illegal=${illegalActionExec.status} | non_viable=${wrongGateExec.status} | step_cap=${stepBudgetExec.status}`
+  const negativeControlSummary = `oob_param=${oobParamExec.status} | oob_call=${oobCallExec.status} | depth0=${zeroDepthCallExec.status} | cyclic=${cyclicCallExec.status} | illegal=${illegalActionExec.status} | non_viable=${wrongGateExec.status} | step_cap=${stepBudgetExec.status} | spin=${zeroStepSpinExec.status} | exp_dag=${exponentialDagExec.status} | leading_zero=${leadingZeroTargetExec.status}`
   digestLines.push(`NEGATIVE_CONTROLS | ${negativeControlSummary}`)
 
   return {
@@ -1029,7 +1390,7 @@ for (let index = 0; index < pass1.digestLines.length; index += 1) {
   console.log(pass1.digestLines[index]!)
 }
 console.log(
-  'DISCLOSURE | k_continuous=0 | k_discrete=10 (coding=kraft_mcmillan_prefix_free_tags_2_2_3_3_3_3, integers=elias_gamma, tight_corner=m3_b2_57lt60, gate_straight_line_exhaustive_max_len=4, countdown_targets=[0,1,5,12], countdown_fuel=20, target_families=[3,4,8,16], train_traces_per_family=2, co_varying_slots=2, negative_controls=7_plus_25_range_guards) | regulators=none (exact bigint Kraft-McMillan two-part MDL, zero floats, zero PRNGs, zero Math.*)',
+  'DISCLOSURE | k_continuous=0 | k_discrete=12 (coding=kraft_mcmillan_prefix_free_tags_2_2_3_3_3_3, integers=elias_gamma, tight_corner=m3_b2_57lt60, gate_straight_line_exhaustive_max_len=4, countdown_targets=[0,1,5,12], countdown_fuel=20, target_families=[3,4,8,16], train_traces_per_family=2, co_varying_slots=2, deep_ast_depth=2000, exp_dag_depth=24, negative_controls=13_plus_28_range_guards) | regulators=none (exact bigint Kraft-McMillan two-part MDL, zero floats, zero PRNGs, zero Math.*)',
 )
 console.log(
   `PASS branching-parameterized-skills | assertions_per_pass=${pass1Assertions} | total_assertions=${assertions} | deterministic_replay=bit_identical`,

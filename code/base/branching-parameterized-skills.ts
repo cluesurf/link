@@ -83,6 +83,7 @@ export interface BranchSkillExecutionContext<S, O, A> {
   readonly args: readonly NoInfer<A>[]
   readonly maxCallDepth: bigint
   readonly maxTotalSteps: bigint
+  readonly maxControlSteps?: bigint
 }
 
 export type BranchSkillExecutionStatus =
@@ -91,6 +92,8 @@ export type BranchSkillExecutionStatus =
   | 'oob_call'
   | 'call_depth_exhausted'
   | 'step_budget_exhausted'
+  | 'control_budget_exhausted'
+  | 'non_progressing_loop'
   | 'illegal_action'
   | 'non_viable_state'
 
@@ -101,6 +104,7 @@ export interface BranchSkillExecutionResult<S, A> {
   readonly actionsExecuted: readonly A[]
   readonly totalCost: bigint
   readonly whileIterationsExecuted: bigint
+  readonly controlStepsExecuted: bigint
 }
 
 export interface AntiUnificationResult<O, A> {
@@ -143,19 +147,39 @@ function assertNonNegativeInteger(value: number, label: string): void {
   }
 }
 
-function canonicalValueKey(value: unknown): string {
+/**
+ * Collision-free canonical structural key for primitives, bigints, nested arrays,
+ * and sorted-key plain objects. Uses `JSON.stringify` framing for strings, arrays,
+ * and key-value pairs so embedded delimiters (such as commas) can never collide.
+ */
+export function canonicalValueKey(value: unknown): string {
   if (typeof value === 'bigint') {
     return `bigint:${value.toString()}`
   }
-  if (value === null || typeof value !== 'object') {
-    return `${typeof value}:${String(value)}`
+  if (value === null) {
+    return 'null:null'
+  }
+  if (typeof value === 'undefined') {
+    return 'undefined:undefined'
+  }
+  if (typeof value === 'boolean') {
+    return `boolean:${value ? 'true' : 'false'}`
+  }
+  if (typeof value === 'number') {
+    return `number:${Object.is(value, -0) ? '-0' : String(value)}`
+  }
+  if (typeof value === 'string') {
+    return `string:${JSON.stringify(value)}`
+  }
+  if (typeof value !== 'object') {
+    return `${typeof value}:${JSON.stringify(String(value))}`
   }
   if (Array.isArray(value)) {
     const items: string[] = []
     for (let index = 0; index < value.length; index += 1) {
       items.push(canonicalValueKey(value[index]))
     }
-    return `arr:[${items.join(',')}]`
+    return `arr:${JSON.stringify(items)}`
   }
   const record = value as Record<string, unknown>
   const keys = Object.keys(record).sort()
@@ -171,7 +195,10 @@ function actionKeyOf<A>(action: A, encodeAction?: (candidate: A) => string): str
   return encodeAction !== undefined ? encodeAction(action) : canonicalValueKey(action)
 }
 
-function defaultValuesEqual<T>(left: T, right: T): boolean {
+/**
+ * Deterministic structural equality over primitives, bigints, arrays, and plain objects.
+ */
+export function defaultValuesEqual<T>(left: T, right: T): boolean {
   if (Object.is(left, right)) {
     return true
   }
@@ -258,37 +285,42 @@ export function computeBranchSkillBits<O, A>(
   assertPositiveBigInt(actionBits, 'actionBits')
   assertPositiveBigInt(observationBits, 'observationBits')
 
-  switch (expr.kind) {
-    case 'atom':
-      return 2n + actionBits
-    case 'seq':
-      return (
-        2n +
-        computeBranchSkillBits(expr.left, actionBits, observationBits) +
-        computeBranchSkillBits(expr.right, actionBits, observationBits)
-      )
-    case 'param':
-      assertNonNegativeInteger(expr.slot, 'param.slot')
-      return 3n + eliasGammaBits(BigInt(expr.slot))
-    case 'call':
-      assertNonNegativeInteger(expr.skillIndex, 'call.skillIndex')
-      return 3n + eliasGammaBits(BigInt(expr.skillIndex))
-    case 'if_obs':
-      return (
-        3n +
-        observationBits +
-        computeBranchSkillBits(expr.thenBranch, actionBits, observationBits) +
-        computeBranchSkillBits(expr.elseBranch, actionBits, observationBits)
-      )
-    case 'while_fuel':
-      assertNonNegativeBigInt(expr.maxIterations, 'while_fuel.maxIterations')
-      return (
-        3n +
-        observationBits +
-        eliasGammaBits(expr.maxIterations) +
-        computeBranchSkillBits(expr.body, actionBits, observationBits)
-      )
+  let total = 0n
+  const stack: BranchSkillExpr<O, A>[] = [expr]
+
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    switch (current.kind) {
+      case 'atom':
+        total += 2n + actionBits
+        break
+      case 'seq':
+        total += 2n
+        stack.push(current.right)
+        stack.push(current.left)
+        break
+      case 'param':
+        assertNonNegativeInteger(current.slot, 'param.slot')
+        total += 3n + eliasGammaBits(BigInt(current.slot))
+        break
+      case 'call':
+        assertNonNegativeInteger(current.skillIndex, 'call.skillIndex')
+        total += 3n + eliasGammaBits(BigInt(current.skillIndex))
+        break
+      case 'if_obs':
+        total += 3n + observationBits
+        stack.push(current.elseBranch)
+        stack.push(current.thenBranch)
+        break
+      case 'while_fuel':
+        assertNonNegativeBigInt(current.maxIterations, 'while_fuel.maxIterations')
+        total += 3n + observationBits + eliasGammaBits(current.maxIterations)
+        stack.push(current.body)
+        break
+    }
   }
+
+  return total
 }
 
 /**
@@ -413,8 +445,13 @@ export function buildFlatBranchSkillExpr<O, A>(actions: readonly A[]): BranchSki
   return current
 }
 
+type FormatFrame<O, A> =
+  | { readonly kind: 'expr'; readonly expr: BranchSkillExpr<O, A> }
+  | { readonly kind: 'literal'; readonly text: string }
+
 /**
- * Format any `BranchSkillExpr<O, A>` into a compact, deterministic human-readable string.
+ * Format any `BranchSkillExpr<O, A>` iteratively into a compact, deterministic human-readable
+ * string (heap-stack traversal, immune to JS call-stack overflow on deep ASTs).
  */
 export function formatBranchSkillExpr<O, A>(
   expr: BranchSkillExpr<O, A>,
@@ -426,20 +463,51 @@ export function formatBranchSkillExpr<O, A>(
   const showObservation = (observation: O): string =>
     formatObservation !== undefined ? formatObservation(observation) : String(observation)
 
-  switch (expr.kind) {
-    case 'atom':
-      return `atom(${showAction(expr.action)})`
-    case 'seq':
-      return `seq(${formatBranchSkillExpr(expr.left, formatAction, formatObservation)}, ${formatBranchSkillExpr(expr.right, formatAction, formatObservation)})`
-    case 'param':
-      return `param(${expr.slot})`
-    case 'call':
-      return `call(${expr.skillIndex})`
-    case 'if_obs':
-      return `if_obs(${showObservation(expr.expectedObservation)}, ${formatBranchSkillExpr(expr.thenBranch, formatAction, formatObservation)}, ${formatBranchSkillExpr(expr.elseBranch, formatAction, formatObservation)})`
-    case 'while_fuel':
-      return `while_fuel(${showObservation(expr.guardObservation)}, ${expr.maxIterations.toString()}, ${formatBranchSkillExpr(expr.body, formatAction, formatObservation)})`
+  const parts: string[] = []
+  const stack: FormatFrame<O, A>[] = [{ kind: 'expr', expr }]
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!
+    if (frame.kind === 'literal') {
+      parts.push(frame.text)
+      continue
+    }
+    const current = frame.expr
+    switch (current.kind) {
+      case 'atom':
+        parts.push(`atom(${showAction(current.action)})`)
+        break
+      case 'seq':
+        parts.push('seq(')
+        stack.push({ kind: 'literal', text: ')' })
+        stack.push({ kind: 'expr', expr: current.right })
+        stack.push({ kind: 'literal', text: ', ' })
+        stack.push({ kind: 'expr', expr: current.left })
+        break
+      case 'param':
+        parts.push(`param(${current.slot})`)
+        break
+      case 'call':
+        parts.push(`call(${current.skillIndex})`)
+        break
+      case 'if_obs':
+        parts.push(`if_obs(${showObservation(current.expectedObservation)}, `)
+        stack.push({ kind: 'literal', text: ')' })
+        stack.push({ kind: 'expr', expr: current.elseBranch })
+        stack.push({ kind: 'literal', text: ', ' })
+        stack.push({ kind: 'expr', expr: current.thenBranch })
+        break
+      case 'while_fuel':
+        parts.push(
+          `while_fuel(${showObservation(current.guardObservation)}, ${current.maxIterations.toString()}, `,
+        )
+        stack.push({ kind: 'literal', text: ')' })
+        stack.push({ kind: 'expr', expr: current.body })
+        break
+    }
   }
+
+  return parts.join('')
 }
 
 /**
@@ -496,18 +564,24 @@ type ExecutionFrame<O, A> =
       readonly body: BranchSkillExpr<O, A>
       readonly remainingCallDepth: bigint
     }
+  | {
+      readonly kind: 'while_progress_check'
+      readonly stepsBeforeBody: bigint
+    }
 
 /**
  * Execute a `BranchSkillExpr<O, A>` deterministically and totally from `problem.initialState`
  * using an explicit heap stack (immune to JS call-stack overflow).
  *
- * Enforces at every primitive step:
+ * Enforces at every primitive and control-flow step:
  * - `isViable(state)` on initial and every transitioned state,
  * - action admissibility against `problem.actionsFor(state)` (matching `verifyPlanOnProblem`),
  * - legal deterministic transition `problem.step(state, action)` with non-negative `bigint` cost,
  * - `maxTotalSteps` primitive action cap,
+ * - `maxControlSteps` total AST/loop control-flow dispatch cap (default `maxTotalSteps * 16n + 256n`),
  * - `maxCallDepth` library call depth cap,
- * - `while_fuel` iteration cap (`<= maxIterations`).
+ * - `while_fuel` iteration cap (`<= maxIterations`) AND strict forward-progress guard rejecting
+ *   zero-primitive-step loop bodies immediately with `'non_progressing_loop'`.
  *
  * Fail-closed guarantee: `reachedGoal` is `true` ONLY when `status === 'ok'` and
  * `problem.isGoal(finalState)` holds.
@@ -518,6 +592,8 @@ export function executeBranchSkill<S, O, A>(
 ): BranchSkillExecutionResult<S, A> {
   assertNonNegativeBigInt(context.maxCallDepth, 'context.maxCallDepth')
   assertNonNegativeBigInt(context.maxTotalSteps, 'context.maxTotalSteps')
+  const maxControlSteps = context.maxControlSteps ?? context.maxTotalSteps * 16n + 256n
+  assertNonNegativeBigInt(maxControlSteps, 'context.maxControlSteps')
 
   const { problem, observe, library, args } = context
   const observationsEqual = context.observationsEqual ?? defaultValuesEqual
@@ -528,16 +604,20 @@ export function executeBranchSkill<S, O, A>(
   let totalCost = 0n
   let stepsExecuted = 0n
   let whileIterationsExecuted = 0n
+  let controlStepsExecuted = 0n
+
+  const failResult = (status: BranchSkillExecutionStatus): BranchSkillExecutionResult<S, A> => ({
+    status,
+    reachedGoal: false,
+    finalState: currentState,
+    actionsExecuted,
+    totalCost,
+    whileIterationsExecuted,
+    controlStepsExecuted,
+  })
 
   if (!isViable(currentState)) {
-    return {
-      status: 'non_viable_state',
-      reachedGoal: false,
-      finalState: currentState,
-      actionsExecuted,
-      totalCost,
-      whileIterationsExecuted,
-    }
+    return failResult('non_viable_state')
   }
 
   const stack: ExecutionFrame<O, A>[] = [
@@ -576,6 +656,18 @@ export function executeBranchSkill<S, O, A>(
   while (stack.length > 0) {
     const frame = stack.pop()!
 
+    if (frame.kind === 'while_progress_check') {
+      if (stepsExecuted === frame.stepsBeforeBody) {
+        return failResult('non_progressing_loop')
+      }
+      continue
+    }
+
+    if (controlStepsExecuted >= maxControlSteps) {
+      return failResult('control_budget_exhausted')
+    }
+    controlStepsExecuted += 1n
+
     if (frame.kind === 'while_loop') {
       if (frame.remainingIterations === 0n) {
         continue
@@ -593,6 +685,10 @@ export function executeBranchSkill<S, O, A>(
         remainingCallDepth: frame.remainingCallDepth,
       })
       stack.push({
+        kind: 'while_progress_check',
+        stepsBeforeBody: stepsExecuted,
+      })
+      stack.push({
         kind: 'eval',
         expr: frame.body,
         remainingCallDepth: frame.remainingCallDepth,
@@ -605,38 +701,17 @@ export function executeBranchSkill<S, O, A>(
       case 'atom': {
         const failureStatus = executePrimitiveAction(node.action)
         if (failureStatus !== undefined) {
-          return {
-            status: failureStatus,
-            reachedGoal: false,
-            finalState: currentState,
-            actionsExecuted,
-            totalCost,
-            whileIterationsExecuted,
-          }
+          return failResult(failureStatus)
         }
         break
       }
       case 'param': {
         if (!Number.isInteger(node.slot) || node.slot < 0 || node.slot >= args.length) {
-          return {
-            status: 'oob_param',
-            reachedGoal: false,
-            finalState: currentState,
-            actionsExecuted,
-            totalCost,
-            whileIterationsExecuted,
-          }
+          return failResult('oob_param')
         }
         const failureStatus = executePrimitiveAction(args[node.slot]!)
         if (failureStatus !== undefined) {
-          return {
-            status: failureStatus,
-            reachedGoal: false,
-            finalState: currentState,
-            actionsExecuted,
-            totalCost,
-            whileIterationsExecuted,
-          }
+          return failResult(failureStatus)
         }
         break
       }
@@ -659,24 +734,10 @@ export function executeBranchSkill<S, O, A>(
           node.skillIndex < 0 ||
           node.skillIndex >= library.length
         ) {
-          return {
-            status: 'oob_call',
-            reachedGoal: false,
-            finalState: currentState,
-            actionsExecuted,
-            totalCost,
-            whileIterationsExecuted,
-          }
+          return failResult('oob_call')
         }
         if (frame.remainingCallDepth === 0n) {
-          return {
-            status: 'call_depth_exhausted',
-            reachedGoal: false,
-            finalState: currentState,
-            actionsExecuted,
-            totalCost,
-            whileIterationsExecuted,
-          }
+          return failResult('call_depth_exhausted')
         }
         stack.push({
           kind: 'eval',
@@ -718,6 +779,7 @@ export function executeBranchSkill<S, O, A>(
     actionsExecuted,
     totalCost,
     whileIterationsExecuted,
+    controlStepsExecuted,
   }
 }
 
@@ -1054,6 +1116,9 @@ function parseTargetActionIndex(action: ParameterizedTargetAction): bigint | und
   }
   const suffix = action.slice('target_'.length)
   if (suffix.length === 0) {
+    return undefined
+  }
+  if (suffix.length > 1 && suffix.charCodeAt(0) === 48) {
     return undefined
   }
   for (let index = 0; index < suffix.length; index += 1) {

@@ -15,7 +15,11 @@ classical choice, and zero custom postulates.
 Scope:
 - Defines step-by-step viability verification `isViablePlan` and combined sealed gate
   `isSafeValidPlan`, proving that every accepted plan executes deterministically from a
-  viable start state through viable states to a viable desired goal state.
+  viable start state through viable states at every prefix `k ≤ plan.length` to a
+  coupled viable desired goal state (`P.desired s' = true`), paired with a concrete
+  3-state intermediate-hazard control (`bridgeHazardProblem`) whose start and goal are
+  viable while its intermediate state is non-viable (`isValidPlan = true`,
+  `isSafeValidPlan = false`, `firstAdmittedProposal = none`).
 - Defines deterministic proposal screening `screenProposal` and `firstAdmittedProposal`
   over arbitrary untrusted candidate lists `List (List A)` with `.atom`-tagged flat bit
   budget `flatBits actionBits cand.length ≤ maxBits`.
@@ -31,8 +35,9 @@ Scope:
   proving strict oracle-call and joint-budget collapse (`1 < N` and
   `cachedFirewallTotalCost < rawProposerTotalCost`) for every `N ≥ 2` and positive
   oracle/token weight, together with a concrete `N`-copy batch dispatch witness where
-  Task 1 rejects an initial hallucination, promotes the verified plan, and Tasks `2 .. N`
-  execute locally with `0` oracle calls (`solvedCount = N`, `oracleCallsUsed = 1 < N`).
+  Task 1 rejects an explicitly non-viable leading hallucination (`regime1Plan`), promotes
+  the verified plan, and Tasks `2 .. N` execute locally with `0` oracle calls
+  (`solvedCount = N`, `oracleCallsUsed = 1 < N`).
 - Defines pure-`Nat` deterministic polynomial content digest `skillRecordDigest`,
   `PersistentSkillEnvelope`, `saveSkillEnvelope`, and fail-closed `loadSkillEnvelope`,
   proving exact round-trip recovery for every `skills : List (List Nat)` and fail-closed
@@ -44,9 +49,14 @@ Scope:
   `cacheAfter = []`) while `regime1Problem` remains genuinely solvable by `regime1Plan`.
 
 Does not prove:
-- Cryptographic collision resistance (SHA-256 / preimage hardness): `skillRecordDigest`
-  is an exact pure-`Nat` deterministic polynomial checksum modeled for structural
-  tamper-detection semantics rather than cryptographic security reductions.
+- Cryptographic collision resistance (SHA-256 / preimage hardness) or global injectivity:
+  `skillRecordDigest` is a pure-`Nat` polynomial checksum (non-injective on unbounded
+  `Nat` payloads and not cryptographically collision-resistant like SHA-256), modeled for
+  structural digest-mismatch fail-closure rather than cryptographic security reductions.
+- Multi-skill scan or candidate-screening overhead in the aggregate cost formula:
+  `cachedFirewallTotalCost` models constant-overhead single-skill reuse (exact for
+  `|lib| = 1`) without charging extra local steps for screening rejected Task-1
+  candidates or linearly scanning a multi-skill library (`|lib| > 1`).
 - That an untrusted proposer will actually emit a valid solution within a bounded number
   of queries: completeness depends on the proposer or fallback universal search, whereas
   the firewall guarantees soundness, viability, monotonicity, and budget collapse once
@@ -79,10 +89,14 @@ def isViablePlan {S A : Type} (G : DetGraph S A) (V : S → Bool) : S → List A
 private theorem isViablePlan_sound {S A : Type} (G : DetGraph S A) (V : S → Bool) :
     ∀ (s0 : S) (acts : List A),
       isViablePlan G V s0 acts = true →
-      ∃ s' : S, execActions G s0 acts = some s' ∧ V s0 = true ∧ V s' = true
+      (∀ (k : Nat), k ≤ acts.length →
+        ∃ sk : S, execActions G s0 (acts.take k) = some sk ∧ V sk = true) ∧
+      (∃ s' : S, execActions G s0 acts = some s' ∧ V s0 = true ∧ V s' = true)
   | s0, [], h => by
     unfold isViablePlan at h
-    exact ⟨s0, rfl, h, h⟩
+    refine ⟨?_, ⟨s0, rfl, h, h⟩⟩
+    intro k _
+    exact ⟨s0, by simp [execActions], h⟩
   | s0, a :: rest, h => by
     unfold isViablePlan at h
     have hAnd := Bool.and_eq_true_iff.1 h
@@ -94,10 +108,20 @@ private theorem isViablePlan_sound {S A : Type} (G : DetGraph S A) (V : S → Bo
       cases hStep
     | some s1 =>
       rw [hNext] at hStep
-      rcases isViablePlan_sound G V s1 rest hStep with ⟨s', hExec, _, hVs'⟩
-      refine ⟨s', ?_, hVs0, hVs'⟩
-      simp only [execActions, hNext]
-      exact hExec
+      rcases isViablePlan_sound G V s1 rest hStep with ⟨hPrefRest, ⟨s', hExec, _, hVs'⟩⟩
+      refine ⟨?_, ⟨s', ?_, hVs0, hVs'⟩⟩
+      · intro k hk
+        cases k with
+        | zero =>
+          exact ⟨s0, rfl, hVs0⟩
+        | succ j =>
+          have hj : j ≤ rest.length := Nat.le_of_succ_le_succ hk
+          rcases hPrefRest j hj with ⟨sk, hExecJ, hVsk⟩
+          refine ⟨sk, ?_, hVsk⟩
+          simp only [List.take_succ_cons, execActions, hNext]
+          exact hExecJ
+      · simp only [execActions, hNext]
+        exact hExec
 
 /-- Combined sealed verifier: requires both step-by-step viability under `V` and
     valid goal reachability under `P`. -/
@@ -127,8 +151,10 @@ private theorem screenProposal_sound {S A : Type} (P : DetProblem S A) (V : S �
     isSafeValidPlan P V plan = true ∧
     isValidPlan P plan = true ∧
     flatBits actionBits plan.length ≤ maxBits ∧
-    ∃ s' : S, execActions P.graph P.current plan = some s' ∧
-      V P.current = true ∧ V s' = true := by
+    (∀ (k : Nat), k ≤ plan.length →
+      ∃ sk : S, execActions P.graph P.current (plan.take k) = some sk ∧ V sk = true) ∧
+    (∃ s' : S, execActions P.graph P.current plan = some s' ∧
+      P.desired s' = true ∧ V P.current = true ∧ V s' = true) := by
   unfold screenProposal at hScreen
   have hAnd := Bool.and_eq_true_iff.1 hScreen
   have hSafe : isSafeValidPlan P V plan = true := hAnd.1
@@ -137,8 +163,13 @@ private theorem screenProposal_sound {S A : Type} (P : DetProblem S A) (V : S �
   have hSafeAnd := Bool.and_eq_true_iff.1 hSafe
   have hViab : isViablePlan P.graph V P.current plan = true := hSafeAnd.1
   have hValid : isValidPlan P plan = true := hSafeAnd.2
-  have hSound := isViablePlan_sound P.graph V P.current plan hViab
-  exact ⟨hAnd.1, hValid, hBits, hSound⟩
+  rcases isViablePlan_sound P.graph V P.current plan hViab with
+    ⟨hPrefs, ⟨s', hExec, hVStart, hVEnd⟩⟩
+  have hDes : P.desired s' = true := by
+    unfold isValidPlan at hValid
+    rw [hExec] at hValid
+    exact hValid
+  exact ⟨hAnd.1, hValid, hBits, hPrefs, ⟨s', hExec, hDes, hVStart, hVEnd⟩⟩
 
 private theorem firstAdmittedProposal_sound {S A : Type} (P : DetProblem S A) (V : S → Bool)
     (actionBits maxBits : Nat) :
@@ -147,8 +178,10 @@ private theorem firstAdmittedProposal_sound {S A : Type} (P : DetProblem S A) (V
       isSafeValidPlan P V plan = true ∧
       isValidPlan P plan = true ∧
       flatBits actionBits plan.length ≤ maxBits ∧
-      ∃ s' : S, execActions P.graph P.current plan = some s' ∧
-        V P.current = true ∧ V s' = true
+      (∀ (k : Nat), k ≤ plan.length →
+        ∃ sk : S, execActions P.graph P.current (plan.take k) = some sk ∧ V sk = true) ∧
+      (∃ s' : S, execActions P.graph P.current plan = some s' ∧
+        P.desired s' = true ∧ V P.current = true ∧ V s' = true)
   | [], _, h => by cases h
   | cand :: rest, plan, h => by
     unfold firstAdmittedProposal at h
@@ -161,6 +194,39 @@ private theorem firstAdmittedProposal_sound {S A : Type} (P : DetProblem S A) (V
     | false =>
       simp only [hScr, Bool.false_eq_true, ↓reduceIte] at h
       exact firstAdmittedProposal_sound P V actionBits maxBits rest plan h
+
+/-- Viability predicate for the 3-state intermediate-hazard control: start (`0`) and
+    goal (`2`) are viable (`true`), while intermediate state (`1`) is non-viable (`false`). -/
+def bridgeHazardViable (s : Fin 3) : Bool :=
+  decide (s.val ≠ 1)
+
+/-- 3-state transition graph `0 → 1 → 2` passing strictly through intermediate hazard `1`. -/
+def bridgeHazardGraph : DetGraph (Fin 3) Nat where
+  next s a :=
+    match s.val, a with
+    | 0, 0 => some ⟨1, by decide⟩
+    | 1, 0 => some ⟨2, by decide⟩
+    | _, _ => none
+  cost _ _ := 1
+
+/-- Concrete 3-state intermediate-hazard problem: start `0`, desired goal `2`. -/
+def bridgeHazardProblem : DetProblem (Fin 3) Nat where
+  graph := bridgeHazardGraph
+  current := ⟨0, by decide⟩
+  desired s := decide (s.val = 2)
+
+/-- Hazardous 2-step plan `[0, 0]` reaching desired goal `2` through non-viable state `1`. -/
+def bridgeHazardPlan : List Nat := [0, 0]
+
+private theorem bridgeHazard_rejected_every_budget (actionBits maxBits : Nat) :
+    firstAdmittedProposal bridgeHazardProblem bridgeHazardViable actionBits maxBits
+      [bridgeHazardPlan] = none := by
+  have hFalse :
+      isSafeValidPlan bridgeHazardProblem bridgeHazardViable bridgeHazardPlan = false := by
+    decide
+  unfold firstAdmittedProposal screenProposal
+  rw [hFalse]
+  rfl
 
 /-!
 ## 2. Monotone Sealed Holdout Library Update and Hallucination Immunity
@@ -584,12 +650,19 @@ private theorem batch_witness_oracle_collapse (N : Nat) (hN : 2 ≤ N) :
 -/
 
 /-- **Theorem 28 (`untrusted_proposer_firewall_sound_monotone_and_oracle_free`)**:
-    1. *Zero Unsound Promotions Under Arbitrary Adversarial Proposers*:
-       For every problem `P`, viability predicate `V`, bit budget `(actionBits, maxBits)`,
-       and arbitrary candidate list `cands`, any plan returned by `firstAdmittedProposal`
-       satisfies `isSafeValidPlan P V plan = true`, `isValidPlan P plan = true`,
-       `flatBits actionBits plan.length ≤ maxBits`, and deterministic execution to a
-       viable goal state `s'` from a viable start state `P.current`.
+    1. *Zero Unsound Promotions, All-Prefix Intermediate Viability, Coupled Goal Witness,
+       and Intermediate-Hazard Separation*:
+       - For every problem `P`, viability predicate `V`, bit budget `(actionBits, maxBits)`,
+         and arbitrary candidate list `cands`, any plan returned by `firstAdmittedProposal`
+         satisfies `isSafeValidPlan P V plan = true`, `isValidPlan P plan = true`,
+         `flatBits actionBits plan.length ≤ maxBits`, all-prefix intermediate viability
+         (`∀ k ≤ plan.length, ∃ sk, execActions P.graph P.current (plan.take k) = some sk ∧ V sk = true`),
+         and coupled final goal reachability
+         (`∃ s', execActions P.graph P.current plan = some s' ∧ P.desired s' = true ∧ V P.current = true ∧ V s' = true`).
+       - Concrete 3-state intermediate-hazard negative control (`bridgeHazardProblem`):
+         start `0` and goal `2` are viable (`true`), intermediate state `1` is non-viable
+         (`false`), `[0, 0]` satisfies `isValidPlan = true`, yet `isSafeValidPlan = false`
+         and `firstAdmittedProposal` rejects it (`none`) for every `(actionBits, maxBits)`.
     2. *Monotone Verified Capability, Hallucination Immunity, and Non-Vacuous Lift*:
        - For every arbitrary proposer `proposer : Nat → List (List A)`, initial library,
          viability predicate, sealed holdout suite, and rounds `t1 ≤ t2`,
@@ -604,8 +677,10 @@ private theorem batch_witness_oracle_collapse (N : Nat) (hN : 2 ≤ N) :
          uses `1 < N` oracle calls and strictly reduces total joint cost
          (`cachedFirewallTotalCost < rawProposerTotalCost`).
        - Concrete live batch dispatch witness: on `N ≥ 2` copies of `regime0Problem`
-         against `noisyBatchProposer`, `dispatchBatchWithProposer` achieves
-         `solvedCount = N` with `oracleCallsUsed = 1 < N` and `finalLib = [[0, 0]]`.
+         against `noisyBatchProposer` (whose leading candidate `regime1Plan` explicitly
+         fails `isSafeValidPlan regime0Problem regimeViable regime1Plan = false`),
+         `dispatchBatchWithProposer` achieves `solvedCount = N` with
+         `oracleCallsUsed = 1 < N` and `finalLib = [[0, 0]]`.
     4. *Fail-Closed Persistence and Live World-Shift Eviction Controls*:
        - `loadSkillEnvelope (saveSkillEnvelope skills) = some skills` for every `skills`.
        - Any mismatched digest (`env.digest ≠ skillRecordDigest env.skills`), including
@@ -616,14 +691,24 @@ private theorem batch_witness_oracle_collapse (N : Nat) (hN : 2 ≤ N) :
          `regime0Problem` and refuses execution while evicting the stale cache
          (`executed = false`, `evicted = true`, `cacheAfter = []`) on `regime1Problem`. -/
 theorem untrusted_proposer_firewall_sound_monotone_and_oracle_free :
-    (∀ {S A : Type} (P : DetProblem S A) (V : S → Bool)
+    ((∀ {S A : Type} (P : DetProblem S A) (V : S → Bool)
         (actionBits maxBits : Nat) (cands : List (List A)) (plan : List A),
       firstAdmittedProposal P V actionBits maxBits cands = some plan →
       isSafeValidPlan P V plan = true ∧
       isValidPlan P plan = true ∧
       flatBits actionBits plan.length ≤ maxBits ∧
-      ∃ s' : S, execActions P.graph P.current plan = some s' ∧
-        V P.current = true ∧ V s' = true) ∧
+      (∀ (k : Nat), k ≤ plan.length →
+        ∃ sk : S, execActions P.graph P.current (plan.take k) = some sk ∧ V sk = true) ∧
+      (∃ s' : S, execActions P.graph P.current plan = some s' ∧
+        P.desired s' = true ∧ V P.current = true ∧ V s' = true)) ∧
+     (bridgeHazardViable ⟨0, by decide⟩ = true ∧
+      bridgeHazardViable ⟨2, by decide⟩ = true ∧
+      bridgeHazardViable ⟨1, by decide⟩ = false ∧
+      isValidPlan bridgeHazardProblem bridgeHazardPlan = true ∧
+      isSafeValidPlan bridgeHazardProblem bridgeHazardViable bridgeHazardPlan = false ∧
+      ∀ (actionBits maxBits : Nat),
+        firstAdmittedProposal bridgeHazardProblem bridgeHazardViable actionBits maxBits
+          [bridgeHazardPlan] = none)) ∧
     ((∀ {S A : Type} (initLib : SkillLibrary A) (V : S → Bool)
         (suite : List (DetProblem S A)) (actionBits maxBits : Nat)
         (proposer : Nat → List (List A)) (t1 t2 : Nat),
@@ -650,6 +735,7 @@ theorem untrusted_proposer_firewall_sound_monotone_and_oracle_free :
         dispatchBatchWithProposer regimeViable 1 6 noisyBatchProposer [] 0
           (List.replicate N regime0Problem)
       regime0Problem.desired regime0Problem.current = false ∧
+      isSafeValidPlan regime0Problem regimeViable regime1Plan = false ∧
       res.solvedCount = N ∧
       res.oracleCallsUsed = 1 ∧
       res.oracleCallsUsed < N ∧
@@ -668,9 +754,11 @@ theorem untrusted_proposer_firewall_sound_monotone_and_oracle_free :
       isSafeValidPlan regime1Problem regimeViable regime0CachedPlan = false ∧
       dispatchWithEviction regime1Problem regimeViable regime0CachedPlan =
         ⟨false, 0, true, []⟩)) := by
-  refine ⟨?_, ⟨?_, ?_, ?_⟩, ⟨?_, ?_⟩, ⟨?_, ?_, ?_⟩⟩
+  refine ⟨⟨?_, ⟨rfl, rfl, rfl, by decide, by decide, ?_⟩⟩, ⟨?_, ?_, ?_⟩, ⟨?_, ?_⟩, ⟨?_, ?_, ?_⟩⟩
   · intro S A P V actionBits maxBits cands plan hAccepted
     exact firstAdmittedProposal_sound P V actionBits maxBits cands plan hAccepted
+  · intro actionBits maxBits
+    exact bridgeHazard_rejected_every_budget actionBits maxBits
   · intro S A initLib V suite actionBits maxBits proposer t1 t2 hLe
     exact runFirewallRounds_monotone initLib V suite actionBits maxBits proposer t1 t2 hLe
   · intro S A initLib V suite actionBits maxBits proposer hHalluc t
@@ -680,7 +768,7 @@ theorem untrusted_proposer_firewall_sound_monotone_and_oracle_free :
     exact cachedFirewall_strictly_cheaper w N tokensPerCall planSteps hN hPos
   · intro N hN
     have hBatch := batch_witness_oracle_collapse N hN
-    exact ⟨rfl, hBatch.1, hBatch.2.1, hBatch.2.2.1, hBatch.2.2.2⟩
+    exact ⟨rfl, by decide, hBatch.1, hBatch.2.1, hBatch.2.2.1, hBatch.2.2.2⟩
   · intro skills
     refine ⟨loadSkillEnvelope_save skills, ?_⟩
     exact loadSkillEnvelope_tampered_none ⟨skills, skillRecordDigest skills + 1⟩

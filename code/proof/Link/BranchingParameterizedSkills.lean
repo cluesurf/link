@@ -21,11 +21,20 @@ Scope:
   `ifObs` (`110`), and `whileFuel` (`111`), satisfying `2⁻² + 2⁻² + 4 * 2⁻³ = 1` exactly),
   self-delimiting library cost `branchLibBits` (1-bit continuation per entry plus 1-bit
   terminator, Kraft sum `≤ 1`), self-delimiting parameterized invocation cost
-  `branchInvocationBits`, and multi-task two-part MDL `branchFamilyTotalMdlBits`.
+  `branchInvocationBits`, and fixed-family-size two-part MDL `branchFamilyTotalMdlBits`.
+  Injective fixed-width encoding of finite alphabets requires `actionBits ≥ natBitWidth |A|`
+  (and `obsBits ≥ natBitWidth |O|` for observation-using expressions, noting `targetTemplate m`
+  uses `O = Unit` and contains no `ifObs` or `whileFuel` nodes). Moreover,
+  `branchFamilyTotalMdlBits` is prefix-free conditioned on a fixed, known family size
+  `m = invocations.length` supplied out-of-band (matching the fixed-`m` flat baseline
+  `m * flatBits actionBits 5`, where any shared `eliasGammaBits m` header cancels identically
+  on both sides).
 - Defines total, structurally recursive live execution `execBranchSkill` over any
   `DetGraph S A` with decidable observation function `obs : S → O`, returning both the
   terminal state and exact executed action trace `Option (S × List A)`, with fail-closed
-  call depth metering and fuel-bounded loop termination.
+  call depth metering and fuel-bounded loop termination. Internal `.call idx` forwards the
+  ambient `args` frame unchanged (argument binding occurs at top-level invocation, not
+  nested call-site argument re-binding).
 - Proves general execution soundness (`execBranchSkill ... = some (sFinal, trace)` implies
   `execActions G s0 trace = some sFinal`, and `isValidPlan P trace = true` whenever
   `P.desired sFinal = true`) and bounded loop trace length (`trace.length ≤ fuel` for
@@ -34,14 +43,20 @@ Scope:
   - *Branching vs. Straight-Line Separation (`branchingGateWorld`)*: a single `ifObs`
     skill `gateSkill` solves both `.leftGate` and `.rightGate` to `.done`, whereas no
     straight-line `List GateAction` solves both start states simultaneously.
-  - *Fuel-Bounded Loop Witness (`countdownWorld n`)*: `countdownLoop n` reaches `0` from
-    any `n : Nat` in exact `n` steps with `isValidPlan = true` and `detExecCost = n`.
+  - *Observation-Gated Fuel-Bounded Loop Witness (`countdownWorld n`)*: for every `n ≤ fuel`,
+    a single dynamic loop `countdownLoop fuel` solves `countdownWorld n` in exact `n` steps
+    with `isValidPlan = true` and `detExecCost = n` (when `fuel > n`, the loop reaches `0`
+    with nonzero remaining fuel, observes `countdownObs 0 = false ≠ true`, and exits cleanly
+    via the `else` branch without stepping into `countdownGraph.next 0 () = none`).
   - *Parameterized Template Generalization & Two-Part Family Compression (`targetTaskWorld`)*:
     for every `m ≥ 3`, one parameterized template `targetTemplate m` stored once in
     `[targetTemplate m]` solves `targetTaskWorld m target` for EVERY `target : Fin m` at
-    exact `detExecCost = 5` (whereas distinct targets' flat plans fail on each other),
-    and for every `actionBits ≥ 2` and `obsBits : Nat`, storing the library plus all `m`
-    parameterized invocations strictly beats storing `m` flat `.atom`-tagged 5-step plans:
+    exact `detExecCost = 5` (whereas distinct targets' flat plans fail on each other);
+    injective encoding of `Fin (m + 2)` requires `actionBits ≥ natBitWidth (m + 2) ≥ 3`
+    (with `3 ≤ natBitWidth (m + 2)` and `2 ≤ natBitWidth (m + 2)` kernel-checked directly),
+    which is subsumed by the stronger algebraic bound `2 ≤ actionBits`; and for every
+    `actionBits ≥ 2` and `obsBits : Nat`, storing the library plus all `m` parameterized
+    invocations strictly beats storing `m` flat `.atom`-tagged 5-step plans:
     `branchLibBits actionBits obsBits [targetTemplate m] + m * branchInvocationBits actionBits 0 1 < m * flatBits actionBits 5`.
 - Proves fail-closed negative controls: out-of-bounds `param slot` (`args.length ≤ slot`),
   out-of-bounds `call idx` (`lib.length ≤ idx`), and zero call depth (`depth = 0`) all
@@ -54,6 +69,12 @@ Does not prove:
   `Link.RecursiveSelfSpecialization`, while this module certifies live execution semantics,
   expressive separation, parameterized generalization, and exact Kraft-McMillan two-part
   compression for branching and parameterized skill libraries).
+- Self-delimiting variable-length invocation lists without an out-of-band family size `m`:
+  `branchFamilyTotalMdlBits` is prefix-free conditioned on fixed `m = invocations.length`
+  supplied out-of-band (matching `m * flatBits actionBits 5`, where any shared
+  `eliasGammaBits m` length header cancels identically on both sides).
+- Nested call-site argument re-binding: internal `.call idx` nodes forward the ambient
+  `args` frame unchanged, with concrete argument binding occurring at top-level invocation.
 - Unbounded Turing-complete recursion or halting without explicit call-depth and loop-fuel
   bounds (excluded by construction so every execution is total).
 - Exact bit-level bitstream encoder/decoder round-trip proofs beyond the Kraft-McMillan
@@ -91,7 +112,10 @@ abbrev BranchSkillLibrary (O A : Type) : Type := List (BranchSkillExpr O A)
     - `call`: 3-bit tag (`101`) + `eliasGammaBits idx`
     - `ifObs`: 3-bit tag (`110`) + `obsBits` + both branch lengths
     - `whileFuel`: 3-bit tag (`111`) + `obsBits` + `eliasGammaBits fuel` + body length
-    Constructor tag Kraft sum equals `2⁻² + 2⁻² + 4 * 2⁻³ = 1` exactly. -/
+    Constructor tag Kraft sum equals `2⁻² + 2⁻² + 4 * 2⁻³ = 1` exactly.
+    Injective fixed-width encoding of finite alphabets requires `actionBits ≥ natBitWidth |A|`
+    (and `obsBits ≥ natBitWidth |O|` for observation-using expressions, noting `targetTemplate m`
+    uses `O = Unit` and contains no `ifObs` or `whileFuel` nodes). -/
 def branchExprBits {O A : Type} (actionBits obsBits : Nat) : BranchSkillExpr O A → Nat
   | .atom _ => 2 + actionBits
   | .seq p q => 2 + branchExprBits actionBits obsBits p + branchExprBits actionBits obsBits q
@@ -113,13 +137,19 @@ def branchLibBits {O A : Type} (actionBits obsBits : Nat) (lib : BranchSkillLibr
   lib.length + 1 + (lib.map (branchLibEntryBits actionBits obsBits)).sum
 
 /-- Prefix-free bit length of one parameterized invocation of library skill `idx` with
-    `argCount` concrete action arguments: 3-bit `call` tag (`101`), Elias-gamma `idx`,
-    Elias-gamma `argCount`, and `argCount * actionBits` payload bits. -/
+    `argCount` concrete action arguments: 3-bit `101` invocation header, Elias-gamma `idx`,
+    Elias-gamma `argCount`, and `argCount * actionBits` payload bits.
+    In a two-part `(lib, invocations)` bitstream, this 3-bit `101` header sits strictly AFTER
+    the `0` stop-bit terminator of `branchLibBits`, so it never collides with
+    `BranchSkillExpr.call` tags inside library entries. -/
 def branchInvocationBits (actionBits : Nat) (idx argCount : Nat) : Nat :=
   3 + eliasGammaBits idx + eliasGammaBits argCount + argCount * actionBits
 
 /-- Two-part multi-task MDL bit length: storing `lib` once plus every `(idx, argCount)`
-    parameterized invocation in `invocations`. -/
+    parameterized invocation in `invocations`. Prefix-free conditioned on a fixed, known
+    family size `m = invocations.length` supplied out-of-band (matching the fixed-`m` flat
+    baseline `m * flatBits actionBits 5`, where any shared `eliasGammaBits m` header cancels
+    identically on both sides), rather than self-delimiting variable-length invocation lists. -/
 def branchFamilyTotalMdlBits {O A : Type} (actionBits obsBits : Nat)
     (lib : BranchSkillLibrary O A) (invocations : List (Nat × Nat)) : Nat :=
   branchLibBits actionBits obsBits lib +
@@ -181,8 +211,10 @@ def execBranchSkillAux {S O A : Type} [DecidableEq O]
 
 /-- Total live executor for `BranchSkillExpr O A` against deterministic graph `G`,
     observation map `obs`, skill library `lib`, concrete parameter list `args`, and call
-    depth budget `depth`. Out-of-bounds parameters, out-of-bounds library indices, illegal
-    transitions, and exhausted call depth (`depth = 0` at `.call`) all fail closed to `none`. -/
+    depth budget `depth`. Internal `.call idx` forwards the ambient `args` frame unchanged
+    (argument binding occurs at top-level invocation). Out-of-bounds parameters, out-of-bounds
+    library indices, illegal transitions, and exhausted call depth (`depth = 0` at `.call`)
+    all fail closed to `none`. -/
 def execBranchSkill {S O A : Type} [DecidableEq O]
     (G : DetGraph S A) (obs : S → O) (lib : BranchSkillLibrary O A) (args : List A) :
     Nat → BranchSkillExpr O A → S → Option (S × List A)
@@ -539,28 +571,33 @@ def countdownLoop (fuel : Nat) : BranchSkillExpr Bool Unit :=
 
 private theorem execWhileFuel_countdown_any_args (args : List Unit)
     (recCall : Nat → Nat → Option (Nat × List Unit)) :
-    ∀ (n : Nat),
+    ∀ (n fuel : Nat), n ≤ fuel →
       execWhileFuel countdownObs
         (execBranchSkillAux countdownGraph countdownObs args recCall (.atom ()))
-        true n n = some (0, List.replicate n ())
-  | 0 => rfl
-  | n + 1 => by
+        true fuel n = some (0, List.replicate n ())
+  | 0, 0, _ => rfl
+  | 0, _ + 1, _ => by
+    have hObs0 : countdownObs 0 = false := rfl
+    unfold execWhileFuel
+    simp only [hObs0, Bool.false_eq_true, ↓reduceIte, List.replicate_zero]
+  | _ + 1, 0, hLe => by omega
+  | n + 1, fuel + 1, hLe => by
     have hObs : countdownObs (n + 1) = true := decide_eq_true (Nat.zero_lt_succ n)
     have hAtom :
         execBranchSkillAux countdownGraph countdownObs args recCall (.atom ()) (n + 1) =
           some (n, [()]) := rfl
     unfold execWhileFuel
     simp only [hObs, ↓reduceIte, hAtom]
-    rw [execWhileFuel_countdown_any_args args recCall n]
+    rw [execWhileFuel_countdown_any_args args recCall n fuel (by omega)]
     rfl
 
-private theorem countdownLoop_solves (n : Nat) (lib : BranchSkillLibrary Bool Unit)
-    (args : List Unit) (depth : Nat) :
-    execBranchSkill countdownGraph countdownObs lib args depth (countdownLoop n) n =
+private theorem countdownLoop_solves (n fuel : Nat) (hLe : n ≤ fuel)
+    (lib : BranchSkillLibrary Bool Unit) (args : List Unit) (depth : Nat) :
+    execBranchSkill countdownGraph countdownObs lib args depth (countdownLoop fuel) n =
       some (0, List.replicate n ()) := by
   cases depth with
-  | zero => exact execWhileFuel_countdown_any_args args _ n
-  | succ d => exact execWhileFuel_countdown_any_args args _ n
+  | zero => exact execWhileFuel_countdown_any_args args _ n fuel hLe
+  | succ d => exact execWhileFuel_countdown_any_args args _ n fuel hLe
 
 private theorem detExecCost_countdown :
     ∀ (n : Nat), detExecCost countdownGraph n (List.replicate n ()) = n
@@ -655,6 +692,15 @@ private theorem branchFamilyTotalMdlBits_replicate {O A : Type} (actionBits obsB
     simp only [List.replicate_succ, List.map_cons, List.sum_cons, ih, Nat.succ_mul]
     omega
 
+private theorem natBitWidth_target_ge_three (m : Nat) (hm : 3 ≤ m) :
+    3 ≤ natBitWidth (m + 2) := by
+  unfold natBitWidth
+  have hNot : ¬ m + 2 ≤ 1 := by omega
+  simp only [hNot, ↓reduceIte]
+  have hLe : 2 ^ 2 ≤ m + 2 - 1 := by omega
+  have hLog : 2 ≤ Nat.log2 (m + 2 - 1) := (Nat.le_log2 (by omega)).2 hLe
+  omega
+
 private theorem targetTemplate_beats_flat_family (m actionBits obsBits : Nat)
     (hm : 3 ≤ m) (hAct : 2 ≤ actionBits) :
     branchLibBits actionBits obsBits [targetTemplate m] +
@@ -723,13 +769,14 @@ private theorem execBranchSkill_call_oob {S O A : Type} [DecidableEq O]
 -/
 
 /-- **Theorem 27 (`branching_parameterized_skills_sound_and_compress`)**:
-    1. *Execution Soundness & Bounded-Loop Halting*:
+    1. *Execution Soundness & Observation-Gated Bounded-Loop Halting*:
        - Every successful live execution `execBranchSkill G obs lib args depth expr s0 = some (sFinal, trace)`
          produces a graph-legal trace (`execActions G s0 trace = some sFinal`), and therefore
          a verified `isValidPlan P trace = true` whenever `P.desired sFinal = true`.
        - Every `.whileFuel guardObs fuel (.atom a)` loop produces a trace of length `≤ fuel`.
-       - On `countdownWorld n`, `countdownLoop n` reaches `0` in exact `n` steps with
-         `isValidPlan = true` and `detExecCost = n`.
+       - For every `n ≤ fuel`, a single dynamic loop `countdownLoop fuel` solves `countdownWorld n`
+         in exact `n` steps with `isValidPlan = true` and `detExecCost = n` (exiting cleanly
+         via `countdownObs 0 = false` on the `else` branch whenever `fuel > n`).
     2. *Branching vs. Straight-Line Separation*:
        - Both `.leftGate` and `.rightGate` have non-trivial problem gaps (`desired = false`).
        - The single observation-branching skill `gateSkill` solves BOTH `.leftGate` and
@@ -741,8 +788,14 @@ private theorem execBranchSkill_call_oob {S O A : Type} [DecidableEq O]
          `[targetTemplate m]` solves `targetTaskWorld m target` via `.call 0` with
          `args = [targetAction target]` at exact `detExecCost = 5` and `isValidPlan = true`,
          and distinct targets' flat plans fail on each other.
-       - For every `m ≥ 3`, `actionBits ≥ 2`, and `obsBits : Nat`, two-part family MDL
-         (`branchFamilyTotalMdlBits` over `m` invocations of `(0, 1)`) equals
+       - Injective fixed-width encoding of `Fin (m + 2)` requires
+         `actionBits ≥ natBitWidth (m + 2) ≥ 3` (with `3 ≤ natBitWidth (m + 2)` and
+         `2 ≤ natBitWidth (m + 2)` proved directly, noting `targetTemplate m` uses
+         `O = Unit` with no observation nodes), subsumed by `2 ≤ actionBits`.
+       - Conditioned on fixed out-of-band family size `m` (matching the fixed-`m` flat
+         baseline `m * flatBits actionBits 5`, where any shared `eliasGammaBits m` header
+         cancels identically on both sides), for every `m ≥ 3`, `actionBits ≥ 2`, and
+         `obsBits : Nat`, `branchFamilyTotalMdlBits` over `m` invocations of `(0, 1)` equals
          `branchLibBits actionBits obsBits [targetTemplate m] + m * branchInvocationBits actionBits 0 1`
          and is strictly less than `m * flatBits actionBits 5`.
     4. *Fail-Closed Negative Controls*:
@@ -769,8 +822,9 @@ theorem branching_parameterized_skills_sound_and_compress :
         execBranchSkill G obs lib args depth (.whileFuel guardObs fuel (.atom a)) s0 =
           some (sFinal, trace) →
         trace.length ≤ fuel) ∧
-     (∀ (n : Nat) (lib : BranchSkillLibrary Bool Unit) (args : List Unit) (depth : Nat),
-        execBranchSkill countdownGraph countdownObs lib args depth (countdownLoop n) n =
+     (∀ (n fuel : Nat) (lib : BranchSkillLibrary Bool Unit) (args : List Unit) (depth : Nat),
+        n ≤ fuel →
+        execBranchSkill countdownGraph countdownObs lib args depth (countdownLoop fuel) n =
           some (0, List.replicate n ()) ∧
         (List.replicate n ()).length = n ∧
         isValidPlan (countdownWorld n) (List.replicate n ()) = true ∧
@@ -788,6 +842,8 @@ theorem branching_parameterized_skills_sound_and_compress :
         ¬ (execActions gateGraph .leftGate acts = some .done ∧
            execActions gateGraph .rightGate acts = some .done))) ∧
     (∀ (m : Nat), 3 ≤ m →
+      3 ≤ natBitWidth (m + 2) ∧
+      2 ≤ natBitWidth (m + 2) ∧
       (∀ (target : Fin m),
         (targetTaskWorld m target).desired (targetTaskWorld m target).current = false ∧
         execBranchSkill (targetTaskGraph m target) (fun _ => ()) [targetTemplate m]
@@ -826,17 +882,18 @@ theorem branching_parameterized_skills_sound_and_compress :
     exact execBranchSkill_validPlan P obs lib args depth expr sFinal trace hExec hDes
   · intro S O A _ G obs lib args depth guardObs fuel a s0 sFinal trace hExec
     exact execBranchSkill_whileFuel_atom_length_le G obs lib args depth guardObs fuel a s0 sFinal trace hExec
-  · intro n lib args depth
-    have hSol := countdownLoop_solves n lib args depth
+  · intro n fuel lib args depth hLe
+    have hSol := countdownLoop_solves n fuel hLe lib args depth
     have hValid : isValidPlan (countdownWorld n) (List.replicate n ()) = true :=
       execBranchSkill_validPlan (countdownWorld n) countdownObs lib args depth
-        (countdownLoop n) 0 (List.replicate n ()) hSol rfl
+        (countdownLoop fuel) 0 (List.replicate n ()) hSol rfl
     exact ⟨hSol, List.length_replicate, hValid, detExecCost_countdown n⟩
   · intro lib args depth
     exact ⟨gateSkill_solves_left lib args depth, gateSkill_solves_right lib args depth⟩
   · exact no_straightline_plan_solves_both_gates
   · intro m hm
-    refine ⟨?_, ?_, ?_⟩
+    have hW3 : 3 ≤ natBitWidth (m + 2) := natBitWidth_target_ge_three m hm
+    refine ⟨hW3, by omega, ?_, ?_, ?_⟩
     · intro target
       have hSol := targetTemplate_solves_all m target
       have hValid : isValidPlan (targetTaskWorld m target) (targetPlan m target) = true :=
