@@ -60,6 +60,8 @@ export {
   type TwoSkillCompositeCurriculumWorld,
   type TwoSkillCompositeState,
 } from './base/recursive-self-specialization'
+export * from './base/branching-parameterized-skills'
+export * from './base/untrusted-proposer-firewall'
 
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {

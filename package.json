@@ -72,6 +72,14 @@
       "types": "./host/code/base/recursive-self-specialization.d.ts",
       "import": "./host/code/base/recursive-self-specialization.js"
     },
+    "./branching-parameterized-skills": {
+      "types": "./host/code/base/branching-parameterized-skills.d.ts",
+      "import": "./host/code/base/branching-parameterized-skills.js"
+    },
+    "./untrusted-proposer-firewall": {
+      "types": "./host/code/base/untrusted-proposer-firewall.d.ts",
+      "import": "./host/code/base/untrusted-proposer-firewall.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -187,6 +195,7 @@
     "demo:autonomous": "tsx --no-warnings=ExperimentalWarning task/demo-autonomous-intelligence.ts",
     "demo:frontiers": "tsx --no-warnings=ExperimentalWarning task/demo-open-frontiers.ts",
     "demo:scaling-lab": "tsx --no-warnings=ExperimentalWarning task/demo-self-specialization-lab.ts",
+    "demo:proposer-firewall": "tsx --no-warnings=ExperimentalWarning task/demo-proposer-firewall.ts",
     "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",

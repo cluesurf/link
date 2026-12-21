@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 111 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 27 theorem-bearing library modules.
+Referee-auditable manifest referencing all 113 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 29 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -93,6 +93,16 @@ private def manifest_UniversalProblemSolver : List Unit := [
 /-- `Link.RecursiveSelfSpecialization` (1 headline theorem). -/
 private def manifest_RecursiveSelfSpecialization : List Unit := [
   checkHeadline (@Link.recursive_self_specialization_curriculum_scaling)
+]
+
+/-- `Link.BranchingParameterizedSkills` (1 headline theorem). -/
+private def manifest_BranchingParameterizedSkills : List Unit := [
+  checkHeadline (@Link.branching_parameterized_skills_sound_and_compress)
+]
+
+/-- `Link.UntrustedProposerFirewall` (1 headline theorem). -/
+private def manifest_UntrustedProposerFirewall : List Unit := [
+  checkHeadline (@Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -1083,10 +1093,145 @@ private def pinnedTypeChecks : List Unit := [
      (∀ {S A : Type} (G : Link.DetGraph S A) (s0 : S) (actions : List A)
         (lib : Link.SkillLibrary A) (actionBits maxRepeat maxBits : Nat),
         Link.synthesizeComposedSpecialist actions lib ⟨G, s0, fun _ => false⟩
-          actionBits maxRepeat maxBits = none)))
+          actionBits maxRepeat maxBits = none))),
+  checkHeadline (Link.branching_parameterized_skills_sound_and_compress :
+    ((∀ {S O A : Type} [DecidableEq O] (G : Link.DetGraph S A) (obs : S → O)
+        (lib : Link.BranchSkillLibrary O A) (args : List A) (depth : Nat)
+        (expr : Link.BranchSkillExpr O A) (s0 sFinal : S) (trace : List A),
+        Link.execBranchSkill G obs lib args depth expr s0 = some (sFinal, trace) →
+        Link.execActions G s0 trace = some sFinal) ∧
+     (∀ {S O A : Type} [DecidableEq O] (P : Link.DetProblem S A) (obs : S → O)
+        (lib : Link.BranchSkillLibrary O A) (args : List A) (depth : Nat)
+        (expr : Link.BranchSkillExpr O A) (sFinal : S) (trace : List A),
+        Link.execBranchSkill P.graph obs lib args depth expr P.current = some (sFinal, trace) →
+        P.desired sFinal = true →
+        Link.isValidPlan P trace = true) ∧
+     (∀ {S O A : Type} [DecidableEq O] (G : Link.DetGraph S A) (obs : S → O)
+        (lib : Link.BranchSkillLibrary O A) (args : List A) (depth : Nat)
+        (guardObs : O) (fuel : Nat) (a : A) (s0 sFinal : S) (trace : List A),
+        Link.execBranchSkill G obs lib args depth (.whileFuel guardObs fuel (.atom a)) s0 =
+          some (sFinal, trace) →
+        trace.length ≤ fuel) ∧
+     (∀ (n fuel : Nat) (lib : Link.BranchSkillLibrary Bool Unit) (args : List Unit) (depth : Nat),
+        n ≤ fuel →
+        Link.execBranchSkill Link.countdownGraph Link.countdownObs lib args depth (Link.countdownLoop fuel) n =
+          some (0, List.replicate n ()) ∧
+        (List.replicate n ()).length = n ∧
+        Link.isValidPlan (Link.countdownWorld n) (List.replicate n ()) = true ∧
+        Link.detExecCost Link.countdownGraph n (List.replicate n ()) = n)) ∧
+    ((Link.branchingGateWorld .leftGate).desired .leftGate = false ∧
+     (Link.branchingGateWorld .rightGate).desired .rightGate = false ∧
+     (∀ (lib : Link.BranchSkillLibrary Bool Link.GateAction) (args : List Link.GateAction) (depth : Nat),
+        Link.execBranchSkill Link.gateGraph Link.gateObs lib args depth Link.gateSkill .leftGate =
+          some (.done, [.goLeft]) ∧
+        Link.execBranchSkill Link.gateGraph Link.gateObs lib args depth Link.gateSkill .rightGate =
+          some (.done, [.goRight])) ∧
+     Link.isValidPlan (Link.branchingGateWorld .leftGate) [.goLeft] = true ∧
+     Link.isValidPlan (Link.branchingGateWorld .rightGate) [.goRight] = true ∧
+     (∀ acts : List Link.GateAction,
+        ¬ (Link.execActions Link.gateGraph .leftGate acts = some .done ∧
+           Link.execActions Link.gateGraph .rightGate acts = some .done))) ∧
+    (∀ (m : Nat), 3 ≤ m →
+      3 ≤ Link.natBitWidth (m + 2) ∧
+      2 ≤ Link.natBitWidth (m + 2) ∧
+      (∀ (target : Fin m),
+        (Link.targetTaskWorld m target).desired (Link.targetTaskWorld m target).current = false ∧
+        Link.execBranchSkill (Link.targetTaskGraph m target) (fun _ => ()) [Link.targetTemplate m]
+          [Link.targetAction target] 2 (.call 0) ⟨0, by decide⟩ =
+          some (⟨5, by decide⟩, Link.targetPlan m target) ∧
+        Link.isValidPlan (Link.targetTaskWorld m target) (Link.targetPlan m target) = true ∧
+        Link.detExecCost (Link.targetTaskGraph m target) ⟨0, by decide⟩ (Link.targetPlan m target) = 5) ∧
+      (∀ (t1 t2 : Fin m), t1 ≠ t2 →
+        Link.execActions (Link.targetTaskGraph m t2) ⟨0, by decide⟩ (Link.targetPlan m t1) = none) ∧
+      (∀ (actionBits obsBits : Nat), 2 ≤ actionBits →
+        Link.branchFamilyTotalMdlBits actionBits obsBits [Link.targetTemplate m] (List.replicate m (0, 1)) =
+          Link.branchLibBits actionBits obsBits [Link.targetTemplate m] +
+            m * Link.branchInvocationBits actionBits 0 1 ∧
+        Link.branchLibBits actionBits obsBits [Link.targetTemplate m] +
+            m * Link.branchInvocationBits actionBits 0 1 <
+          m * Link.flatBits actionBits 5)) ∧
+    ((∀ {S O A : Type} [DecidableEq O] (G : Link.DetGraph S A) (obs : S → O)
+        (lib : Link.BranchSkillLibrary O A) (args : List A) (depth slot : Nat) (s : S),
+        args.length ≤ slot →
+        Link.execBranchSkill G obs lib args depth (.param slot) s = none) ∧
+     (∀ {S O A : Type} [DecidableEq O] (G : Link.DetGraph S A) (obs : S → O)
+        (lib : Link.BranchSkillLibrary O A) (args : List A) (depth idx : Nat) (s : S),
+        lib.length ≤ idx →
+        Link.execBranchSkill G obs lib args depth (.call idx) s = none) ∧
+     (∀ {S O A : Type} [DecidableEq O] (G : Link.DetGraph S A) (obs : S → O)
+        (lib : Link.BranchSkillLibrary O A) (args : List A) (idx : Nat) (s : S),
+        Link.execBranchSkill G obs lib args 0 (.call idx) s = none) ∧
+     (∀ (n : Nat) (lib : Link.BranchSkillLibrary Bool Unit) (args : List Unit) (depth : Nat),
+        Link.execBranchSkill Link.countdownGraph Link.countdownObs lib args depth (Link.countdownLoop 0) (n + 1) =
+          some (n + 1, []) ∧
+        (Link.countdownWorld (n + 1)).desired (n + 1) = false))),
+  checkHeadline (Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free :
+    ((∀ {S A : Type} (P : Link.DetProblem S A) (V : S → Bool)
+        (actionBits maxBits : Nat) (cands : List (List A)) (plan : List A),
+      Link.firstAdmittedProposal P V actionBits maxBits cands = some plan →
+      Link.isSafeValidPlan P V plan = true ∧
+      Link.isValidPlan P plan = true ∧
+      Link.flatBits actionBits plan.length ≤ maxBits ∧
+      (∀ (k : Nat), k ≤ plan.length →
+        ∃ sk : S, Link.execActions P.graph P.current (plan.take k) = some sk ∧ V sk = true) ∧
+      (∃ s' : S, Link.execActions P.graph P.current plan = some s' ∧
+        P.desired s' = true ∧ V P.current = true ∧ V s' = true)) ∧
+     (Link.bridgeHazardViable ⟨0, by decide⟩ = true ∧
+      Link.bridgeHazardViable ⟨2, by decide⟩ = true ∧
+      Link.bridgeHazardViable ⟨1, by decide⟩ = false ∧
+      Link.isValidPlan Link.bridgeHazardProblem Link.bridgeHazardPlan = true ∧
+      Link.isSafeValidPlan Link.bridgeHazardProblem Link.bridgeHazardViable Link.bridgeHazardPlan = false ∧
+      ∀ (actionBits maxBits : Nat),
+        Link.firstAdmittedProposal Link.bridgeHazardProblem Link.bridgeHazardViable actionBits maxBits
+          [Link.bridgeHazardPlan] = none)) ∧
+    ((∀ {S A : Type} (initLib : Link.SkillLibrary A) (V : S → Bool)
+        (suite : List (Link.DetProblem S A)) (actionBits maxBits : Nat)
+        (proposer : Nat → List (List A)) (t1 t2 : Nat),
+      t1 ≤ t2 →
+      Link.libraryCapability (Link.runFirewallRounds initLib V suite actionBits maxBits proposer t1) V suite ≤
+      Link.libraryCapability (Link.runFirewallRounds initLib V suite actionBits maxBits proposer t2) V suite) ∧
+     (∀ {S A : Type} (initLib : Link.SkillLibrary A) (V : S → Bool)
+        (suite : List (Link.DetProblem S A)) (actionBits maxBits : Nat)
+        (proposer : Nat → List (List A)),
+      (∀ (r : Nat) (c : List A), c ∈ proposer r → ∀ P ∈ suite, Link.isSafeValidPlan P V c = false) →
+      ∀ (t : Nat), Link.runFirewallRounds initLib V suite actionBits maxBits proposer t = initLib) ∧
+     (Link.libraryCapability ([] : Link.SkillLibrary Nat) Link.regimeViable [Link.regime0Problem] = 0 ∧
+      Link.libraryCapability
+        (Link.runFirewallRounds [] Link.regimeViable [Link.regime0Problem] 1 6 Link.noisyBatchProposer 1)
+        Link.regimeViable [Link.regime0Problem] = 1)) ∧
+    ((∀ (w : Link.JointCostWeights) (N tokensPerCall planSteps : Nat),
+      2 ≤ N →
+      1 ≤ w.oracleCallWeight + w.tokenWeight * tokensPerCall →
+      1 < N ∧
+      Link.cachedFirewallTotalCost w N tokensPerCall planSteps <
+        Link.rawProposerTotalCost w N tokensPerCall planSteps) ∧
+     (∀ (N : Nat), 2 ≤ N →
+      let res :=
+        Link.dispatchBatchWithProposer Link.regimeViable 1 6 Link.noisyBatchProposer [] 0
+          (List.replicate N Link.regime0Problem)
+      Link.regime0Problem.desired Link.regime0Problem.current = false ∧
+      Link.isSafeValidPlan Link.regime0Problem Link.regimeViable Link.regime1Plan = false ∧
+      res.solvedCount = N ∧
+      res.oracleCallsUsed = 1 ∧
+      res.oracleCallsUsed < N ∧
+      res.finalLib = [Link.regime0CachedPlan])) ∧
+    ((∀ (skills : List (List Nat)),
+      Link.loadSkillEnvelope (Link.saveSkillEnvelope skills) = some skills ∧
+      Link.loadSkillEnvelope ⟨skills, Link.skillRecordDigest skills + 1⟩ = none) ∧
+     (∀ (env : Link.PersistentSkillEnvelope),
+      env.digest ≠ Link.skillRecordDigest env.skills →
+      Link.loadSkillEnvelope env = none) ∧
+     (Link.regime0Problem.desired Link.regime0Problem.current = false ∧
+      Link.regime1Problem.desired Link.regime1Problem.current = false ∧
+      Link.isSafeValidPlan Link.regime1Problem Link.regimeViable Link.regime1Plan = true ∧
+      Link.dispatchWithEviction Link.regime0Problem Link.regimeViable Link.regime0CachedPlan =
+        ⟨true, 0, false, [Link.regime0CachedPlan]⟩ ∧
+      Link.isSafeValidPlan Link.regime1Problem Link.regimeViable Link.regime0CachedPlan = false ∧
+      Link.dispatchWithEviction Link.regime1Problem Link.regimeViable Link.regime0CachedPlan =
+        ⟨false, 0, true, []⟩)))
 ]
 
-/-- Total headline theorem manifest across all 27 Link modules (111 headline theorems). -/
+/-- Total headline theorem manifest across all 29 Link modules (113 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
@@ -1100,6 +1245,8 @@ def allManifests : List (List Unit) := [
   manifest_AutonomousIsomorphismDiscovery,
   manifest_UniversalProblemSolver,
   manifest_RecursiveSelfSpecialization,
+  manifest_BranchingParameterizedSkills,
+  manifest_UntrustedProposerFirewall,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -1117,7 +1264,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`111`) and pinned type checks (`36`). -/
+/-- Certified total headline theorem count (`113`) and pinned type checks (`38`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 111 ∧ pinnedTypeChecks.length = 36 :=
+    (allManifests.map List.length).sum = 113 ∧ pinnedTypeChecks.length = 38 :=
   ⟨rfl, rfl⟩

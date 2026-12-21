@@ -62,6 +62,8 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'problem-space', relPath: 'test/verify/autonomous-isomorphism.ts' },
   { group: 'problem-space', relPath: 'test/verify/universal-solver.ts' },
   { group: 'problem-space', relPath: 'test/verify/recursive-self-specialization.ts' },
+  { group: 'problem-space', relPath: 'test/verify/branching-parameterized-skills.ts' },
+  { group: 'problem-space', relPath: 'test/verify/untrusted-proposer-firewall.ts' },
   { group: 'base-math', relPath: 'test/verify/base-math-theorems.ts' },
   { group: 'problem-space', relPath: 'test/verify/problem-space-three-distances.ts' },
   { group: 'associative-memory', relPath: 'test/verify/reversible-ternary-associative.ts' },
