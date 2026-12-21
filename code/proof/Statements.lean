@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 110 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 26 theorem-bearing library modules.
+Referee-auditable manifest referencing all 111 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 27 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -88,6 +88,11 @@ private def manifest_AutonomousIsomorphismDiscovery : List Unit := [
 /-- `Link.UniversalProblemSolver` (1 headline theorem). -/
 private def manifest_UniversalProblemSolver : List Unit := [
   checkHeadline (@Link.universal_solver_self_specializes_across_every_scale)
+]
+
+/-- `Link.RecursiveSelfSpecialization` (1 headline theorem). -/
+private def manifest_RecursiveSelfSpecialization : List Unit := [
+  checkHeadline (@Link.recursive_self_specialization_curriculum_scaling)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -1016,10 +1021,72 @@ private def pinnedTypeChecks : List Unit := [
       let BTight : Link.ResourceBudget := ⟨1, 1, 2 + Link.natBitWidth m⟩
       let tableProg : Link.SolverProgram m := .lookup (Link.memorizedShiftTable m secretShift)
       let badMetaProb := Link.specializationMetaProblem m hmPos secretShift [tableProg] BTight
-      Link.universalBfsSearch (List.finRange 1) badMetaProb fuel = none))
+      Link.universalBfsSearch (List.finRange 1) badMetaProb fuel = none)),
+  checkHeadline (Link.recursive_self_specialization_curriculum_scaling :
+    ((∀ {S A : Type} (actions : List A) (lib : Link.SkillLibrary A) (P : Link.DetProblem S A)
+        (actionBits maxRepeat maxBits : Nat) (expr : Link.SpecialistExpr A),
+      Link.synthesizeComposedSpecialist actions lib P actionBits maxRepeat maxBits = some expr →
+      Link.specialistBits actionBits expr ≤ maxBits ∧
+      ∃ acts : List A, Link.evalSpecialist lib expr = some acts ∧ Link.isValidPlan P acts = true) ∧
+     (∀ {A : Type} (lib : Link.SkillLibrary A) (newPlan : List A)
+        (expr : Link.SpecialistExpr A) (out : List A),
+      Link.evalSpecialist lib expr = some out →
+      Link.evalSpecialist (Link.promoteSkill lib newPlan) expr = some out)) ∧
+    (∀ (d k actionBits maxRepeat maxBits : Nat),
+      2 ≤ d → 2 ≤ k → k ≤ maxRepeat →
+      let stage1 := Link.curriculumChainWorld d 1
+      let stageK := Link.curriculumChainWorld d k
+      let lib1 : Link.SkillLibrary (Fin d) := Link.promoteSkill [] (Link.blockPlan d)
+      let expr : Link.SpecialistExpr (Fin d) := .repeatN k (.call 0)
+      let acts2 : List (Fin d) := (List.replicate 2 (Link.blockPlan d)).flatten
+      let acts3 : List (Fin d) := (List.replicate 3 (Link.blockPlan d)).flatten
+      let actsK : List (Fin d) := (List.replicate k (Link.blockPlan d)).flatten
+      let lib2 : Link.SkillLibrary (Fin d) := Link.promoteSkill lib1 acts2
+      let seqExpr : Link.SpecialistExpr (Fin d) := .seq (.call 1) (.call 0)
+      Link.specialistBits actionBits expr ≤ maxBits →
+      stage1.desired stage1.current = false ∧
+      stageK.desired stageK.current = false ∧
+      Link.universalBfsSearch (List.finRange d) stage1 (d + 1) = some (Link.blockPlan d) ∧
+      Link.isValidPlan stage1 (Link.blockPlan d) = true ∧
+      Link.detExecCost stage1.graph stage1.current (Link.blockPlan d) = d ∧
+      Link.evalSpecialist lib1 expr = some actsK ∧
+      Link.isValidPlan stageK actsK = true ∧
+      Link.detExecCost stageK.graph stageK.current actsK = k * d ∧
+      (∀ actions : List (Fin d),
+        Link.synthesizeComposedSpecialist actions lib1 stageK actionBits maxRepeat maxBits = some expr) ∧
+      (1 ≤ actionBits →
+        Link.specialistBits actionBits expr < Link.flatBits actionBits (k * d) ∧
+        Link.passesMdlCompression actionBits expr (k * d) = true) ∧
+      (3 ≤ k → 2 ≤ actionBits →
+        Link.totalMdlBits actionBits lib1 expr < Link.flatBits actionBits (k * d) ∧
+        Link.passesTwoPartMdlCompression actionBits lib1 expr (k * d) = true) ∧
+      (Link.evalSpecialist lib2 seqExpr = some acts3 ∧
+       Link.isValidPlan (Link.curriculumChainWorld d 3) acts3 = true ∧
+       Link.detExecCost (Link.curriculumChainWorld d 3).graph (Link.curriculumChainWorld d 3).current acts3 = 3 * d ∧
+       seqExpr ∈ Link.generateSpecialistCandidates (List.finRange d) lib2 maxRepeat ∧
+       (∀ maxBitsSeq : Nat, Link.specialistBits actionBits seqExpr ≤ maxBitsSeq →
+         Link.isValidSpecialistCandidate lib2 (Link.curriculumChainWorld d 3) actionBits maxBitsSeq seqExpr = true))) ∧
+    (∀ d k : Nat, 2 ≤ d → 2 ≤ k →
+      let lib1 : Link.SkillLibrary (Fin d) := Link.promoteSkill [] (Link.blockPlan d)
+      (Link.generateSpecialistCandidates (List.finRange d) lib1 k).length = d + k + 2 ∧
+      d ^ d + (Link.generateSpecialistCandidates (List.finRange d) lib1 k).length < d ^ (k * d)) ∧
+    ((∀ {A : Type} (lib : Link.SkillLibrary A) (idx : Nat),
+        lib.length ≤ idx → Link.evalSpecialist lib (.call idx) = none) ∧
+     (∀ (d actionBits : Nat), 1 ≤ d →
+        let lib1 : Link.SkillLibrary (Fin d) := Link.promoteSkill [] (Link.blockPlan d)
+        Link.flatBits actionBits d < Link.totalMdlBits actionBits lib1 (.repeatN 1 (.call 0)) ∧
+        Link.passesTwoPartMdlCompression actionBits lib1 (.repeatN 1 (.call 0)) d = false) ∧
+     (∀ {A : Type},
+        Link.specialistBits (A := A) 2 (.repeatN 1 (.call 0)) = 8 ∧
+        Link.flatBits 2 1 = 4 ∧
+        Link.passesMdlCompression (A := A) 2 (.repeatN 1 (.call 0)) 1 = false) ∧
+     (∀ {S A : Type} (G : Link.DetGraph S A) (s0 : S) (actions : List A)
+        (lib : Link.SkillLibrary A) (actionBits maxRepeat maxBits : Nat),
+        Link.synthesizeComposedSpecialist actions lib ⟨G, s0, fun _ => false⟩
+          actionBits maxRepeat maxBits = none)))
 ]
 
-/-- Total headline theorem manifest across all 26 Link modules (110 headline theorems). -/
+/-- Total headline theorem manifest across all 27 Link modules (111 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
@@ -1032,6 +1099,7 @@ def allManifests : List (List Unit) := [
   manifest_RawStreamFactDiscovery,
   manifest_AutonomousIsomorphismDiscovery,
   manifest_UniversalProblemSolver,
+  manifest_RecursiveSelfSpecialization,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -1049,7 +1117,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`110`) and pinned type checks (`35`). -/
+/-- Certified total headline theorem count (`111`) and pinned type checks (`36`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 110 ∧ pinnedTypeChecks.length = 35 :=
+    (allManifests.map List.length).sum = 111 ∧ pinnedTypeChecks.length = 36 :=
   ⟨rfl, rfl⟩

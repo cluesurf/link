@@ -26,6 +26,40 @@ export * from './base/reset-free-homing'
 export * from './base/raw-stream-discovery'
 export * from './base/autonomous-isomorphism'
 export * from './base/universal-solver'
+export {
+  AutonomousCurriculumSpecializer,
+  buildFlatSequenceAst,
+  computeFlatSequenceBits,
+  computeLevinMdlReport,
+  computeLibraryBits,
+  computeLibraryEntryBits,
+  computeSpecialistBits,
+  createProceduralBlockCurriculumWorld,
+  createTwoSkillCompositeCurriculumWorld,
+  discoverPeriodicBlockDecomposition,
+  eliasGammaBits as specialistEliasGammaBits,
+  evaluateSpecialistAst,
+  exactBitWidth,
+  formatSpecialistAst,
+  maxFeasibleEliasGammaArg,
+  passesSkillPromotionMdlGate,
+  synthesizeComposedSpecialist,
+  verifySpecialistCandidateOnProblem,
+  type BlockCurriculumState,
+  type CompositionalSynthesisOptions,
+  type CompositionalSynthesisResult,
+  type CurriculumSolveOutcome,
+  type CurriculumSolveRequest,
+  type CurriculumStageTelemetry,
+  type LevinMdlReport,
+  type PeriodicBlockDecomposition,
+  type ProceduralBlockCurriculumWorld,
+  type PromotedSkill,
+  type SpecialistAst,
+  type SpecialistVerificationOutcome,
+  type TwoSkillCompositeCurriculumWorld,
+  type TwoSkillCompositeState,
+} from './base/recursive-self-specialization'
 
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {

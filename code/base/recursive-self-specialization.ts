@@ -1,24 +1,31 @@
 /**
  * Recursive Self-Specialization Scaling Lab (Link Theory)
  *
- * Pure-discrete, 100% deterministic compositional specialist synthesis, exact Levin-MDL
- * prefix-free bit accounting, and autonomous multi-stage curriculum scaling built directly
- * on top of Link Theory's single universal solver (`solveUniversalProblem`).
+ * Pure-discrete, 100% deterministic compositional specialist synthesis, true prefix-free
+ * Elias-gamma bit accounting, two-part unconditional Levin-MDL reporting (`DL(lib) + DL(expr | lib)`),
+ * and autonomous multi-stage curriculum scaling built directly on Link Theory's single
+ * universal solver (`solveUniversalProblem`).
  *
- * Capabilities:
- * - Compositional Specialist AST (`atom`, `seq`, `repeat`, `call`) with exact prefix-free
- *   bit accounting (`exactBitWidth`, `computeSpecialistBits`) aligned with Lean Theorem 26.
- * - Exact Levin-MDL report (`computeLevinMdlReport`) comparing flat trace AST bits against
- *   composed specialist bits with integer work penalty (`searchSteps * (1n << min(bits, 60n))`).
- * - Genuine bottom-up compositional program synthesizer (`synthesizeComposedSpecialist`)
- *   enumerating candidates in ascending Levin-MDL bit order without any hand-supplied
- *   solution list, backed by live fallback search (`solveUniversalProblem`), periodic block
- *   factoring (`discoverPeriodicBlockDecomposition`), and strict MDL promotion gating.
- * - Unbounded procedural curriculum generators (single-skill repeated block worlds with
- *   optional irreversible traps / shifted action regimes, plus two-skill composite worlds).
- * - Autonomous curriculum ladder engine (`AutonomousCurriculumSpecializer`) maintaining a
- *   monotone append-only promoted skill library and bounded LRU family-dispatch registry
- *   with automatic live stale-specialist eviction and recovery on regime shift.
+ * Exact Parity with Lean Theorem 26 (`code/proof/Link/RecursiveSelfSpecialization.lean`):
+ * - `eliasGammaBits(n) = 2 * floor(log2(n + 1)) + 1` (true self-delimiting prefix-free code).
+ * - `computeSpecialistBits`:
+ *     - `atom`: `2 + actionBits`
+ *     - `seq(p, q)`: `2 + bits(p) + bits(q)`
+ *     - `repeat(k, p)`: `2 + eliasGammaBits(k) + bits(p)` (`k >= 1`)
+ *     - `call(idx)`: `2 + eliasGammaBits(idx)` (`idx >= 0`)
+ * - `computeFlatSequenceBits(len, actionBits) = len * (2 + actionBits)` (`.atom`-tagged flat sequence).
+ * - `computeLibraryEntryBits(bodyLen, actionBits) = eliasGammaBits(bodyLen) + computeFlatSequenceBits(bodyLen, actionBits)`.
+ * - `computeTwoPartMdlBits = libraryDefinitionBits + callSiteBits`.
+ *
+ * Scope Honesty:
+ * - When compositional synthesis succeeds with `objectSearchExpansions = 0n`, it performs
+ *   `O(metaCandidatesChecked * horizon)` live legality, viability, and goal rollouts via
+ *   `verifyPlanOnProblem` (not free zero-step magic).
+ * - Without an explicit `certifiedOptimalCost` witness, live compositional rollouts certify
+ *   exact plan admissibility, viability, and goal satisfaction (and minimum call-site DL among
+ *   enumerated compositions), NOT global minimum-cost optimality on arbitrary unseen graphs.
+ *   When `certifiedOptimalCost` is supplied, every candidate is additionally gated by
+ *   `totalCost <= certifiedOptimalCost`.
  *
  * Zero floating-point numbers, zero `Math.*`, zero PRNGs, zero wall-clock calls.
  */
@@ -31,7 +38,7 @@ import {
 } from './universal-solver'
 
 /* ============================================================================
- * 1. Compositional Specialist AST & Exact Prefix-Free Bit Accounting
+ * 1. Compositional Specialist AST, Elias Gamma & Two-Part Unconditional MDL
  * ========================================================================== */
 
 export type SpecialistAst<A> =
@@ -43,9 +50,14 @@ export type SpecialistAst<A> =
 export interface LevinMdlReport {
   readonly flatBits: bigint
   readonly rawActionBits: bigint
+  readonly callSiteBits: bigint
   readonly compressedBits: bigint
+  readonly libraryDefinitionBits: bigint
+  readonly totalTwoPartMdlBits: bigint
   readonly bitsSaved: bigint
+  readonly twoPartBitsSaved: bigint
   readonly compressedStrictly: boolean
+  readonly twoPartCompressedStrictly: boolean
   readonly levinWorkPenalty: bigint
 }
 
@@ -95,10 +107,15 @@ export interface CompositionalSynthesisResult<S, A> {
   readonly plan?: readonly A[]
   readonly finalState?: S
   readonly totalCost?: bigint
+  readonly callSiteBits?: bigint
   readonly specialistBits?: bigint
+  readonly libraryDefinitionBits?: bigint
+  readonly totalTwoPartMdlBits?: bigint
   readonly flatBits?: bigint
   readonly bitsSaved?: bigint
+  readonly twoPartBitsSaved?: bigint
   readonly compressedStrictly?: boolean
+  readonly twoPartCompressedStrictly?: boolean
   readonly levinMdlReport?: LevinMdlReport
   readonly metaCandidatesChecked: bigint
   readonly objectSearchExpansions: bigint
@@ -161,10 +178,20 @@ function actionSequencesEqual<A>(
   return true
 }
 
+function floorLog2PositiveBigInt(value: bigint): bigint {
+  let cursor = value
+  let log = 0n
+  while (cursor > 1n) {
+    cursor >>= 1n
+    log += 1n
+  }
+  return log
+}
+
 /**
- * Exact minimum integer bit-width matching Lean's `natBitWidth (n : Nat)`:
- * `if n <= 1 then 1 else floor(log2(n - 1)) + 1`, computed via pure `bigint` shifting
- * with zero floating-point operations (`n <= 2 ^ exactBitWidth(n)`).
+ * Exact minimum fixed-width integer bit-width matching Lean's `natBitWidth (n : Nat)`:
+ * `if n <= 1 then 1 else floor(log2(n - 1)) + 1` (`n <= 2 ^ exactBitWidth(n)`).
+ * Used for fixed-alphabet action widths (`actionBits = exactBitWidth(|A|)`).
  */
 export function exactBitWidth(n: bigint): bigint {
   assertNonNegativeBigInt(n, 'n')
@@ -181,11 +208,38 @@ export function exactBitWidth(n: bigint): bigint {
 }
 
 /**
- * Compute exact prefix-free AST description length in bits matching Lean Theorem 26:
+ * True self-delimiting prefix-free Elias gamma bit-length matching Lean Theorem 26:
+ * `eliasGammaBits(n) = 2 * floor(log2(n + 1)) + 1` for every `n >= 0n` (Kraft sum = 1).
+ * Spot values: `0->1, 1->3, 2->3, 3->5, 4->5, 7->7, 8->7, 15->9, 16->9, 32->11`.
+ */
+export function eliasGammaBits(n: bigint): bigint {
+  assertNonNegativeBigInt(n, 'n')
+  return 2n * floorLog2PositiveBigInt(n + 1n) + 1n
+}
+
+/**
+ * Maximum integer `k >= 0n` satisfying `eliasGammaBits(k) <= maxGammaBits`, capped by `cap`.
+ * Returns `0n` if `maxGammaBits < 1n`.
+ */
+export function maxFeasibleEliasGammaArg(maxGammaBits: bigint, cap: bigint): bigint {
+  if (maxGammaBits < 1n || cap <= 0n) {
+    return 0n
+  }
+  const maxLog = (maxGammaBits - 1n) / 2n
+  if (maxLog >= 60n) {
+    return cap
+  }
+  const bound = (1n << (maxLog + 1n)) - 2n
+  return bound < cap ? bound : cap
+}
+
+/**
+ * Compute exact prefix-free call-site description length `DL(expr | lib)` in bits matching
+ * Lean Theorem 26 (`specialistBits`):
  * - `atom`: `2 + actionBits`
  * - `seq(l, r)`: `2 + bits(l) + bits(r)`
- * - `repeat(k, body)`: `2 + exactBitWidth(k + 1) + bits(body)` (`k >= 1`)
- * - `call(idx)`: `2 + exactBitWidth(idx + 1)` (`idx >= 0`)
+ * - `repeat(k, body)`: `2 + eliasGammaBits(k) + bits(body)` (`k >= 1`)
+ * - `call(idx)`: `2 + eliasGammaBits(idx)` (`idx >= 0`)
  */
 export function computeSpecialistBits<A>(ast: SpecialistAst<A>, actionBits: bigint): bigint {
   assertPositiveBigInt(actionBits, 'actionBits')
@@ -196,16 +250,17 @@ export function computeSpecialistBits<A>(ast: SpecialistAst<A>, actionBits: bigi
       return 2n + computeSpecialistBits(ast.left, actionBits) + computeSpecialistBits(ast.right, actionBits)
     case 'repeat':
       assertPositiveBigInt(ast.count, 'repeat.count')
-      return 2n + exactBitWidth(ast.count + 1n) + computeSpecialistBits(ast.body, actionBits)
+      return 2n + eliasGammaBits(ast.count) + computeSpecialistBits(ast.body, actionBits)
     case 'call':
       assertNonNegativeInteger(ast.skillIndex, 'call.skillIndex')
-      return 2n + exactBitWidth(BigInt(ast.skillIndex + 1))
+      return 2n + eliasGammaBits(BigInt(ast.skillIndex))
   }
 }
 
 /**
- * Exact flat-plan bit length matching Lean Theorem 26 (`flatBits actionBits len = len * (2 + actionBits)`):
- * the bit cost of spelling out `actionCount` primitive `atom` instructions sequentially without reuse.
+ * Exact `.atom`-tagged flat-plan bit length matching Lean Theorem 26:
+ * `flatBits(actionCount, actionBits) = actionCount * (2 + actionBits)`.
+ * (Explicit binary `seq`-glued AST `buildFlatSequenceAst` costs an additional `2 * (len - 1)` bits.)
  */
 export function computeFlatSequenceBits(actionCount: bigint, actionBits: bigint): bigint {
   assertNonNegativeBigInt(actionCount, 'actionCount')
@@ -214,8 +269,37 @@ export function computeFlatSequenceBits(actionCount: bigint, actionBits: bigint)
 }
 
 /**
- * Construct the canonical flat `seq`-of-`atom` AST representing `actions` (returns `undefined`
- * for an empty sequence).
+ * Exact prefix-free bit cost of storing one skill macro body of length `bodyLength` in the
+ * library (matching Lean Theorem 26 `libraryEntryBits`):
+ * `eliasGammaBits(bodyLength) + computeFlatSequenceBits(bodyLength, actionBits)`.
+ */
+export function computeLibraryEntryBits(bodyLength: bigint, actionBits: bigint): bigint {
+  assertNonNegativeBigInt(bodyLength, 'bodyLength')
+  assertPositiveBigInt(actionBits, 'actionBits')
+  return eliasGammaBits(bodyLength) + computeFlatSequenceBits(bodyLength, actionBits)
+}
+
+/**
+ * Total Kraft-McMillan prefix-free bit cost `DL(lib)` of storing every skill macro in `library`
+ * (matching Lean Theorem 26 `libraryBits`):
+ * `library.length + 1 + sum(libraryEntryBits(actionBits, entry))`
+ * (1-bit `"1"` continuation prefix per library entry plus 1-bit `"0"` terminator).
+ */
+export function computeLibraryBits<A>(
+  library: readonly (readonly A[])[],
+  actionBits: bigint,
+): bigint {
+  assertPositiveBigInt(actionBits, 'actionBits')
+  let total = BigInt(library.length) + 1n
+  for (let index = 0; index < library.length; index += 1) {
+    total += computeLibraryEntryBits(BigInt(library[index]!.length), actionBits)
+  }
+  return total
+}
+
+/**
+ * Construct the canonical flat binary `seq`-of-`atom` AST representing `actions`
+ * (returns `undefined` for an empty sequence).
  */
 export function buildFlatSequenceAst<A>(actions: readonly A[]): SpecialistAst<A> | undefined {
   if (actions.length === 0) {
@@ -253,7 +337,8 @@ export function formatSpecialistAst<A>(
 
 /**
  * Fail-closed AST evaluator expanding a `SpecialistAst<A>` against `library` into a flat
- * action plan. Returns `undefined` immediately (without allocating unbounded arrays) on:
+ * action plan. Returns `undefined` immediately (without allocating unbounded arrays or
+ * spinning on zero-length bodies) on:
  * - out-of-bounds or non-integer `call.skillIndex`
  * - `repeat.count < 1n`
  * - expanded plan length strictly exceeding `maxPlanLength`
@@ -285,18 +370,18 @@ export function evaluateSpecialistAst<A>(
         if (node.count < 1n) {
           return false
         }
-        // Expand body once into a local scratch slice to check exact length overflow in O(1)
-        // before multiplying by `node.count`, preventing OOM on adversarial huge counts.
         const singleIteration = evaluateSpecialistAst(library, node.body, maxPlanLength)
         if (singleIteration === undefined) {
           return false
         }
         const unitLength = BigInt(singleIteration.length)
-        if (unitLength > 0n) {
-          const remaining = maxPlanLength - BigInt(output.length)
-          if (node.count > remaining / unitLength) {
-            return false
-          }
+        if (unitLength === 0n) {
+          // Early return so `repeat(10^9, call(empty))` never spins
+          return true
+        }
+        const remaining = maxPlanLength - BigInt(output.length)
+        if (node.count > remaining / unitLength) {
+          return false
         }
         for (let iter = 0n; iter < node.count; iter += 1n) {
           for (let index = 0; index < singleIteration.length; index += 1) {
@@ -325,44 +410,57 @@ export function evaluateSpecialistAst<A>(
 }
 
 /**
- * Compute exact integer Levin-MDL description-length and search-work report.
- * Uses pure `bigint` shifts (`1n << min(specialistBits, 60n)`) with zero floating-point math.
+ * Compute exact integer Levin-MDL description-length and search-work report, exposing BOTH
+ * call-site bits `DL(expr | lib)` and explicit two-part unconditional MDL bits
+ * `DL(lib) + DL(expr | lib)`.
+ * Uses pure `bigint` shifts (`1n << min(callSiteBits, 60n)`) with zero floating-point math.
  */
 export function computeLevinMdlReport(
-  specialistBits: bigint,
+  callSiteBits: bigint,
   flatActionCount: bigint,
   actionBits: bigint,
   searchSteps: bigint,
+  libraryDefinitionBits: bigint = 0n,
 ): LevinMdlReport {
-  assertPositiveBigInt(specialistBits, 'specialistBits')
+  assertPositiveBigInt(callSiteBits, 'callSiteBits')
   assertNonNegativeBigInt(flatActionCount, 'flatActionCount')
   assertPositiveBigInt(actionBits, 'actionBits')
   assertNonNegativeBigInt(searchSteps, 'searchSteps')
+  assertNonNegativeBigInt(libraryDefinitionBits, 'libraryDefinitionBits')
 
   const flatBits = computeFlatSequenceBits(flatActionCount, actionBits)
   const rawActionBits = flatActionCount * actionBits
-  const bitsSaved = flatBits - specialistBits
-  const compressedStrictly = specialistBits < flatBits
-  const cappedShift = specialistBits < 60n ? specialistBits : 60n
+  const totalTwoPartMdlBits = libraryDefinitionBits + callSiteBits
+  const bitsSaved = flatBits - callSiteBits
+  const twoPartBitsSaved = flatBits - totalTwoPartMdlBits
+  const compressedStrictly = callSiteBits < flatBits
+  const twoPartCompressedStrictly = totalTwoPartMdlBits < flatBits
+  const cappedShift = callSiteBits < 60n ? callSiteBits : 60n
   const levinWorkPenalty = searchSteps * (1n << cappedShift)
 
   return {
     flatBits,
     rawActionBits,
-    compressedBits: specialistBits,
+    callSiteBits,
+    compressedBits: callSiteBits,
+    libraryDefinitionBits,
+    totalTwoPartMdlBits,
     bitsSaved,
+    twoPartBitsSaved,
     compressedStrictly,
+    twoPartCompressedStrictly,
     levinWorkPenalty,
   }
 }
 
 /**
- * Strict MDL skill-promotion gate:
- * - Rejects empty or 1-step bloated wrappers (`block.length < 2`), because wrapping a single
- *   primitive `atom(a)` into a library call adds definition + call overhead with zero compression.
- * - When `observedRepeatCount >= 2n`, verifies strict end-to-end compression: the one-time
- *   skill definition plus `repeat(k, call(skillIndex))` must use strictly fewer bits than
- *   encoding the flat trace of length `k * block.length` directly.
+ * Strict two-part Elias-gamma MDL skill-promotion gate:
+ * - Rejects empty (`block.length === 0`) and bloated 1-step wrappers (`block.length < 2`).
+ * - When `observedRepeatCount >= 2n`, enforces strict unconditional Kraft-McMillan two-part MDL compression:
+ *   `framingBits + computeLibraryEntryBits(block.length, actionBits) + computeSpecialistBits(repeat(k, call(idx)), actionBits) < computeFlatSequenceBits(k * block.length, actionBits)`
+ *   where `framingBits = nextSkillIndex === 0 ? 2n : 1n` (`1` continuation bit + `1` stop bit on the first entry).
+ *   (For example, at `actionBits = 2`: `d = 2, k = 2` gives `13 + 8 = 21 >= 16` -> REJECTED;
+ *    `d = 3, k = 3` gives `19 + 10 = 29 < 36` -> ACCEPTED.)
  */
 export function passesSkillPromotionMdlGate<A>(
   block: readonly A[],
@@ -379,7 +477,8 @@ export function passesSkillPromotionMdlGate<A>(
   }
   if (observedRepeatCount >= 2n) {
     const blockLength = BigInt(block.length)
-    const definitionBits = computeFlatSequenceBits(blockLength, actionBits)
+    const framingBits = nextSkillIndex === 0 ? 2n : 1n
+    const entryBits = framingBits + computeLibraryEntryBits(blockLength, actionBits)
     const repeatCallAst: SpecialistAst<A> = {
       kind: 'repeat',
       count: observedRepeatCount,
@@ -387,7 +486,7 @@ export function passesSkillPromotionMdlGate<A>(
     }
     const callProgramBits = computeSpecialistBits(repeatCallAst, actionBits)
     const flatTraceBits = computeFlatSequenceBits(blockLength * observedRepeatCount, actionBits)
-    return definitionBits + callProgramBits < flatTraceBits
+    return entryBits + callProgramBits < flatTraceBits
   }
   return true
 }
@@ -434,7 +533,8 @@ export function discoverPeriodicBlockDecomposition<A>(
  * 2. Fail-closed `evaluateSpecialistAst` (valid skill indices, `count >= 1n`, `<= maxPlanLength`)
  * 3. `verifyPlanOnProblem` (action admissibility via `actionsFor`, viability, exact goal)
  * 4. Optional exact optimal-cost gate (`totalCost <= certifiedOptimalCost`)
- * 5. Optional strict MDL compression gate (`specialistBits < flatBits`)
+ * 5. Optional strict MDL compression gate (`specialistBits < flatBits`, or two-part when
+ *    `requireStrictTwoPartMdl` is set)
  */
 export function verifySpecialistCandidateOnProblem<S, A>(
   problem: UniversalDiscreteProblem<S, A>,
@@ -446,6 +546,7 @@ export function verifySpecialistCandidateOnProblem<S, A>(
     readonly maxPlanLength: bigint
     readonly certifiedOptimalCost?: bigint
     readonly requireStrictMdlCompression?: boolean
+    readonly requireStrictTwoPartMdl?: boolean
   },
 ): SpecialistVerificationOutcome<S, A> {
   assertPositiveBigInt(options.actionBits, 'actionBits')
@@ -506,9 +607,20 @@ export function verifySpecialistCandidateOnProblem<S, A>(
     }
   }
 
-  if (options.requireStrictMdlCompression === true) {
-    const flatBits = computeFlatSequenceBits(BigInt(expandedPlan.length), options.actionBits)
-    if (specialistBits >= flatBits) {
+  const flatBits = computeFlatSequenceBits(BigInt(expandedPlan.length), options.actionBits)
+  if (options.requireStrictMdlCompression === true && specialistBits >= flatBits) {
+    return {
+      valid: false,
+      rejectedReason: 'failed_mdl_compression',
+      specialistBits,
+      plan: expandedPlan,
+      finalState: verified.finalState,
+      totalCost: verified.totalCost,
+    }
+  }
+  if (options.requireStrictTwoPartMdl === true) {
+    const libBits = computeLibraryBits(library, options.actionBits)
+    if (libBits + specialistBits >= flatBits) {
       return {
         valid: false,
         rejectedReason: 'failed_mdl_compression',
@@ -530,7 +642,7 @@ export function verifySpecialistCandidateOnProblem<S, A>(
 }
 
 /* ============================================================================
- * 2. Bottom-Up Levin-MDL Compositional Program Synthesizer
+ * 2. Bounded Bottom-Up Levin-MDL Compositional Program Synthesizer
  * ========================================================================== */
 
 interface RankedAstCandidate<A> {
@@ -546,112 +658,189 @@ function enumerateCompositionalCandidates<A>(
   actionBits: bigint,
   maxDescriptionBits: bigint,
   maxRepeat: bigint,
+  candidateBudget: bigint,
 ): readonly RankedAstCandidate<A>[] {
+  // Exact Elias-gamma bit-bounded enumeration: compute feasible `k` upper bounds BEFORE
+  // looping and check `bits <= maxDescriptionBits` BEFORE allocating AST nodes, capping
+  // stored candidate generation cleanly so huge `maxRepeat` or `libraryCount` cannot blow up.
+  const maxStoredCandidates = candidateBudget * 4n
   const candidates: RankedAstCandidate<A>[] = []
   let tieOrder = 0
 
-  const pushIfWithinBits = (ast: SpecialistAst<A>, depth: number): void => {
-    const bits = computeSpecialistBits(ast, actionBits)
+  const canPushMore = (): boolean => BigInt(candidates.length) < maxStoredCandidates
+
+  const callBitsBySkill: bigint[] = []
+  for (let skillIndex = 0; skillIndex < libraryCount; skillIndex += 1) {
+    callBitsBySkill.push(2n + eliasGammaBits(BigInt(skillIndex)))
+  }
+  const atomBits = 2n + actionBits
+
+  // Depth 0: single library calls `call(i)` and single atoms `atom(a)`
+  for (let skillIndex = 0; skillIndex < libraryCount && canPushMore(); skillIndex += 1) {
+    const bits = callBitsBySkill[skillIndex]!
     if (bits <= maxDescriptionBits) {
-      candidates.push({ ast, bits, depth, tieOrder })
+      candidates.push({ ast: { kind: 'call', skillIndex }, bits, depth: 0, tieOrder })
+      tieOrder += 1
+    }
+  }
+  if (atomBits <= maxDescriptionBits) {
+    for (let actionIndex = 0; actionIndex < initialActions.length && canPushMore(); actionIndex += 1) {
+      candidates.push({
+        ast: { kind: 'atom', action: initialActions[actionIndex]! },
+        bits: atomBits,
+        depth: 0,
+        tieOrder,
+      })
       tieOrder += 1
     }
   }
 
-  // Depth 0: single library calls `call(i)` and single atoms `atom(a)`
-  for (let skillIndex = 0; skillIndex < libraryCount; skillIndex += 1) {
-    pushIfWithinBits({ kind: 'call', skillIndex }, 0)
-  }
-  for (let actionIndex = 0; actionIndex < initialActions.length; actionIndex += 1) {
-    pushIfWithinBits({ kind: 'atom', action: initialActions[actionIndex]! }, 0)
-  }
-
-  // Depth 1: parametric repeats `repeat(k, call(i))` and `repeat(k, atom(a))`,
-  // plus two-skill sequences `seq(call(i), call(j))`
-  for (let count = 2n; count <= maxRepeat; count += 1n) {
-    for (let skillIndex = 0; skillIndex < libraryCount; skillIndex += 1) {
-      pushIfWithinBits({ kind: 'repeat', count, body: { kind: 'call', skillIndex } }, 1)
+  // Depth 1: `repeat(k, call(i))`, `seq(call(i), call(j))`, `repeat(k, atom(a))`
+  for (let skillIndex = 0; skillIndex < libraryCount && canPushMore(); skillIndex += 1) {
+    const bodyBits = callBitsBySkill[skillIndex]!
+    const feasibleK = maxFeasibleEliasGammaArg(maxDescriptionBits - 2n - bodyBits, maxRepeat)
+    for (let count = 2n; count <= feasibleK && canPushMore(); count += 1n) {
+      const bits = 2n + eliasGammaBits(count) + bodyBits
+      if (bits <= maxDescriptionBits) {
+        candidates.push({
+          ast: { kind: 'repeat', count, body: { kind: 'call', skillIndex } },
+          bits,
+          depth: 1,
+          tieOrder,
+        })
+        tieOrder += 1
+      }
     }
   }
-  for (let leftIndex = 0; leftIndex < libraryCount; leftIndex += 1) {
-    for (let rightIndex = 0; rightIndex < libraryCount; rightIndex += 1) {
-      pushIfWithinBits(
-        {
-          kind: 'seq',
-          left: { kind: 'call', skillIndex: leftIndex },
-          right: { kind: 'call', skillIndex: rightIndex },
-        },
-        1,
-      )
-    }
-  }
-  for (let count = 2n; count <= maxRepeat; count += 1n) {
-    for (let actionIndex = 0; actionIndex < initialActions.length; actionIndex += 1) {
-      pushIfWithinBits(
-        { kind: 'repeat', count, body: { kind: 'atom', action: initialActions[actionIndex]! } },
-        1,
-      )
-    }
-  }
-
-  // Depth 2: composed repeats + tails and dual-skill repeat compositions
-  //   - `seq(repeat(k, call(i)), call(j))`
-  //   - `seq(call(i), repeat(k, call(j)))`
-  //   - `repeat(k, seq(call(i), call(j)))`
-  //   - `seq(repeat(k1, call(i)), repeat(k2, call(j)))`
-  for (let leftIndex = 0; leftIndex < libraryCount; leftIndex += 1) {
-    for (let rightIndex = 0; rightIndex < libraryCount; rightIndex += 1) {
-      for (let count = 2n; count <= maxRepeat; count += 1n) {
-        pushIfWithinBits(
-          {
-            kind: 'seq',
-            left: { kind: 'repeat', count, body: { kind: 'call', skillIndex: leftIndex } },
-            right: { kind: 'call', skillIndex: rightIndex },
-          },
-          2,
-        )
-        pushIfWithinBits(
-          {
+  for (let leftIndex = 0; leftIndex < libraryCount && canPushMore(); leftIndex += 1) {
+    const leftBits = callBitsBySkill[leftIndex]!
+    for (let rightIndex = 0; rightIndex < libraryCount && canPushMore(); rightIndex += 1) {
+      const bits = 2n + leftBits + callBitsBySkill[rightIndex]!
+      if (bits <= maxDescriptionBits) {
+        candidates.push({
+          ast: {
             kind: 'seq',
             left: { kind: 'call', skillIndex: leftIndex },
-            right: { kind: 'repeat', count, body: { kind: 'call', skillIndex: rightIndex } },
+            right: { kind: 'call', skillIndex: rightIndex },
           },
-          2,
-        )
-        pushIfWithinBits(
-          {
-            kind: 'repeat',
-            count,
-            body: {
-              kind: 'seq',
-              left: { kind: 'call', skillIndex: leftIndex },
-              right: { kind: 'call', skillIndex: rightIndex },
-            },
-          },
-          2,
-        )
+          bits,
+          depth: 1,
+          tieOrder,
+        })
+        tieOrder += 1
+      }
+    }
+  }
+  const feasibleAtomK = maxFeasibleEliasGammaArg(maxDescriptionBits - 2n - atomBits, maxRepeat)
+  for (let count = 2n; count <= feasibleAtomK && canPushMore(); count += 1n) {
+    const bits = 2n + eliasGammaBits(count) + atomBits
+    if (bits <= maxDescriptionBits) {
+      for (let actionIndex = 0; actionIndex < initialActions.length && canPushMore(); actionIndex += 1) {
+        candidates.push({
+          ast: { kind: 'repeat', count, body: { kind: 'atom', action: initialActions[actionIndex]! } },
+          bits,
+          depth: 1,
+          tieOrder,
+        })
+        tieOrder += 1
       }
     }
   }
 
-  for (let leftIndex = 0; leftIndex < libraryCount; leftIndex += 1) {
-    for (let rightIndex = 0; rightIndex < libraryCount; rightIndex += 1) {
-      for (let leftCount = 2n; leftCount <= maxRepeat; leftCount += 1n) {
-        for (let rightCount = 2n; rightCount <= maxRepeat; rightCount += 1n) {
-          pushIfWithinBits(
-            {
+  // Depth 2: composed repeats + tails and dual-skill repeat compositions
+  for (let leftIndex = 0; leftIndex < libraryCount && canPushMore(); leftIndex += 1) {
+    const leftBits = callBitsBySkill[leftIndex]!
+    for (let rightIndex = 0; rightIndex < libraryCount && canPushMore(); rightIndex += 1) {
+      const rightBits = callBitsBySkill[rightIndex]!
+
+      // seq(repeat(k, call(i)), call(j)) and seq(call(i), repeat(k, call(j))): both have
+      // overhead `2 (seq) + 2 (repeat) + leftBits + rightBits`
+      const singleRepOverhead = 4n + leftBits + rightBits
+      const feasibleSingleK = maxFeasibleEliasGammaArg(
+        maxDescriptionBits - singleRepOverhead,
+        maxRepeat,
+      )
+      for (let count = 2n; count <= feasibleSingleK && canPushMore(); count += 1n) {
+        const bits = singleRepOverhead + eliasGammaBits(count)
+        if (bits <= maxDescriptionBits) {
+          candidates.push({
+            ast: {
               kind: 'seq',
-              left: { kind: 'repeat', count: leftCount, body: { kind: 'call', skillIndex: leftIndex } },
-              right: { kind: 'repeat', count: rightCount, body: { kind: 'call', skillIndex: rightIndex } },
+              left: { kind: 'repeat', count, body: { kind: 'call', skillIndex: leftIndex } },
+              right: { kind: 'call', skillIndex: rightIndex },
             },
-            2,
-          )
+            bits,
+            depth: 2,
+            tieOrder,
+          })
+          tieOrder += 1
+          if (canPushMore()) {
+            candidates.push({
+              ast: {
+                kind: 'seq',
+                left: { kind: 'call', skillIndex: leftIndex },
+                right: { kind: 'repeat', count, body: { kind: 'call', skillIndex: rightIndex } },
+              },
+              bits,
+              depth: 2,
+              tieOrder,
+            })
+            tieOrder += 1
+          }
+          if (canPushMore()) {
+            candidates.push({
+              ast: {
+                kind: 'repeat',
+                count,
+                body: {
+                  kind: 'seq',
+                  left: { kind: 'call', skillIndex: leftIndex },
+                  right: { kind: 'call', skillIndex: rightIndex },
+                },
+              },
+              bits,
+              depth: 2,
+              tieOrder,
+            })
+            tieOrder += 1
+          }
+        }
+      }
+
+      // seq(repeat(k1, call(i)), repeat(k2, call(j))): overhead = 2 (seq) + 2 + left + 2 + right
+      const dualRepOverhead = 6n + leftBits + rightBits
+      // Smallest k2 >= 2 costs eliasGammaBits(2) = 3 bits
+      const feasibleK1 = maxFeasibleEliasGammaArg(
+        maxDescriptionBits - dualRepOverhead - 3n,
+        maxRepeat,
+      )
+      for (let leftCount = 2n; leftCount <= feasibleK1 && canPushMore(); leftCount += 1n) {
+        const leftGamma = eliasGammaBits(leftCount)
+        const feasibleK2 = maxFeasibleEliasGammaArg(
+          maxDescriptionBits - dualRepOverhead - leftGamma,
+          maxRepeat,
+        )
+        for (let rightCount = 2n; rightCount <= feasibleK2 && canPushMore(); rightCount += 1n) {
+          const bits = dualRepOverhead + leftGamma + eliasGammaBits(rightCount)
+          if (bits <= maxDescriptionBits) {
+            candidates.push({
+              ast: {
+                kind: 'seq',
+                left: { kind: 'repeat', count: leftCount, body: { kind: 'call', skillIndex: leftIndex } },
+                right: { kind: 'repeat', count: rightCount, body: { kind: 'call', skillIndex: rightIndex } },
+              },
+              bits,
+              depth: 2,
+              tieOrder,
+            })
+            tieOrder += 1
+          }
         }
       }
     }
   }
 
-  // Exact Levin-MDL ordering: ascending description length `bits`, then `depth`, then `tieOrder`.
+  // Exact Levin-MDL ordering: ascending call-site description length `bits`, then `depth`, then `tieOrder`.
   candidates.sort((left, right) => {
     if (left.bits !== right.bits) {
       return left.bits < right.bits ? -1 : 1
@@ -668,15 +857,15 @@ function enumerateCompositionalCandidates<A>(
 /**
  * Genuine bottom-up compositional specialist synthesizer.
  *
- * Enumerates AST compositions over `options.library` in strict ascending Levin-MDL bit order
- * (`computeSpecialistBits`), verifies every candidate against `problem` via `verifyPlanOnProblem`
- * (and optional `certifiedOptimalCost`), and returns immediately with `0` object-level graph
- * search expansions when a valid composition is discovered.
+ * Enumerates AST compositions over `options.library` in strict ascending Elias-gamma
+ * call-site bit order (`computeSpecialistBits`), verifying every candidate via
+ * `verifyPlanOnProblem` (`O(metaCandidatesChecked * horizon)` live rollouts, `0` object-level
+ * graph search expansions) and enforcing optional `certifiedOptimalCost`.
  *
  * If no library composition solves `problem` and `allowObjectFallback !== false`, invokes
  * `solveUniversalProblem` to discover an exact shortest primitive trace, checks for periodic
  * block factoring via `discoverPeriodicBlockDecomposition`, and proposes a reusable base block
- * strictly gated by `passesSkillPromotionMdlGate`.
+ * strictly gated by two-part Elias-gamma `passesSkillPromotionMdlGate`.
  */
 export function synthesizeComposedSpecialist<S, A>(
   problem: UniversalDiscreteProblem<S, A>,
@@ -689,6 +878,7 @@ export function synthesizeComposedSpecialist<S, A>(
   assertPositiveBigInt(options.maxPlanLength, 'options.maxPlanLength')
 
   const libraryActions: readonly (readonly A[])[] = options.library.map((skill) => skill.actions)
+  const libraryDefinitionBits = computeLibraryBits(libraryActions, options.actionBits)
   const initialActions = problem.actionsFor(problem.initialState)
 
   const candidates = enumerateCompositionalCandidates(
@@ -697,6 +887,7 @@ export function synthesizeComposedSpecialist<S, A>(
     options.actionBits,
     options.maxDescriptionBits,
     options.maxRepeat,
+    options.candidateBudget,
   )
 
   let metaCandidatesChecked = 0n
@@ -718,6 +909,7 @@ export function synthesizeComposedSpecialist<S, A>(
         BigInt(verification.plan.length),
         options.actionBits,
         metaCandidatesChecked,
+        libraryDefinitionBits,
       )
       return {
         status: 'synthesized',
@@ -725,10 +917,15 @@ export function synthesizeComposedSpecialist<S, A>(
         plan: verification.plan,
         finalState: verification.finalState,
         totalCost: verification.totalCost,
-        specialistBits: verification.specialistBits,
+        callSiteBits: report.callSiteBits,
+        specialistBits: report.callSiteBits,
+        libraryDefinitionBits: report.libraryDefinitionBits,
+        totalTwoPartMdlBits: report.totalTwoPartMdlBits,
         flatBits: report.flatBits,
         bitsSaved: report.bitsSaved,
+        twoPartBitsSaved: report.twoPartBitsSaved,
         compressedStrictly: report.compressedStrictly,
+        twoPartCompressedStrictly: report.twoPartCompressedStrictly,
         levinMdlReport: report,
         metaCandidatesChecked,
         objectSearchExpansions: 0n,
@@ -799,13 +996,14 @@ export function synthesizeComposedSpecialist<S, A>(
   }
 
   const flatAst = buildFlatSequenceAst(fallback.actions)
-  const specialistBits =
+  const callSiteBits =
     flatAst !== undefined ? computeSpecialistBits(flatAst, options.actionBits) : 1n
   const report = computeLevinMdlReport(
-    specialistBits,
+    callSiteBits,
     BigInt(fallback.actions.length),
     options.actionBits,
     metaCandidatesChecked + fallback.expansions,
+    libraryDefinitionBits,
   )
 
   return {
@@ -814,10 +1012,15 @@ export function synthesizeComposedSpecialist<S, A>(
     plan: fallback.actions,
     finalState: fallback.finalState,
     totalCost: fallback.totalCost,
-    specialistBits,
+    callSiteBits: report.callSiteBits,
+    specialistBits: report.callSiteBits,
+    libraryDefinitionBits: report.libraryDefinitionBits,
+    totalTwoPartMdlBits: report.totalTwoPartMdlBits,
     flatBits: report.flatBits,
     bitsSaved: report.bitsSaved,
+    twoPartBitsSaved: report.twoPartBitsSaved,
     compressedStrictly: report.compressedStrictly,
+    twoPartCompressedStrictly: report.twoPartCompressedStrictly,
     levinMdlReport: report,
     metaCandidatesChecked,
     objectSearchExpansions: fallback.expansions,
@@ -1061,9 +1264,14 @@ export interface CurriculumStageTelemetry {
   readonly objectSearchExpansions: bigint
   readonly metaCandidatesChecked: bigint
   readonly flatBits: bigint
+  readonly callSiteBits: bigint
   readonly compressedBits: bigint
+  readonly libraryDefinitionBits: bigint
+  readonly totalTwoPartMdlBits: bigint
   readonly bitsSaved: bigint
+  readonly twoPartBitsSaved: bigint
   readonly compressedStrictly: boolean
+  readonly twoPartCompressedStrictly: boolean
   readonly levinWorkPenalty: bigint
   readonly promotedSkillCount: bigint
   readonly dispatchedViaSpecialist: boolean
@@ -1105,8 +1313,9 @@ interface CachedFamilySpecialist<A> {
  * 1. A monotone, append-only promoted skill library (stable `call(skillIndex)` semantics).
  * 2. A bounded-capacity LRU family-dispatch registry with live `O(|plan|)` verification and
  *    automatic stale-specialist eviction on regime shift.
- * 3. Bottom-up Levin-MDL compositional synthesis over the promoted skill library with fallback
- *    to `solveUniversalProblem` and strict MDL promotion gating.
+ * 3. Bounded Elias-gamma Levin-MDL compositional synthesis (`O(metaCandidates * horizon)` live
+ *    rollouts at `0` object-level graph search expansions) with fallback to `solveUniversalProblem`
+ *    and strict two-part MDL promotion gating.
  */
 export class AutonomousCurriculumSpecializer<A> {
   private readonly maxCachedFamilies: bigint
@@ -1170,8 +1379,9 @@ export class AutonomousCurriculumSpecializer<A> {
   }
 
   /**
-   * Manually inspect or promote a candidate block through the exact same MDL promotion gate
-   * (rejecting bloated 1-step wrappers and duplicates). Returns the promoted skill or `undefined`.
+   * Manually inspect or promote a candidate block through the exact two-part Elias-gamma MDL
+   * promotion gate (rejecting empty blocks, bloated 1-step wrappers, non-compressing periodic
+   * blocks, and duplicates).
    */
   public tryPromoteSkillBlock(
     block: readonly A[],
@@ -1193,7 +1403,7 @@ export class AutonomousCurriculumSpecializer<A> {
       skillIndex: nextIndex,
       name: `skill_${nextIndex}`,
       actions: [...block],
-      definitionBits: computeFlatSequenceBits(BigInt(block.length), actionBits),
+      definitionBits: computeLibraryEntryBits(BigInt(block.length), actionBits),
       promotedAtStage: this.stageCounter,
     }
     this.skills.push(promoted)
@@ -1205,9 +1415,10 @@ export class AutonomousCurriculumSpecializer<A> {
    * 1. Attempt live-verified specialist dispatch from the bounded LRU family registry.
    *    If the cached specialist fails live verification (world regime shifted), evict it
    *    automatically and continue to compositional synthesis / general fallback.
-   * 2. Run bottom-up Levin-MDL compositional synthesis over promoted skills (`0` object search
-   *    expansions on unseen composed horizons).
-   * 3. On fallback solve, factor periodic blocks and promote new skills passing the MDL gate.
+   * 2. Run bottom-up Elias-gamma compositional synthesis over promoted skills (`0` object
+   *    search expansions, `O(metaCandidates * horizon)` live legality/goal rollouts).
+   * 3. On fallback solve, factor periodic blocks and promote new skills passing the two-part
+   *    MDL gate, honestly reporting both `callSiteBits` and `totalTwoPartMdlBits`.
    */
   public solveStage<S>(request: CurriculumSolveRequest<S, A>): CurriculumSolveOutcome<S, A> {
     assertPositiveBigInt(request.actionBits, 'request.actionBits')
@@ -1230,9 +1441,10 @@ export class AutonomousCurriculumSpecializer<A> {
       (entry) => entry.familySignature === request.familySignature,
     )
     if (cached !== undefined) {
+      const libraryArrays = this.getLibraryActionArrays()
       const check = verifySpecialistCandidateOnProblem(
         request.problem,
-        this.getLibraryActionArrays(),
+        libraryArrays,
         cached.ast,
         {
           actionBits: request.actionBits,
@@ -1244,11 +1456,13 @@ export class AutonomousCurriculumSpecializer<A> {
       if (check.valid && check.plan !== undefined && check.totalCost !== undefined) {
         this.touchOrCacheFamily(request.familySignature, cached.ast, check.specialistBits)
         this.totalSpecialistDispatches += 1n
+        const libraryDefinitionBits = computeLibraryBits(libraryArrays, request.actionBits)
         const report = computeLevinMdlReport(
           check.specialistBits,
           BigInt(check.plan.length),
           request.actionBits,
           1n,
+          libraryDefinitionBits,
         )
         const telemetry: CurriculumStageTelemetry = {
           stage,
@@ -1259,9 +1473,14 @@ export class AutonomousCurriculumSpecializer<A> {
           objectSearchExpansions: 0n,
           metaCandidatesChecked: 0n,
           flatBits: report.flatBits,
-          compressedBits: report.compressedBits,
+          callSiteBits: report.callSiteBits,
+          compressedBits: report.callSiteBits,
+          libraryDefinitionBits: report.libraryDefinitionBits,
+          totalTwoPartMdlBits: report.totalTwoPartMdlBits,
           bitsSaved: report.bitsSaved,
+          twoPartBitsSaved: report.twoPartBitsSaved,
           compressedStrictly: report.compressedStrictly,
+          twoPartCompressedStrictly: report.twoPartCompressedStrictly,
           levinWorkPenalty: report.levinWorkPenalty,
           promotedSkillCount: BigInt(this.skills.length),
           dispatchedViaSpecialist: true,
@@ -1296,6 +1515,7 @@ export class AutonomousCurriculumSpecializer<A> {
     })
 
     if (synth.status === 'none' || synth.plan === undefined || synth.totalCost === undefined) {
+      const libraryDefinitionBits = computeLibraryBits(this.getLibraryActionArrays(), request.actionBits)
       const telemetry: CurriculumStageTelemetry = {
         stage,
         familySignature: request.familySignature,
@@ -1305,9 +1525,14 @@ export class AutonomousCurriculumSpecializer<A> {
         objectSearchExpansions: synth.objectSearchExpansions,
         metaCandidatesChecked: synth.metaCandidatesChecked,
         flatBits: 0n,
+        callSiteBits: 0n,
         compressedBits: 0n,
+        libraryDefinitionBits,
+        totalTwoPartMdlBits: libraryDefinitionBits,
         bitsSaved: 0n,
+        twoPartBitsSaved: 0n,
         compressedStrictly: false,
+        twoPartCompressedStrictly: false,
         levinWorkPenalty: 0n,
         promotedSkillCount: BigInt(this.skills.length),
         dispatchedViaSpecialist: false,
@@ -1319,9 +1544,9 @@ export class AutonomousCurriculumSpecializer<A> {
       return { solved: false, telemetry }
     }
 
-    if (synth.status === 'synthesized' && synth.ast !== undefined && synth.specialistBits !== undefined) {
+    if (synth.status === 'synthesized' && synth.ast !== undefined && synth.callSiteBits !== undefined) {
       this.totalSynthesizedHits += 1n
-      this.touchOrCacheFamily(request.familySignature, synth.ast, synth.specialistBits)
+      this.touchOrCacheFamily(request.familySignature, synth.ast, synth.callSiteBits)
       const report = synth.levinMdlReport!
       const telemetry: CurriculumStageTelemetry = {
         stage,
@@ -1332,9 +1557,14 @@ export class AutonomousCurriculumSpecializer<A> {
         objectSearchExpansions: 0n,
         metaCandidatesChecked: synth.metaCandidatesChecked,
         flatBits: report.flatBits,
-        compressedBits: report.compressedBits,
+        callSiteBits: report.callSiteBits,
+        compressedBits: report.callSiteBits,
+        libraryDefinitionBits: report.libraryDefinitionBits,
+        totalTwoPartMdlBits: report.totalTwoPartMdlBits,
         bitsSaved: report.bitsSaved,
+        twoPartBitsSaved: report.twoPartBitsSaved,
         compressedStrictly: report.compressedStrictly,
+        twoPartCompressedStrictly: report.twoPartCompressedStrictly,
         levinWorkPenalty: report.levinWorkPenalty,
         promotedSkillCount: BigInt(this.skills.length),
         dispatchedViaSpecialist: false,
@@ -1390,17 +1620,23 @@ export class AutonomousCurriculumSpecializer<A> {
         finalAst = promotedAst
         this.touchOrCacheFamily(request.familySignature, promotedAst, promotedCheck.specialistBits)
       }
-    } else if (finalAst !== undefined && synth.specialistBits !== undefined && synth.specialistBits <= request.maxDescriptionBits) {
-      this.touchOrCacheFamily(request.familySignature, finalAst, synth.specialistBits)
+    } else if (
+      finalAst !== undefined &&
+      synth.callSiteBits !== undefined &&
+      synth.callSiteBits <= request.maxDescriptionBits
+    ) {
+      this.touchOrCacheFamily(request.familySignature, finalAst, synth.callSiteBits)
     }
 
     const finalBits =
       finalAst !== undefined ? computeSpecialistBits(finalAst, request.actionBits) : 1n
+    const updatedLibraryBits = computeLibraryBits(this.getLibraryActionArrays(), request.actionBits)
     const report = computeLevinMdlReport(
       finalBits,
       BigInt(synth.plan.length),
       request.actionBits,
       synth.metaCandidatesChecked + synth.objectSearchExpansions,
+      updatedLibraryBits,
     )
 
     const telemetry: CurriculumStageTelemetry = {
@@ -1412,9 +1648,14 @@ export class AutonomousCurriculumSpecializer<A> {
       objectSearchExpansions: synth.objectSearchExpansions,
       metaCandidatesChecked: synth.metaCandidatesChecked,
       flatBits: report.flatBits,
-      compressedBits: report.compressedBits,
+      callSiteBits: report.callSiteBits,
+      compressedBits: report.callSiteBits,
+      libraryDefinitionBits: report.libraryDefinitionBits,
+      totalTwoPartMdlBits: report.totalTwoPartMdlBits,
       bitsSaved: report.bitsSaved,
+      twoPartBitsSaved: report.twoPartBitsSaved,
       compressedStrictly: report.compressedStrictly,
+      twoPartCompressedStrictly: report.twoPartCompressedStrictly,
       levinWorkPenalty: report.levinWorkPenalty,
       promotedSkillCount: BigInt(this.skills.length),
       dispatchedViaSpecialist: false,

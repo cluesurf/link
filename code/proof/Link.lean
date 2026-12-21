@@ -9,6 +9,7 @@ import Link.ResetFreeHomingProbe
 import Link.RawStreamFactDiscovery
 import Link.AutonomousIsomorphismDiscovery
 import Link.UniversalProblemSolver
+import Link.RecursiveSelfSpecialization
 import Link.ReversibleAssociative
 import Link.CegarRefinement
 import Link.MacroComposition

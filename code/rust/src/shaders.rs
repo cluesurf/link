@@ -585,13 +585,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// 6. Parallel pure-integer Levin-MDL specialist candidate evaluator with 2D dispatch.
+/// 6. Parallel pure-integer linear MDL-weighted specialist candidate evaluator with 2D dispatch.
 ///
 /// Each thread evaluates one packed specialist candidate action slice against a deterministic
 /// dense transition table `(next_state_table[s * num_actions + a], step_cost_table[s * num_actions + a])`
-/// and `state_flags[s]` (bit 0 = viable, bit 1 = goal), enforcing `dl_bits <= max_dl_bits`,
-/// rejecting illegal/non-viable/non-goal traces (`INF`), and computing overflow-guarded
-/// `levin_mdl_score = dl_bits * mdl_weight + total_exec_cost`.
+/// and `state_flags[s]` (bit 0 = viable, bit 1 = goal), enforcing overflow-safe bounds checks
+/// against every storage buffer length (`arrayLength`), enforcing `dl_bits <= max_dl_bits`,
+/// rejecting illegal/non-viable/non-goal traces (`INF`), and computing an overflow-guarded
+/// exact linear MDL-weighted integer cost score `dl_bits * mdl_weight + total_exec_cost`
+/// (linear tradeoff score, not exponential Levin `t * 2^DL`).
 pub const SPECIALIST_EVAL_MDL_WGSL: &str = r#"
 const INF: u32 = 0xFFFFFFFFu;
 const STATE_VIABLE_BIT: u32 = 1u;
@@ -620,7 +622,7 @@ struct CandidateEvalOut {
     status_valid: u32,
     total_exec_cost: u32,
     levin_mdl_score: u32,
-    final_state: u32,
+    steps_executed: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: SpecialistEvalParams;
@@ -657,70 +659,88 @@ fn sat_mul_u32(a: u32, b: u32) -> u32 {
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let cid = gid.y * params.grid_width + gid.x;
-    if (cid >= params.num_candidates) {
+    let row_base = sat_mul_u32(gid.y, params.grid_width);
+    let cid = sat_add_u32(row_base, gid.x);
+    if (cid == INF ||
+        cid >= params.num_candidates ||
+        cid >= arrayLength(&candidate_meta) ||
+        cid >= arrayLength(&out_results)) {
         return;
     }
 
     let meta = candidate_meta[cid];
+    let actions_len = arrayLength(&candidate_actions);
+    let flags_len = arrayLength(&state_flags);
+    let next_tbl_len = arrayLength(&next_state_table);
+    let cost_tbl_len = arrayLength(&step_cost_table);
+
     if ((meta.flags & CAND_DISABLED_BIT) != 0u ||
         meta.dl_bits == 0u ||
         meta.dl_bits > params.max_dl_bits ||
         meta.action_len > params.max_exec_steps ||
+        meta.action_offset > actions_len ||
+        meta.action_len > actions_len - meta.action_offset ||
         params.initial_state >= params.num_states ||
+        params.initial_state >= flags_len ||
         params.num_actions == 0u) {
-        out_results[cid] = CandidateEvalOut(0u, INF, INF, INF);
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, 0u);
         return;
     }
 
     if ((state_flags[params.initial_state] & STATE_VIABLE_BIT) == 0u) {
-        out_results[cid] = CandidateEvalOut(0u, INF, INF, params.initial_state);
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, 0u);
         return;
     }
 
     var cur_state: u32 = params.initial_state;
     var total_cost: u32 = 0u;
-    var ok: u32 = 1u;
+    var steps_executed: u32 = 0u;
+    var valid: u32 = 1u;
 
     for (var step: u32 = 0u; step < meta.action_len; step = step + 1u) {
         let act = candidate_actions[meta.action_offset + step];
         if (act >= params.num_actions) {
-            ok = 0u;
+            valid = 0u;
             break;
         }
-        let tbl_idx = cur_state * params.num_actions + act;
+        let tbl_idx = sat_add_u32(sat_mul_u32(cur_state, params.num_actions), act);
+        if (tbl_idx == INF || tbl_idx >= next_tbl_len || tbl_idx >= cost_tbl_len) {
+            valid = 0u;
+            break;
+        }
         let nxt = next_state_table[tbl_idx];
         let cost = step_cost_table[tbl_idx];
-        if (nxt >= params.num_states || cost == INF) {
-            ok = 0u;
+        if (nxt >= params.num_states || nxt >= flags_len || cost == INF) {
+            valid = 0u;
             break;
         }
         if ((state_flags[nxt] & STATE_VIABLE_BIT) == 0u) {
-            ok = 0u;
+            valid = 0u;
             break;
         }
         let next_total = sat_add_u32(total_cost, cost);
         if (next_total == INF) {
-            ok = 0u;
+            valid = 0u;
             break;
         }
         total_cost = next_total;
         cur_state = nxt;
+        steps_executed = steps_executed + 1u;
     }
 
-    if (ok == 0u || (state_flags[cur_state] & STATE_GOAL_BIT) == 0u) {
-        out_results[cid] = CandidateEvalOut(0u, INF, INF, cur_state);
+    if (valid == 0u || cur_state >= flags_len || (state_flags[cur_state] & STATE_GOAL_BIT) == 0u) {
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, steps_executed);
         return;
     }
 
     let weighted_dl = sat_mul_u32(meta.dl_bits, params.mdl_weight);
     let levin_mdl_score = sat_add_u32(weighted_dl, total_cost);
     if (levin_mdl_score == INF) {
-        out_results[cid] = CandidateEvalOut(0u, INF, INF, cur_state);
+        out_results[cid] = CandidateEvalOut(0u, INF, INF, steps_executed);
         return;
     }
 
-    out_results[cid] = CandidateEvalOut(1u, total_cost, levin_mdl_score, cur_state);
+    out_results[cid] = CandidateEvalOut(1u, total_cost, levin_mdl_score, steps_executed);
 }
 "#;
 

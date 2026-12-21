@@ -148,6 +148,19 @@
       "rust_module": "code/rust/src/lib.rs"
     },
     {
+      "id": "recursive_self_specialization",
+      "name": "Autonomous Compositional Specialist Synthesis, Prefix-Free Two-Part MDL, and Curriculum Scaling",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.RecursiveSelfSpecialization",
+      "lean_theorems": [
+        "Link.recursive_self_specialization_curriculum_scaling"
+      ],
+      "ts_module": "code/base/recursive-self-specialization.ts",
+      "verify_suite": "test/verify/recursive-self-specialization.ts",
+      "rust_module": "code/rust/src/specializer.rs"
+    },
+    {
       "id": "problem_space_ontology",
       "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",

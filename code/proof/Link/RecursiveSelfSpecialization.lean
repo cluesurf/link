@@ -5,37 +5,56 @@ import Link.UniversalProblemSolver
 
 This module upgrades `Link.UniversalProblemSolver` from choosing inside a supplied finite
 candidate list to genuinely synthesizing, composing, and promoting multi-stage specialized
-solvers across an unbounded procedural curriculum with exact Levin-MDL description-length
-accounting.
+solvers across an unbounded procedural curriculum with true prefix-free Elias-gamma
+two-part Levin-MDL description-length accounting.
 
 All proofs are 100% constructive and kernel-checked with zero unproven gaps, zero
 classical choice, and zero custom postulates.
 
 Scope:
-- Defines the compositional specialist program DSL `SpecialistExpr A` (`atom`, `seq`,
+- Defines true prefix-free Elias-gamma bit-length `eliasGammaBits n := 2 * Nat.log2 (n + 1) + 1`
+  (Kraft sum `1`), the compositional specialist program DSL `SpecialistExpr A` (`atom`, `seq`,
   `repeatN`, `call`), its total structurally recursive evaluator `evalSpecialist` over an
-  evolving skill library `SkillLibrary A`, its exact prefix-free integer description length
-  `specialistBits`, flat action-sequence bit cost `flatBits`, and exact Levin-MDL
-  compression gate `passesMdlCompression`.
+  evolving skill library `SkillLibrary A`, exact prefix-free call-site description length
+  `specialistBits`, `.atom`-tagged flat sequence bit cost `flatBits actionBits len := len * (2 + actionBits)`
+  (charging the same 2-bit AST tag plus `actionBits` per primitive action as `.atom`, where
+  concrete `Fin d` action sets use `actionBits ≥ natBitWidth d`), conditional call-site
+  compression gate `passesMdlCompression` (`DL(expr | lib) < flatBits`), and true two-part
+  unconditional MDL cost `totalMdlBits := libraryBits + specialistBits` with gate
+  `passesTwoPartMdlCompression` (`DL(lib) + DL(expr | lib) < flatBits`).
 - Defines monotone skill promotion `promoteSkill` and proves `evalSpecialist` invariance
   under library extension (newly promoted skills never invalidate existing specialists).
 - Defines the computable compositional synthesizer `synthesizeComposedSpecialist` generating
-  candidates directly from library calls, atomic actions, repeated library calls, and
+  candidates directly from library calls, atomic actions, counted repetitions, and
   two-skill sequential compositions, accepting the first candidate that evaluates to a
   verified `isValidPlan` solution within `maxBits`.
 - Defines the unbounded procedural curriculum family `curriculumChainWorld d k` for any
-  block size `d` and stage repetition `k`, proving Stage 1 solves the primitive `d`-step
-  block `blockPlan d` and promotes it into `lib1`, after which for every `d ≥ 2` and
-  `k ≥ 2`, `synthesizeComposedSpecialist` genuinely discovers `.repeatN k (.call 0)` with
-  verified `isValidPlan = true`, exact execution cost `k * d`, and strict Levin-MDL
-  compression `specialistBits actionBits expr < flatBits actionBits (k * d)`.
-- Proves the general exponential separation `2 ^ d + k < 2 ^ (k * d)` for all `k ≥ 2`,
-  `d ≥ 2`, plus three fail-closed negative controls: out-of-bounds library calls return
-  `none`, trivial single-step wrapper `.repeatN 1 (.call 0)` fails `passesMdlCompression`,
-  and dead-end unsolvable problems (`desired := fun _ => false`) return `none` for every
+  block size `d` and stage repetition `k`, proving:
+  - both Stage 1 and Stage `k` have non-trivial problem gaps (`desired current = false`),
+  - Stage 1 is genuinely discovered by the domain-agnostic universal solver
+    `universalBfsSearch (List.finRange d) (curriculumChainWorld d 1) (d + 1) = some (blockPlan d)`,
+  - promoting `blockPlan d` into `lib1` enables `synthesizeComposedSpecialist` to genuinely
+    discover `.repeatN k (.call 0)` for every `d ≥ 2`, `k ≥ 2` with verified `isValidPlan = true`,
+    exact execution cost `k * d`, strict conditional call-site compression for all `actionBits ≥ 1`,
+    and strict two-part unconditional MDL compression for all `k ≥ 3`, `actionBits ≥ 2`,
+  - promoting Stage 2's plan into `lib2 := promoteSkill lib1 acts2` enables multi-stage
+    `.seq (.call 1) (.call 0)` composition inside `generateSpecialistCandidates` to solve
+    `curriculumChainWorld d 3` at exact cost `3 * d`.
+- Directly bridges the actual synthesizer candidate pool size against open-loop flat
+  action-sequence enumeration: for all `d ≥ 2` and `k ≥ 2`,
+  `(generateSpecialistCandidates (List.finRange d) lib1 k).length = d + k + 2` and
+  `d ^ d + (generateSpecialistCandidates (List.finRange d) lib1 k).length < d ^ (k * d)`.
+- Proves fail-closed negative controls: out-of-bounds calls return `none`, a redundant
+  `1×` wrapper `.repeatN 1 (.call 0)` universally fails two-part MDL for every `d ≥ 1` and
+  every `actionBits` (and fails conditional MDL at `flatLen = 1, actionBits = 2`), and
+  dead-end unsolvable problems (`desired := fun _ => false`) return `none` for every
   action list, library, and budget.
 
 Does not prove:
+- Separation against closed-loop pruned graph search on `curriculumChainGraph` itself:
+  `d ^ (k * d)` counts the open-loop flat action-sequence synthesis space, whereas
+  closed-loop pruned `universalBfsSearch` on `curriculumChainGraph` expands only
+  `k * d + 1` nodes because invalid transitions return `none`.
 - Polynomial-time synthesis over arbitrary unstructured or non-modular problem families
   lacking reusable sub-blocks or hierarchical curricula.
 - Automatic discovery of arbitrary Turing-complete control flow (loops with data-dependent
@@ -51,8 +70,14 @@ set_option autoImplicit false
 namespace Link
 
 /-!
-## 1. Compositional Specialist Program DSL & Exact Levin-MDL Accounting
+## 1. Prefix-Free Elias-Gamma Coding, Specialist DSL & Two-Part Levin-MDL Accounting
 -/
+
+/-- True prefix-free self-delimiting Elias-gamma bit-length for natural number `n`
+    (encoding positive integer `n + 1 ≥ 1` with `Nat.log2 (n + 1)` leading zeros, a `1`
+    delimiter, and `Nat.log2 (n + 1)` binary suffix bits; exact Kraft sum equals `1`). -/
+def eliasGammaBits (n : Nat) : Nat :=
+  2 * Nat.log2 (n + 1) + 1
 
 /-- Compositional specialist program AST over primitive action type `A`, supporting
     atomic actions, sequential composition, counted repetition, and indexed calls into
@@ -85,24 +110,48 @@ def evalSpecialist {A : Type} (lib : SkillLibrary A) : SpecialistExpr A → Opti
     | none => none
   | .call idx => lib[idx]?
 
-/-- Exact prefix-free integer description length in bits of a `SpecialistExpr A`,
-    charging a 2-bit constructor tag at every AST node plus `actionBits` per atom
-    and `natBitWidth (n + 1)` per integer operand. -/
+/-- Exact prefix-free integer call-site description length `DL(expr | lib)` in bits:
+    2-bit constructor tag per AST node, `actionBits` per primitive atom, and true
+    self-delimiting `eliasGammaBits` per integer operand (`k` or `idx`). -/
 def specialistBits {A : Type} (actionBits : Nat) : SpecialistExpr A → Nat
   | .atom _ => 2 + actionBits
   | .seq p q => 2 + specialistBits actionBits p + specialistBits actionBits q
-  | .repeatN k p => 2 + natBitWidth (k + 1) + specialistBits actionBits p
-  | .call idx => 2 + natBitWidth (idx + 1)
+  | .repeatN k p => 2 + eliasGammaBits k + specialistBits actionBits p
+  | .call idx => 2 + eliasGammaBits idx
 
-/-- Exact flat-plan bit length for spelling out `len` primitive actions without reuse. -/
+/-- Exact `.atom`-tagged flat-plan bit length for spelling out `len` primitive actions
+    without library reuse (`2`-bit atom tag plus `actionBits` per action). -/
 def flatBits (actionBits : Nat) (len : Nat) : Nat :=
   len * (2 + actionBits)
 
-/-- Exact Levin-MDL break-even gate: returns `true` iff `expr` strictly compresses
-    a flat action sequence of length `flatLen`. -/
+/-- Exact prefix-free bit cost of storing one skill macro body in the library:
+    an Elias-gamma length prefix plus the `.atom`-tagged flat encoding of its actions. -/
+def libraryEntryBits {A : Type} (actionBits : Nat) (body : List A) : Nat :=
+  eliasGammaBits body.length + flatBits actionBits body.length
+
+/-- Total prefix-free bit cost `DL(lib)` of storing every skill macro in `lib`, charging
+    one `1` continuation bit before each entry plus a `0` terminator bit (`lib.length + 1`)
+    so every library-plus-program pair `(lib, expr)` is uniquely decodable with Kraft sum `≤ 1`. -/
+def libraryBits {A : Type} (actionBits : Nat) (lib : SkillLibrary A) : Nat :=
+  lib.length + 1 + (lib.map (libraryEntryBits actionBits)).sum
+
+/-- Two-part unconditional Levin-MDL description length `DL(lib) + DL(expr | lib)`. -/
+def totalMdlBits {A : Type} (actionBits : Nat) (lib : SkillLibrary A)
+    (expr : SpecialistExpr A) : Nat :=
+  libraryBits actionBits lib + specialistBits actionBits expr
+
+/-- Conditional call-site MDL compression gate: returns `true` iff `DL(expr | lib)`
+    is strictly shorter than spelling out `flatLen` primitive actions. -/
 def passesMdlCompression {A : Type} (actionBits : Nat) (expr : SpecialistExpr A)
     (flatLen : Nat) : Bool :=
   decide (specialistBits actionBits expr < flatBits actionBits flatLen)
+
+/-- Two-part unconditional Levin-MDL compression gate: returns `true` iff paying for
+    BOTH the full skill library `DL(lib)` AND the call-site expression `DL(expr | lib)`
+    is strictly shorter than spelling out `flatLen` primitive actions. -/
+def passesTwoPartMdlCompression {A : Type} (actionBits : Nat) (lib : SkillLibrary A)
+    (expr : SpecialistExpr A) (flatLen : Nat) : Bool :=
+  decide (totalMdlBits actionBits lib expr < flatBits actionBits flatLen)
 
 /-!
 ## 2. Monotone Library Invariance & Computable Compositional Synthesizer
@@ -273,7 +322,7 @@ private theorem findFirstSpecialist_none_of_all_false {S A : Type}
       (fun e he => hFalse e (List.mem_cons_of_mem c he))
 
 /-!
-## 3. Unbounded Procedural Curriculum World & Stage-to-Stage Escalation
+## 3. Unbounded Procedural Curriculum World, Stage-1 Universal BFS & Multi-Stage Composition
 -/
 
 /-- Deterministic procedural chain world of block width `d` and repetition stage `k`:
@@ -300,6 +349,186 @@ def curriculumChainWorld (d k : Nat) : DetProblem (Fin (k * d + 1)) (Fin d) wher
 /-- Canonical `d`-step primitive block solving Stage 1 (`curriculumChainWorld d 1`). -/
 def blockPlan (d : Nat) : List (Fin d) :=
   List.finRange d
+
+private theorem expandFrontierNode_append {S A : Type} (G : DetGraph S A)
+    (s : S) (revActs : List A) :
+    ∀ (l1 l2 : List A),
+      expandFrontierNode G s revActs (l1 ++ l2) =
+      expandFrontierNode G s revActs l1 ++ expandFrontierNode G s revActs l2
+  | [], _ => rfl
+  | a :: rest, l2 => by
+    simp only [List.cons_append, expandFrontierNode]
+    cases G.next s a with
+    | none => exact expandFrontierNode_append G s revActs rest l2
+    | some s' =>
+      simp only [List.cons_append]
+      exact congrArg ((s', a :: revActs) :: ·) (expandFrontierNode_append G s revActs rest l2)
+
+private theorem expandFrontierNode_nil_of_all_none {S A : Type} (G : DetGraph S A)
+    (s : S) (revActs : List A) :
+    ∀ (L : List A),
+      (∀ a ∈ L, G.next s a = none) →
+      expandFrontierNode G s revActs L = []
+  | [], _ => rfl
+  | a :: rest, hNone => by
+    have ha : G.next s a = none := hNone a List.mem_cons_self
+    simp only [expandFrontierNode, ha]
+    exact expandFrontierNode_nil_of_all_none G s revActs rest
+      (fun x hx => hNone x (List.mem_cons_of_mem a hx))
+
+private theorem mem_take_finRange_lt (d i : Nat) (a : Fin d)
+    (hMem : a ∈ (List.finRange d).take i) : a.val < i := by
+  rcases List.mem_iff_getElem.1 hMem with ⟨j, hj, hEq⟩
+  have hjTake : j < min i d := by
+    rw [List.length_take, List.length_finRange] at hj
+    exact hj
+  have hGet : ((List.finRange d).take i)[j] = (List.finRange d)[j]'(by rw [List.length_finRange]; omega) :=
+    List.getElem_take
+  rw [hGet] at hEq
+  have hVal : a.val = j := by
+    rw [← hEq]
+    simp
+  omega
+
+private theorem mem_drop_finRange_ge (d m : Nat) (a : Fin d)
+    (hMem : a ∈ (List.finRange d).drop m) : m ≤ a.val := by
+  rcases List.mem_iff_getElem.1 hMem with ⟨j, hj, hEq⟩
+  have hjDrop : m + j < d := by
+    rw [List.length_drop, List.length_finRange] at hj
+    omega
+  have hGet : ((List.finRange d).drop m)[j] = (List.finRange d)[m + j]'(by rw [List.length_finRange]; exact hjDrop) :=
+    List.getElem_drop
+  rw [hGet] at hEq
+  have hVal : a.val = m + j := by
+    rw [← hEq]
+    simp
+  omega
+
+private theorem expandFrontierNode_stage1_unique (d i : Nat) (hi : i < d)
+    (revActs : List (Fin d)) :
+    expandFrontierNode (curriculumChainGraph d 1)
+      ⟨i, by have : 1 * d = d := Nat.one_mul d; omega⟩ revActs (List.finRange d) =
+    [(⟨i + 1, by have : 1 * d = d := Nat.one_mul d; omega⟩, ⟨i, hi⟩ :: revActs)] := by
+  have hiLen : i < (List.finRange d).length := by
+    rw [List.length_finRange]
+    exact hi
+  have hSplit :
+      List.finRange d =
+      (List.finRange d).take i ++ ⟨i, hi⟩ :: (List.finRange d).drop (i + 1) := by
+    have hTakeDrop := (List.take_append_drop i (List.finRange d)).symm
+    have hDrop : (List.finRange d).drop i = ⟨i, hi⟩ :: (List.finRange d).drop (i + 1) := by
+      rw [List.drop_eq_getElem_cons hiLen]
+      congr 1
+      simp
+    rw [hDrop] at hTakeDrop
+    exact hTakeDrop
+  have hMod : i % d = i := Nat.mod_eq_of_lt hi
+  have h1 : 1 * d = d := Nat.one_mul d
+  have hTakeNone :
+      ∀ a ∈ (List.finRange d).take i,
+        (curriculumChainGraph d 1).next ⟨i, by omega⟩ a = none := by
+    intro a ha
+    have hLt : a.val < i := mem_take_finRange_lt d i a ha
+    unfold curriculumChainGraph
+    dsimp only
+    split
+    · split
+      · rename_i hEq
+        rw [hMod] at hEq
+        omega
+      · rfl
+    · rfl
+  have hDropNone :
+      ∀ a ∈ (List.finRange d).drop (i + 1),
+        (curriculumChainGraph d 1).next ⟨i, by omega⟩ a = none := by
+    intro a ha
+    have hGe : i + 1 ≤ a.val := mem_drop_finRange_ge d (i + 1) a ha
+    unfold curriculumChainGraph
+    dsimp only
+    split
+    · split
+      · rename_i hEq
+        rw [hMod] at hEq
+        omega
+      · rfl
+    · rfl
+  have hHit :
+      (curriculumChainGraph d 1).next ⟨i, by omega⟩ ⟨i, hi⟩ =
+        some ⟨i + 1, by omega⟩ := by
+    unfold curriculumChainGraph
+    dsimp only
+    split
+    · split
+      · rfl
+      · rename_i hNe
+        exact absurd hMod.symm hNe
+    · rename_i hNotLt
+      omega
+  rw [hSplit, expandFrontierNode_append,
+      expandFrontierNode_nil_of_all_none _ _ _ _ hTakeNone,
+      List.nil_append]
+  unfold expandFrontierNode
+  rw [hHit, expandFrontierNode_nil_of_all_none _ _ _ _ hDropNone]
+
+private theorem universalBfsLoop_stage1_step (d : Nat) :
+    ∀ (rem i : Nat) (hSum : i + rem = d),
+      universalBfsLoop (List.finRange d) (curriculumChainWorld d 1) (rem + 1)
+        [(⟨i, by have : 1 * d = d := Nat.one_mul d; omega⟩,
+          ((List.finRange d).take i).reverse)] =
+        some (blockPlan d)
+  | 0, i, hSum => by
+    have hi : i = d := by omega
+    have h1 : 1 * d = d := Nat.one_mul d
+    have hDes : (curriculumChainWorld d 1).desired ⟨i, by omega⟩ = true := by
+      unfold curriculumChainWorld
+      dsimp only
+      apply decide_eq_true
+      omega
+    unfold universalBfsLoop
+    simp only [hDes, ↓reduceIte, List.reverse_reverse]
+    congr 1
+    unfold blockPlan
+    rw [List.take_of_length_le]
+    rw [List.length_finRange]
+    omega
+  | rem + 1, i, hSum => by
+    have hi : i < d := by omega
+    have h1 : 1 * d = d := Nat.one_mul d
+    have hDes : (curriculumChainWorld d 1).desired ⟨i, by omega⟩ = false := by
+      unfold curriculumChainWorld
+      dsimp only
+      apply decide_eq_false
+      omega
+    unfold universalBfsLoop
+    simp only [hDes, Bool.false_eq_true, ↓reduceIte, List.nil_append]
+    change universalBfsLoop (List.finRange d) (curriculumChainWorld d 1) (rem + 1)
+      (expandFrontierNode (curriculumChainGraph d 1) ⟨i, by omega⟩
+        ((List.finRange d).take i).reverse (List.finRange d)) = some (blockPlan d)
+    rw [expandFrontierNode_stage1_unique d i hi]
+    have hTakeSucc :
+        ⟨i, hi⟩ :: ((List.finRange d).take i).reverse =
+        ((List.finRange d).take (i + 1)).reverse := by
+      have hiLen : i < (List.finRange d).length := by
+        rw [List.length_finRange]
+        exact hi
+      have hStep := List.take_succ_eq_append_getElem hiLen
+      have hGet : (List.finRange d)[i] = ⟨i, hi⟩ := by simp
+      rw [hGet] at hStep
+      rw [hStep, List.reverse_append]
+      rfl
+    rw [hTakeSucc]
+    exact universalBfsLoop_stage1_step d rem (i + 1) (by omega)
+
+/-- Stage 1 is genuinely discovered by the domain-agnostic `universalBfsSearch`
+    in exactly `d + 1` frontier pops for every `d : Nat`. -/
+private theorem universalBfsSearch_discovers_stage1 (d : Nat) :
+    universalBfsSearch (List.finRange d) (curriculumChainWorld d 1) (d + 1) =
+      some (blockPlan d) := by
+  unfold universalBfsSearch
+  change universalBfsLoop (List.finRange d) (curriculumChainWorld d 1) (d + 1)
+    [(⟨0, Nat.zero_lt_succ (1 * d)⟩, [])] = some (blockPlan d)
+  have h := universalBfsLoop_stage1_step d d 0 (Nat.zero_add d)
+  simpa only [List.take_zero, List.reverse_nil] using h
 
 private theorem execActions_append {S A : Type} (G : DetGraph S A) :
     ∀ (l1 l2 : List A) (s : S),
@@ -634,9 +863,190 @@ private theorem synthesize_discovers_repeat_stage (d k actionBits maxRepeat maxB
   rw [findFirstSpecialist_append_of_all_false _ _ _ _ _ _ hEarlierFalse]
   simp only [findFirstSpecialist, hTargetTrue, ↓reduceIte]
 
+private theorem multistage_seq_composition_stage3 (d actionBits maxRepeat : Nat) :
+    let lib1 : SkillLibrary (Fin d) := promoteSkill [] (blockPlan d)
+    let acts2 : List (Fin d) := (List.replicate 2 (blockPlan d)).flatten
+    let lib2 : SkillLibrary (Fin d) := promoteSkill lib1 acts2
+    let acts3 : List (Fin d) := (List.replicate 3 (blockPlan d)).flatten
+    let seqExpr : SpecialistExpr (Fin d) := .seq (.call 1) (.call 0)
+    evalSpecialist lib2 seqExpr = some acts3 ∧
+    isValidPlan (curriculumChainWorld d 3) acts3 = true ∧
+    detExecCost (curriculumChainWorld d 3).graph (curriculumChainWorld d 3).current acts3 = 3 * d ∧
+    seqExpr ∈ generateSpecialistCandidates (List.finRange d) lib2 maxRepeat ∧
+    (∀ maxBitsSeq : Nat, specialistBits actionBits seqExpr ≤ maxBitsSeq →
+      isValidSpecialistCandidate lib2 (curriculumChainWorld d 3) actionBits maxBitsSeq seqExpr = true) := by
+  dsimp only
+  let lib1 : SkillLibrary (Fin d) := promoteSkill [] (blockPlan d)
+  let acts2 : List (Fin d) := (List.replicate 2 (blockPlan d)).flatten
+  let lib2 : SkillLibrary (Fin d) := promoteSkill lib1 acts2
+  let acts3 : List (Fin d) := (List.replicate 3 (blockPlan d)).flatten
+  let seqExpr : SpecialistExpr (Fin d) := .seq (.call 1) (.call 0)
+  have hEval : evalSpecialist lib2 seqExpr = some acts3 := by
+    change some ((blockPlan d ++ (blockPlan d ++ [])) ++ blockPlan d) =
+      some (blockPlan d ++ (blockPlan d ++ (blockPlan d ++ [])))
+    simp only [List.append_nil, List.append_assoc]
+  have hStage3 := execActions_replicate_blockPlan d 3 3 0 (by simp)
+  have hExec3 :
+      execActions (curriculumChainWorld d 3).graph (curriculumChainWorld d 3).current acts3 =
+      some ⟨3 * d, Nat.lt_succ_self (3 * d)⟩ := by
+    dsimp only [curriculumChainWorld, acts3]
+    simpa only [Nat.zero_mul, Nat.zero_add] using hStage3.1
+  have hValid3 : isValidPlan (curriculumChainWorld d 3) acts3 = true := by
+    unfold isValidPlan
+    rw [hExec3]
+    exact decide_eq_true rfl
+  have hCost3 :
+      detExecCost (curriculumChainWorld d 3).graph (curriculumChainWorld d 3).current acts3 = 3 * d := by
+    dsimp only [curriculumChainWorld, acts3]
+    simpa only [Nat.zero_mul] using hStage3.2
+  have hMem : seqExpr ∈ generateSpecialistCandidates (List.finRange d) lib2 maxRepeat := by
+    unfold generateSpecialistCandidates
+    dsimp only
+    apply List.mem_append_right
+    have hLib2Len : lib2.length = 2 := rfl
+    rw [hLib2Len]
+    change SpecialistExpr.seq (.call 1) (.call 0) ∈
+      [SpecialistExpr.seq (.call 0) (.call 0), SpecialistExpr.seq (.call 0) (.call 1),
+       SpecialistExpr.seq (.call 1) (.call 0), SpecialistExpr.seq (.call 1) (.call 1)]
+    simp
+  refine ⟨hEval, hValid3, hCost3, hMem, ?_⟩
+  intro maxBitsSeq hBitsSeq
+  change (if specialistBits actionBits seqExpr ≤ maxBitsSeq then
+    match evalSpecialist lib2 seqExpr with
+    | none => false
+    | some acts => isValidPlan (curriculumChainWorld d 3) acts
+    else false) = true
+  split
+  · rw [hEval]
+    exact hValid3
+  · rename_i hNot
+    exact absurd hBitsSeq hNot
+
 /-!
-## 4. Exact Levin-MDL Bit-Width Bounds & Exponential Separation
+## 4. Prefix-Free Elias-Gamma Bounds, Two-Part MDL & Bridged Candidate-Pool Scaling
 -/
+
+private theorem two_mul_le_two_pow (m : Nat) : 2 * m ≤ 2 ^ m := by
+  induction m with
+  | zero => decide
+  | succ r ih =>
+    cases r with
+    | zero => decide
+    | succ r' =>
+      have hTwoLe : 2 ≤ 2 ^ (r' + 1) := by
+        rw [Nat.pow_succ]
+        have hPos : 1 ≤ 2 ^ r' := Nat.one_le_pow r' 2 (by decide)
+        omega
+      rw [Nat.pow_succ]
+      omega
+
+private theorem eliasGammaBits_le_add_two (n : Nat) : eliasGammaBits n ≤ n + 2 := by
+  unfold eliasGammaBits
+  have hPowLe : 2 ^ Nat.log2 (n + 1) ≤ n + 1 := Nat.log2_self_le (Nat.succ_ne_zero n)
+  have hMulLe : 2 * Nat.log2 (n + 1) ≤ 2 ^ Nat.log2 (n + 1) := two_mul_le_two_pow (Nat.log2 (n + 1))
+  omega
+
+private theorem repeat_call_beats_flat_conditional_mdl (d k actionBits : Nat)
+    (hd : 2 ≤ d) (hk : 2 ≤ k) (hAct : 1 ≤ actionBits) :
+    specialistBits (A := Fin d) actionBits (.repeatN k (.call 0)) <
+      flatBits actionBits (k * d) := by
+  have hCall : specialistBits (A := Fin d) actionBits (.call 0) = 3 := rfl
+  unfold specialistBits flatBits
+  have hGamma : eliasGammaBits k ≤ k + 2 := eliasGammaBits_le_add_two k
+  have hFlat : 6 * k ≤ (k * d) * (2 + actionBits) := by
+    have h1 : k * 2 ≤ k * d := Nat.mul_le_mul_left k hd
+    have h2 : (k * 2) * 3 ≤ (k * d) * (2 + actionBits) :=
+      Nat.mul_le_mul h1 (by omega)
+    omega
+  omega
+
+private theorem repeat_call_beats_flat_twopart_mdl (d k actionBits : Nat)
+    (hd : 2 ≤ d) (hk : 3 ≤ k) (hAct : 2 ≤ actionBits) :
+    totalMdlBits actionBits (promoteSkill [] (blockPlan d)) (.repeatN k (.call 0)) <
+      flatBits actionBits (k * d) := by
+  have hLibBits :
+      libraryBits actionBits (promoteSkill [] (blockPlan d)) =
+      2 + (eliasGammaBits d + d * (2 + actionBits)) := by
+    unfold libraryBits promoteSkill libraryEntryBits flatBits blockPlan
+    simp [List.length_finRange]
+  have hExprBits :
+      specialistBits (A := Fin d) actionBits (.repeatN k (.call 0)) =
+      5 + eliasGammaBits k := by
+    have hCall : specialistBits (A := Fin d) actionBits (.call 0) = 3 := rfl
+    unfold specialistBits
+    omega
+  unfold totalMdlBits flatBits
+  rw [hLibBits, hExprBits]
+  have hGk : eliasGammaBits k ≤ k + 2 := eliasGammaBits_le_add_two k
+  obtain ⟨m, rfl⟩ := Nat.exists_eq_add_of_le' hk
+  have hSplit : ((m + 3) * d) * (2 + actionBits) =
+      d * (2 + actionBits) + ((m + 2) * d) * (2 + actionBits) := by
+    have hMul : (m + 3) * d = d + (m + 2) * d := by
+      have h1 : m + 3 = (m + 2) + 1 := by omega
+      rw [h1, Nat.succ_mul]
+      omega
+    rw [hMul, Nat.add_mul]
+  rw [hSplit]
+  have hTail : 4 * ((m + 2) * d) ≤ ((m + 2) * d) * (2 + actionBits) := by
+    have h1 := Nat.mul_le_mul_left ((m + 2) * d) (by omega : 4 ≤ 2 + actionBits)
+    omega
+  by_cases hd2 : d = 2
+  · subst hd2
+    have hG2 : eliasGammaBits 2 = 3 := rfl
+    have hMul2 : (m + 2) * 2 = 2 * m + 4 := by omega
+    omega
+  · have hd3 : 3 ≤ d := by omega
+    have hGd : eliasGammaBits d ≤ d + 2 := eliasGammaBits_le_add_two d
+    obtain ⟨r, rfl⟩ := Nat.exists_eq_add_of_le' hd3
+    have hProd : 3 * m + 2 * r + 6 ≤ (m + 2) * (r + 3) := by
+      have hExp : (m + 2) * (r + 3) = m * r + 3 * m + 2 * r + 6 := by
+        rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]
+        omega
+      omega
+    omega
+
+private theorem generateSpecialistCandidates_lib1_length (d k : Nat) :
+    (generateSpecialistCandidates (List.finRange d) (promoteSkill [] (blockPlan d)) k).length =
+      d + k + 2 := by
+  let lib1 : SkillLibrary (Fin d) := promoteSkill [] (blockPlan d)
+  have hLibLen : lib1.length = 1 := rfl
+  have hRepeatLen :
+      (((List.range k).map (· + 1)).flatMap
+        (fun r => (List.range lib1.length).map
+          (fun idx => (SpecialistExpr.repeatN r (.call idx) : SpecialistExpr (Fin d))))).length = k := by
+    have hAux : ∀ (L : List Nat),
+        (L.flatMap (fun r => (List.range lib1.length).map
+          (fun idx => (SpecialistExpr.repeatN r (.call idx) : SpecialistExpr (Fin d))))).length =
+        L.length := by
+      intro L
+      induction L with
+      | nil => rfl
+      | cons x xs ih =>
+        rw [List.flatMap_cons, List.length_append, ih, hLibLen]
+        simp only [List.range_one, List.map_cons, List.map_nil, List.length_cons, List.length_nil]
+        omega
+    rw [hAux, List.length_map, List.length_range]
+  have hSeqLen :
+      ((List.range lib1.length).flatMap
+        (fun i => (List.range lib1.length).map
+          (fun j => (SpecialistExpr.seq (.call i) (.call j) : SpecialistExpr (Fin d))))).length = 1 := by
+    rw [hLibLen]
+    rfl
+  unfold generateSpecialistCandidates
+  change ((List.range lib1.length).map (SpecialistExpr.call (A := Fin d)) ++
+      (List.finRange d).map SpecialistExpr.atom ++
+      ((List.range k).map (· + 1)).flatMap
+        (fun r => (List.range lib1.length).map
+          (fun idx => (SpecialistExpr.repeatN r (.call idx) : SpecialistExpr (Fin d)))) ++
+      (List.range lib1.length).flatMap
+        (fun i => (List.range lib1.length).map
+          (fun j => (SpecialistExpr.seq (.call i) (.call j) : SpecialistExpr (Fin d))))).length =
+    d + k + 2
+  rw [List.length_append, List.length_append, List.length_append,
+      hRepeatLen, hSeqLen,
+      List.length_map, List.length_range, hLibLen,
+      List.length_map, List.length_finRange]
+  omega
 
 private theorem lt_two_pow (n : Nat) : n < 2 ^ n := by
   induction n with
@@ -645,32 +1055,6 @@ private theorem lt_two_pow (n : Nat) : n < 2 ^ n := by
     rw [Nat.pow_succ]
     omega
 
-private theorem natBitWidth_succ_le (k : Nat) (hk : 1 ≤ k) :
-    natBitWidth (k + 1) ≤ k := by
-  unfold natBitWidth
-  have hNot : ¬ k + 1 ≤ 1 := by omega
-  simp only [hNot, ↓reduceIte]
-  have hSub : k + 1 - 1 = k := by omega
-  rw [hSub]
-  have hNe : k ≠ 0 := by omega
-  have hPowLe : 2 ^ Nat.log2 k ≤ k := Nat.log2_self_le hNe
-  have hLt : Nat.log2 k < 2 ^ Nat.log2 k := lt_two_pow (Nat.log2 k)
-  omega
-
-private theorem repeat_call_beats_flat_mdl (d k actionBits : Nat)
-    (hd : 2 ≤ d) (hk : 2 ≤ k) :
-    specialistBits (A := Fin d) actionBits (.repeatN k (.call 0)) <
-      flatBits actionBits (k * d) := by
-  have hCall : specialistBits (A := Fin d) actionBits (.call 0) = 3 := rfl
-  unfold specialistBits flatBits
-  have hWk : natBitWidth (k + 1) ≤ k := natBitWidth_succ_le k (by omega)
-  have hFlat : 4 * k ≤ (k * d) * (2 + actionBits) := by
-    have h1 : k * 2 ≤ k * d := Nat.mul_le_mul_left k hd
-    have h2 : (k * 2) * 2 ≤ (k * d) * (2 + actionBits) :=
-      Nat.mul_le_mul h1 (by omega)
-    omega
-  omega
-
 private theorem two_pow_le_two_pow {a b : Nat} (h : a ≤ b) : 2 ^ a ≤ 2 ^ b := by
   have hDiff : a + (b - a) = b := Nat.add_sub_of_le h
   rw [← hDiff, Nat.pow_add]
@@ -678,61 +1062,30 @@ private theorem two_pow_le_two_pow {a b : Nat} (h : a ≤ b) : 2 ^ a ≤ 2 ^ b :
   have hMul := Nat.mul_le_mul_left (2 ^ a) hPos
   simpa using hMul
 
-private theorem two_pow_lt_two_pow {a b : Nat} (h : a < b) : 2 ^ a < 2 ^ b := by
-  have hLe := two_pow_le_two_pow (a := a + 1) (b := b) h
-  have hStep : 2 ^ a < 2 ^ (a + 1) := by
-    rw [Nat.pow_succ]
-    have hPos : 1 ≤ 2 ^ a := Nat.one_le_pow a 2 (by decide)
+private theorem staged_pool_lt_openloop_flat (d k : Nat) (hd : 2 ≤ d) (hk : 2 ≤ k) :
+    d ^ d + (d + k + 2) < d ^ (k * d) := by
+  have hPow2 : 2 ^ d ≤ d ^ d := Nat.pow_le_pow_left hd d
+  have hDLt : d < d ^ d := Nat.lt_of_lt_of_le (lt_two_pow d) hPow2
+  have h4Le : 4 ≤ d ^ d := by
+    have h4 : 2 ^ 2 ≤ 2 ^ d := two_pow_le_two_pow hd
     omega
-  exact Nat.lt_of_lt_of_le hStep hLe
-
-private theorem mul_two_pow_lt_two_pow_mul (k d : Nat) (hk : 2 ≤ k) (hd : 2 ≤ d) :
-    k * 2 ^ d < 2 ^ (k * d) := by
   induction k with
   | zero => omega
   | succ m ih =>
     by_cases hm : m < 2
     · have hmEq : m = 1 := by omega
       subst hmEq
-      have hLhs : (1 + 1) * 2 ^ d = 2 ^ (d + 1) := by
-        rw [Nat.pow_succ, Nat.mul_comm]
-      rw [hLhs]
-      apply two_pow_lt_two_pow
-      have hMul : (1 + 1) * d = d + d := by omega
+      have hTwoD : (1 + 1) * d = d + d := by omega
+      rw [hTwoD, Nat.pow_add]
+      have hFourMul : 4 * d ^ d ≤ d ^ d * d ^ d := Nat.mul_le_mul_right (d ^ d) h4Le
       omega
     · have hIh := ih (by omega)
-      have hTwoLe : 2 ≤ 2 ^ d := by
-        have h4 : 2 ^ 2 ≤ 2 ^ d := two_pow_le_two_pow hd
-        omega
-      have hStep1 : (m + 1) * 2 ^ d ≤ 2 * (m * 2 ^ d) := by
-        rw [Nat.succ_mul]
-        have hOne : 1 * 2 ^ d ≤ m * 2 ^ d := Nat.mul_le_mul_right (2 ^ d) (by omega)
-        omega
-      have hStep2 : 2 * (m * 2 ^ d) < 2 * 2 ^ (m * d) := by omega
-      have hStep3 : 2 * 2 ^ (m * d) ≤ 2 ^ d * 2 ^ (m * d) :=
-        Nat.mul_le_mul_right (2 ^ (m * d)) hTwoLe
-      have hRhs : 2 ^ d * 2 ^ (m * d) = 2 ^ ((m + 1) * d) := by
+      have hPos : 1 ≤ d ^ (m * d) := Nat.one_le_pow (m * d) d (by omega)
+      have hMul : 2 * d ^ (m * d) ≤ d ^ d * d ^ (m * d) :=
+        Nat.mul_le_mul_right (d ^ (m * d)) (by omega)
+      have hRhs : d ^ d * d ^ (m * d) = d ^ ((m + 1) * d) := by
         rw [Nat.mul_comm, ← Nat.pow_add, Nat.succ_mul]
       omega
-
-private theorem curriculum_candidates_lt_flat_exp (k d : Nat) (hk : 2 ≤ k) (hd : 2 ≤ d) :
-    2 ^ d + k < 2 ^ (k * d) := by
-  have hExp := mul_two_pow_lt_two_pow_mul k d hk hd
-  have hPowGe2 : 2 ≤ 2 ^ d := by
-    have h4 : 2 ^ 2 ≤ 2 ^ d := two_pow_le_two_pow hd
-    omega
-  have hSumLe : 2 ^ d + k ≤ k * 2 ^ d := by
-    have hKmul : k * 2 ^ d = 2 ^ d + (k - 1) * 2 ^ d := by
-      cases k with
-      | zero => omega
-      | succ m =>
-        simp only [Nat.succ_mul, Nat.add_sub_cancel]
-        omega
-    have hKLe : k ≤ (k - 1) * 2 ^ d := by
-      have h2 : (k - 1) * 2 ≤ (k - 1) * 2 ^ d := Nat.mul_le_mul_left (k - 1) hPowGe2
-      omega
-    omega
-  exact Nat.lt_of_le_of_lt hSumLe hExp
 
 /-!
 ## 5. Headline Theorem (`Link.recursive_self_specialization_curriculum_scaling`)
@@ -744,22 +1097,36 @@ private theorem curriculum_candidates_lt_flat_exp (k d : Nat) (hk : 2 ≤ k) (hd
          and evaluates against `lib` to a verified `isValidPlan P acts = true` plan.
        - Promoting any new skill via `promoteSkill lib newPlan` preserves `evalSpecialist`
          for every already-valid specialist expression.
-    2. *Unbounded Compositional Curriculum Escalation & Exact Levin-MDL Compression*:
+    2. *Unbounded Compositional Curriculum Escalation, Stage-1 Universal BFS, True Two-Part
+       Levin-MDL Compression, & Multi-Stage `.seq` Composition*:
        For every block width `d ≥ 2`, stage repetition `k ≥ 2`, `actionBits : Nat`,
        `maxRepeat ≥ k`, and `maxBits` accommodating `.repeatN k (.call 0)`:
-       - `blockPlan d` solves Stage 1 (`curriculumChainWorld d 1`) at exact cost `d`.
+       - Both Stage 1 (`curriculumChainWorld d 1`) and Stage `k` (`curriculumChainWorld d k`)
+         have non-trivial problem gaps (`desired current = false`).
+       - Stage 1 is genuinely discovered by the domain-agnostic universal solver:
+         `universalBfsSearch (List.finRange d) stage1 (d + 1) = some (blockPlan d)`,
+         with `isValidPlan = true` and exact `detExecCost = d`.
        - After promoting `blockPlan d` into `lib1 := promoteSkill [] (blockPlan d)`,
          `.repeatN k (.call 0)` evaluates to `(List.replicate k (blockPlan d)).flatten`,
-         solves `curriculumChainWorld d k` at exact cost `k * d`, is genuinely discovered by
-         `synthesizeComposedSpecialist`, and satisfies strict exact Levin-MDL compression
-         `specialistBits actionBits expr < flatBits actionBits (k * d)` and
-         `passesMdlCompression actionBits expr (k * d) = true`.
-    3. *Exponential Flat-Synthesis Wall vs. Compositional Curriculum Scaling*:
-       For every `k ≥ 2` and `d ≥ 2`, `2 ^ d + k < 2 ^ (k * d)`.
-    4. *Fail-Closed Out-of-Bounds Call, Anti-Bloat MDL, & Unsolvable Negative Controls*:
+         solves `curriculumChainWorld d k` at exact cost `k * d`, and is genuinely
+         discovered by `synthesizeComposedSpecialist`.
+       - Strict conditional call-site compression (`DL(expr | lib1) < flatBits`) holds
+         for all `actionBits ≥ 1`, AND strict two-part unconditional Levin-MDL compression
+         (`DL(lib1) + DL(expr | lib1) < flatBits`) holds for all `k ≥ 3` and `actionBits ≥ 2`.
+       - Promoting Stage 2's plan into `lib2 := promoteSkill lib1 acts2` enables multi-stage
+         `.seq (.call 1) (.call 0)` composition inside `generateSpecialistCandidates` to
+         solve `curriculumChainWorld d 3` at exact cost `3 * d`.
+    3. *Bridged Candidate-Pool Scaling vs. Open-Loop Flat Action-Sequence Space*:
+       For every `d ≥ 2` and `k ≥ 2`, `(generateSpecialistCandidates (List.finRange d) lib1 k).length = d + k + 2`
+       and `d ^ d + (generateSpecialistCandidates (List.finRange d) lib1 k).length < d ^ (k * d)`.
+    4. *Fail-Closed Out-of-Bounds Call, Universal Two-Part Anti-Bloat, Conditional Anti-Bloat,
+       & Unsolvable Negative Controls*:
        - Every out-of-bounds call (`idx ≥ lib.length`) evaluates to `none`.
-       - The trivial 1-step wrapper `.repeatN 1 (.call 0)` has `specialistBits 2 = 6 ≥ 4 = flatBits 2 1`,
-         so `passesMdlCompression 2 (.repeatN 1 (.call 0)) 1 = false`.
+       - For EVERY `d ≥ 1` and EVERY `actionBits : Nat`, the redundant `1×` wrapper
+         `.repeatN 1 (.call 0)` strictly exceeds `flatBits actionBits d` under two-part
+         MDL (`passesTwoPartMdlCompression = false`).
+       - At `flatLen = 1, actionBits = 2`, `.repeatN 1 (.call 0)` has `specialistBits 2 = 8 > 4 = flatBits 2 1`,
+         so conditional `passesMdlCompression 2 (.repeatN 1 (.call 0)) 1 = false`.
        - On any unsolvable dead-end problem (`desired := fun _ => false`),
          `synthesizeComposedSpecialist` returns `none` for every action list, library, and budget. -/
 theorem recursive_self_specialization_curriculum_scaling :
@@ -778,8 +1145,15 @@ theorem recursive_self_specialization_curriculum_scaling :
       let stageK := curriculumChainWorld d k
       let lib1 : SkillLibrary (Fin d) := promoteSkill [] (blockPlan d)
       let expr : SpecialistExpr (Fin d) := .repeatN k (.call 0)
+      let acts2 : List (Fin d) := (List.replicate 2 (blockPlan d)).flatten
+      let acts3 : List (Fin d) := (List.replicate 3 (blockPlan d)).flatten
       let actsK : List (Fin d) := (List.replicate k (blockPlan d)).flatten
+      let lib2 : SkillLibrary (Fin d) := promoteSkill lib1 acts2
+      let seqExpr : SpecialistExpr (Fin d) := .seq (.call 1) (.call 0)
       specialistBits actionBits expr ≤ maxBits →
+      stage1.desired stage1.current = false ∧
+      stageK.desired stageK.current = false ∧
+      universalBfsSearch (List.finRange d) stage1 (d + 1) = some (blockPlan d) ∧
       isValidPlan stage1 (blockPlan d) = true ∧
       detExecCost stage1.graph stage1.current (blockPlan d) = d ∧
       evalSpecialist lib1 expr = some actsK ∧
@@ -787,20 +1161,37 @@ theorem recursive_self_specialization_curriculum_scaling :
       detExecCost stageK.graph stageK.current actsK = k * d ∧
       (∀ actions : List (Fin d),
         synthesizeComposedSpecialist actions lib1 stageK actionBits maxRepeat maxBits = some expr) ∧
-      specialistBits actionBits expr < flatBits actionBits (k * d) ∧
-      passesMdlCompression actionBits expr (k * d) = true) ∧
-    (∀ k d : Nat, 2 ≤ k → 2 ≤ d → 2 ^ d + k < 2 ^ (k * d)) ∧
+      (1 ≤ actionBits →
+        specialistBits actionBits expr < flatBits actionBits (k * d) ∧
+        passesMdlCompression actionBits expr (k * d) = true) ∧
+      (3 ≤ k → 2 ≤ actionBits →
+        totalMdlBits actionBits lib1 expr < flatBits actionBits (k * d) ∧
+        passesTwoPartMdlCompression actionBits lib1 expr (k * d) = true) ∧
+      (evalSpecialist lib2 seqExpr = some acts3 ∧
+       isValidPlan (curriculumChainWorld d 3) acts3 = true ∧
+       detExecCost (curriculumChainWorld d 3).graph (curriculumChainWorld d 3).current acts3 = 3 * d ∧
+       seqExpr ∈ generateSpecialistCandidates (List.finRange d) lib2 maxRepeat ∧
+       (∀ maxBitsSeq : Nat, specialistBits actionBits seqExpr ≤ maxBitsSeq →
+         isValidSpecialistCandidate lib2 (curriculumChainWorld d 3) actionBits maxBitsSeq seqExpr = true))) ∧
+    (∀ d k : Nat, 2 ≤ d → 2 ≤ k →
+      let lib1 : SkillLibrary (Fin d) := promoteSkill [] (blockPlan d)
+      (generateSpecialistCandidates (List.finRange d) lib1 k).length = d + k + 2 ∧
+      d ^ d + (generateSpecialistCandidates (List.finRange d) lib1 k).length < d ^ (k * d)) ∧
     ((∀ {A : Type} (lib : SkillLibrary A) (idx : Nat),
         lib.length ≤ idx → evalSpecialist lib (.call idx) = none) ∧
+     (∀ (d actionBits : Nat), 1 ≤ d →
+        let lib1 : SkillLibrary (Fin d) := promoteSkill [] (blockPlan d)
+        flatBits actionBits d < totalMdlBits actionBits lib1 (.repeatN 1 (.call 0)) ∧
+        passesTwoPartMdlCompression actionBits lib1 (.repeatN 1 (.call 0)) d = false) ∧
      (∀ {A : Type},
-        specialistBits (A := A) 2 (.repeatN 1 (.call 0)) = 6 ∧
+        specialistBits (A := A) 2 (.repeatN 1 (.call 0)) = 8 ∧
         flatBits 2 1 = 4 ∧
         passesMdlCompression (A := A) 2 (.repeatN 1 (.call 0)) 1 = false) ∧
      (∀ {S A : Type} (G : DetGraph S A) (s0 : S) (actions : List A)
         (lib : SkillLibrary A) (actionBits maxRepeat maxBits : Nat),
         synthesizeComposedSpecialist actions lib ⟨G, s0, fun _ => false⟩
           actionBits maxRepeat maxBits = none)) := by
-  refine ⟨⟨?_, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_⟩⟩
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩⟩
   · intro S A actions lib P actionBits maxRepeat maxBits expr hSynth
     exact findFirstSpecialist_sound lib P actionBits maxBits _ expr hSynth
   · intro A lib newPlan expr out hEval
@@ -808,6 +1199,19 @@ theorem recursive_self_specialization_curriculum_scaling :
   · intro d k actionBits maxRepeat maxBits hd hk hRep
     dsimp only
     intro hBits
+    have hGap1 : (curriculumChainWorld d 1).desired (curriculumChainWorld d 1).current = false := by
+      unfold curriculumChainWorld
+      dsimp only
+      apply decide_eq_false
+      have h1 : 1 * d = d := Nat.one_mul d
+      omega
+    have hGapK : (curriculumChainWorld d k).desired (curriculumChainWorld d k).current = false := by
+      unfold curriculumChainWorld
+      dsimp only
+      apply decide_eq_false
+      have hMul : 2 * d ≤ k * d := Nat.mul_le_mul_right d hk
+      omega
+    have hBfs1 := universalBfsSearch_discovers_stage1 d
     have hStage1 := execActions_blockPlan d 1 0 (by simp)
     have hStage1Exec :
         execActions (curriculumChainWorld d 1).graph (curriculumChainWorld d 1).current (blockPlan d) =
@@ -839,14 +1243,41 @@ theorem recursive_self_specialization_curriculum_scaling :
           ((List.replicate k (blockPlan d)).flatten) = k * d := by
       dsimp only [curriculumChainWorld]
       simpa only [Nat.zero_mul] using hStageK.2
-    have hMdl := repeat_call_beats_flat_mdl d k actionBits hd hk
-    refine ⟨hStage1Valid, hStage1Cost, rfl, hStageKValid, hStageKCost, ?_, hMdl, decide_eq_true hMdl⟩
-    intro actions
-    exact synthesize_discovers_repeat_stage d k actionBits maxRepeat maxBits hd hk hRep hBits actions
-  · intro k d hk hd
-    exact curriculum_candidates_lt_flat_exp k d hk hd
+    refine ⟨hGap1, hGapK, hBfs1, hStage1Valid, hStage1Cost, rfl, hStageKValid, hStageKCost,
+      ?_, ?_, ?_, ?_⟩
+    · intro actions
+      exact synthesize_discovers_repeat_stage d k actionBits maxRepeat maxBits hd hk hRep hBits actions
+    · intro hAct1
+      have hCond := repeat_call_beats_flat_conditional_mdl d k actionBits hd hk hAct1
+      exact ⟨hCond, decide_eq_true hCond⟩
+    · intro hk3 hAct2
+      have hTwo := repeat_call_beats_flat_twopart_mdl d k actionBits hd hk3 hAct2
+      exact ⟨hTwo, decide_eq_true hTwo⟩
+    · exact multistage_seq_composition_stage3 d actionBits maxRepeat
+  · intro d k hd hk
+    dsimp only
+    have hLen := generateSpecialistCandidates_lib1_length d k
+    refine ⟨hLen, ?_⟩
+    rw [hLen]
+    exact staged_pool_lt_openloop_flat d k hd hk
   · intro A lib idx hGe
     exact list_getElem?_none_of_ge lib idx hGe
+  · intro d actionBits _
+    dsimp only
+    have hLibBits :
+        libraryBits actionBits (promoteSkill [] (blockPlan d)) =
+        2 + (eliasGammaBits d + flatBits actionBits d) := by
+      unfold libraryBits promoteSkill libraryEntryBits blockPlan
+      simp [List.length_finRange]
+    have hExprBits :
+        specialistBits (A := Fin d) actionBits (.repeatN 1 (.call 0)) = 8 := rfl
+    have hLt :
+        flatBits actionBits d <
+          totalMdlBits actionBits (promoteSkill [] (blockPlan d)) (.repeatN 1 (.call 0)) := by
+      unfold totalMdlBits
+      rw [hLibBits, hExprBits]
+      omega
+    exact ⟨hLt, decide_eq_false (Nat.not_lt_of_gt hLt)⟩
   · intro A
     exact ⟨rfl, rfl, rfl⟩
   · intro S A G s0 actions lib actionBits maxRepeat maxBits

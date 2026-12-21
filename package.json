@@ -68,6 +68,10 @@
       "types": "./host/code/base/universal-solver.d.ts",
       "import": "./host/code/base/universal-solver.js"
     },
+    "./recursive-self-specialization": {
+      "types": "./host/code/base/recursive-self-specialization.d.ts",
+      "import": "./host/code/base/recursive-self-specialization.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -182,6 +186,7 @@
     "demo:intelligence": "tsx --no-warnings=ExperimentalWarning task/demo-adaptive-intelligence.ts",
     "demo:autonomous": "tsx --no-warnings=ExperimentalWarning task/demo-autonomous-intelligence.ts",
     "demo:frontiers": "tsx --no-warnings=ExperimentalWarning task/demo-open-frontiers.ts",
+    "demo:scaling-lab": "tsx --no-warnings=ExperimentalWarning task/demo-self-specialization-lab.ts",
     "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",

@@ -1915,7 +1915,7 @@
     return {
       scale: 6,
       scaleShortTitle: "Scale 6 · Self-Specialize",
-      headerTitle: "Scale 6 · Meta Self-Specialization · Synthesis, MDL & Shift Eviction",
+      headerTitle: "Scale 6 · Meta Self-Specialization · Synthesis and Shift Eviction",
       headerAccent: statusColor,
       reductionFormula: "S = solver ASTs · Verifier(legal & optimal) · DL ≤ B_dl = 12b · LRU",
       statusText: statusText,
@@ -1949,7 +1949,7 @@
           label: "Exact Integer Metrics",
           value: shiftEvicted ? "evicted = 1 · fallback cost = 4" : ("gen0 = 4 exp -> gen2 = " + (cachedHit ? "0" : "4") + " exp · DL = 6b"),
           tone: shiftEvicted ? "rose" : (cachedHit ? "emerald" : ""),
-          sub: "Compositional repeat(k, call(0)) scales ladder 4 -> 8 -> 16 steps"
+          sub: "Call-site DL (+19b lib): 10b/12b/14b vs 48b/96b/192b"
         },
         {
           label: selectedCand ? "Inspected AST · " + selectedCand.name : "Safety & Eviction Invariant",
@@ -3646,21 +3646,21 @@
     out.push('<rect x="42" y="532" width="346" height="194" rx="4" fill="' + (model.promoted ? "#1e1b4b" : "#18181b") + '" stroke="' + (model.promoted ? "#8b5cf6" : "#3f3f46") + '" stroke-width="1.5"/>');
     out.push('<text x="56" y="556" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="10.5" font-weight="700">COMPOSITIONAL CURRICULUM AST</text>');
     out.push('<text x="56" y="582" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="13.5" font-weight="700">repeat(k, call(0))</text>');
-    out.push('<text x="56" y="604" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="11">Compresses unbounded chain depths in constant AST size:</text>');
+    out.push('<text x="56" y="604" fill="#a1a1aa" font-family="' + FONT_SANS + '" font-size="10.5">Compresses unbounded horizons in O(log k) prefix-free bits:</text>');
 
     const ladder = [
-      { k: "k = 4",  steps: "4 steps",  dl: "6b" },
-      { k: "k = 8",  steps: "8 steps",  dl: "6b" },
-      { k: "k = 16", steps: "16 steps", dl: "6b" }
+      { k: "k = 4",  steps: "12 steps", dl: "10b vs 48b" },
+      { k: "k = 8",  steps: "24 steps", dl: "12b vs 96b" },
+      { k: "k = 16", steps: "48 steps", dl: "14b vs 192b" }
     ];
     for (let i = 0; i < ladder.length; i++) {
       const lx = 56 + i * 108;
       out.push('<rect x="' + lx + '" y="622" width="100" height="58" rx="3" fill="#111114" stroke="' + (model.promoted ? "#8b5cf6" : "#27272a") + '" stroke-width="1"/>');
       out.push('<text x="' + (lx + 50) + '" y="642" text-anchor="middle" fill="#c4b5fd" font-family="' + FONT_MONO + '" font-size="11" font-weight="700">' + ladder[i].k + '</text>');
       out.push('<text x="' + (lx + 50) + '" y="658" text-anchor="middle" fill="#f4f4f5" font-family="' + FONT_MONO + '" font-size="10">' + ladder[i].steps + '</text>');
-      out.push('<text x="' + (lx + 50) + '" y="672" text-anchor="middle" fill="#34d399" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">DL ' + ladder[i].dl + '</text>');
+      out.push('<text x="' + (lx + 50) + '" y="672" text-anchor="middle" fill="#34d399" font-family="' + FONT_MONO + '" font-size="9.5" font-weight="700">' + ladder[i].dl + '</text>');
     }
-    out.push('<text x="56" y="708" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="10">4 → 8 → 16 ladder stays well under B_dl = 12b</text>');
+    out.push('<text x="56" y="708" fill="#a78bfa" font-family="' + FONT_MONO + '" font-size="10">Call-site DL (+19b lib) vs O(k*d) flat bits</text>');
 
     // ---- CENTER COLUMN: SEALED VERIFIER, LEVIN-MDL GATE, BOUNDED LRU CACHE ----
     out.push('<rect x="424" y="96" width="336" height="648" rx="4" fill="#111114"/>');
@@ -3753,7 +3753,7 @@
         title: "Gen 2 · Cached Dispatch",
         metric: "0 expansions · cost 4",
         line1: "Instant verified replay from LRU cache.",
-        line2: "Zero search expansions, exact optimality.",
+        line2: "Zero search expansions, live step-by-step verification.",
         accent: "#10b981", bg: "#064e3b"
       }
     ];

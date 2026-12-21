@@ -1,15 +1,22 @@
 /**
  * Live Scaling Benchmark Demo: Recursive Self-Specialization Scaling Lab (Link Theory)
  *
- * Pure-discrete demonstration of genuine bottom-up compositional specialist synthesis:
+ * Pure-discrete demonstration of genuine bottom-up compositional specialist synthesis
+ * with true prefix-free Elias-gamma coding and explicit Two-Part Unconditional MDL
+ * (`DL(lib) + DL(expr | lib)`):
  * 1. Unbounded procedural block curriculum ladder (`d = 3`, `k = 1, 2, 4, 8, 16, 32`) showing
- *    constant `0` object-level graph search expansions after Stage 1 promotion and unbounded
- *    Levin-MDL bit savings (`flatBits = O(d*k)` vs `compressedBits = O(log k)`).
+ *    Stage 1 upfront library investment (`22b > 12b`), constant `0` object-level graph search
+ *    expansions for `k >= 2` (using `O(metaCandidates * horizon)` live legality/goal rollouts),
+ *    and unbounded two-part unconditional MDL savings (`flat = O(d*k)` vs `2-part = O(d + log k)`).
  * 2. Two-skill autonomous composition (`seq(repeat(3, call(0)), repeat(2, call(1)))` and
  *    `seq(repeat(5, call(0)), repeat(4, call(1)))`) without hand-supplied candidate lists.
  * 3. Live world-shift resilience: cached specialist fails live verification -> automatic
  *    stale eviction -> periodic block re-synthesis -> zero-expansion generalization in the
  *    shifted regime.
+ *
+ * Scope note: `Obj Exp = 0` performs `O(Meta Chk * Horizon)` live plan rollouts (`verifyPlanOnProblem`),
+ * certifying admissibility, viability, and goal satisfaction (and global optimality when a reference
+ * `certifiedOptimalCost` is supplied).
  *
  * Zero floating-point numbers, zero `Math.*`, zero PRNGs, zero wall-clock calls.
  */
@@ -28,21 +35,27 @@ function padLeft(text: string, width: number): string {
   return text.length >= width ? text : ' '.repeat(width - text.length) + text
 }
 
-console.log('============================================================================================================')
-console.log('LINK THEORY: RECURSIVE SELF-SPECIALIZATION SCALING LAB (PURE DISCRETE LEVIN-MDL)')
-console.log('============================================================================================================')
+function formatSignedBits(value: bigint): string {
+  return value >= 0n ? `+${value.toString()}b` : `${value.toString()}b`
+}
 
-console.log('\n[1] Unbounded Procedural Block Curriculum Ladder (blockDepth = 3, with irreversible traps)')
+console.log('====================================================================================================================')
+console.log('LINK THEORY: RECURSIVE SELF-SPECIALIZATION SCALING LAB (ELIAS-GAMMA TWO-PART UNCONDITIONAL MDL)')
+console.log('Note: Obj Exp = 0 runs O(Meta Chk * Horizon) live legality/goal rollouts (verifyPlanOnProblem).')
+console.log('====================================================================================================================')
+
+console.log('\n[1] Unbounded Procedural Block Curriculum Ladder (blockDepth = 3, with irreversible traps, oracle-free)')
 const header = [
   padLeft('Stage', 5),
   padLeft('Horizon', 7),
   padLeft('Obj Exp', 7),
   padLeft('Meta Chk', 8),
   padLeft('Flat DL', 7),
-  padLeft('Comp DL', 7),
-  padLeft('Saved', 6),
+  padLeft('Call DL', 7),
+  padLeft('2-Part DL', 9),
+  padLeft('2P Saved', 8),
   padLeft('Cost', 5),
-  padRight('Synthesized AST', 28),
+  padRight('Synthesized AST', 24),
 ].join(' | ')
 console.log(header)
 console.log('-'.repeat(header.length))
@@ -62,7 +75,6 @@ for (let index = 0; index < repeatCounts.length; index += 1) {
     candidateBudget: 2048n,
     maxPlanLength: 512n,
     objectSearchBudget: { maxExpansions: 512n, maxMemoryStates: 512n },
-    certifiedOptimalCost: world.expectedOptimalCost,
   })
   const t = outcome.telemetry
   if (!outcome.solved) {
@@ -75,10 +87,11 @@ for (let index = 0; index < repeatCounts.length; index += 1) {
       padLeft(t.objectSearchExpansions.toString(), 7),
       padLeft(t.metaCandidatesChecked.toString(), 8),
       padLeft(`${t.flatBits.toString()}b`, 7),
-      padLeft(`${t.compressedBits.toString()}b`, 7),
-      padLeft(`+${t.bitsSaved.toString()}b`, 6),
+      padLeft(`${t.callSiteBits.toString()}b`, 7),
+      padLeft(`${t.totalTwoPartMdlBits.toString()}b`, 9),
+      padLeft(formatSignedBits(t.twoPartBitsSaved), 8),
       padLeft(t.totalCost.toString(), 5),
-      padRight(t.astSummary, 28),
+      padRight(t.astSummary, 24),
     ].join(' | '),
   )
 }
@@ -108,14 +121,13 @@ for (let index = 0; index < twoSkillStages.length; index += 1) {
     candidateBudget: 4096n,
     maxPlanLength: 256n,
     objectSearchBudget: { maxExpansions: 512n, maxMemoryStates: 512n },
-    certifiedOptimalCost: world.expectedOptimalCost,
   })
   const t = outcome.telemetry
   if (!outcome.solved) {
     throw new Error(`Two-skill stage ${item.label} failed to solve`)
   }
   console.log(
-    `  ${padRight(item.label, 14)} | horizon=${padLeft(t.horizon.toString(), 2)} | obj_exp=${padLeft(t.objectSearchExpansions.toString(), 2)} | meta_chk=${padLeft(t.metaCandidatesChecked.toString(), 4)} | dl=${padLeft(t.compressedBits.toString(), 2)}b/${padLeft(t.flatBits.toString(), 3)}b | saved=+${padLeft(t.bitsSaved.toString(), 3)}b | ast=${t.astSummary}`,
+    `  ${padRight(item.label, 14)} | horizon=${padLeft(t.horizon.toString(), 2)} | obj_exp=${padLeft(t.objectSearchExpansions.toString(), 2)} | meta_chk=${padLeft(t.metaCandidatesChecked.toString(), 4)} | call=${padLeft(t.callSiteBits.toString(), 2)}b | 2p=${padLeft(t.totalTwoPartMdlBits.toString(), 2)}b/${padLeft(t.flatBits.toString(), 3)}b (${padLeft(formatSignedBits(t.twoPartBitsSaved), 5)}) | ast=${t.astSummary}`,
   )
 }
 
@@ -129,7 +141,6 @@ const preShiftCached = ladder.solveStage({
   candidateBudget: 2048n,
   maxPlanLength: 256n,
   objectSearchBudget: { maxExpansions: 512n, maxMemoryStates: 512n },
-  certifiedOptimalCost: 12n,
 })
 const shiftedK4 = createProceduralBlockCurriculumWorld(3n, 4n, true, 'alt_step')
 const postShift = ladder.solveStage({
@@ -141,7 +152,6 @@ const postShift = ladder.solveStage({
   candidateBudget: 2048n,
   maxPlanLength: 256n,
   objectSearchBudget: { maxExpansions: 512n, maxMemoryStates: 512n },
-  certifiedOptimalCost: shiftedK4.expectedOptimalCost,
 })
 const shiftedK16 = createProceduralBlockCurriculumWorld(3n, 16n, true, 'alt_step')
 const postShiftScale = ladder.solveStage({
@@ -153,7 +163,6 @@ const postShiftScale = ladder.solveStage({
   candidateBudget: 2048n,
   maxPlanLength: 256n,
   objectSearchBudget: { maxExpansions: 512n, maxMemoryStates: 512n },
-  certifiedOptimalCost: shiftedK16.expectedOptimalCost,
 })
 
 console.log(
@@ -163,6 +172,6 @@ console.log(
   `  Live regime shift (k=4)  | stale_evicted=${postShift.telemetry.staleEvictedThisStage} | total_evictions=${postShift.telemetry.staleEvictions} | promoted=${postShift.telemetry.newlyPromotedSkillName} | ast=${postShift.telemetry.astSummary} | cost=${postShift.telemetry.totalCost}`,
 )
 console.log(
-  `  Post-shift scale (k=16)  | obj_exp=${postShiftScale.telemetry.objectSearchExpansions} | dl=${postShiftScale.telemetry.compressedBits}b/${postShiftScale.telemetry.flatBits}b | saved=+${postShiftScale.telemetry.bitsSaved}b | ast=${postShiftScale.telemetry.astSummary}`,
+  `  Post-shift scale (k=16)  | obj_exp=${postShiftScale.telemetry.objectSearchExpansions} | call=${postShiftScale.telemetry.callSiteBits}b | 2p=${postShiftScale.telemetry.totalTwoPartMdlBits}b/${postShiftScale.telemetry.flatBits}b (${formatSignedBits(postShiftScale.telemetry.twoPartBitsSaved)}) | ast=${postShiftScale.telemetry.astSummary}`,
 )
-console.log('============================================================================================================')
+console.log('====================================================================================================================')
