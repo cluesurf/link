@@ -255,18 +255,21 @@ concept worlds:
 
 ### Open Frontiers and Self-Specializing Universal Solver
 
-Six further constructive theorems across
+Eight further constructive theorems across
 [`Link.NoisySensorRecovery`](code/proof/Link/NoisySensorRecovery.lean),
 [`Link.ResetFreeHomingProbe`](code/proof/Link/ResetFreeHomingProbe.lean),
 [`Link.RawStreamFactDiscovery`](code/proof/Link/RawStreamFactDiscovery.lean),
 [`Link.AutonomousIsomorphismDiscovery`](code/proof/Link/AutonomousIsomorphismDiscovery.lean),
 [`Link.UniversalProblemSolver`](code/proof/Link/UniversalProblemSolver.lean),
+[`Link.RecursiveSelfSpecialization`](code/proof/Link/RecursiveSelfSpecialization.lean),
+[`Link.BranchingParameterizedSkills`](code/proof/Link/BranchingParameterizedSkills.lean),
 and
-[`Link.RecursiveSelfSpecialization`](code/proof/Link/RecursiveSelfSpecialization.lean)
+[`Link.UntrustedProposerFirewall`](code/proof/Link/UntrustedProposerFirewall.lean)
 (full specifications in
-[`note/math/00-open-frontiers-closure.md`](note/math/00-open-frontiers-closure.md)
+[`note/math/00-open-frontiers-closure.md`](note/math/00-open-frontiers-closure.md),
+[`note/math/00-recursive-self-specialization.md`](note/math/00-recursive-self-specialization.md),
 and
-[`note/math/00-recursive-self-specialization.md`](note/math/00-recursive-self-specialization.md))
+[`note/math/00-untrusted-proposer-and-branching-skills.md`](note/math/00-untrusted-proposer-and-branching-skills.md))
 close four real-world frontiers without bolting on separate ad-hoc
 algorithms. Every challenge turns into the exact same directed-graph
 problem (`DetProblem`) solved by **a single domain-agnostic universal
@@ -293,6 +296,8 @@ plan cost and specialist program size.
 | `autonomous_isomorphism_discovery_sound_and_complete`      | **Zero-Hint Structural Analogy Discovery.** Proves soundness and universal completeness of `discoverFiniteIso` and `isoDiscoveryProblem` across finite deterministic worlds, recovers the exact hidden state and action bijections on a fully scrambled twin where no state or action keeps its original label (a derangement, `chain3` to `scrambledTwin3`) with zero hints supplied, transports plans with exact cost, and fails closed on broken worlds. |
 | `universal_solver_self_specializes_across_every_scale`     | **Single Universal Solver and Recursive Self-Specialization.** Proves a single fuel-metered solver (`universalBfsSearch`) is sound across every `DetProblem`, solves concrete witnesses across all five domain scales (object, sensor, belief, abstraction, and analogy), compiles a compact in-budget rule (`.emit`) achieving $(m - 1) / (m - 1)$ capability while rejecting bloated lookup tables ($0 / (m - 1)$) under tight program-size cap $B_{\mathrm{dl}}$ on every $m$-state shift ring ($m \ge 4$), and fails closed when no valid candidate exists. |
 | `recursive_self_specialization_curriculum_scaling`         | **Autonomous Compositional Synthesis and Two-Part Compression.** Moves beyond fixed candidate pools to genuine bottom-up synthesis over a compact program tree (`SpecialistExpr`: primitive move, sequence, counted repeat, and saved-skill call). Bills *both* the saved skill library and the calling program in self-delimiting prefix-free Elias-gamma bits ($\mathrm{libraryBits} = \lvert L \rvert + 1 + \sum \mathrm{entryBits}$) so no solver can hide bloat in a library. Proves Stage 1 (block length $d \ge 2$) is discovered by `universalBfsSearch`, promotes skills monotonically, and synthesizes counted loops over saved skill `0` across unbounded repeat depth $k \ge 2$ with strict two-part compression whenever $k \ge 3$ and action width $b_{\mathrm{act}} \ge 2$. Also verifies two-skill sequential composition on `lib2` at stage $3$ (exact cost $3 \cdot d$), bounds the actual generated candidate list against open-loop flat move sequences ($d^d + \lvert \mathrm{cands} \rvert < d^{k \cdot d}$), and fails closed on out-of-bounds calls, redundant $1\times$ wrappers, and unsolvable tasks. |
+| `branching_parameterized_skills_sound_and_compress`        | **Branching, Fuel-Bounded Loops, and Parameterized Skill Templates.** Extends straight-line skills to `BranchSkillExpr` (`atom`, `seq`, `param`, `call`, `ifObs`, `whileFuel`) under exact Kraft-McMillan prefix-free bit tags ($2, 2, 3, 3, 3, 3$, sum $1$) and self-delimiting library/invocation coding. Proves total fuel- and depth-bounded soundness, observation-gated early exit on `countdownLoop fuel` for every $n \le \mathrm{fuel}$, strict separation on `branchingGateWorld` where one `ifObs` skill solves both starts while no straight-line sequence of any length can, strict two-part family MDL compression on `targetTaskWorld` for every family size $m \ge 3$ and action width $b_{\mathrm{act}} \ge 2$ (covering every injective $b_{\mathrm{act}} \ge \lceil \log_2(m + 2) \rceil \ge 3$), and fail-closed rejection on out-of-bounds slots, out-of-bounds calls, zero depth, and zero fuel. |
+| `untrusted_proposer_firewall_sound_monotone_and_oracle_free` | **Untrusted-Proposer Firewall and Joint Oracle/Token Collapse.** Treats any external model proposer (such as an LLM) as strictly untrusted: every admitted proposal passes `isSafeValidPlan`, verifying all-prefix intermediate viability ($\forall k \le \lvert p \rvert$, state after `take k` stays viable), final goal reachability, and description-length bounds (rejecting a 3-state intermediate-hazard bridge plan that passes endpoint validity). Proves monotone `libraryCapability` across arbitrary proposers and exact invariance under 100%-hallucinating proposers, proves amortized joint oracle/token cost collapse (`oracleCallsUsed = 1 < N` on any batch $N \ge 2$ after rejecting leading hallucinations), and proves tamper-evident envelope round-tripping plus live regime-shift cache eviction with zero oracle calls on cached hits. |
 
 Each open-frontier theorem states its exact boundary explicitly:
 
@@ -301,6 +306,8 @@ Each open-frontier theorem states its exact boundary explicitly:
 - **`Link.RawStreamFactDiscovery`:** discovers minimal sufficient axis-aligned channel masks from noise-free deterministic contrast pairs (does not handle stochastic features, continuous streams, or nonlinear coordinate rotations).
 - **`Link.AutonomousIsomorphismDiscovery`:** finds exact finite bijections with zero hints (does not bypass worst-case exponential scaling on highly symmetric unlabeled graphs or approximate non-bijective analogies).
 - **`Link.UniversalProblemSolver` and `Link.RecursiveSelfSpecialization`:** unify all five domain scales plus autonomous compositional self-specialization under a single exact solver and two-part prefix-free compression gate. The $d^{k \cdot d}$ scaling bound compares generated candidates against open-loop flat move sequences (closed-loop pruned BFS on `curriculumChainGraph` expands $k \cdot d + 1$ nodes because invalid moves return `none`), live `0`-expansion specialist dispatch verifies legality and goal reachability without proving global optimality on unseen graphs unless a reference optimal cost is supplied, and synthesis still respects the Levin description-length wall $\mathrm{DL}(p^{\ast}) \le \log_2(B_{\mathrm{steps}} / t(p^{\ast})) - 1$, Rice/Gödel incompleteness (`Link.RecursiveKernel`), and adversarial-determinism lower bounds (`Link.GameAndPolicy`) in [Scope and Hard Walls](#scope-and-hard-walls).
+- **`Link.BranchingParameterizedSkills`:** proves execution soundness, branching separation, and fixed-$m$ two-part family MDL compression for parameterized `BranchSkillExpr` templates in Lean (automatic structural anti-unification and observation-conditioned `if_obs` synthesis live in the verified TypeScript runtime, internal `.call` forwards the ambient argument frame unchanged, and loops/calls remain strictly fuel- and depth-bounded).
+- **`Link.UntrustedProposerFirewall`:** proves deterministic safety, all-prefix viability, monotone capability, joint oracle/token collapse (single-skill reuse model), polynomial checksum tamper detection, and regime-shift eviction in Lean, while the TypeScript runtime adds pure-integer FIPS-180-4 SHA-256 content-addressed persistence, explicit local step billing, holdout safety gating, and alias predicate refinement (real host execution still requires OS/container sandboxing and faithful `isActionSafe`/`isViable` environment guards).
 
 ## Discretizing Real-World Domains
 
@@ -393,8 +400,24 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span twelve
+Built directly on this minimal base, the runtime engines span thirteen
 focused modules:
+
+- **Branching Parameterized Skills and Untrusted-Proposer Firewall
+  (`code/base/branching-parameterized-skills.ts`,
+  `code/base/untrusted-proposer-firewall.ts`):** Supplies the complete
+  model-agnostic integration layer for wrapping any external proposer
+  (such as a large language model) on top of `@cluesurf/link`:
+  fuel- and depth-bounded branching/looping parameterized skill
+  programs (`BranchSkillExpr`) with automatic structural anti-unification
+  and observation-conditioned branch synthesis, vendor-agnostic
+  `UntrustedModelProposer` / `AsyncUntrustedModelProposer` contracts,
+  all-prefix safety and holdout verification (`ProposerFirewallAgent`),
+  exact joint oracle/token/step budgeting, alias-contradiction predicate
+  refinement, live shift eviction with safe call-index remapping, and a
+  pure-integer FIPS-180-4 SHA-256 content-addressed persistent skill
+  store. Demonstrated across three live sessions in
+  `pnpm demo:proposer-firewall`.
 
 - **Universal Self-Specializing Solver and Open-Frontier Reductions
   (`code/base/universal-solver.ts`,
@@ -518,27 +541,28 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`27` Lean modules, `111` headline theorems, `36` kernel-pinned
+proofs (`29` Lean modules, `113` headline theorems, `38` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms),
-`33` deterministic TypeScript verification suites, and `92` zero-dependency
+`35` deterministic TypeScript verification suites, and `92` zero-dependency
 Rust and WebGPU WGSL tests. Full theorem ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 111 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 113 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 33 deterministic TypeScript verification suites and negative-control mutants
+# Run all 35 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
 # Run all 92 zero-dependency Rust and 6-shader WebGPU WGSL release tests
 pnpm check:rust
 
-# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, Six-Scale Frontier, and Scaling Lab demos
+# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, Six-Scale Frontier, Scaling Lab, and Untrusted-Proposer Firewall demos
 pnpm demo:intelligence
 pnpm demo:autonomous
 pnpm demo:frontiers
 pnpm demo:scaling-lab
+pnpm demo:proposer-firewall
 
 # Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:math

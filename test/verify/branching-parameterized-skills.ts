@@ -1083,6 +1083,77 @@ function runVerificationPass(): PassSnapshot {
     'collision-free synthesized branch skill executes cleanly on both ["a,string:b"] and ["a", "b"]',
   )
 
+  // 5h-2. R2 MAJOR-1 canonicalValueKey hardening: non-plain objects, circular refs, symbols/functions
+  const circularObject: Record<string, unknown> = { label: 'loop' }
+  circularObject['self'] = circularObject
+  const circularArray: unknown[] = []
+  circularArray.push(circularArray)
+  class CustomOpaqueBox {
+    readonly value = 1
+  }
+  checkRangeError(
+    () => canonicalValueKey(new Set([1, 2])),
+    'canonicalValueKey rejects Set',
+  )
+  checkRangeError(
+    () => canonicalValueKey(new Map([['k', 1]])),
+    'canonicalValueKey rejects Map',
+  )
+  checkRangeError(
+    () => canonicalValueKey(new Uint8Array([1, 2])),
+    'canonicalValueKey rejects Uint8Array',
+  )
+  checkRangeError(
+    () => canonicalValueKey(Object.create(Date.prototype)),
+    'canonicalValueKey rejects Date-prototype object',
+  )
+  checkRangeError(
+    () => canonicalValueKey(new RegExp('abc')),
+    'canonicalValueKey rejects RegExp',
+  )
+  checkRangeError(
+    () => canonicalValueKey(new CustomOpaqueBox()),
+    'canonicalValueKey rejects custom class instance',
+  )
+  checkRangeError(
+    () => canonicalValueKey(circularObject),
+    'canonicalValueKey rejects circular plain object',
+  )
+  checkRangeError(
+    () => canonicalValueKey(circularArray),
+    'canonicalValueKey rejects circular array',
+  )
+  checkRangeError(
+    () => canonicalValueKey(Symbol('tag')),
+    'canonicalValueKey rejects top-level Symbol',
+  )
+  checkRangeError(
+    () => canonicalValueKey({ nested: Symbol('tag') }),
+    'canonicalValueKey rejects nested Symbol',
+  )
+  checkRangeError(
+    () => canonicalValueKey(() => 1n),
+    'canonicalValueKey rejects function',
+  )
+  // defaultValuesEqual preserves Symbol non-equality while failing closed on nested invalid objects
+  check(
+    defaultValuesEqual(Symbol('x'), Symbol('x')) === false,
+    'defaultValuesEqual(Symbol, Symbol) returns false without coercing',
+  )
+  checkRangeError(
+    () => defaultValuesEqual({ nested: Symbol('x') }, { nested: Symbol('x') }),
+    'defaultValuesEqual fails closed on nested Symbol',
+  )
+  // Shared non-circular DAG plain objects and null-prototype dicts remain valid
+  const sharedLeaf = { token: 42n }
+  const nullProtoDict = Object.assign(Object.create(null) as Record<string, unknown>, {
+    token: 42n,
+  })
+  check(
+    canonicalValueKey([sharedLeaf, sharedLeaf]) === canonicalValueKey([nullProtoDict, nullProtoDict]),
+    'canonicalValueKey accepts shared non-circular references and null-prototype plain objects',
+  )
+
   // 5i. MINOR-1 deep-nesting regression test (depth 2000 iterative computeBranchSkillBits & formatBranchSkillExpr)
   const deepActions: string[] = []
   for (let index = 0; index < 2000; index += 1) {
@@ -1102,8 +1173,95 @@ function runVerificationPass(): PassSnapshot {
     'iterative formatBranchSkillExpr formats depth-2000 seq tree without stack overflow',
   )
 
-  // 5j. MINOR-2 runtime negative & non-integer param.slot / call.skillIndex fail-closed guards
+  // 5i-2. Cross-track Hardening A: fail-closed unknown AST kind & 64-level shared binary DAG node budget
+  const unknownKindExpr = { kind: 'bogus_opcode' } as unknown as BranchSkillExpr<
+    boolean,
+    BranchingGateAction
+  >
+  checkRangeError(
+    () => computeBranchSkillBits(unknownKindExpr, 2n, 1n),
+    'computeBranchSkillBits rejects unknown AST kind',
+  )
+  checkRangeError(
+    () => formatBranchSkillExpr(unknownKindExpr),
+    'formatBranchSkillExpr rejects unknown AST kind',
+  )
+  const unknownKindExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    unknownKindExpr,
+  )
+  check(
+    unknownKindExec.status === 'invalid_expr' && unknownKindExec.reachedGoal === false,
+    'executeBranchSkill fails closed with invalid_expr on unknown AST kind',
+  )
+
+  let sharedBinaryDag: BranchSkillExpr<boolean, string> = { kind: 'atom', action: 'x' }
+  for (let depth = 0; depth < 64; depth += 1) {
+    sharedBinaryDag = { kind: 'seq', left: sharedBinaryDag, right: sharedBinaryDag }
+  }
+  checkRangeError(
+    () => computeBranchSkillBits(sharedBinaryDag, 2n, 1n),
+    'computeBranchSkillBits rejects 64-level shared binary DAG via node visit budget',
+  )
+  checkRangeError(
+    () => formatBranchSkillExpr(sharedBinaryDag),
+    'formatBranchSkillExpr rejects 64-level shared binary DAG via node visit budget',
+  )
+  check(
+    instantiateStraightLineSkill(sharedBinaryDag, []) === undefined,
+    'instantiateStraightLineSkill fails closed on 64-level shared binary DAG',
+  )
+
+  // 5i-3. Cross-track Hardening B: pre-admissibility isActionSafe hook fires BEFORE actionsFor & step
+  let stepCallCount = 0
+  const guardedProblem: UniversalDiscreteProblem<string, string> = {
+    initialState: 'start',
+    encodeState: (state) => state,
+    encodeAction: (action) => action,
+    actionsFor: () => ['safe_action'],
+    step: (_state, action) => {
+      stepCallCount += 1
+      return { nextState: `after:${action}`, cost: 1n }
+    },
+    isGoal: (state) => state === 'after:safe_action',
+  }
+  const unsafeUnlistedExec = executeBranchSkill(
+    {
+      problem: guardedProblem,
+      observe: (state) => state,
+      isActionSafe: (_state, action) => action !== 'forbidden_unlisted_action',
+      library: [],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'atom', action: 'forbidden_unlisted_action' },
+  )
+  check(
+    unsafeUnlistedExec.status === 'unsafe_action' &&
+      unsafeUnlistedExec.reachedGoal === false &&
+      stepCallCount === 0,
+    'isActionSafe rejects unsafe action NOT in actionsFor with unsafe_action before invoking problem.step',
+  )
+
+  // 5j. MINOR-1 & MINOR-2: runtime negative, -0, non-integer, and unsafe-integer (> MAX_SAFE_INTEGER) guards.
+  // Note: `fractionalIndex` and `unsafeLargeInteger` are strictly adversarial malformed-input
+  // negative controls testing runtime rejection of invalid JS `number` slot/call indices; all
+  // engine bit/cost/step/loop arithmetic is 100% exact `bigint`/integer.
   const fractionalIndex = 1 / 2
+  const unsafeLargeInteger = Number(1n << 70n)
+  const negativeZero = -0
+  check(
+    !Number.isSafeInteger(unsafeLargeInteger) && Object.is(negativeZero, -0),
+    'adversarial malformed-index test witnesses constructed cleanly',
+  )
   const negParamExec = executeBranchSkill(
     {
       problem: leftGateWorld.problem,
@@ -1125,6 +1283,28 @@ function runVerificationPass(): PassSnapshot {
       maxTotalSteps: 8n,
     },
     { kind: 'param', slot: fractionalIndex },
+  )
+  const unsafeIntParamExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [],
+      args: ['go_left'],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'param', slot: unsafeLargeInteger },
+  )
+  const negZeroParamExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [],
+      args: ['go_left'],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'param', slot: negativeZero },
   )
   const negCallExec = executeBranchSkill(
     {
@@ -1148,12 +1328,38 @@ function runVerificationPass(): PassSnapshot {
     },
     { kind: 'call', skillIndex: fractionalIndex },
   )
+  const unsafeIntCallExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [{ kind: 'atom', action: 'go_left' }],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'call', skillIndex: unsafeLargeInteger },
+  )
+  const negZeroCallExec = executeBranchSkill(
+    {
+      problem: leftGateWorld.problem,
+      observe: leftGateWorld.observeIsLeft,
+      library: [{ kind: 'atom', action: 'go_left' }],
+      args: [],
+      maxCallDepth: 2n,
+      maxTotalSteps: 8n,
+    },
+    { kind: 'call', skillIndex: negativeZero },
+  )
   check(
     negParamExec.status === 'oob_param' &&
       nonIntParamExec.status === 'oob_param' &&
+      unsafeIntParamExec.status === 'oob_param' &&
+      negZeroParamExec.status === 'oob_param' &&
       negCallExec.status === 'oob_call' &&
-      nonIntCallExec.status === 'oob_call',
-    'negative and non-integer param.slot / call.skillIndex fail closed cleanly at runtime',
+      nonIntCallExec.status === 'oob_call' &&
+      unsafeIntCallExec.status === 'oob_call' &&
+      negZeroCallExec.status === 'oob_call',
+    'negative, -0, non-integer, and unsafe-integer param.slot / call.skillIndex fail closed cleanly at runtime',
   )
 
   // 5k. MINOR-3 leading-zero malformed target action rejection (target_00, target_01)
@@ -1197,12 +1403,28 @@ function runVerificationPass(): PassSnapshot {
     'computeBranchSkillBits non-integer param.slot',
   )
   checkRangeError(
+    () => computeBranchSkillBits({ kind: 'param', slot: unsafeLargeInteger }, 2n, 1n),
+    'computeBranchSkillBits unsafe integer param.slot (> MAX_SAFE_INTEGER)',
+  )
+  checkRangeError(
+    () => computeBranchSkillBits({ kind: 'param', slot: negativeZero }, 2n, 1n),
+    'computeBranchSkillBits -0 param.slot',
+  )
+  checkRangeError(
     () => computeBranchSkillBits({ kind: 'call', skillIndex: -2 }, 2n, 1n),
     'computeBranchSkillBits negative call.skillIndex',
   )
   checkRangeError(
     () => computeBranchSkillBits({ kind: 'call', skillIndex: fractionalIndex }, 2n, 1n),
     'computeBranchSkillBits non-integer call.skillIndex',
+  )
+  checkRangeError(
+    () => computeBranchSkillBits({ kind: 'call', skillIndex: unsafeLargeInteger }, 2n, 1n),
+    'computeBranchSkillBits unsafe integer call.skillIndex (> MAX_SAFE_INTEGER)',
+  )
+  checkRangeError(
+    () => computeBranchSkillBits({ kind: 'call', skillIndex: negativeZero }, 2n, 1n),
+    'computeBranchSkillBits -0 call.skillIndex',
   )
   checkRangeError(
     () =>
@@ -1366,7 +1588,7 @@ function runVerificationPass(): PassSnapshot {
     'createParameterizedTargetTaskWorld negative targetIndex',
   )
 
-  const negativeControlSummary = `oob_param=${oobParamExec.status} | oob_call=${oobCallExec.status} | depth0=${zeroDepthCallExec.status} | cyclic=${cyclicCallExec.status} | illegal=${illegalActionExec.status} | non_viable=${wrongGateExec.status} | step_cap=${stepBudgetExec.status} | spin=${zeroStepSpinExec.status} | exp_dag=${exponentialDagExec.status} | leading_zero=${leadingZeroTargetExec.status}`
+  const negativeControlSummary = `oob_param=${oobParamExec.status} | oob_call=${oobCallExec.status} | depth0=${zeroDepthCallExec.status} | cyclic=${cyclicCallExec.status} | illegal=${illegalActionExec.status} | non_viable=${wrongGateExec.status} | step_cap=${stepBudgetExec.status} | spin=${zeroStepSpinExec.status} | exp_dag=${exponentialDagExec.status} | invalid_expr=${unknownKindExec.status} | unsafe=${unsafeUnlistedExec.status} | leading_zero=${leadingZeroTargetExec.status}`
   digestLines.push(`NEGATIVE_CONTROLS | ${negativeControlSummary}`)
 
   return {
@@ -1390,7 +1612,7 @@ for (let index = 0; index < pass1.digestLines.length; index += 1) {
   console.log(pass1.digestLines[index]!)
 }
 console.log(
-  'DISCLOSURE | k_continuous=0 | k_discrete=12 (coding=kraft_mcmillan_prefix_free_tags_2_2_3_3_3_3, integers=elias_gamma, tight_corner=m3_b2_57lt60, gate_straight_line_exhaustive_max_len=4, countdown_targets=[0,1,5,12], countdown_fuel=20, target_families=[3,4,8,16], train_traces_per_family=2, co_varying_slots=2, deep_ast_depth=2000, exp_dag_depth=24, negative_controls=13_plus_28_range_guards) | regulators=none (exact bigint Kraft-McMillan two-part MDL, zero floats, zero PRNGs, zero Math.*)',
+  'DISCLOSURE | k_continuous=0 | k_discrete=13 (coding=kraft_mcmillan_prefix_free_tags_2_2_3_3_3_3, integers=elias_gamma, tight_corner=m3_b2_57lt60, gate_straight_line_exhaustive_max_len=4, countdown_targets=[0,1,5,12], countdown_fuel=20, target_families=[3,4,8,16], train_traces_per_family=2, co_varying_slots=2, deep_ast_depth=2000, exp_dag_depth=24, shared_dag_depth=64, max_ast_visit_nodes=100000, adversarial_malformed_index_controls=true) | regulators=none (exact bigint Kraft-McMillan two-part MDL, zero floats, zero PRNGs, zero Math.*)',
 )
 console.log(
   `PASS branching-parameterized-skills | assertions_per_pass=${pass1Assertions} | total_assertions=${assertions} | deterministic_replay=bit_identical`,

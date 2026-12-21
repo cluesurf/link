@@ -79,6 +79,7 @@ export interface BranchSkillExecutionContext<S, O, A> {
   readonly problem: UniversalDiscreteProblem<S, A>
   readonly observe: (state: S) => O
   readonly observationsEqual?: (left: O, right: O) => boolean
+  readonly isActionSafe?: (state: S, action: A) => boolean
   readonly library: readonly BranchSkillExpr<NoInfer<O>, NoInfer<A>>[]
   readonly args: readonly NoInfer<A>[]
   readonly maxCallDepth: bigint
@@ -94,6 +95,8 @@ export type BranchSkillExecutionStatus =
   | 'step_budget_exhausted'
   | 'control_budget_exhausted'
   | 'non_progressing_loop'
+  | 'invalid_expr'
+  | 'unsafe_action'
   | 'illegal_action'
   | 'non_viable_state'
 
@@ -141,18 +144,27 @@ function assertNonNegativeBigInt(value: bigint, label: string): void {
   }
 }
 
+const MAX_AST_VISIT_NODES = 100000
+
+function isNonNegativeSafeInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0)
+}
+
 function assertNonNegativeInteger(value: number, label: string): void {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new RangeError(`${label} must be a non-negative integer (got ${String(value)})`)
+  if (!isNonNegativeSafeInteger(value)) {
+    throw new RangeError(`${label} must be a non-negative safe integer (got ${String(value)})`)
   }
 }
 
-/**
- * Collision-free canonical structural key for primitives, bigints, nested arrays,
- * and sorted-key plain objects. Uses `JSON.stringify` framing for strings, arrays,
- * and key-value pairs so embedded delimiters (such as commas) can never collide.
- */
-export function canonicalValueKey(value: unknown): string {
+function canonicalValueKeyInternal(
+  value: unknown,
+  activeAncestors: Set<object>,
+  visitBudget: { count: number },
+): string {
+  visitBudget.count += 1
+  if (visitBudget.count > MAX_AST_VISIT_NODES) {
+    throw new RangeError(`canonicalValueKey exceeded maximum node budget (${MAX_AST_VISIT_NODES})`)
+  }
   if (typeof value === 'bigint') {
     return `bigint:${value.toString()}`
   }
@@ -171,24 +183,56 @@ export function canonicalValueKey(value: unknown): string {
   if (typeof value === 'string') {
     return `string:${JSON.stringify(value)}`
   }
+  if (typeof value === 'symbol' || typeof value === 'function') {
+    throw new RangeError(`canonicalValueKey does not support ${typeof value} values`)
+  }
   if (typeof value !== 'object') {
-    return `${typeof value}:${JSON.stringify(String(value))}`
+    throw new RangeError(`canonicalValueKey does not support ${typeof value} values`)
+  }
+  if (activeAncestors.has(value)) {
+    throw new RangeError('canonicalValueKey does not support circular references')
   }
   if (Array.isArray(value)) {
-    const items: string[] = []
-    for (let index = 0; index < value.length; index += 1) {
-      items.push(canonicalValueKey(value[index]))
+    activeAncestors.add(value)
+    try {
+      const items: string[] = []
+      for (let index = 0; index < value.length; index += 1) {
+        items.push(canonicalValueKeyInternal(value[index], activeAncestors, visitBudget))
+      }
+      return `arr:${JSON.stringify(items)}`
+    } finally {
+      activeAncestors.delete(value)
     }
-    return `arr:${JSON.stringify(items)}`
   }
-  const record = value as Record<string, unknown>
-  const keys = Object.keys(record).sort()
-  const pairs: Array<readonly [string, string]> = []
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index]!
-    pairs.push([key, canonicalValueKey(record[key])])
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    throw new RangeError(
+      'canonicalValueKey only supports plain objects, arrays, and discrete primitives',
+    )
   }
-  return `obj:${JSON.stringify(pairs)}`
+  activeAncestors.add(value)
+  try {
+    const record = value as Record<string, unknown>
+    const keys = Object.keys(record).sort()
+    const pairs: Array<readonly [string, string]> = []
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!
+      pairs.push([key, canonicalValueKeyInternal(record[key], activeAncestors, visitBudget)])
+    }
+    return `obj:${JSON.stringify(pairs)}`
+  } finally {
+    activeAncestors.delete(value)
+  }
+}
+
+/**
+ * Collision-free canonical structural key for discrete primitives, bigints, nested arrays,
+ * and sorted-key plain objects (`Object.prototype` or `null` prototype).
+ * Fails closed with `RangeError` on circular references, symbols, functions, and non-plain
+ * object instances (`Set`, `Map`, `Uint8Array`, `Date`, `RegExp`, custom classes).
+ */
+export function canonicalValueKey(value: unknown): string {
+  return canonicalValueKeyInternal(value, new Set<object>(), { count: 0 })
 }
 
 function actionKeyOf<A>(action: A, encodeAction?: (candidate: A) => string): string {
@@ -286,10 +330,20 @@ export function computeBranchSkillBits<O, A>(
   assertPositiveBigInt(observationBits, 'observationBits')
 
   let total = 0n
+  let visitedNodes = 0
   const stack: BranchSkillExpr<O, A>[] = [expr]
 
   while (stack.length > 0) {
     const current = stack.pop()!
+    visitedNodes += 1
+    if (visitedNodes > MAX_AST_VISIT_NODES) {
+      throw new RangeError(
+        `computeBranchSkillBits exceeded maximum AST node budget (${MAX_AST_VISIT_NODES})`,
+      )
+    }
+    if (current === null || typeof current !== 'object') {
+      throw new RangeError('computeBranchSkillBits encountered malformed non-object AST node')
+    }
     switch (current.kind) {
       case 'atom':
         total += 2n + actionBits
@@ -317,6 +371,10 @@ export function computeBranchSkillBits<O, A>(
         total += 3n + observationBits + eliasGammaBits(current.maxIterations)
         stack.push(current.body)
         break
+      default:
+        throw new RangeError(
+          `computeBranchSkillBits encountered unsupported AST kind: ${String((current as { readonly kind?: unknown }).kind)}`,
+        )
     }
   }
 
@@ -464,6 +522,7 @@ export function formatBranchSkillExpr<O, A>(
     formatObservation !== undefined ? formatObservation(observation) : String(observation)
 
   const parts: string[] = []
+  let visitedNodes = 0
   const stack: FormatFrame<O, A>[] = [{ kind: 'expr', expr }]
 
   while (stack.length > 0) {
@@ -472,7 +531,16 @@ export function formatBranchSkillExpr<O, A>(
       parts.push(frame.text)
       continue
     }
+    visitedNodes += 1
+    if (visitedNodes > MAX_AST_VISIT_NODES) {
+      throw new RangeError(
+        `formatBranchSkillExpr exceeded maximum AST node budget (${MAX_AST_VISIT_NODES})`,
+      )
+    }
     const current = frame.expr
+    if (current === null || typeof current !== 'object') {
+      throw new RangeError('formatBranchSkillExpr encountered malformed non-object AST node')
+    }
     switch (current.kind) {
       case 'atom':
         parts.push(`atom(${showAction(current.action)})`)
@@ -504,6 +572,10 @@ export function formatBranchSkillExpr<O, A>(
         stack.push({ kind: 'literal', text: ')' })
         stack.push({ kind: 'expr', expr: current.body })
         break
+      default:
+        throw new RangeError(
+          `formatBranchSkillExpr encountered unsupported AST kind: ${String((current as { readonly kind?: unknown }).kind)}`,
+        )
     }
   }
 
@@ -512,17 +584,26 @@ export function formatBranchSkillExpr<O, A>(
 
 /**
  * Expand a pure straight-line parameterized expression (`atom`, `seq`, `param` only) against `args`.
- * Returns `undefined` if any node is not straight-line or any `param.slot` is out of bounds.
+ * Returns `undefined` if any node is not straight-line, malformed, exceeds node budget, or any
+ * `param.slot` is out of bounds.
  */
 export function instantiateStraightLineSkill<O, A>(
   expr: BranchSkillExpr<O, A>,
   args: readonly A[],
 ): readonly A[] | undefined {
   const output: A[] = []
+  let visitedNodes = 0
   const stack: BranchSkillExpr<O, A>[] = [expr]
 
   while (stack.length > 0) {
     const current = stack.pop()!
+    visitedNodes += 1
+    if (visitedNodes > MAX_AST_VISIT_NODES) {
+      return undefined
+    }
+    if (current === null || typeof current !== 'object') {
+      return undefined
+    }
     switch (current.kind) {
       case 'atom':
         output.push(current.action)
@@ -532,11 +613,7 @@ export function instantiateStraightLineSkill<O, A>(
         stack.push(current.left)
         break
       case 'param':
-        if (
-          !Number.isInteger(current.slot) ||
-          current.slot < 0 ||
-          current.slot >= args.length
-        ) {
+        if (!isNonNegativeSafeInteger(current.slot) || current.slot >= args.length) {
           return undefined
         }
         output.push(args[current.slot]!)
@@ -544,6 +621,7 @@ export function instantiateStraightLineSkill<O, A>(
       case 'call':
       case 'if_obs':
       case 'while_fuel':
+      default:
         return undefined
     }
   }
@@ -632,6 +710,9 @@ export function executeBranchSkill<S, O, A>(
     if (stepsExecuted >= context.maxTotalSteps) {
       return 'step_budget_exhausted'
     }
+    if (context.isActionSafe !== undefined && !context.isActionSafe(currentState, action)) {
+      return 'unsafe_action'
+    }
     const admissibleActions = problem.actionsFor(currentState)
     if (!isActionAdmissible(action, admissibleActions, problem.encodeAction)) {
       return 'illegal_action'
@@ -697,6 +778,9 @@ export function executeBranchSkill<S, O, A>(
     }
 
     const node = frame.expr
+    if (node === null || typeof node !== 'object') {
+      return failResult('invalid_expr')
+    }
     switch (node.kind) {
       case 'atom': {
         const failureStatus = executePrimitiveAction(node.action)
@@ -706,7 +790,7 @@ export function executeBranchSkill<S, O, A>(
         break
       }
       case 'param': {
-        if (!Number.isInteger(node.slot) || node.slot < 0 || node.slot >= args.length) {
+        if (!isNonNegativeSafeInteger(node.slot) || node.slot >= args.length) {
           return failResult('oob_param')
         }
         const failureStatus = executePrimitiveAction(args[node.slot]!)
@@ -729,11 +813,7 @@ export function executeBranchSkill<S, O, A>(
         break
       }
       case 'call': {
-        if (
-          !Number.isInteger(node.skillIndex) ||
-          node.skillIndex < 0 ||
-          node.skillIndex >= library.length
-        ) {
+        if (!isNonNegativeSafeInteger(node.skillIndex) || node.skillIndex >= library.length) {
           return failResult('oob_call')
         }
         if (frame.remainingCallDepth === 0n) {
@@ -769,6 +849,8 @@ export function executeBranchSkill<S, O, A>(
         })
         break
       }
+      default:
+        return failResult('invalid_expr')
     }
   }
 

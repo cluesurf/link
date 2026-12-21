@@ -161,6 +161,32 @@
       "rust_module": "code/rust/src/specializer.rs"
     },
     {
+      "id": "branching_parameterized_skills",
+      "name": "Fuel-Bounded Branching Loops, Parameterized Skill Templates, and Prefix-Free Two-Part Family MDL",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.BranchingParameterizedSkills",
+      "lean_theorems": [
+        "Link.branching_parameterized_skills_sound_and_compress"
+      ],
+      "ts_module": "code/base/branching-parameterized-skills.ts",
+      "verify_suite": "test/verify/branching-parameterized-skills.ts",
+      "rust_module": "code/rust/src/specializer.rs"
+    },
+    {
+      "id": "untrusted_proposer_firewall",
+      "name": "Untrusted-Proposer Safety Firewall, Joint Oracle/Token Collapse, Alias Predicate Refinement, and SHA-256 Skill Store",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.UntrustedProposerFirewall",
+      "lean_theorems": [
+        "Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free"
+      ],
+      "ts_module": "code/base/untrusted-proposer-firewall.ts",
+      "verify_suite": "test/verify/untrusted-proposer-firewall.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
       "id": "problem_space_ontology",
       "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",
