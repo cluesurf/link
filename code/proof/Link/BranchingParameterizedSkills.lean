@@ -241,14 +241,14 @@ private theorem execWhileFuel_sound {S O A : Type} [DecidableEq O]
         cases h
       | some p1 =>
         rcases p1 with ⟨s1, tr1⟩
-        rw [hB] at h
+        simp only [hB] at h
         cases hW : execWhileFuel obs execBody guardObs fuel s1 with
         | none =>
-          rw [hW] at h
+          simp only [hW] at h
           cases h
         | some p2 =>
           rcases p2 with ⟨s2, tr2⟩
-          rw [hW] at h
+          simp only [hW] at h
           injection h with hPair
           injection hPair with hS hTr
           subst hS
@@ -289,14 +289,14 @@ private theorem execBranchSkillAux_sound {S O A : Type} [DecidableEq O]
       cases h
     | some p1 =>
       rcases p1 with ⟨s1, tr1⟩
-      rw [hp] at h
+      simp only [hp] at h
       cases hq : execBranchSkillAux G obs args recCall q s1 with
       | none =>
-        rw [hq] at h
+        simp only [hq] at h
         cases h
       | some p2 =>
         rcases p2 with ⟨s2, tr2⟩
-        rw [hq] at h
+        simp only [hq] at h
         injection h with hPair
         injection hPair with hS hTr
         subst hS
@@ -307,16 +307,16 @@ private theorem execBranchSkillAux_sound {S O A : Type} [DecidableEq O]
     unfold execBranchSkillAux at h
     cases hArg : args[slot]? with
     | none =>
-      rw [hArg] at h
+      simp only [hArg] at h
       cases h
     | some a =>
-      rw [hArg] at h
+      simp only [hArg] at h
       cases hNext : G.next s0 a with
       | none =>
-        rw [hNext] at h
+        simp only [hNext] at h
         cases h
       | some s' =>
-        rw [hNext] at h
+        simp only [hNext] at h
         injection h with hPair
         injection hPair with hS hTr
         subst hS
@@ -391,14 +391,14 @@ private theorem execWhileFuel_bounded_length {S O A : Type} [DecidableEq O]
         cases h
       | some p1 =>
         rcases p1 with ⟨s1, tr1⟩
-        rw [hB] at h
+        simp only [hB] at h
         cases hW : execWhileFuel obs execBody guardObs fuel s1 with
         | none =>
-          rw [hW] at h
+          simp only [hW] at h
           cases h
         | some p2 =>
           rcases p2 with ⟨s2, tr2⟩
-          rw [hW] at h
+          simp only [hW] at h
           injection h with hPair
           injection hPair with _ hTr
           subst hTr
@@ -566,7 +566,9 @@ private theorem detExecCost_countdown :
     ∀ (n : Nat), detExecCost countdownGraph n (List.replicate n ()) = n
   | 0 => rfl
   | n + 1 => by
-    simp only [List.replicate_succ, detExecCost, countdownGraph]
+    have hNext : countdownGraph.next (n + 1) () = some n := rfl
+    have hCost : countdownGraph.cost (n + 1) () = 1 := rfl
+    simp only [List.replicate_succ, detExecCost, hNext, hCost]
     rw [detExecCost_countdown n]
     omega
 
@@ -638,7 +640,7 @@ private theorem targetPlan_distinct_fails (m : Nat) (t1 t2 : Fin m) (hNe : t1 �
     intro hEq
     apply hNe
     apply Fin.ext
-    exact congrArg Fin.val hEq
+    exact congrArg (Fin.val (n := m + 2)) hEq
   simp only [targetPlan, execActions, targetTaskGraph, ↓reduceIte, hActNe]
 
 private theorem branchFamilyTotalMdlBits_replicate {O A : Type} (actionBits obsBits : Nat)
@@ -661,8 +663,8 @@ private theorem targetTemplate_beats_flat_family (m actionBits obsBits : Nat)
   have hLib :
       branchLibBits actionBits obsBits [targetTemplate m] = 22 + 4 * actionBits := by
     have hG0 : eliasGammaBits 0 = 1 := rfl
-    unfold branchLibBits branchLibEntryBits targetTemplate branchExprBits
-    simp only [List.length_cons, List.length_nil, List.map_cons, List.map_nil, List.sum_cons,
+    simp only [branchLibBits, branchLibEntryBits, targetTemplate, branchExprBits,
+      List.length_cons, List.length_nil, List.map_cons, List.map_nil, List.sum_cons,
       List.sum_nil, hG0]
     omega
   have hInv : branchInvocationBits actionBits 0 1 = 7 + actionBits := by
@@ -714,7 +716,6 @@ private theorem execBranchSkill_call_oob {S O A : Type} [DecidableEq O]
   | zero => rfl
   | succ d =>
     unfold execBranchSkill execBranchSkillAux
-    dsimp only
     rw [hNone]
 
 /-!
