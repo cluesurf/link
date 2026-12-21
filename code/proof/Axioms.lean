@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 110 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 111 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -65,6 +65,9 @@ set_option autoImplicit false
 
 -- Link.UniversalProblemSolver (1)
 #print axioms Link.universal_solver_self_specializes_across_every_scale
+
+-- Link.RecursiveSelfSpecialization (1)
+#print axioms Link.recursive_self_specialization_curriculum_scaling
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -212,6 +215,7 @@ open Lean in
     ``Link.relevant_feature_projection_is_exact_sound_quotient,
     ``Link.autonomous_isomorphism_discovery_sound_and_complete,
     ``Link.universal_solver_self_specializes_across_every_scale,
+    ``Link.recursive_self_specialization_curriculum_scaling,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,

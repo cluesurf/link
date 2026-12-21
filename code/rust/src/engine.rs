@@ -6111,7 +6111,7 @@ mod tests {
 
     #[test]
     fn test_all_5_wgsl_shaders_lexical_structural_and_2d_dispatch_validity() {
-        assert_eq!(ALL_WGSL_SHADERS.len(), 5);
+        assert_eq!(ALL_WGSL_SHADERS.len(), 6);
         for (name, src) in ALL_WGSL_SHADERS {
             let audit = validate_wgsl_module(name, src)
                 .unwrap_or_else(|e| panic!("WGSL validation failed: {e}"));

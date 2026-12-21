@@ -99,6 +99,8 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Sound and complete zero-hint concept-world isomorphism discovery (`buildIsomorphismDiscoveryProblem`, `discoverWorldIsomorphism`, `discoverConceptWorldIsomorphism`, `discoverAndTransferConceptSkill`) discovering exact hidden state and action bijections across renamed worlds and failing closed on broken or cyclic controls, mirroring Theorem 24.',
   'code/base/universal-solver.ts':
     'Scale-invariant universal deterministic solver (`solveUniversalProblem` exact Dijkstra with fail-closed `minDroppedMemoryCost` optimality enforcement and `actionsFor` admissibility checking via `verifyPlanOnProblem`), meta-level specialization (`buildSpecializationMetaProblem`), and `SelfSpecializingUniversalSolver` with bounded LRU specialist caching and live soundness verification mirroring Theorem 25.',
+  'code/base/recursive-self-specialization.ts':
+    'Autonomous compositional specialist synthesizer and unbounded curriculum scaling engine (`SpecialistAst`, Kraft-McMillan prefix-free Elias-gamma `eliasGammaBits` and `computeLibraryBits`, two-part unconditional MDL gate `passesSkillPromotionMdlGate`, bottom-up `synthesizeComposedSpecialist`, procedural block and two-skill composite curriculum worlds, and `AutonomousCurriculumSpecializer` with bounded LRU caching and live shift eviction) mirroring Theorem 26.',
   'code/base/problem-space.ts':
     'Pure-discrete transition graphs (`ProblemGraph`), BFS, Dijkstra, A*, bidirectional search with missing-gap extraction, three-distance separation (`d_S < d_T < d_C`), and bi-cost-honest macro-edge crystallization.',
   'code/base/associative-memory.ts':
@@ -172,6 +174,8 @@ const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Verifies `code/base/autonomous-isomorphism.ts` across Theorem 24: zero-hint `DetProblem` and backtracking isomorphism discovery on renamed 4-stage crafting chains to `"Orbital Relay"` (`10` states, `50` transitions, `0` target exploration steps after transfer), broken-world and cyclic-lock fail-closed rejection, permutation/invariant edge cases, and bit-identical determinism.',
   'test/verify/universal-solver.ts':
     'Verifies `code/base/universal-solver.ts` across Theorem 25: ONE single `solveUniversalProblem` conquering all five scales (object, noisy sensor, reset-free belief homing, raw-stream feature discovery, zero-hint analogy) plus meta-level recursive self-specialization, fail-closed `minDroppedMemoryCost` optimality truncation witnesses, `actionsFor` cheat-action rejection, bounded LRU specialist cache eviction, live dispatch guards, and bit-identical determinism.',
+  'test/verify/recursive-self-specialization.ts':
+    'Verifies `code/base/recursive-self-specialization.ts` across Theorem 26: Kraft-McMillan prefix-free Elias-gamma call-site and two-part library-plus-call-site MDL bit accounting, oracle-free and certified procedural curriculum ladder scaling (`k = 1..16`, `0` object-level search expansions after Stage 1 promotion), autonomous two-skill sequential composition (`seq(repeat(a, call(0)), repeat(b, call(1)))`), non-trivial `d = 2, k = 2` vs `k = 3` MDL break-even controls, out-of-bounds call, empty-skill repeat spin guard, genuine LRU recency touch, live shift eviction, and bit-identical dual-pass replay.',
   'test/verify/base-math-theorems.ts':
     'Tests canonical production exports from `code/base/minimal-kernel.ts` over exact `BigInt` and `ExactRatio`: Lawvere-Yoneda `costMonus`, `L_1` zero-curl, `C_n` `k * floor(D) >= n` vs `k = 1` modular escape, discrete Gronwall + rational cross-multiplication, 2-competitive Ski-Rental, and adaptive holdout bounds.',
   'test/verify/problem-space-three-distances.ts':
@@ -532,6 +536,7 @@ function inspectRustModules(pkgRoot: string): {
     'code/rust/src/vm.rs',
     'code/rust/src/tropical_rrtn.rs',
     'code/rust/src/sense.rs',
+    'code/rust/src/specializer.rs',
   ]
   const summaries: RustModuleSummary[] = []
 
@@ -564,7 +569,7 @@ function inspectRustModules(pkgRoot: string): {
       summaries.push({
         relPath,
         summary:
-          'Validated 2D-dispatched WebGPU WGSL 1.0 integer compute shaders (`<= 65,535` workgroups per axis, zero floats, `INF = 0xFFFFFFFFu`) covering `[N][K]` forward/reverse tropical landmarks + cyclic coordinates, guarded Bellman atomic relaxation, sparse per-action CSR Spohn ranked beliefs, quotient tree evaluation, and arbitrary-width tiled `u32` Bitmask Pareto dominance.',
+          'Validated 2D-dispatched WebGPU WGSL 1.0 integer compute shaders (`<= 65,535` workgroups per axis, zero floats, `INF = 0xFFFFFFFFu`) covering `[N][K]` forward/reverse tropical landmarks + cyclic coordinates, guarded Bellman atomic relaxation, sparse per-action CSR Spohn ranked beliefs, quotient tree evaluation, arbitrary-width tiled `u32` Bitmask Pareto dominance, and parallel specialist candidate evaluation with linear MDL-weighted integer cost scoring (`SPECIALIST_EVAL_MDL_WGSL`).',
         highlights: wgslConsts,
       })
     } else if (relPath === 'code/rust/src/vm.rs') {
@@ -628,6 +633,26 @@ function inspectRustModules(pkgRoot: string): {
         relPath,
         summary:
           'Pure-discrete checked `i128` modality-agnostic sensory kernel: lossless 1D/2D/`d`-D CDF 5/3 lifting wavelets, strictly monotone-invariant ternary Census transform, sparse change events, exact rational AMDF period and cross-channel ITD/ILD lag estimation, contradiction-minimizing causal channel delay discovery, `1`-Lipschitz `DiscreteTropicalJepa` with Spohn cause energy and `k = 1` lazy unpack, `SE(3)`-discrete egomotion consensus, and `SparseMetricPortalMap` with exact Lawvere loop closure.',
+        highlights,
+      })
+    } else if (relPath === 'code/rust/src/specializer.rs') {
+      const targetSymbols = [
+        'SpecialistAst',
+        'SkillLibrary',
+        'ProceduralBlockWorld',
+        'CandidateMetaGpu',
+        'CandidateEvalOutGpu',
+        'SpecialistEvalParamsGpu',
+        'SynthesisOutcome',
+        'CurriculumStageReport',
+      ]
+      const highlights = targetSymbols.filter(name =>
+        new RegExp(`\\bpub\\s+(?:struct|enum)\\s+${name}\\b`).test(text),
+      )
+      summaries.push({
+        relPath,
+        summary:
+          'Pure-discrete zero-dependency Rust compositional specialist synthesizer and WGSL emulator: `SpecialistAst` with Kraft-McMillan prefix-free Elias-gamma two-part MDL (`library_bits` + `specialist_bits`), deterministic min-heap Dijkstra `ProceduralBlockWorld::solve_object_level`, live candidate-batch scoring through `emulate_specialist_eval_mdl_wgsl` mirroring `SPECIALIST_EVAL_MDL_WGSL` bit-for-bit with full overflow-safe bounds checks, and unbounded curriculum scaling benchmarks.',
         highlights,
       })
     } else {

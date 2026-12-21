@@ -255,15 +255,18 @@ concept worlds:
 
 ### Open Frontiers and Self-Specializing Universal Solver
 
-Five further constructive theorems across
+Six further constructive theorems across
 [`Link.NoisySensorRecovery`](code/proof/Link/NoisySensorRecovery.lean),
 [`Link.ResetFreeHomingProbe`](code/proof/Link/ResetFreeHomingProbe.lean),
 [`Link.RawStreamFactDiscovery`](code/proof/Link/RawStreamFactDiscovery.lean),
 [`Link.AutonomousIsomorphismDiscovery`](code/proof/Link/AutonomousIsomorphismDiscovery.lean),
+[`Link.UniversalProblemSolver`](code/proof/Link/UniversalProblemSolver.lean),
 and
-[`Link.UniversalProblemSolver`](code/proof/Link/UniversalProblemSolver.lean)
-(full specification in
-[`note/math/00-open-frontiers-closure.md`](note/math/00-open-frontiers-closure.md))
+[`Link.RecursiveSelfSpecialization`](code/proof/Link/RecursiveSelfSpecialization.lean)
+(full specifications in
+[`note/math/00-open-frontiers-closure.md`](note/math/00-open-frontiers-closure.md)
+and
+[`note/math/00-recursive-self-specialization.md`](note/math/00-recursive-self-specialization.md))
 close four real-world frontiers without bolting on separate ad-hoc
 algorithms. Every challenge turns into the exact same directed-graph
 problem (`DetProblem`) solved by **a single domain-agnostic universal
@@ -275,7 +278,7 @@ scale):
 3. **Belief scale:** take safe irreversible probes that shrink a set of candidate hidden states until every observation trace identifies one live landing state.
 4. **Abstraction scale:** start from an empty channel mask and add raw integer channels until transition and goal contradictions disappear.
 5. **Analogy scale:** start from an empty correspondence and extend state-action pairs until a complete structural bijection passes verification.
-6. **Meta scale (recursive self-specialization):** search over candidate compact solver programs, certify capability and program size, cache the winner for `0`-expansion fast-path dispatch, and evict it automatically if a live world shift invalidates its plan.
+6. **Meta scale (recursive self-specialization):** synthesize and compose compact solver programs from a growing skill library under two-part compression accounting, certify capability and program size, cache verified winners for `0`-expansion fast-path dispatch, and evict them automatically if a live world shift invalidates their plan.
 
 Lean proves this unification for unit-cost breadth-first search
 (`universalBfsSearch`), while the TypeScript runtime generalizes it to
@@ -289,6 +292,7 @@ plan cost and specialist program size.
 | `relevant_feature_projection_is_exact_sound_quotient`      | **Raw-Stream Fact Discovery.** Casts channel selection on raw unfactored integer vectors as `featureMaskProblem`, proves every sufficient channel mask lifts abstract plans via `SpaceCompression` with exact cost and action preservation, collapses $2^{r + d}$ raw Boolean states to $2^r$, and recovers a balanced 3-channel XOR parity world where each single channel looks like 50/50 noise on its own while dropping either relevant channel fails. |
 | `autonomous_isomorphism_discovery_sound_and_complete`      | **Zero-Hint Structural Analogy Discovery.** Proves soundness and universal completeness of `discoverFiniteIso` and `isoDiscoveryProblem` across finite deterministic worlds, recovers the exact hidden state and action bijections on a fully scrambled twin where no state or action keeps its original label (a derangement, `chain3` to `scrambledTwin3`) with zero hints supplied, transports plans with exact cost, and fails closed on broken worlds. |
 | `universal_solver_self_specializes_across_every_scale`     | **Single Universal Solver and Recursive Self-Specialization.** Proves a single fuel-metered solver (`universalBfsSearch`) is sound across every `DetProblem`, solves concrete witnesses across all five domain scales (object, sensor, belief, abstraction, and analogy), compiles a compact in-budget rule (`.emit`) achieving $(m - 1) / (m - 1)$ capability while rejecting bloated lookup tables ($0 / (m - 1)$) under tight program-size cap $B_{\mathrm{dl}}$ on every $m$-state shift ring ($m \ge 4$), and fails closed when no valid candidate exists. |
+| `recursive_self_specialization_curriculum_scaling`         | **Autonomous Compositional Synthesis and Two-Part Compression.** Moves beyond fixed candidate pools to genuine bottom-up synthesis over a compact program tree (`SpecialistExpr`: primitive move, sequence, counted repeat, and saved-skill call). Bills *both* the saved skill library and the calling program in self-delimiting prefix-free Elias-gamma bits ($\mathrm{libraryBits} = \lvert L \rvert + 1 + \sum \mathrm{entryBits}$) so no solver can hide bloat in a library. Proves Stage 1 (block length $d \ge 2$) is discovered by `universalBfsSearch`, promotes skills monotonically, and synthesizes counted loops over saved skill `0` across unbounded repeat depth $k \ge 2$ with strict two-part compression whenever $k \ge 3$ and action width $b_{\mathrm{act}} \ge 2$. Also verifies two-skill sequential composition on `lib2` at stage $3$ (exact cost $3 \cdot d$), bounds the actual generated candidate list against open-loop flat move sequences ($d^d + \lvert \mathrm{cands} \rvert < d^{k \cdot d}$), and fails closed on out-of-bounds calls, redundant $1\times$ wrappers, and unsolvable tasks. |
 
 Each open-frontier theorem states its exact boundary explicitly:
 
@@ -296,7 +300,7 @@ Each open-frontier theorem states its exact boundary explicitly:
 - **`Link.ResetFreeHomingProbe`:** synthesizes viable reset-free preset homing sequences offline from a known finite model before single-shot irreversible live execution (does not prove online non-resettable black-box model learning from scratch or polynomial-time minimum homing length).
 - **`Link.RawStreamFactDiscovery`:** discovers minimal sufficient axis-aligned channel masks from noise-free deterministic contrast pairs (does not handle stochastic features, continuous streams, or nonlinear coordinate rotations).
 - **`Link.AutonomousIsomorphismDiscovery`:** finds exact finite bijections with zero hints (does not bypass worst-case exponential scaling on highly symmetric unlabeled graphs or approximate non-bijective analogies).
-- **`Link.UniversalProblemSolver`:** unifies all five domain scales plus bounded-pool recursive self-specialization under a single exact solver while respecting the Levin description-length wall $\mathrm{DL}(p^{\ast}) \le \log_2(B_{\mathrm{steps}} / t(p^{\ast})) - 1$, Rice/Gödel incompleteness (`Link.RecursiveKernel`), and adversarial-determinism lower bounds (`Link.GameAndPolicy`) summarized in [Scope and Hard Walls](#scope-and-hard-walls).
+- **`Link.UniversalProblemSolver` and `Link.RecursiveSelfSpecialization`:** unify all five domain scales plus autonomous compositional self-specialization under a single exact solver and two-part prefix-free compression gate. The $d^{k \cdot d}$ scaling bound compares generated candidates against open-loop flat move sequences (closed-loop pruned BFS on `curriculumChainGraph` expands $k \cdot d + 1$ nodes because invalid moves return `none`), live `0`-expansion specialist dispatch verifies legality and goal reachability without proving global optimality on unseen graphs unless a reference optimal cost is supplied, and synthesis still respects the Levin description-length wall $\mathrm{DL}(p^{\ast}) \le \log_2(B_{\mathrm{steps}} / t(p^{\ast})) - 1$, Rice/Gödel incompleteness (`Link.RecursiveKernel`), and adversarial-determinism lower bounds (`Link.GameAndPolicy`) in [Scope and Hard Walls](#scope-and-hard-walls).
 
 ## Discretizing Real-World Domains
 
@@ -394,18 +398,20 @@ focused modules:
 
 - **Universal Self-Specializing Solver and Open-Frontier Reductions
   (`code/base/universal-solver.ts`,
+  `code/base/recursive-self-specialization.ts`,
   `code/base/noisy-sensor-recovery.ts`,
   `code/base/reset-free-homing.ts`,
   `code/base/raw-stream-discovery.ts`,
-  `code/base/autonomous-isomorphism.ts`):** Provides a single exact
+  `code/base/autonomous-isomorphism.ts`,
+  `code/rust/src/specializer.rs`):** Provides a single exact
   integer-cost Dijkstra engine (`solveUniversalProblem` and
-  `SelfSpecializingUniversalSolver`) with fail-closed memory-truncation
-  optimality checks, legal-move admissibility verification, and bounded
-  LRU specialist caching. Runs identically across all six scales (object
-  planning, bounded-glitch sensor repair, irreversible reset-free homing
-  via `LiveResetFreeRunner`, raw-stream channel discovery piped into
-  autonomous subgoals, zero-hint isomorphism discovery, and recursive
-  self-specialization) in `pnpm demo:frontiers`.
+  `SelfSpecializingUniversalSolver`) plus autonomous compositional AST
+  synthesis (`AutonomousCurriculumSpecializer`) with Kraft-McMillan
+  prefix-free Elias-gamma two-part MDL gating, legal-move admissibility
+  verification, bounded LRU specialist caching, and parallel Rust/WebGPU
+  candidate evaluation (`SPECIALIST_EVAL_MDL_WGSL`). Runs across all six
+  scales in `pnpm demo:frontiers` and scales across unbounded procedural
+  curricula in `pnpm demo:scaling-lab`.
 
 - **Foundation Ontology (`code/base/intelligence-foundation.ts`):**
   Pure-discrete mirror of the nine foundation theorems above (`Problem`,
@@ -461,9 +467,14 @@ focused modules:
   with lossless integer wavelets and causal delay estimation, requiring
   zero floating-point neural weights.
 - **Visual Explorers and GPU Acceleration (`view/`, `code/rust/src/shaders.rs`):**
-  Standalone browser explorers (`view/problem-space-explorer.html`,
-  `view/discovery-lab.html`, `view/link-webgpu-sim.html`) and exact
-  `u32` WebGPU compute shaders for deterministic parallel search.
+  [`view/problem-space-explorer.html`](view/problem-space-explorer.html)
+  includes Mode 4 (`Six Scales`), letting visitors step interactively
+  through all six scales, toggle live failure modes (sensor bit
+  glitches, destructive probes, and world-shift eviction), and export
+  Retina PNG or SVG plates. Companion views (`view/discovery-lab.html`
+  and `view/link-webgpu-sim.html`) pair with six exact `u32`
+  2D-dispatched WebGPU compute shaders for deterministic parallel search
+  and specialist evaluation.
 
 ## Scope and Hard Walls
 
@@ -507,23 +518,27 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`26` Lean modules, `110` headline theorems, `35` kernel-pinned
-signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms)
-and `32` deterministic TypeScript verification suites. Full theorem
-ledger:
+proofs (`27` Lean modules, `111` headline theorems, `36` kernel-pinned
+signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms),
+`33` deterministic TypeScript verification suites, and `92` zero-dependency
+Rust and WebGPU WGSL tests. Full theorem ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 110 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 111 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 32 deterministic TypeScript verification suites and negative-control mutants
+# Run all 33 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
-# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, and Six-Scale Frontier demos
+# Run all 92 zero-dependency Rust and 6-shader WebGPU WGSL release tests
+pnpm check:rust
+
+# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, Six-Scale Frontier, and Scaling Lab demos
 pnpm demo:intelligence
 pnpm demo:autonomous
 pnpm demo:frontiers
+pnpm demo:scaling-lab
 
 # Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:math

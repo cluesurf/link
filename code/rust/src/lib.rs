@@ -13,6 +13,7 @@
 pub mod engine;
 pub mod sense;
 pub mod shaders;
+pub mod specializer;
 pub mod tropical_rrtn;
 pub mod vm;
 
