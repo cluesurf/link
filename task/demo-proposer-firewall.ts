@@ -14,8 +14,9 @@
  * - Session 2 (Cross-Session Reload -> 0 Oracle Calls):
  *   Proves fail-closed tamper rejection on a single-character mutated snapshot
  *   (`digest_mismatch`), reloads the intact store into a brand-new agent, and solves
- *   4 unseen deploy targets with `0` oracle calls and `0` tokens, printing exact
- *   joint-budget savings vs. uncached raw prompting.
+ *   4 unseen deploy targets with `0` oracle calls and `0` tokens, printing BOTH actual
+ *   measured Session 1 + Session 2 weighted cost/local steps AND the idealized Theorem 28
+ *   closed-form bound (known arguments, zero screening/trial overhead).
  * - Session 3 (Live API Shift -> Evict & Recover):
  *   Rewires `verify_health` -> `verify_health_v2`, triggering automatic live stale-skill
  *   eviction (`staleSkillEvicted=true`), re-proposing safely, and recovering cleanly.
@@ -334,11 +335,11 @@ for (let index = 0; index < session1Targets.length; index += 1) {
     throw new Error(`Session 1 failed on ${service}`)
   }
   console.log(
-    `  ${padRight(`deploy_${service}`, 16)} | status=${padRight(res.status, 15)} | oracles=${res.oracleCallsThisTask} | tokens=${padLeft(res.tokensUsedThisTask.toString(), 3)} | rejected=${res.rejectedProposals.length} | unsafe_blocked=${res.unsafeActionsBlocked} | unsafe_exec=${workflow.getUnsafeExecutions()}`,
+    `  ${padRight(`deploy_${service}`, 16)} | status=${padRight(res.status, 15)} | oracles=${res.oracleCallsThisTask} | tokens=${padLeft(res.tokensUsedThisTask.toString(), 3)} | local_steps=${padLeft(res.localStepsThisTask.toString(), 2)} | rejected=${res.rejectedProposals.length} | unsafe_blocked=${res.unsafeActionsBlocked} | unsafe_exec=${workflow.getUnsafeExecutions()}`,
   )
   if (res.antiUnifiedTemplate !== undefined) {
     console.log(
-      `  Anti-unified template | id=${res.antiUnifiedTemplate.skillId} | params=${res.antiUnifiedTemplate.parameterCount} | bits=${res.antiUnifiedTemplate.templateBits}b | break_even_m=${res.antiUnifiedTemplate.breakEvenTaskCount} | ast=${res.antiUnifiedTemplate.formattedTemplate}`,
+      `  Anti-unified template | id=${res.antiUnifiedTemplate.skillId} | params=${res.antiUnifiedTemplate.parameterCount} | live_idx=${res.antiUnifiedTemplate.liveLibraryInsertionIndex} | bits=${res.antiUnifiedTemplate.templateBits}b | break_even_m=${res.antiUnifiedTemplate.breakEvenTaskCount} | ast=${res.antiUnifiedTemplate.formattedTemplate}`,
     )
   }
 }
@@ -398,13 +399,23 @@ for (let index = 0; index < session2Targets.length; index += 1) {
     throw new Error(`Session 2 failed 0-oracle generalization on ${service}`)
   }
   console.log(
-    `  ${padRight(`deploy_${service}`, 16)} | status=${padRight(res.status, 15)} | oracles=${res.oracleCallsThisTask} | tokens=${padLeft(res.tokensUsedThisTask.toString(), 3)} | used_skill=${res.usedSkillId} | actions=[${res.actionsExecuted.join(' -> ')}]`,
+    `  ${padRight(`deploy_${service}`, 16)} | status=${padRight(res.status, 15)} | oracles=${res.oracleCallsThisTask} | tokens=${padLeft(res.tokensUsedThisTask.toString(), 3)} | local_steps=${padLeft(res.localStepsThisTask.toString(), 2)} | used_skill=${res.usedSkillId} | actions=[${res.actionsExecuted.join(' -> ')}]`,
   )
 }
 
-const savings = computeRawVsCachedOracleSavings(weights, 6n, 240n, 5n, 2n)
+const s1Usage = session1Agent.getBudgetUsage()
+const s2Usage = session2Agent.getBudgetUsage()
+const measuredTotalOracleCalls = s1Usage.oracleCallsUsed + s2Usage.oracleCallsUsed
+const measuredTotalTokens = s1Usage.oracleTokensUsed + s2Usage.oracleTokensUsed
+const measuredTotalLocalSteps = s1Usage.localStepsUsed + s2Usage.localStepsUsed
+const measuredTotalWeightedCost = s1Usage.totalWeightedCost + s2Usage.totalWeightedCost
+
+const idealizedBound = computeRawVsCachedOracleSavings(weights, 6n, 240n, 5n, 2n)
 console.log(
-  `  Joint budget (6 tasks)| raw_cost=${savings.rawTotalWeightedCost} (6 calls, ${savings.rawTokensUsed} tok) | firewall_cost=${savings.cachedTotalWeightedCost} (2 calls, ${savings.cachedTokensUsed} tok) | saved=${savings.weightedCostSaved} (${savings.oracleCallsSaved} oracle calls saved)`,
+  `  Measured S1+S2 (6 tasks)     | weighted_cost=${measuredTotalWeightedCost} (${measuredTotalOracleCalls} calls, ${measuredTotalTokens} tok, ${measuredTotalLocalSteps} local steps incl. screening/arg-discovery)`,
+)
+console.log(
+  `  Idealized closed-form bound  | raw_cost=${idealizedBound.rawTotalWeightedCost} (6 calls, ${idealizedBound.rawTokensUsed} tok) vs cached_bound=${idealizedBound.cachedTotalWeightedCost} (2 calls, ${idealizedBound.cachedTokensUsed} tok, known args & zero trial overhead) | saved_bound=${idealizedBound.weightedCostSaved} (${idealizedBound.oracleCallsSaved} oracle calls saved)`,
 )
 
 /* ============================================================================

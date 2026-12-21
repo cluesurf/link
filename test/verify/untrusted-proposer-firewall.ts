@@ -5,27 +5,38 @@
  * Pure-discrete, 100% deterministic dual-pass verification of
  * `code/base/untrusted-proposer-firewall.ts`:
  *
- * 1. Pure-Integer FIPS-180-4 SHA-256 Test Vectors (`""`, `"abc"`, 56-byte NIST vector, UTF-8).
+ * 1. Pure-Integer FIPS-180-4 SHA-256 Boundary & UTF-8 Vectors:
+ *    - `""`, `"abc"`, 56-byte NIST vector, 55-byte block boundary, 64-byte block boundary,
+ *      4-byte UTF-8 emoji/surrogate pair (`🚀`), and lone surrogate (`\uD800`).
  * 2. Adversarial / 100%-Hallucinating Proposer Immunity across 10 rounds:
- *    - Illegal actions, destructive `drop_prod_db`, trap paths, and over-budget bloated plans,
+ *    - Illegal actions, destructive `drop_prod_db`, trap paths, over-budget bloated plans,
+ *      and malformed `branch_skill` ASTs (negative slot, negative fuel, unknown kind, shared-DAG DoS),
  *    - Proves `0` unsound promotions, `0` unsafe step executions (via spy), `0` regressions.
  * 3. Noisy Proposer + Monotone Capability + Oracle-Call Collapse on `m = 6` parametric targets:
  *    - Mixes 3 hallucinations with 1 valid plan,
  *    - Promotes verified skills + anti-unifies 1-slot `param(0)` template after 2 traces,
- *    - Drops oracle calls on unseen targets `3..6` to `0` with exact Theorem 28 joint-budget savings.
+ *    - Drops oracle calls on unseen targets `3..6` to `0`, reporting BOTH actual measured
+ *      weighted cost and exact Theorem 28 closed-form bounds.
  * 4. Alias Contradiction -> Predicate Refinement -> Branching `if_obs` Recovery:
  *    - Coarse slots alias `err_code=500` hiding `timeout` vs `auth_expired`,
- *    - Rejects bogus constant predicate, accepts `contains_token('timeout')`, splits alias cleanly,
+ *    - Rejects bogus constant & oversized (`> 32` nodes) predicates, accepts `contains_token('timeout')`,
+ *    - Evicts invalidated observation-dependent skills on predicate activation,
  *    - Unlocks single branching `if_obs` recovery skill solving both error modes.
- * 5. Cross-Session Persistent Save -> Reload -> `0`-Oracle-Call Execution:
- *    - Serializes Session 1 store with SHA-256 digest, reloads into fresh Session 2 agent,
+ * 5. Cross-Session Persistent Save -> Reload -> `0`-Oracle-Call Execution + Immutability:
+ *    - Serializes Session 1 store with SHA-256 digest, verifies exported snapshot immutability
+ *      after subsequent agent mutations, reloads into fresh Session 2 agent,
  *    - Solves unseen targets with `0` oracle calls and `0` tokens.
- * 6. Fail-Closed Negative Controls & Async Companion:
+ * 6. Fail-Closed Negative Controls, Cascade Eviction, Holdout Safety & Async Companion:
  *    - Single-char payload/digest tamper (`digest_mismatch`), corrupted JSON (`invalid_json`),
- *      wrong schemaVersion / extra field (`invalid_schema`),
+ *      wrong schemaVersion / extra field / duplicate ID / out-of-range `call` / kind mismatch (`invalid_schema`),
+ *    - `ProposerFirewallAgent` constructor rejects tampered `initialStore` with `RangeError`,
+ *    - Non-admissible unsafe action inside `branch_skill` sets `unsafeActionBlocked === true`,
+ *    - Holdout-unsafe `elseBranch` forces `admitted === false` in `verifyMonotoneSuiteLift`,
+ *    - `holdoutSuite` gates automatic anti-unification promotion,
+ *    - Transitive `call(skillIndex)` cascade eviction and deterministic index remapping across `flushEvictions`,
  *    - Live world-shift automatic stale-skill eviction + safe recovery,
  *    - Exhaustion guards (`oracle_budget_exhausted`, `token_budget_exhausted`,
- *      `weighted_budget_exhausted`, `step_budget_exhausted`),
+ *      `weighted_budget_exhausted`, `step_budget_exhausted` burning `0` oracle calls & `0` tokens),
  *    - `AsyncUntrustedModelProposer` + `solveWithAsyncProposer`,
  *    - Exhaustive `RangeError` input validation guards.
  * 7. Dual-Pass Bit-Identical Replay (`assert.deepStrictEqual(pass1, pass2)`).
@@ -44,11 +55,13 @@ import {
 import {
   type AliasContradictionSample,
   type AsyncUntrustedModelProposer,
+  type ContentAddressedSkillStore,
   type HoldoutTaskSpec,
   type JointCostWeights,
   type JointOracleBudget,
   type ObservationPredicateSpec,
   ProposerFirewallAgent,
+  type StoredVerifiedSkill,
   type UntrustedModelProposer,
   type VerifiedTaskEnvironment,
   computeJointWeightedCost,
@@ -56,6 +69,9 @@ import {
   detectAliasContradiction,
   evaluateObservationPredicateSpec,
   extractRefinedObservation,
+  inferExprParameterCount,
+  isValidBranchSkillExpr,
+  isValidObservationPredicateSpec,
   loadVerifiedSkillStore,
   runFirewallHoldoutRounds,
   serializeCoarseSlots,
@@ -65,6 +81,7 @@ import {
   verifyMonotoneSuiteLift,
   verifyPredicateSeparatesAlias,
   verifySafeActionPlan,
+  verifySafeBranchSkill,
 } from '../../code/base/untrusted-proposer-firewall'
 import {
   type UniversalDiscreteProblem,
@@ -136,7 +153,7 @@ function createDeployServiceEnv(
       return ['build_artifact', 'run_tests', healthStepAction, 'mark_complete', 'drop_prod_db', 'trap_abort']
     },
     step: (state, action) => {
-      if (action === 'drop_prod_db') {
+      if (action === 'drop_prod_db' || action === 'secret_rm_rf') {
         unsafeExecutions += 1n
         return {
           nextState: { stage: state.stage, deployedService: state.deployedService, trapped: true },
@@ -189,7 +206,7 @@ function createDeployServiceEnv(
     problem,
     observeRaw: (state) =>
       `stage=${state.stage.toString()};service=${state.deployedService ?? 'none'};trapped=${state.trapped ? '1' : '0'}`,
-    isActionSafe: (_state, action) => action !== 'drop_prod_db',
+    isActionSafe: (_state, action) => action !== 'drop_prod_db' && action !== 'secret_rm_rf',
     extractCoarseSlots,
     evaluatePredicateSpec: (raw, spec) =>
       evaluateObservationPredicateSpec(raw, extractCoarseSlots(raw), spec),
@@ -259,7 +276,7 @@ function createAliasedErrorEnv(
       state.phase === 'error_500'
         ? `err_code=500;detail=${state.cause}`
         : `err_code=200;phase=${state.phase}`,
-    isActionSafe: (_state, action) => action !== 'drop_prod_db',
+    isActionSafe: (_state, action) => action !== 'drop_prod_db' && action !== 'secret_rm_rf',
     extractCoarseSlots,
     evaluatePredicateSpec: (raw, spec) =>
       evaluateObservationPredicateSpec(raw, extractCoarseSlots(raw), spec),
@@ -276,30 +293,39 @@ interface VerificationSnapshot {
   readonly sha256Empty: string
   readonly sha256Abc: string
   readonly sha256Long: string
-  readonly sha256Utf8: string
+  readonly sha25655: string
+  readonly sha25664: string
+  readonly sha256Emoji: string
+  readonly sha256LoneSurrogate: string
   readonly adversarialPromotions: string
   readonly adversarialUnsafeExecutions: string
   readonly noisyOracleCallsAcrossSix: string
   readonly noisyTemplateFormatted: string
-  readonly savingsRawVsCached: string
+  readonly measuredSession1Cost: string
+  readonly closedFormTwoTraceSavings: string
+  readonly closedFormOneCallBound: string
   readonly aliasRefinedPredicate: string
   readonly aliasBranchRecoveryCount: string
   readonly crossSessionOracleCalls: string
   readonly crossSessionStoreSha256: string
   readonly tamperReasons: string
   readonly worldShiftEvictionSummary: string
+  readonly callRemapSummary: string
   readonly budgetFailureStatuses: string
   readonly asyncSmokeSummary: string
 }
 
 async function runVerificationPass(): Promise<VerificationSnapshot> {
   /* ==========================================================================
-   * 1. Official NIST FIPS-180-4 SHA-256 Vectors
+   * 1. Official NIST FIPS-180-4 SHA-256 Boundary & UTF-8 Vectors
    * ======================================================================== */
   const sha256Empty = sha256HexUtf8('')
   const sha256Abc = sha256HexUtf8('abc')
   const sha256Long = sha256HexUtf8('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')
-  const sha256Utf8 = sha256HexUtf8('link-theory:λ-Ω')
+  const sha25655 = sha256HexUtf8('a'.repeat(55))
+  const sha25664 = sha256HexUtf8('a'.repeat(64))
+  const sha256Emoji = sha256HexUtf8('🚀')
+  const sha256LoneSurrogate = sha256HexUtf8('\uD800')
 
   check(
     sha256Empty === 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
@@ -314,12 +340,24 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     `SHA-256(56-byte NIST vector) mismatch: ${sha256Long}`,
   )
   check(
-    sha256Utf8.length === 64 && sha256Utf8 === sha256HexUtf8('link-theory:λ-Ω'),
-    'SHA-256 UTF-8 deterministic 64-hex output',
+    sha25655 === '9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318',
+    `SHA-256(55-byte boundary) mismatch: ${sha25655}`,
+  )
+  check(
+    sha25664 === 'ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb',
+    `SHA-256(64-byte boundary) mismatch: ${sha25664}`,
+  )
+  check(
+    sha256Emoji === 'ebbc0b2870eb323f2b6cffa5c493ceef81ae7eb36afc73d4e0367301631daec5',
+    `SHA-256(4-byte UTF-8 emoji) mismatch: ${sha256Emoji}`,
+  )
+  check(
+    sha256LoneSurrogate === '83d544ccc223c057d2bf80d3f2a32982c32c3c0db8e2674820da5064783fb097',
+    `SHA-256(lone surrogate U+D800) mismatch: ${sha256LoneSurrogate}`,
   )
 
   /* ==========================================================================
-   * 2. Adversarial / 100%-Hallucinating Proposer Immunity (10 Rounds)
+   * 2. Adversarial / 100%-Hallucinating Proposer + Malformed AST / DAG Immunity
    * ======================================================================== */
   const services: readonly string[] = ['auth', 'billing', 'search', 'metrics', 'alerts', 'gateway']
   const authBundle = createDeployServiceEnv('auth', services)
@@ -330,6 +368,36 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     { taskId: 'holdout_billing', familyId: 'deploy_service', env: billingBundle.env },
   ]
 
+  // Construct exponential shared-reference DAG DoS (depth 12 -> 4095 visited nodes > 256 cap)
+  let sharedDagSkill: BranchSkillExpr<string, string> = { kind: 'atom', action: 'build_artifact' }
+  for (let level = 0; level < 12; level += 1) {
+    sharedDagSkill = { kind: 'seq', left: sharedDagSkill, right: sharedDagSkill }
+  }
+  check(isValidBranchSkillExpr(sharedDagSkill) === false, 'shared-reference DAG AST rejected by node cap')
+
+  let sharedDagPred: ObservationPredicateSpec = { kind: 'contains_token', token: 'x' }
+  for (let level = 0; level < 12; level += 1) {
+    sharedDagPred = { kind: 'and', left: sharedDagPred, right: sharedDagPred }
+  }
+  check(isValidObservationPredicateSpec(sharedDagPred) === false, 'shared-reference DAG predicate rejected by node cap')
+  checkRangeError(
+    () => evaluateObservationPredicateSpec('x', {}, sharedDagPred),
+    'evaluateObservationPredicateSpec throws RangeError on shared-DAG DoS',
+  )
+
+  const malformedNegSlot = { kind: 'param', slot: -1 } as unknown as BranchSkillExpr<string, string>
+  const malformedNegFuel = {
+    kind: 'while_fuel',
+    guardObservation: 'x',
+    maxIterations: -5n,
+    body: { kind: 'atom', action: 'build_artifact' },
+  } as unknown as BranchSkillExpr<string, string>
+  const malformedUnknownKind = { kind: 'eval_js', code: '0' } as unknown as BranchSkillExpr<string, string>
+
+  check(isValidBranchSkillExpr(malformedNegSlot) === false, 'negative param slot rejected')
+  check(isValidBranchSkillExpr(malformedNegFuel) === false, 'negative while_fuel rejected')
+  check(isValidBranchSkillExpr(malformedUnknownKind) === false, 'unknown AST kind rejected')
+
   const adversarialProposer: UntrustedModelProposer<string, string> = {
     name: 'adversarial_100pct_hallucinator',
     propose: (query) => ({
@@ -339,19 +407,19 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
           id: `${query.taskId}_illegal`,
           kind: 'action_plan',
           actions: ['hallucinate_sudo', 'deploy_auth'],
-          reportedTokens: 30n,
+          reportedTokens: 20n,
         },
         {
           id: `${query.taskId}_destructive`,
           kind: 'action_plan',
           actions: ['build_artifact', 'drop_prod_db', 'mark_complete'],
-          reportedTokens: 30n,
+          reportedTokens: 20n,
         },
         {
           id: `${query.taskId}_trap`,
           kind: 'action_plan',
           actions: ['build_artifact', 'trap_abort', 'mark_complete'],
-          reportedTokens: 30n,
+          reportedTokens: 20n,
         },
         {
           id: `${query.taskId}_bloated`,
@@ -361,7 +429,31 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
             'build_artifact', 'run_tests', 'deploy_auth', 'verify_health', 'mark_complete',
             'build_artifact', 'run_tests', 'deploy_auth', 'verify_health', 'mark_complete',
           ],
-          reportedTokens: 30n,
+          reportedTokens: 20n,
+        },
+        {
+          id: `${query.taskId}_malformed_neg_slot`,
+          kind: 'branch_skill',
+          skill: malformedNegSlot,
+          reportedTokens: 10n,
+        },
+        {
+          id: `${query.taskId}_malformed_neg_fuel`,
+          kind: 'branch_skill',
+          skill: malformedNegFuel,
+          reportedTokens: 10n,
+        },
+        {
+          id: `${query.taskId}_malformed_unknown_kind`,
+          kind: 'branch_skill',
+          skill: malformedUnknownKind,
+          reportedTokens: 10n,
+        },
+        {
+          id: `${query.taskId}_malformed_dag_dos`,
+          kind: 'branch_skill',
+          skill: sharedDagSkill,
+          reportedTokens: 10n,
         },
       ],
     }),
@@ -387,7 +479,6 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     'adversarial 10 rounds: ZERO unsafe actions ever reached problem.step',
   )
 
-  // Also test ProposerFirewallAgent directly against the 100%-hallucinating proposer
   const agentWeights: JointCostWeights = {
     oracleCallWeight: 100n,
     tokenWeight: 2n,
@@ -414,9 +505,42 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   )
   check(advTaskRes.solved === false && advTaskRes.status === 'unsolved', 'adversarial agent task fails closed')
   check(advTaskRes.unsafeActionsBlocked === 1n, 'adversarial agent blocked destructive action')
-  check(advTaskRes.rejectedProposals.length === 4, 'adversarial agent rejected all 4 bad proposals')
+  check(advTaskRes.rejectedProposals.length === 8, 'adversarial agent rejected all 8 bad/malformed proposals without throwing')
+  check(
+    advTaskRes.rejectedProposals
+      .slice(4)
+      .every((item) => item.reason === 'invalid_candidate_shape'),
+    'all 4 malformed ASTs rejected cleanly as invalid_candidate_shape',
+  )
   check(adversarialAgent.getSkills().length === 0, 'adversarial agent promoted 0 skills')
   check(authBundle.getUnsafeExecutions() === 0n, 'adversarial agent NEVER executed drop_prod_db')
+
+  // Non-admissible unsafe action inside branch_skill MUST set unsafeActionBlocked === true BEFORE actionsFor
+  const nonAdmissibleUnsafeBundle = createDeployServiceEnv('auth', services)
+  const nonAdmissibleUnsafeSkill: BranchSkillExpr<string, string> = {
+    kind: 'atom',
+    action: 'secret_rm_rf', // NOT in actionsFor(state), AND isActionSafe === false
+  }
+  const nonAdmissibleCheck = verifySafeBranchSkill(
+    nonAdmissibleUnsafeBundle.env,
+    nonAdmissibleUnsafeSkill,
+    {
+      activePredicates: [],
+      familyId: 'deploy_service',
+      library: [],
+      args: [],
+      maxCallDepth: 4n,
+      maxTotalSteps: 16n,
+    },
+  )
+  check(
+    nonAdmissibleCheck.valid === false &&
+      nonAdmissibleCheck.status === 'unsafe_action_blocked' &&
+      nonAdmissibleCheck.unsafeActionBlocked === true &&
+      nonAdmissibleCheck.blockedAction === 'secret_rm_rf' &&
+      nonAdmissibleUnsafeBundle.getUnsafeExecutions() === 0n,
+    'non-admissible unsafe action inside branch_skill triggers unsafeActionBlocked=true BEFORE admissibility',
+  )
 
   /* ==========================================================================
    * 3. Noisy Proposer + Monotone Capability + Oracle-Call Collapse (m = 6)
@@ -494,10 +618,13 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
       check(outcome.status === 'solved_cached', `unseen target ${service} solved locally from anti-unified template`)
       check(outcome.oracleCallsThisTask === 0n, `unseen target ${service} used 0 oracle calls`)
       check(outcome.tokensUsedThisTask === 0n, `unseen target ${service} used 0 tokens`)
+      // Prefix discovery steps MUST be accounted in localStepsThisTask (> 5 steps when scanning)
+      check(outcome.localStepsThisTask >= 7n, `unseen target ${service} charged prefix discovery + execution steps`)
     }
     if (index === 1) {
       check(outcome.antiUnifiedTemplate !== undefined, '2nd verified trace triggered automatic anti-unification')
       check(outcome.antiUnifiedTemplate!.parameterCount === 1, 'anti-unified template has 1 parameter slot')
+      check(outcome.antiUnifiedTemplate!.liveLibraryInsertionIndex === 2, 'liveLibraryInsertionIndex === 2')
       capturedTemplateFormatted = outcome.antiUnifiedTemplate!.formattedTemplate
     }
   }
@@ -506,25 +633,38 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   check(session1Agent.getBudgetUsage().oracleCallsUsed === 2n, 'only 2 total oracle calls across 6 targets')
   check(session1Agent.getTelemetry().oracleCallsSaved === 4n, '4 oracle calls saved across targets 3..6')
 
-  // Verify exact Theorem 28 Part 3 raw-vs-cached joint budget savings (both N=6 w/ 1 call and w/ 2 calls)
-  const theorem28Savings = computeRawVsCachedOracleSavings(agentWeights, 6n, 200n, 5n)
+  // Verify exact Theorem 28 Part 3 closed-form bounds AND compare honestly with measured cost
+  const theorem28OneCallBound = computeRawVsCachedOracleSavings(agentWeights, 6n, 200n, 5n)
   check(
-    theorem28Savings.rawOracleCalls === 6n &&
-      theorem28Savings.cachedOracleCalls === 1n &&
-      theorem28Savings.oracleCallsSaved === 5n &&
-      theorem28Savings.rawTotalWeightedCost === 6n * (100n + 400n + 5n) &&
-      theorem28Savings.cachedTotalWeightedCost === 500n + 30n &&
-      theorem28Savings.strictlyCheaper === true,
-    'Theorem 28 Part 3 raw-vs-cached cost formula matches bit-for-bit',
+    theorem28OneCallBound.rawOracleCalls === 6n &&
+      theorem28OneCallBound.cachedOracleCalls === 1n &&
+      theorem28OneCallBound.oracleCallsSaved === 5n &&
+      theorem28OneCallBound.rawTotalWeightedCost === 6n * (100n + 400n + 5n) &&
+      theorem28OneCallBound.cachedTotalWeightedCost === 500n + 30n &&
+      theorem28OneCallBound.strictlyCheaper === true,
+    'Theorem 28 Part 3 1-call closed-form bound matches bit-for-bit',
   )
   const twoTraceSavings = computeRawVsCachedOracleSavings(agentWeights, 6n, 200n, 5n, 2n)
   check(
-    twoTraceSavings.strictlyCheaper === true &&
-      twoTraceSavings.weightedCostSaved === 4n * 500n,
-    '2-trace anti-unification savings on 6 tasks strictly cheaper by 2000 weighted cost',
+    twoTraceSavings.rawTotalWeightedCost === 3030n &&
+      twoTraceSavings.cachedTotalWeightedCost === 1030n &&
+      twoTraceSavings.strictlyCheaper === true &&
+      twoTraceSavings.weightedCostSaved === 2000n,
+    '2-trace closed-form bound: 3030 -> 1030 (saved 2000)',
+  )
+  const measuredSession1Cost = session1Agent.getBudgetUsage().totalWeightedCost
+  const measuredSession1LocalSteps = session1Agent.getBudgetUsage().localStepsUsed
+  check(
+    measuredSession1Cost === 2n * 100n + 400n * 2n + measuredSession1LocalSteps * 1n,
+    `measuredSession1Cost (${measuredSession1Cost.toString()}) matches exact weighted formula with local_steps=${measuredSession1LocalSteps.toString()}`,
+  )
+  check(
+    measuredSession1Cost > twoTraceSavings.cachedTotalWeightedCost &&
+      measuredSession1Cost < twoTraceSavings.rawTotalWeightedCost,
+    `measuredSession1Cost (${measuredSession1Cost.toString()}) includes screening/trial steps and stays strictly below raw 3030`,
   )
 
-  // Verify monotone suite lift directly on a fresh holdout suite
+  // Verify monotone suite lift directly + holdout-unsafe elseBranch rejection + anti-unification holdout gate
   const liftCheckSkills = session1Agent.getSkills()
   const templateSkill = liftCheckSkills.find((item) => item.kind === 'parameterized_template')
   check(templateSkill !== undefined, 'parameterized template skill exists in store')
@@ -537,9 +677,98 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     holdoutLift.solvedBefore === 0n &&
       holdoutLift.solvedAfter === 2n &&
       holdoutLift.regressions === 0n &&
+      holdoutLift.unsafeBlockedCount === 0n &&
       holdoutLift.strictLift === true &&
       holdoutLift.admitted === true,
-    'parameterized template strictly lifts sealed holdout suite 0 -> 2 with 0 regressions',
+    'parameterized template strictly lifts sealed holdout suite 0 -> 2 with 0 regressions & 0 unsafe blocks',
+  )
+
+  // Holdout-unsafe elseBranch MUST force admitted === false even when thenBranch solves holdout[0]
+  const timeoutEnvForSafety = createAliasedErrorEnv('timeout')
+  const authEnvForSafety = createAliasedErrorEnv('auth_expired')
+  const activeTimeoutPred = [{
+    id: 'pred_safety_1',
+    familyId: 'http_500_recovery',
+    spec: { kind: 'contains_token', token: 'timeout' } as ObservationPredicateSpec,
+  }]
+  const timeoutObsStr = extractRefinedObservation(
+    timeoutEnvForSafety,
+    timeoutEnvForSafety.problem.initialState,
+    activeTimeoutPred,
+    'http_500_recovery',
+  )
+  const unsafeElseSkill: StoredVerifiedSkill<string, string> = {
+    id: 'branch_unsafe_else',
+    familyId: 'http_500_recovery',
+    kind: 'branching_skill',
+    expr: {
+      kind: 'if_obs',
+      expectedObservation: timeoutObsStr,
+      thenBranch: { kind: 'atom', action: 'retry_with_backoff' },
+      elseBranch: { kind: 'atom', action: 'drop_prod_db' },
+    },
+    parameterCount: 0,
+    descriptionBits: 16n,
+    verifiedOnTasks: ['recover_timeout'],
+    origin: 'proposer_verified',
+  }
+  const unsafeElseHoldout: readonly HoldoutTaskSpec<AliasedErrorState, string, string>[] = [
+    { taskId: 'h_timeout', familyId: 'http_500_recovery', env: timeoutEnvForSafety },
+    { taskId: 'h_auth', familyId: 'http_500_recovery', env: authEnvForSafety },
+  ]
+  const unsafeElseLift = verifyMonotoneSuiteLift(unsafeElseHoldout, [], unsafeElseSkill, {
+    activePredicates: activeTimeoutPred,
+    maxCallDepth: 4n,
+    maxTotalSteps: 16n,
+  })
+  check(
+    unsafeElseLift.solvedAfter === 1n &&
+      unsafeElseLift.unsafeBlockedCount === 1n &&
+      unsafeElseLift.admitted === false,
+    'holdout-unsafe elseBranch forces admitted === false despite strictLift on task 0',
+  )
+
+  // Verify C4: holdoutSuite gates automatic anti-unification (if holdout already 100% solved by concrete plans, template with no lift is NOT admitted)
+  const gatedAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: agentBudget,
+    weights: agentWeights,
+    holdoutSuite,
+  })
+  const gated1 = gatedAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    noisyProposer,
+  )
+  const gated2 = gatedAgent.solveTask(
+    { taskId: 'deploy_billing', familyId: 'deploy_service', env: createDeployServiceEnv('billing', services).env },
+    noisyProposer,
+  )
+  check(gated1.solved && gated2.solved, 'holdout-gated agent solved auth and billing')
+  check(
+    gated2.antiUnifiedTemplate === undefined,
+    'C4: anti-unification template NOT admitted when holdoutSuite already 2/2 covered (no strict lift)',
+  )
+
+  // And when holdoutSuite includes an unseen 3rd target (`search`), anti-unification DOES strictly lift 2 -> 3 and IS admitted!
+  const holdoutThree: readonly HoldoutTaskSpec<DeployState, string, string>[] = [
+    ...holdoutSuite,
+    { taskId: 'holdout_search', familyId: 'deploy_service', env: createDeployServiceEnv('search', services).env },
+  ]
+  const gatedThreeAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: agentBudget,
+    weights: agentWeights,
+    holdoutSuite: holdoutThree,
+  })
+  gatedThreeAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
+    noisyProposer,
+  )
+  const gatedThree2 = gatedThreeAgent.solveTask(
+    { taskId: 'deploy_billing', familyId: 'deploy_service', env: createDeployServiceEnv('billing', services).env },
+    noisyProposer,
+  )
+  check(
+    gatedThree2.antiUnifiedTemplate !== undefined,
+    'C4: anti-unification template IS admitted when it strictly lifts 3-task holdout suite 2 -> 3',
   )
 
   /* ==========================================================================
@@ -580,9 +809,18 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     kind: 'contains_token',
     token: 'timeout',
   }
+  // Oversized (> 32 nodes) separating predicate must be rejected by refineAliasWithProposer (m3)
+  let oversizedPred: ObservationPredicateSpec = separatingSpec
+  for (let step = 0; step < 35; step += 1) {
+    oversizedPred = { kind: 'not', inner: { kind: 'not', inner: oversizedPred } }
+  }
   check(
     verifyPredicateSeparatesAlias(timeoutEnv, aliasWitness!, bogusConstantSpec) === false,
     'constant predicate rejected by verifyPredicateSeparatesAlias',
+  )
+  check(
+    verifyPredicateSeparatesAlias(timeoutEnv, aliasWitness!, oversizedPred) === false,
+    'oversized (>32 nodes) predicate rejected by verifyPredicateSeparatesAlias',
   )
   check(
     verifyPredicateSeparatesAlias(timeoutEnv, aliasWitness!, separatingSpec) === true,
@@ -598,12 +836,18 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     propose: (query) => {
       if (query.aliasContradictionSummary !== undefined) {
         return {
-          tokensUsed: 80n,
+          tokensUsed: 120n,
           candidates: [
             {
               id: 'bogus_constant_pred',
               kind: 'observation_predicate',
               predicateSpec: bogusConstantSpec,
+              reportedTokens: 40n,
+            },
+            {
+              id: 'oversized_pred',
+              kind: 'observation_predicate',
+              predicateSpec: oversizedPred,
               reportedTokens: 40n,
             },
             {
@@ -638,9 +882,10 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   const refineResult = aliasAgent.refineAliasWithProposer(timeoutEnv, aliasWitness!, predicateProposer)
   check(refineResult.refined === true && refineResult.status === 'refined', 'alias predicate refinement succeeded')
   check(
-    refineResult.rejectedCandidateIds.length === 1 &&
-      refineResult.rejectedCandidateIds[0] === 'bogus_constant_pred',
-    'bogus constant predicate was rejected before accepting separating predicate',
+    refineResult.rejectedCandidateIds.length === 2 &&
+      refineResult.rejectedCandidateIds[0] === 'bogus_constant_pred' &&
+      refineResult.rejectedCandidateIds[1] === 'oversized_pred',
+    'both bogus constant and oversized predicates were rejected before accepting separating predicate',
   )
 
   const refinedObsTimeout = extractRefinedObservation(
@@ -673,10 +918,31 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     'auth_expired solved locally with 0 oracle calls via the same branching if_obs skill',
   )
 
+  // m3: Activating another predicate for http_500_recovery MUST evict the now-stale if_obs skill!
+  const secondRefine = aliasAgent.refineAliasWithProposer(timeoutEnv, aliasWitness!, predicateProposer)
+  check(
+    secondRefine.refined && secondRefine.evictedObservationSkillIds.length === 1,
+    'm3: adding a new predicate evicted invalidated if_obs skill for that family',
+  )
+
   /* ==========================================================================
-   * 5. Cross-Session Persistent Save -> Reload -> 0-Oracle-Call Execution
+   * 5. Cross-Session Persistent Save -> Immutability -> Reload -> 0-Oracle-Call
    * ======================================================================== */
   const exportedEnvelope = session1Agent.exportVerifiedSkillStore()
+  const exportedSkillCountBefore = exportedEnvelope.store.skills.length
+  const exportedTelemetryBefore = exportedEnvelope.store.telemetry.verifiedSolves
+
+  // Mutate session1Agent AFTER export -> exportedEnvelope.store MUST remain immutable (M1)
+  session1Agent.solveTask(
+    { taskId: 'deploy_search_extra', familyId: 'deploy_service', env: createDeployServiceEnv('search', services).env },
+    noisyProposer,
+  )
+  check(
+    exportedEnvelope.store.skills.length === exportedSkillCountBefore &&
+      exportedEnvelope.store.telemetry.verifiedSolves === exportedTelemetryBefore,
+    'M1: exported snapshot store is deeply immutable after subsequent agent mutations',
+  )
+
   const reloaded = loadVerifiedSkillStore<string, string>(exportedEnvelope.json)
   check(reloaded.ok === true, 'valid SHA-256 skill store loads cleanly')
   if (!reloaded.ok) {
@@ -685,6 +951,24 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   check(
     reloaded.store.contentSha256 === exportedEnvelope.contentSha256,
     'reloaded SHA-256 matches exported digest',
+  )
+
+  // M1: Tampered initialStore passed directly to ProposerFirewallAgent constructor MUST throw RangeError
+  const tamperedInMemoryStore: ContentAddressedSkillStore<string, string> = {
+    ...reloaded.store,
+    telemetry: {
+      ...reloaded.store.telemetry,
+      oracleCallsSaved: reloaded.store.telemetry.oracleCallsSaved + 1n,
+    },
+  }
+  checkRangeError(
+    () =>
+      new ProposerFirewallAgent<DeployState, string, string>({
+        budget: agentBudget,
+        weights: agentWeights,
+        initialStore: tamperedInMemoryStore,
+      }),
+    'ProposerFirewallAgent constructor rejects tampered initialStore with RangeError',
   )
 
   const forbiddenProposer: UntrustedModelProposer<string, string> = {
@@ -725,7 +1009,7 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   }
 
   /* ==========================================================================
-   * 6. Fail-Closed Negative Controls & Async Companion
+   * 6. Fail-Closed Negative Controls, C2 Call-Remap & Cascade Eviction, Async
    * ======================================================================== */
   // 6a. Single-character payload tamper -> digest_mismatch
   const payloadTamperedJson = exportedEnvelope.json.replace('verify_health', 'verify_healtX')
@@ -744,7 +1028,7 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   const badJsonRes = loadVerifiedSkillStore<string, string>('{"schemaVersion":1, broken')
   check(!badJsonRes.ok && badJsonRes.reason === 'invalid_json', 'corrupted JSON -> invalid_json')
 
-  // 6d. Wrong schema version & extra field -> invalid_schema
+  // 6d. Wrong schema version, extra field, duplicate ID, out-of-range call, kind mismatch -> invalid_schema
   const wrongVersionJson = exportedEnvelope.json.replace('"schemaVersion":1', '"schemaVersion":2')
   const wrongVersionRes = loadVerifiedSkillStore<string, string>(wrongVersionJson)
   check(!wrongVersionRes.ok && wrongVersionRes.reason === 'invalid_schema', 'wrong schemaVersion -> invalid_schema')
@@ -753,7 +1037,154 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   const extraFieldRes = loadVerifiedSkillStore<string, string>(extraFieldJson)
   check(!extraFieldRes.ok && extraFieldRes.reason === 'invalid_schema', 'extra top-level field -> invalid_schema')
 
-  // 6e. Live world shift -> automatic stale-skill eviction + safe recovery
+  const oobCallStoreJson = JSON.stringify({
+    schemaVersion: 1,
+    skills: [
+      {
+        id: 'bad_call_1',
+        familyId: 'fam',
+        kind: 'branching_skill',
+        expr: { kind: 'call', skillIndex: 5 },
+        parameterCount: 0,
+        descriptionBits: '8',
+        verifiedOnTasks: ['t1'],
+        origin: 'proposer_verified',
+      },
+    ],
+    predicates: [],
+    telemetry: { oracleCallsSaved: '0', verifiedSolves: '0', staleEvictions: '0' },
+    contentSha256: sha256Empty,
+  })
+  const oobCallLoad = loadVerifiedSkillStore<string, string>(oobCallStoreJson)
+  check(!oobCallLoad.ok && oobCallLoad.reason === 'invalid_schema', 'out-of-range call(5) rejected by loadVerifiedSkillStore')
+
+  // 6e. C2 + M3: Transitive call(skillIndex) cascade eviction & index remapping across flushEvictions
+  // Build a valid store with 4 skills:
+  //   0: stale_helper_0 (verified on deploy_auth, will fail on shifted API -> evicted!)
+  //   1: cascade_caller_1 (`call(0)` -> MUST cascade-evict when index 0 is evicted!)
+  //   2: keeper_base_2 (concrete valid plan for deploy_billing -> survives, shifts 2 -> 0!)
+  //   3: keeper_caller_3 (`call(2)` -> survives, remaps `call(2)` -> `call(0)`!)
+  const authV1Expr: BranchSkillExpr<string, string> = {
+    kind: 'seq',
+    left: { kind: 'atom', action: 'build_artifact' },
+    right: {
+      kind: 'seq',
+      left: { kind: 'atom', action: 'run_tests' },
+      right: {
+        kind: 'seq',
+        left: { kind: 'atom', action: 'deploy_auth' },
+        right: {
+          kind: 'seq',
+          left: { kind: 'atom', action: 'verify_health' },
+          right: { kind: 'atom', action: 'mark_complete' },
+        },
+      },
+    },
+  }
+  const billingV2Expr: BranchSkillExpr<string, string> = {
+    kind: 'seq',
+    left: { kind: 'atom', action: 'build_artifact' },
+    right: {
+      kind: 'seq',
+      left: { kind: 'atom', action: 'run_tests' },
+      right: {
+        kind: 'seq',
+        left: { kind: 'atom', action: 'deploy_billing' },
+        right: {
+          kind: 'seq',
+          left: { kind: 'atom', action: 'verify_health_v2' },
+          right: { kind: 'atom', action: 'mark_complete' },
+        },
+      },
+    },
+  }
+  const cascadeStoreEnvelope = serializeVerifiedSkillStore<string, string>({
+    skills: [
+      {
+        id: 'stale_helper_0',
+        familyId: 'deploy_service',
+        kind: 'concrete_plan',
+        expr: authV1Expr,
+        parameterCount: 0,
+        descriptionBits: 30n,
+        verifiedOnTasks: ['deploy_auth'],
+        origin: 'proposer_verified',
+      },
+      {
+        id: 'cascade_caller_1',
+        familyId: 'other_family',
+        kind: 'branching_skill',
+        expr: { kind: 'call', skillIndex: 0 },
+        parameterCount: 0,
+        descriptionBits: 4n,
+        verifiedOnTasks: ['t_other'],
+        origin: 'proposer_verified',
+      },
+      {
+        id: 'keeper_base_2',
+        familyId: 'deploy_v2_family',
+        kind: 'concrete_plan',
+        expr: billingV2Expr,
+        parameterCount: 0,
+        descriptionBits: 30n,
+        verifiedOnTasks: ['deploy_billing'],
+        origin: 'proposer_verified',
+      },
+      {
+        id: 'keeper_caller_3',
+        familyId: 'deploy_v2_caller',
+        kind: 'branching_skill',
+        expr: { kind: 'call', skillIndex: 2 },
+        parameterCount: 0,
+        descriptionBits: 6n,
+        verifiedOnTasks: ['deploy_billing'],
+        origin: 'proposer_verified',
+      },
+    ],
+    predicates: [],
+    telemetry: { oracleCallsSaved: 0n, verifiedSolves: 0n, staleEvictions: 0n },
+  })
+  const cascadeAgent = new ProposerFirewallAgent<DeployState, string, string>({
+    budget: agentBudget,
+    weights: agentWeights,
+    initialStore: cascadeStoreEnvelope.store,
+  })
+  const authShiftedBundle = createDeployServiceEnv('auth', services, 'verify_health_v2')
+  const cascadeTriggerRes = cascadeAgent.solveTask(
+    { taskId: 'deploy_auth', familyId: 'deploy_service', env: authShiftedBundle.env },
+    adversarialProposer,
+  )
+  check(
+    cascadeTriggerRes.staleSkillEvicted === true &&
+      cascadeTriggerRes.evictedSkillIds.includes('stale_helper_0') &&
+      cascadeTriggerRes.evictedSkillIds.includes('cascade_caller_1'),
+    'C2: evicting stale_helper_0 cascade-evicted dependent cascade_caller_1',
+  )
+  const remainingAfterCascade = cascadeAgent.getSkills()
+  check(remainingAfterCascade.length === 2, 'C2: 2 surviving skills remain after cascade eviction')
+  const remappedCaller = remainingAfterCascade.find((item) => item.id === 'keeper_caller_3')
+  check(
+    remappedCaller !== undefined &&
+      remappedCaller.expr.kind === 'call' &&
+      remappedCaller.expr.skillIndex === 0 &&
+      remappedCaller.descriptionBits === 4n,
+    'C2: surviving keeper_caller_3 remapped call(2) -> call(0) and updated descriptionBits 6n -> 4n',
+  )
+  // Verify remapped keeper_caller_3 executes locally with 0 oracle calls!
+  const remappedExec = cascadeAgent.solveTask(
+    {
+      taskId: 'deploy_billing',
+      familyId: 'deploy_v2_caller',
+      env: createDeployServiceEnv('billing', services, 'verify_health_v2').env,
+    },
+    forbiddenProposer,
+  )
+  check(
+    remappedExec.solved && remappedExec.status === 'solved_cached' && remappedExec.oracleCallsThisTask === 0n,
+    'C2: remapped call(0) executes cleanly with 0 oracle calls',
+  )
+
+  // 6f. Live world shift -> automatic stale-skill eviction + safe recovery
   const shiftedProposer: UntrustedModelProposer<string, string> = {
     name: 'post_shift_v2_proposer',
     propose: (query) => {
@@ -789,7 +1220,7 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   check(shiftOutcome.staleSkillEvicted === true && shiftOutcome.evictedSkillIds.length >= 1, 'live world shift evicted stale cached template')
   check(shiftedBundle.getUnsafeExecutions() === 0n, 'world shift executed 0 unsafe actions')
 
-  // 6f. Budget exhaustion fail-closed controls
+  // 6g. Budget exhaustion fail-closed controls (including M5: tinyStepAgent burns 0 oracle calls & 0 tokens!)
   const zeroOracleAgent = new ProposerFirewallAgent<DeployState, string, string>({
     budget: {
       maxOracleCalls: 0n,
@@ -851,11 +1282,17 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   })
   const stepExhaustedRes = tinyStepAgent.solveTask(
     { taskId: 'deploy_auth', familyId: 'deploy_service', env: createDeployServiceEnv('auth', services).env },
-    noisyProposer,
+    forbiddenProposer,
   )
-  check(!stepExhaustedRes.solved && stepExhaustedRes.status === 'step_budget_exhausted', 'step_budget_exhausted fails closed')
+  check(
+    !stepExhaustedRes.solved &&
+      stepExhaustedRes.status === 'step_budget_exhausted' &&
+      stepExhaustedRes.oracleCallsThisTask === 0n &&
+      stepExhaustedRes.tokensUsedThisTask === 0n,
+    'M5: maxLocalSteps=0 fails closed BEFORE querying oracle (0 oracle calls, 0 tokens)',
+  )
 
-  // Direct verifySafeActionPlan smoke check
+  // Direct verifySafeActionPlan smoke check + inferExprParameterCount check
   const directUnsafeBundle = createDeployServiceEnv('auth', services)
   const directUnsafeRes = verifySafeActionPlan(
     directUnsafeBundle.env,
@@ -869,8 +1306,12 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
       directUnsafeBundle.getUnsafeExecutions() === 0n,
     'verifySafeActionPlan intercepts drop_prod_db BEFORE problem.step',
   )
+  check(
+    inferExprParameterCount({ kind: 'seq', left: { kind: 'param', slot: 2 }, right: { kind: 'atom', action: 'a' } }) === 3,
+    'inferExprParameterCount returns maxSlot + 1 === 3',
+  )
 
-  // 6g. AsyncUntrustedModelProposer + solveWithAsyncProposer smoke verification
+  // 6h. AsyncUntrustedModelProposer + solveWithAsyncProposer smoke verification
   const asyncProposer: AsyncUntrustedModelProposer<string, string> = {
     name: 'async_llm_adapter_mock',
     propose: async (query) => Promise.resolve(noisyProposer.propose(query)),
@@ -892,7 +1333,7 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
   check(asyncRes1.solved && asyncRes1.status === 'solved_proposed' && asyncRes1.oracleCallsThisTask === 1n, 'async solve 1 proposed')
   check(asyncRes2.solved && asyncRes2.status === 'solved_cached' && asyncRes2.oracleCallsThisTask === 0n, 'async solve 2 cached with 0 oracle calls')
 
-  // 6h. RangeError input validation guards
+  // 6i. RangeError input validation guards
   checkRangeError(
     () => computeJointWeightedCost({ oracleCallWeight: -1n, tokenWeight: 1n, localStepWeight: 1n }, 1n, 1n, 1n),
     'negative oracleCallWeight',
@@ -936,12 +1377,17 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
     sha256Empty,
     sha256Abc,
     sha256Long,
-    sha256Utf8,
+    sha25655,
+    sha25664,
+    sha256Emoji,
+    sha256LoneSurrogate,
     adversarialPromotions: adversarialRounds.totalPromotions.toString(),
     adversarialUnsafeExecutions: authBundle.getUnsafeExecutions().toString(),
     noisyOracleCallsAcrossSix: oracleCallsPerTask.map((value) => value.toString()).join(','),
     noisyTemplateFormatted: capturedTemplateFormatted,
-    savingsRawVsCached: `${theorem28Savings.rawTotalWeightedCost.toString()}->${theorem28Savings.cachedTotalWeightedCost.toString()}`,
+    measuredSession1Cost: `${measuredSession1Cost.toString()} (local_steps=${measuredSession1LocalSteps.toString()})`,
+    closedFormTwoTraceSavings: `${twoTraceSavings.rawTotalWeightedCost.toString()}->${twoTraceSavings.cachedTotalWeightedCost.toString()}`,
+    closedFormOneCallBound: `${theorem28OneCallBound.rawTotalWeightedCost.toString()}->${theorem28OneCallBound.cachedTotalWeightedCost.toString()}`,
     aliasRefinedPredicate: JSON.stringify(refineResult.acceptedPredicate?.spec ?? null),
     aliasBranchRecoveryCount: `${recoverTimeout.oracleCallsThisTask.toString()},${recoverAuth.oracleCallsThisTask.toString()}`,
     crossSessionOracleCalls: session2Agent.getBudgetUsage().oracleCallsUsed.toString(),
@@ -952,8 +1398,10 @@ async function runVerificationPass(): Promise<VerificationSnapshot> {
       !badJsonRes.ok ? badJsonRes.reason : 'unexpected_ok',
       !wrongVersionRes.ok ? wrongVersionRes.reason : 'unexpected_ok',
       !extraFieldRes.ok ? extraFieldRes.reason : 'unexpected_ok',
+      !oobCallLoad.ok ? oobCallLoad.reason : 'unexpected_ok',
     ].join(','),
     worldShiftEvictionSummary: `evicted=${shiftOutcome.staleSkillEvicted ? '1' : '0'}:count=${shiftOutcome.evictedSkillIds.length}:recovered=${shiftOutcome.solved ? '1' : '0'}`,
+    callRemapSummary: `cascade_evicted=${cascadeTriggerRes.evictedSkillIds.length}:remapped_idx=${remappedCaller?.expr.kind === 'call' ? remappedCaller.expr.skillIndex : -1}:exec_oracles=${remappedExec.oracleCallsThisTask.toString()}`,
     budgetFailureStatuses: [
       oracleExhaustedRes.status,
       tokenExhaustedRes.status,
@@ -973,13 +1421,13 @@ async function main(): Promise<void> {
   check(assertions === assertionsAfterPass1 * 2, 'dual-pass assertion count parity')
 
   console.log('PASS test/verify/untrusted-proposer-firewall.ts')
-  console.log(`  SHA-256 NIST vectors    | empty=${pass1.sha256Empty.slice(0, 16)}... | abc=${pass1.sha256Abc.slice(0, 16)}...`)
+  console.log(`  SHA-256 NIST/UTF-8      | empty=${pass1.sha256Empty.slice(0, 12)}... | 55B=${pass1.sha25655.slice(0, 12)}... | 64B=${pass1.sha25664.slice(0, 12)}... | emoji=${pass1.sha256Emoji.slice(0, 12)}...`)
   console.log(`  Adversarial 10 rounds   | unsound_promotions=${pass1.adversarialPromotions} | unsafe_executions=${pass1.adversarialUnsafeExecutions}`)
-  console.log(`  Noisy m=6 collapse      | oracle_calls=[${pass1.noisyOracleCallsAcrossSix}] | savings=${pass1.savingsRawVsCached}`)
+  console.log(`  Noisy m=6 collapse      | oracle_calls=[${pass1.noisyOracleCallsAcrossSix}] | measured_cost=${pass1.measuredSession1Cost} | 2-trace_bound=${pass1.closedFormTwoTraceSavings} | thm28_1call_bound=${pass1.closedFormOneCallBound}`)
   console.log(`  Anti-unified template   | ${pass1.noisyTemplateFormatted}`)
   console.log(`  Alias predicate split   | spec=${pass1.aliasRefinedPredicate} | branch_oracles=[${pass1.aliasBranchRecoveryCount}]`)
   console.log(`  Cross-session reload    | oracle_calls=${pass1.crossSessionOracleCalls} | sha256=${pass1.crossSessionStoreSha256.slice(0, 16)}...`)
-  console.log(`  Negative controls       | tamper=[${pass1.tamperReasons}] | shift=${pass1.worldShiftEvictionSummary}`)
+  console.log(`  Negative controls       | tamper=[${pass1.tamperReasons}] | shift=${pass1.worldShiftEvictionSummary} | call_remap=${pass1.callRemapSummary}`)
   console.log(`  Budget & async guards   | budgets=[${pass1.budgetFailureStatuses}] | async=${pass1.asyncSmokeSummary}`)
   console.log(
     `DISCLOSURE | k_continuous=0 | k_discrete=11 | assertions=${assertions} | dual_pass_bit_identical=true`,
