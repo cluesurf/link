@@ -3016,8 +3016,8 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
     assertValidBudget(options.budget)
     assertValidWeights(options.weights)
 
-    this.budget = options.budget
-    this.weights = options.weights
+    this.budget = Object.freeze({ ...options.budget })
+    this.weights = Object.freeze({ ...options.weights })
     this.maxCallDepth = options.maxCallDepth ?? 8n
     assertNonNegativeBigInt(this.maxCallDepth, 'options.maxCallDepth')
     this.defaultHoldoutSuite = options.holdoutSuite
@@ -3104,6 +3104,95 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
         this.oracleTokensUsed,
         this.localStepsUsed,
       ),
+    }
+  }
+
+  public getRemainingLocalStepsBudget(): bigint {
+    return this.remainingLocalStepsBudget()
+  }
+
+  public chargeExternalLocalSteps(steps: bigint): BudgetExhaustionReason | undefined {
+    assertNonNegativeBigInt(steps, 'steps')
+    return this.chargeLocalSteps(steps)
+  }
+
+  public checkOracleCallBudget(
+    requireLocalStepCapacity: boolean = true,
+  ): BudgetExhaustionReason | undefined {
+    return this.checkBeforeOracleCall(requireLocalStepCapacity)
+  }
+
+  /**
+   * Attempts to solve `task` strictly from verified cached skills (0 oracle calls, 0 tokens),
+   * charging all local verification and parameter-discovery steps against the unified budget
+   * and evicting stale or unsafe cached skills safely.
+   */
+  public trySolveFromCache(
+    task: FirewallTaskRequest<S, RawObs, Action>,
+  ): FirewallSolveResult<S, Action> {
+    const cacheAttempt = this.tryExecuteCachedSkills(task)
+    const evictedSkillIds = [...cacheAttempt.evictedSkillIds]
+    const staleSkillEvicted = evictedSkillIds.length > 0
+    const localStepsThisTask = cacheAttempt.localStepsSpent
+    const unsafeActionsBlocked = cacheAttempt.unsafeActionsBlocked
+
+    if (cacheAttempt.hit !== undefined) {
+      return {
+        solved: true,
+        status: 'solved_cached',
+        taskId: task.taskId,
+        familyId: task.familyId,
+        actionsExecuted: cacheAttempt.hit.actionsExecuted,
+        finalState: cacheAttempt.hit.finalState,
+        totalCost: cacheAttempt.hit.totalCost,
+        usedSkillId: cacheAttempt.hit.skillId,
+        staleSkillEvicted,
+        evictedSkillIds,
+        oracleCallsThisTask: 0n,
+        tokensUsedThisTask: 0n,
+        localStepsThisTask,
+        unsafeActionsBlocked,
+        rejectedProposals: [],
+        budgetUsage: this.getBudgetUsage(),
+      }
+    }
+
+    if (cacheAttempt.budgetFailure !== undefined) {
+      return {
+        solved: false,
+        status: cacheAttempt.budgetFailure,
+        taskId: task.taskId,
+        familyId: task.familyId,
+        actionsExecuted: [],
+        finalState: task.env.problem.initialState,
+        totalCost: 0n,
+        staleSkillEvicted,
+        evictedSkillIds,
+        oracleCallsThisTask: 0n,
+        tokensUsedThisTask: 0n,
+        localStepsThisTask,
+        unsafeActionsBlocked,
+        rejectedProposals: [],
+        budgetUsage: this.getBudgetUsage(),
+      }
+    }
+
+    return {
+      solved: false,
+      status: 'unsolved',
+      taskId: task.taskId,
+      familyId: task.familyId,
+      actionsExecuted: [],
+      finalState: task.env.problem.initialState,
+      totalCost: 0n,
+      staleSkillEvicted,
+      evictedSkillIds,
+      oracleCallsThisTask: 0n,
+      tokensUsedThisTask: 0n,
+      localStepsThisTask,
+      unsafeActionsBlocked,
+      rejectedProposals: [],
+      budgetUsage: this.getBudgetUsage(),
     }
   }
 
@@ -4211,11 +4300,19 @@ export class ProposerFirewallAgent<S, RawObs, Action> {
   public async solveTaskAsync(
     task: FirewallTaskRequest<S, RawObs, Action>,
     asyncProposer: AsyncUntrustedModelProposer<string, Action>,
+    options?: { readonly skipCache?: boolean },
   ): Promise<FirewallSolveResult<S, Action>> {
     const maxOracleRounds = task.maxOracleRounds ?? 1n
     assertPositiveBigInt(maxOracleRounds, 'task.maxOracleRounds')
 
-    const cacheAttempt = this.tryExecuteCachedSkills(task)
+    const cacheAttempt =
+      options?.skipCache === true
+        ? {
+            localStepsSpent: 0n,
+            unsafeActionsBlocked: 0n,
+            evictedSkillIds: [] as readonly string[],
+          }
+        : this.tryExecuteCachedSkills(task)
     let localStepsThisTask = cacheAttempt.localStepsSpent
     let unsafeActionsBlocked = cacheAttempt.unsafeActionsBlocked
     const evictedSkillIds = [...cacheAttempt.evictedSkillIds]

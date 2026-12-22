@@ -18,6 +18,7 @@
   <a href='#the-formal-model'>Formal Model</a> ·
   <a href='#foundation-theorems'>Theorems</a> ·
   <a href='#minimal-base-architecture'>Architecture</a> ·
+  <a href='#integrating-any-ai-system'>Integrate</a> ·
   <a href='#scope-and-hard-walls'>Hard Walls</a> ·
   <a href='#verification-and-reproduction'>Verify</a>
 </p>
@@ -404,8 +405,18 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span thirteen
+Built directly on this minimal base, the runtime engines span fourteen
 focused modules:
+
+- **Usable Recursive Self-Improving Runtime (`code/runtime/`):**
+  Zero-dependency, model- and system-agnostic integration layer sitting
+  directly on top of Link's pure-discrete base. Plugs any external model
+  or agent proposer, any tool or execution system, and any persistence
+  backend into one FIFO-serialized `SelfImprovingIntelligence` engine
+  (`Tier 0` cached skills, `Tier 1` exact local search, and `Tier 2`
+  untrusted-proposer firewall) backed by atomic SHA-256 storage. See
+  [Integrating Any AI System](#integrating-any-ai-system) or run
+  `pnpm demo:runtime`.
 
 - **Branching Parameterized Skills and Untrusted-Proposer Firewall
   (`code/base/branching-parameterized-skills.ts`,
@@ -503,6 +514,81 @@ focused modules:
   2D-dispatched WebGPU compute shaders for deterministic parallel search
   and specialist evaluation.
 
+## Integrating Any AI System
+
+Any standard AI model, SDK, tool registry, or external system plugs into
+`createSelfImprovingIntelligence` directly from `@cluesurf/link` with
+zero third-party dependencies:
+
+```ts
+import {
+  createFileBackedSkillStore,
+  createOpenAiCompatibleProposer,
+  createSelfImprovingIntelligence,
+  createToolEnvironment,
+} from '@cluesurf/link'
+
+interface DeployState {
+  readonly built: boolean
+  readonly tested: boolean
+  readonly deployed: boolean
+}
+
+// 1. Plug in ANY model or AI system (OpenAI, Ollama, vLLM, Anthropic, Gemini, custom SDK, or policy function)
+const proposer = createOpenAiCompatibleProposer<string>({
+  baseUrl: 'https://api.openai.com/v1', // or http://localhost:11434/v1 for local Ollama
+  apiKey: process.env.OPENAI_API_KEY,
+  model: 'gpt-4.1-mini',
+})
+
+// 2. Wrap ANY toolset, MCP server, API workflow, or sandboxed workspace with explicit safety guards
+const { environment } = createToolEnvironment<DeployState, string>({
+  initialState: { built: false, tested: false, deployed: false },
+  encodeState: (state) => `${state.built}:${state.tested}:${state.deployed}`,
+  observeRaw: (state) => `${state.built}:${state.tested}:${state.deployed}`,
+  extractCoarseSlots: (raw) => ({ status: raw }),
+  isViable: () => true,
+  isGoal: (state) => state.deployed,
+  tools: [
+    { name: 'build', description: 'Build artifact', execute: (s) => ({ ...s, built: true }) },
+    { name: 'test', description: 'Run checks', isAvailable: (s) => s.built, execute: (s) => ({ ...s, tested: true }) },
+    { name: 'deploy', description: 'Deploy service', isAvailable: (s) => s.tested, execute: (s) => ({ ...s, deployed: true }) },
+    { name: 'drop_prod_db', description: 'Destructive action', isSafe: () => false, execute: (s) => s },
+  ],
+})
+
+// 3. Create the self-improving runtime backed by an atomic SHA-256 verified skill store
+const intelligence = createSelfImprovingIntelligence<DeployState, string, string>({
+  proposer,
+  persistence: createFileBackedSkillStore<string>('.link-store.json'),
+  // Optional: omit localUniversalSolverBudget to route directly to the Tier 2 proposer on cache miss
+  localUniversalSolverBudget: { maxExpansions: 64n, maxMemoryStates: 64n },
+})
+
+// Runs Tier 0 cached skills -> Tier 1 local exact search (0 LLM calls on small graphs) -> Tier 2 untrusted-proposer firewall
+const outcome = await intelligence.solve({
+  taskId: 'deploy_auth',
+  familyId: 'service_rollout',
+  environment,
+})
+
+console.log(outcome.solved, outcome.solvedBy, outcome.actionsExecuted)
+```
+
+| Integration Layer | Built-In Factories | What Connects |
+| --- | --- | --- |
+| **Proposers** (`code/runtime/proposer-adapters.ts`) | `createOpenAiCompatibleProposer`, `createAnthropicProposer`, `createGeminiProposer`, `createTextCompletionProposer`, `createFunctionProposer`, `createFallbackProposerChain` | OpenAI, Ollama, vLLM, OpenRouter, Anthropic, Gemini, Vercel AI SDK, LangChain, RL policies, symbolic planners, or custom callbacks |
+| **Environments** (`code/runtime/system-adapters.ts`) | `createToolEnvironment`, `createMcpToolEnvironment`, `createSandboxCommitBridge`, `createWorkspaceCommandEnvironment` | Custom toolsets, MCP servers with JSON Schema validation, stateful live APIs/databases behind fresh-sandbox verification, and confined local workspace commands |
+| **Persistence** (`code/runtime/skill-persistence.ts`) | `createFileBackedSkillStore`, `createMemorySkillStore`, `SkillStorePersistence` | Atomic SHA-256 `.link-store.json` files on disk, in-memory browser/edge stores, or custom Postgres/SQLite/Redis/S3 adapters |
+
+For stateful external systems (APIs, databases, cloud operations, or MCP
+tool servers), pair `createSandboxCommitBridge` with
+`intelligence.solveAndCommit(request, bridge, liveContext)` so every
+proposal is verified across all intermediate prefixes in a fresh sandbox
+before any live action executes. Run `pnpm demo:runtime` for a complete
+offline end-to-end walkthrough (or point it at a live provider via
+`LINK_LLM_PROVIDER`).
+
 ## Scope and Hard Walls
 
 Link Theory records its own mathematical limits explicitly as proved
@@ -547,7 +633,7 @@ theorems:
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
 proofs (`29` Lean modules, `113` headline theorems, `38` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms),
-`35` deterministic TypeScript verification suites, and `92` zero-dependency
+`36` deterministic TypeScript verification suites, and `92` zero-dependency
 Rust and WebGPU WGSL tests. Full theorem ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
@@ -555,18 +641,19 @@ Rust and WebGPU WGSL tests. Full theorem ledger:
 # Machine-check all 113 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 35 deterministic TypeScript verification suites and negative-control mutants
+# Run all 36 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
 # Run all 92 zero-dependency Rust and 6-shader WebGPU WGSL release tests
 pnpm check:rust
 
-# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, Six-Scale Frontier, Scaling Lab, and Untrusted-Proposer Firewall demos
+# Run all six end-to-end programmatic demos
 pnpm demo:intelligence
 pnpm demo:autonomous
 pnpm demo:frontiers
 pnpm demo:scaling-lab
 pnpm demo:proposer-firewall
+pnpm demo:runtime
 
 # Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:math
