@@ -175,6 +175,22 @@
     "./world-map-and-physics": {
       "types": "./host/code/sense/world-map-and-physics.d.ts",
       "import": "./host/code/sense/world-map-and-physics.js"
+    },
+    "./proposer-adapters": {
+      "types": "./host/code/runtime/proposer-adapters.d.ts",
+      "import": "./host/code/runtime/proposer-adapters.js"
+    },
+    "./skill-persistence": {
+      "types": "./host/code/runtime/skill-persistence.d.ts",
+      "import": "./host/code/runtime/skill-persistence.js"
+    },
+    "./system-adapters": {
+      "types": "./host/code/runtime/system-adapters.d.ts",
+      "import": "./host/code/runtime/system-adapters.js"
+    },
+    "./self-improving-intelligence": {
+      "types": "./host/code/runtime/self-improving-intelligence.d.ts",
+      "import": "./host/code/runtime/self-improving-intelligence.js"
     }
   },
   "files": [
@@ -196,6 +212,7 @@
     "demo:frontiers": "tsx --no-warnings=ExperimentalWarning task/demo-open-frontiers.ts",
     "demo:scaling-lab": "tsx --no-warnings=ExperimentalWarning task/demo-self-specialization-lab.ts",
     "demo:proposer-firewall": "tsx --no-warnings=ExperimentalWarning task/demo-proposer-firewall.ts",
+    "demo:runtime": "tsx --no-warnings=ExperimentalWarning task/demo-self-improving-runtime.ts",
     "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",

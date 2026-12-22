@@ -34,6 +34,7 @@ type SuiteGroup =
   | 'signal-lifting'
   | 'discrete-jepa'
   | 'world-map-physics'
+  | 'runtime'
 
 interface SuiteSpec {
   readonly group: SuiteGroup
@@ -85,6 +86,7 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'signal-lifting', relPath: 'test/verify/signal-and-lifting.ts' },
   { group: 'discrete-jepa', relPath: 'test/verify/discrete-tropical-jepa.ts' },
   { group: 'world-map-physics', relPath: 'test/verify/world-map-and-physics.ts' },
+  { group: 'runtime', relPath: 'test/verify/self-improving-runtime.ts' },
 ]
 
 function findTsxBinary(pkgRoot: string): string {

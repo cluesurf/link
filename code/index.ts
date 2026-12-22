@@ -158,3 +158,9 @@ export * as multiscaleRenormalization from './discover/multiscale-renormalizatio
 export * as signalAndLifting from './sense/signal-and-lifting'
 export * as discreteTropicalJepa from './sense/discrete-tropical-jepa'
 export * as worldMapAndPhysics from './sense/world-map-and-physics'
+
+// Model- and system-agnostic recursive self-improving intelligence runtime
+export * from './runtime/proposer-adapters'
+export * from './runtime/skill-persistence'
+export * from './runtime/system-adapters'
+export * from './runtime/self-improving-intelligence'
