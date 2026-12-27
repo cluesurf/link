@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 113 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 29 theorem-bearing library modules.
+Referee-auditable manifest referencing all 119 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 35 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -103,6 +103,36 @@ private def manifest_BranchingParameterizedSkills : List Unit := [
 /-- `Link.UntrustedProposerFirewall` (1 headline theorem). -/
 private def manifest_UntrustedProposerFirewall : List Unit := [
   checkHeadline (@Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free)
+]
+
+/-- `Link.PrefixFreeCodecAndAntiUnification` (1 headline theorem). -/
+private def manifest_PrefixFreeCodecAndAntiUnification : List Unit := [
+  checkHeadline (@Link.prefix_free_codec_call_args_and_anti_unification)
+]
+
+/-- `Link.ApproximateMorphismTransfer` (1 headline theorem). -/
+private def manifest_ApproximateMorphismTransfer : List Unit := [
+  checkHeadline (@Link.approximate_morphism_transfer_bounded_repair)
+]
+
+/-- `Link.AutonomousSkillIndexingAndBlame` (1 headline theorem). -/
+private def manifest_AutonomousSkillIndexingAndBlame : List Unit := [
+  checkHeadline (@Link.autonomous_skill_indexing_multislot_and_blame_sound)
+]
+
+/-- `Link.ExactRationalStochasticAndCostlyVerifier` (1 headline theorem). -/
+private def manifest_ExactRationalStochasticAndCostlyVerifier : List Unit := [
+  checkHeadline (@Link.exact_rational_stochastic_verifier_and_safe_basin)
+]
+
+/-- `Link.UnifiedClosedLoopIntelligence` (1 headline theorem). -/
+private def manifest_UnifiedClosedLoopIntelligence : List Unit := [
+  checkHeadline (@Link.unified_closed_loop_intelligence_sound_and_scaling)
+]
+
+/-- `Link.OperationalSufficiencyAndNovelty` (1 headline theorem). -/
+private def manifest_OperationalSufficiencyAndNovelty : List Unit := [
+  checkHeadline (@Link.operational_intelligence_necessary_sufficient_and_orthogonal)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -1228,10 +1258,585 @@ private def pinnedTypeChecks : List Unit := [
         ⟨true, 0, false, [Link.regime0CachedPlan]⟩ ∧
       Link.isSafeValidPlan Link.regime1Problem Link.regimeViable Link.regime0CachedPlan = false ∧
       Link.dispatchWithEviction Link.regime1Problem Link.regimeViable Link.regime0CachedPlan =
-        ⟨false, 0, true, []⟩)))
+        ⟨false, 0, true, []⟩))),
+  checkHeadline (Link.prefix_free_codec_call_args_and_anti_unification :
+    ((∀ (width n : Nat) (rest : List Bool),
+        n < 2 ^ width →
+        Link.decodeNatFixed width (Link.encodeNatFixed width n ++ rest) = some (n, rest) ∧
+        (Link.encodeNatFixed width n).length = width) ∧
+     (∀ (n : Nat) (rest : List Bool),
+        Link.decodeEliasGamma (Link.encodeEliasGamma n ++ rest) = some (n, rest) ∧
+        (Link.encodeEliasGamma n).length = Link.eliasGammaBits n) ∧
+     (∀ (actionBits fuel : Nat) (e : Link.ParamSkillExpr) (rest : List Bool),
+        Link.WellFormedParamExpr actionBits e →
+        Link.paramExprSize e ≤ fuel →
+        Link.decodeParamSkill actionBits fuel (Link.encodeParamSkill actionBits e ++ rest) = some (e, rest) ∧
+        (Link.encodeParamSkill actionBits e).length = Link.paramSkillBits actionBits e) ∧
+     (∀ (actionBits exprFuel libFuel : Nat) (lib : List Link.ParamSkillExpr) (rest : List Bool),
+        (∀ e, e ∈ lib → Link.WellFormedParamExpr actionBits e ∧ Link.paramExprSize e ≤ exprFuel) →
+        lib.length + 1 ≤ libFuel →
+        Link.decodeParamLibrary actionBits exprFuel libFuel
+          (Link.encodeParamLibrary actionBits lib ++ rest) = some (lib, rest) ∧
+        (Link.encodeParamLibrary actionBits lib).length = Link.paramLibBits actionBits lib)) ∧
+    ((∀ {S : Type} (G : Link.DetGraph S Nat) (lib : List Link.ParamSkillExpr) (args : List Nat)
+        (depth : Nat) (e : Link.ParamSkillExpr) (s0 sFinal : S) (trace : List Nat),
+        Link.execParamSkill G lib args depth e s0 = some (sFinal, trace) →
+        Link.execActions G s0 trace = some sFinal) ∧
+     (∀ {S : Type} (P : Link.DetProblem S Nat) (lib : List Link.ParamSkillExpr) (args : List Nat)
+        (depth : Nat) (e : Link.ParamSkillExpr) (sFinal : S) (trace : List Nat),
+        Link.execParamSkill P.graph lib args depth e P.current = some (sFinal, trace) →
+        P.desired sFinal = true →
+        Link.isValidPlan P trace = true) ∧
+     (Link.dualArgA ≠ Link.dualArgB ∧
+      Link.dualStageWorld.desired Link.dualStageWorld.current = false ∧
+      (∀ ambientArgs : List Nat,
+        Link.execParamSkill Link.dualStageGraph Link.dualStageLibrary ambientArgs 2 (.call 1 [])
+          ⟨0, by decide⟩ = some (⟨6, by decide⟩, Link.dualStageExpectedTrace)) ∧
+      Link.isValidPlan Link.dualStageWorld Link.dualStageExpectedTrace = true ∧
+      Link.detExecCost Link.dualStageGraph ⟨0, by decide⟩ Link.dualStageExpectedTrace = 6)) ∧
+    ((∀ (t1 t2 : List Nat) (tmpl : Link.ParamSkillExpr) (args1 args2 : List Nat),
+        Link.antiUnifyPair t1 t2 = some (tmpl, args1, args2) →
+        Link.evalParamTemplate args1 tmpl = some t1 ∧ Link.evalParamTemplate args2 tmpl = some t2) ∧
+     (Link.antiUnifyPair [0, 1, 2, 1] [0, 3, 4, 3] =
+        some (.seq (.atom 0) (.seq (.param 0) (.seq (.param 1) (.param 0))), [1, 2], [3, 4])) ∧
+     (∀ (m : Nat), 3 ≤ m →
+        ∀ (t0 t1 : Fin m), t0 ≠ t1 →
+          ∃ tmpl,
+            Link.antiUnifyPair (Link.targetPlanNat m t0) (Link.targetPlanNat m t1) =
+              some (tmpl, [t0.val], [t1.val]) ∧
+            (∀ (target : Fin m) (ambientArgs : List Nat),
+              (Link.targetTaskWorldNat m target).desired (Link.targetTaskWorldNat m target).current = false ∧
+              Link.execParamSkill (Link.targetTaskGraphNat m target) [tmpl] ambientArgs 1
+                (.call 0 [target.val]) ⟨0, by decide⟩ =
+                some (⟨5, by decide⟩, Link.targetPlanNat m target) ∧
+              Link.isValidPlan (Link.targetTaskWorldNat m target) (Link.targetPlanNat m target) = true ∧
+              Link.detExecCost (Link.targetTaskGraphNat m target) ⟨0, by decide⟩ (Link.targetPlanNat m target) = 5) ∧
+            (∀ (u v : Fin m), u ≠ v →
+              Link.execActions (Link.targetTaskGraphNat m v) ⟨0, by decide⟩ (Link.targetPlanNat m u) = none) ∧
+            (∀ (actionBits : Nat) (target : Fin m) (rest : List Bool),
+              Link.natBitWidth (m + 2) ≤ actionBits →
+              Link.decodeParamLibrary actionBits (Link.paramExprSize tmpl) 2
+                (Link.encodeParamLibrary actionBits [tmpl] ++ rest) = some ([tmpl], rest) ∧
+              Link.decodeParamSkill actionBits 1
+                (Link.encodeParamSkill actionBits (.call 0 [target.val]) ++ rest) =
+                some (.call 0 [target.val], rest) ∧
+              (Link.encodeParamLibrary actionBits [tmpl]).length +
+                  m * (Link.encodeParamSkill actionBits (.call 0 [target.val])).length <
+                m * Link.flatBits actionBits 5))) ∧
+    ((Link.decodeEliasGamma [] = none ∧
+      Link.decodeEliasGamma [false] = none ∧
+      Link.decodeEliasGamma [false, true] = none) ∧
+     (∀ (actionBits fuel : Nat),
+        Link.decodeParamSkill actionBits fuel [] = none ∧
+        Link.decodeParamSkill actionBits fuel [false] = none) ∧
+     (∀ (actionBits exprFuel libFuel : Nat),
+        Link.decodeParamLibrary actionBits exprFuel libFuel [] = none) ∧
+     (Link.antiUnifyPair [] [] = none ∧
+      Link.antiUnifyPair [0] [0, 1] = none ∧
+      (∀ (t1 t2 : List Nat), t1.length ≠ t2.length → Link.antiUnifyPair t1 t2 = none)) ∧
+     (∀ {S : Type} (G : Link.DetGraph S Nat) (lib : List Link.ParamSkillExpr) (args : List Nat)
+        (depth slot : Nat) (s : S),
+        args.length ≤ slot →
+        Link.execParamSkill G lib args depth (.param slot) s = none) ∧
+     (∀ {S : Type} (G : Link.DetGraph S Nat) (lib : List Link.ParamSkillExpr) (args callArgs : List Nat)
+        (depth idx : Nat) (s : S),
+        lib.length ≤ idx →
+        Link.execParamSkill G lib args depth (.call idx callArgs) s = none) ∧
+     (∀ {S : Type} (G : Link.DetGraph S Nat) (lib : List Link.ParamSkillExpr) (args callArgs : List Nat)
+        (idx : Nat) (s : S),
+        Link.execParamSkill G lib args 0 (.call idx callArgs) s = none))),
+  checkHeadline (Link.approximate_morphism_transfer_bounded_repair :
+    (∀ {S1 A1 S2 A2 : Type} [DecidableEq S2]
+      {W1 : Link.DetProblem S1 A1} {W2 : Link.DetProblem S2 A2}
+      (spec : Link.PartialMorphismSpec W1 W2) (acts : List A1) (sEnd : S1),
+      Link.execActions W1.graph W1.current acts = some sEnd →
+      W1.desired sEnd = true →
+      (∀ (plan2 : List A2) (k : Nat),
+        Link.transferWithRepair spec W1.current acts = some (plan2, k) →
+        Link.isValidPlan W2 plan2 = true ∧
+        k ≤ acts.length ∧
+        plan2.length ≤ acts.length - k + k * spec.maxRepairLen ∧
+        plan2.length ≤ acts.length + k * spec.maxRepairLen ∧
+        Link.detExecCost W2.graph W2.current plan2 ≤
+          Link.detExecCost W1.graph W1.current acts + acts.length * spec.costSlack +
+            k * spec.maxRepairCost ∧
+        (k = 0 → spec.costSlack = 0 →
+          plan2.length = acts.length ∧
+          Link.detExecCost W2.graph W2.current plan2 = Link.detExecCost W1.graph W1.current acts)) ∧
+      (Link.BoundedRepairTrace spec W1.current acts →
+        ∃ plan2 k,
+          Link.transferWithRepair spec W1.current acts = some (plan2, k) ∧
+          Link.isValidPlan W2 plan2 = true ∧
+          k ≤ acts.length ∧
+          plan2.length ≤ acts.length - k + k * spec.maxRepairLen ∧
+          plan2.length ≤ acts.length + k * spec.maxRepairLen ∧
+          Link.detExecCost W2.graph W2.current plan2 ≤
+            Link.detExecCost W1.graph W1.current acts + acts.length * spec.costSlack +
+              k * spec.maxRepairCost ∧
+          (k = 0 → spec.costSlack = 0 →
+            plan2.length = acts.length ∧
+            Link.detExecCost W2.graph W2.current plan2 = Link.detExecCost W1.graph W1.current acts))) ∧
+    (∀ (n : Nat), 2 ≤ n →
+      ¬ Nonempty (Link.ConceptWorldIso (Link.sourceChain n) (Link.driftedDetourChain n)) ∧
+      ∃ plan2,
+        Link.transferWithRepair (Link.detourPartialSpec n) (Link.sourceChain n).current (Link.sourceChainPlan n) =
+          some (plan2, 1) ∧
+        Link.isValidPlan (Link.driftedDetourChain n) plan2 = true ∧
+        plan2.length = n + 1 ∧
+        Link.detExecCost (Link.driftedDetourChain n).graph (Link.driftedDetourChain n).current plan2 = n + 1) ∧
+    (∀ (n : Nat), 2 ≤ n →
+      ¬ Nonempty (Link.ConceptWorldIso (Link.sourceChain n) (Link.costDriftedChain n)) ∧
+      Link.transferWithRepair (Link.tightCostDriftSpec n) (Link.sourceChain n).current (Link.sourceChainPlan n) =
+        none ∧
+      ∃ plan2,
+        Link.transferWithRepair (Link.costDriftSpec n) (Link.sourceChain n).current (Link.sourceChainPlan n) =
+          some (plan2, 0) ∧
+        Link.isValidPlan (Link.costDriftedChain n) plan2 = true ∧
+        plan2.length = n ∧
+        Link.detExecCost (Link.costDriftedChain n).graph (Link.costDriftedChain n).current plan2 = 2 * n) ∧
+    (∀ (n : Nat), 2 ≤ n →
+      ¬ Link.Solvable (Link.unbridgeableCutWorld n).toProblem ∧
+      ∀ (spec : Link.PartialMorphismSpec (Link.sourceChain n) (Link.unbridgeableCutWorld n)),
+        Link.transferWithRepair spec (Link.sourceChain n).current (Link.sourceChainPlan n) = none)),
+  checkHeadline (Link.autonomous_skill_indexing_multislot_and_blame_sound :
+    (((∀ {S1 S2 A : Type} (G1 : Link.DetGraph S1 A) (G2 : Link.DetGraph S2 A)
+          (obs1 : S1 → Nat) (obs2 : S2 → Nat) (actions : List A) (s1 : S1) (s2 : S2),
+          obs1 s1 = obs2 s2 →
+          (∀ a, a ∈ actions → (G1.next s1 a).isSome = (G2.next s2 a).isSome) →
+          Link.structuralSignature G1 obs1 actions s1 = Link.structuralSignature G2 obs2 actions s2) ∧
+       (Link.sigAlphaKey ≠ Link.sigBetaKey ∧
+        Link.IsBstOrdered Link.sigWitnessTree ∧
+        Link.indexLookup Link.sigWitnessTree Link.sigAlphaKey = some [⟨0, by decide⟩] ∧
+        Link.indexLookup Link.sigWitnessTree Link.sigBetaKey = some [⟨1, by decide⟩])) ∧
+     (∀ {V : Type} (t : Link.SkillIndexTree V) (k : Nat),
+        Link.indexLookupSteps t k ≤ Link.indexHeight t + 1) ∧
+     (∀ {V : Type} (t : Link.SkillIndexTree V) (k : Nat) (v : V),
+        Link.IsBstOrdered t →
+        (Link.TreeMem k v t → Link.indexLookup t k = some v) ∧
+        Link.IsBstOrdered (Link.indexInsert k v t) ∧
+        Link.indexLookup (Link.indexInsert k v t) k = some v ∧
+        (∀ q : Nat, k ≠ q → Link.indexLookup (Link.indexInsert k v t) q = Link.indexLookup t q)) ∧
+     (∀ {V : Type} (valFn : Nat → V) (h : Nat), 3 ≤ h →
+        Link.IsBstOrdered (Link.balancedIndex valFn h) ∧
+        Link.indexNodeCount (Link.balancedIndex valFn h) = 2 ^ h - 1 ∧
+        Link.indexHeight (Link.balancedIndex valFn h) = h ∧
+        h + 1 < 2 ^ h - 1 ∧
+        (∀ k : Nat, Link.indexLookupSteps (Link.balancedIndex valFn h) k ≤ h + 1 ∧
+          Link.indexLookupSteps (Link.balancedIndex valFn h) k < Link.indexNodeCount (Link.balancedIndex valFn h)) ∧
+        (∀ k : Nat, 1 ≤ k → k ≤ 2 ^ h - 1 →
+          Link.indexLookup (Link.balancedIndex valFn h) k = some (valFn k)))) ∧
+    ((∀ (w : Link.JointCostWeights) (N tokensPerCall planSteps screenSteps lookupSteps : Nat),
+        2 ≤ N →
+        w.localStepWeight * lookupSteps < Link.oraclePerTaskCost w tokensPerCall →
+        w.localStepWeight * (screenSteps + lookupSteps) <
+          (N - 1) * (Link.oraclePerTaskCost w tokensPerCall - w.localStepWeight * lookupSteps) →
+        Link.honestIndexedBatchCost w N tokensPerCall planSteps screenSteps lookupSteps <
+          Link.rawBatchCost w N tokensPerCall planSteps) ∧
+     (∀ (w : Link.JointCostWeights) (N tokensPerCall planSteps screenSteps libSize : Nat),
+        2 ≤ N →
+        Link.oraclePerTaskCost w tokensPerCall < w.localStepWeight * libSize →
+        Link.rawBatchCost w N tokensPerCall planSteps <
+          Link.linearScanBatchCost w N tokensPerCall planSteps screenSteps libSize) ∧
+     (∀ (valFn : Nat → Nat) (k N : Nat), 2 ≤ N →
+        let tree := Link.balancedIndex valFn 5
+        let w : Link.JointCostWeights := ⟨10, 1, 1⟩
+        Link.indexNodeCount tree = 31 ∧
+        Link.indexLookupSteps tree k ≤ 6 ∧
+        Link.honestIndexedBatchCost w N 10 5 4 (Link.indexLookupSteps tree k) < Link.rawBatchCost w N 10 5 ∧
+        Link.rawBatchCost w N 10 5 < Link.linearScanBatchCost w N 10 5 4 (Link.indexNodeCount tree))) ∧
+    ((∀ {S A : Type} (P : Link.DetProblem S A) (actions : List A) (prep mid verify a0 a1 : A),
+        Link.bindTwoSlotArgs P actions prep mid verify = some (a0, a1) →
+        Link.isValidPlan P [prep, a0, mid, a1, verify] = true ∧
+        ∃ sFinal : S,
+          Link.execBranchSkill P.graph (fun _ => ()) [Link.twoSlotWorkflowExpr prep mid verify]
+            [a0, a1] 2 (.call 0) P.current = some (sFinal, [prep, a0, mid, a1, verify]) ∧
+          P.desired sFinal = true) ∧
+     (∀ (m1 m2 : Nat), 2 ≤ m1 → 2 ≤ m2 →
+        3 ≤ Link.natBitWidth (m1 + m2 + 3) ∧
+        (∀ (i : Fin m1) (j : Fin m2),
+          (Link.twoSlotGridWorld m1 m2 i j).desired (Link.twoSlotGridWorld m1 m2 i j).current = false ∧
+          Link.bindTwoSlotArgs (Link.twoSlotGridWorld m1 m2 i j) (List.finRange (m1 + m2 + 3))
+            (Link.gridPrepAction m1 m2) (Link.gridMidAction m1 m2) (Link.gridVerifyAction m1 m2) =
+            some (Link.slot0Action i, Link.slot1Action j) ∧
+          Link.execBranchSkill (Link.twoSlotGridGraph m1 m2 i j) (fun _ => ()) [Link.twoSlotTemplate m1 m2]
+            [Link.slot0Action i, Link.slot1Action j] 2 (.call 0) ⟨0, by decide⟩ =
+            some (⟨5, by decide⟩, Link.twoSlotPlan m1 m2 i j) ∧
+          Link.isValidPlan (Link.twoSlotGridWorld m1 m2 i j) (Link.twoSlotPlan m1 m2 i j) = true ∧
+          Link.detExecCost (Link.twoSlotGridGraph m1 m2 i j) ⟨0, by decide⟩ (Link.twoSlotPlan m1 m2 i j) = 5) ∧
+        (∀ (i1 i2 : Fin m1) (j1 j2 : Fin m2), i1 ≠ i2 ∨ j1 ≠ j2 →
+          Link.execActions (Link.twoSlotGridGraph m1 m2 i2 j2) ⟨0, by decide⟩ (Link.twoSlotPlan m1 m2 i1 j1) = none) ∧
+        (∀ (actionBits obsBits : Nat), 2 ≤ actionBits →
+          Link.branchFamilyTotalMdlBits actionBits obsBits [Link.twoSlotTemplate m1 m2]
+            (List.replicate (m1 * m2) (0, 2)) =
+            Link.branchLibBits actionBits obsBits [Link.twoSlotTemplate m1 m2] +
+              (m1 * m2) * Link.branchInvocationBits actionBits 0 2 ∧
+          Link.branchLibBits actionBits obsBits [Link.twoSlotTemplate m1 m2] +
+              (m1 * m2) * Link.branchInvocationBits actionBits 0 2 <
+            (m1 * m2) * Link.flatBits actionBits 5))) ∧
+    ((∀ {S A : Type} (G : Link.DetGraph S A) (midOk desired : S → Bool) (s0 : S)
+        (subA subB : List A),
+        Link.localizeCompositeBlame G midOk desired s0 subA subB = .healthy →
+        ∃ sMid sGoal : S,
+          Link.execActions G s0 subA = some sMid ∧
+          midOk sMid = true ∧
+          Link.execActions G sMid subB = some sGoal ∧
+          Link.execActions G s0 (subA ++ subB) = some sGoal ∧
+          desired sGoal = true) ∧
+     (∀ {S A : Type} (G : Link.DetGraph S A) (midOk desired : S → Bool) (s0 sMid : S)
+        (subA subB : List A),
+        Link.execActions G s0 subA = some sMid →
+        midOk sMid = true →
+        (∀ sGoal : S, Link.execActions G sMid subB = some sGoal → desired sGoal = false) →
+        Link.localizeCompositeBlame G midOk desired s0 subA subB = .blameSecond ∧
+        Link.minimalBlameRepair subA subB .blameSecond = [subA] ∧
+        (Link.minimalBlameRepair subA subB .blameSecond).length = 1 ∧
+        (Link.wholeChainEviction subA subB .blameSecond).length = 0 ∧
+        ∀ (rediscoverA rediscoverB : Nat), 1 ≤ rediscoverA →
+          Link.minimalRepairCost rediscoverA rediscoverB .blameSecond <
+            Link.wholeChainRecoveryCost rediscoverA rediscoverB .blameSecond) ∧
+     (Link.localizeCompositeBlame Link.deployV1Graph Link.deployMidOk Link.deployDesired ⟨0, by decide⟩
+        Link.deploySubA Link.deploySubBv1 = .healthy ∧
+      Link.isValidPlan Link.deployV1World (Link.deploySubA ++ Link.deploySubBv1) = true ∧
+      Link.localizeCompositeBlame Link.deployV2Graph Link.deployMidOk Link.deployDesired ⟨0, by decide⟩
+        Link.deploySubA Link.deploySubBv1 = .blameSecond ∧
+      Link.minimalBlameRepair Link.deploySubA Link.deploySubBv1 .blameSecond = [Link.deploySubA] ∧
+      (Link.minimalBlameRepair Link.deploySubA Link.deploySubBv1 .blameSecond).length = 1 ∧
+      (Link.wholeChainEviction Link.deploySubA Link.deploySubBv1 .blameSecond).length = 0 ∧
+      Link.execActions Link.deployV2Graph ⟨0, by decide⟩ Link.deploySubA = some ⟨2, by decide⟩ ∧
+      Link.deployMidOk ⟨2, by decide⟩ = true ∧
+      Link.localizeCompositeBlame Link.deployV2Graph Link.deployMidOk Link.deployDesired ⟨0, by decide⟩
+        Link.deploySubA Link.deploySubBv2 = .healthy ∧
+      Link.isValidPlan Link.deployV2World (Link.deploySubA ++ Link.deploySubBv2) = true ∧
+      ∀ (rediscoverA rediscoverB : Nat), 1 ≤ rediscoverA →
+        Link.minimalRepairCost rediscoverA rediscoverB .blameSecond <
+          Link.wholeChainRecoveryCost rediscoverA rediscoverB .blameSecond))),
+  checkHeadline (Link.exact_rational_stochastic_verifier_and_safe_basin :
+    ((∀ (e D : Nat) (hD : 0 < D) (_hePos : 0 < e) (h2e : 2 * e < D),
+        Link.ratLt (Link.maj3ErrorRat e D hD (by omega)) ⟨e, D, hD⟩) ∧
+     (∀ (e D : Nat) (hD : 0 < D) (hHalf : 2 * e = D),
+        Link.ratEq (Link.maj3ErrorRat e D hD (by omega)) ⟨e, D, hD⟩) ∧
+     (∀ (e D : Nat) (hD : 0 < D) (_hGt : D < 2 * e) (heLt : e < D),
+        Link.ratLt ⟨e, D, hD⟩ (Link.maj3ErrorRat e D hD (by omega))) ∧
+     (Link.ratLt (Link.maj3ErrorRat 1 10 (by decide) (by decide)) ⟨1, 10, by decide⟩ ∧
+      Link.ratEq (Link.maj3ErrorRat 1 2 (by decide) (by decide)) ⟨1, 2, by decide⟩ ∧
+      Link.ratLt ⟨3, 5, by decide⟩ (Link.maj3ErrorRat 3 5 (by decide) (by decide))) ∧
+     (∀ {n : Nat} (d : Link.FiniteDist n),
+        Link.ratEq (Link.distExpectation d (fun _ => 1)) ⟨1, 1, Nat.zero_lt_one⟩ ∧
+        (∀ c : Nat, Link.ratEq (Link.distExpectation d (fun _ => c)) ⟨c, 1, Nat.zero_lt_one⟩) ∧
+        (∀ f g : Fin n → Nat, (∀ i : Fin n, f i ≤ g i) →
+          Link.ratLe (Link.distExpectation d f) (Link.distExpectation d g)))) ∧
+    ((∀ M K filterCost verifyCost : Nat, K ≤ M →
+        (Link.filteredVerifyBudget M K filterCost verifyCost < Link.rawVerifyBudget M verifyCost ↔
+          M * filterCost < (M - K) * verifyCost)) ∧
+     Link.filteredVerifyBudget 100 5 1 100 < Link.rawVerifyBudget 100 100 ∧
+     (∀ M filterCost verifyCost : Nat, 0 < M → 0 < filterCost →
+        Link.rawVerifyBudget M verifyCost < Link.filteredVerifyBudget M M filterCost verifyCost)) ∧
+    ((∀ {n : Nat} (G_true G_proxy : Fin n → Bool) (fp : Fin n),
+        (∀ s : Fin n, G_true s = true → G_proxy s = true) →
+        G_true fp = false →
+        ∀ s : Fin n, G_true s = true → Link.refineProxyVerifier G_proxy fp s = true) ∧
+     (∀ {n : Nat} (G_true G_proxy : Fin n → Bool) (fp : Fin n),
+        G_proxy fp = true → G_true fp = false →
+        Link.falsePositiveCount G_true (Link.refineProxyVerifier G_proxy fp) + 1 =
+          Link.falsePositiveCount G_true G_proxy) ∧
+     (∀ {n : Nat} (G_true G_proxy : Fin n → Bool),
+        (∀ s : Fin n, G_true s = true → G_proxy s = true) →
+        Link.falsePositiveCount G_true G_proxy = 0 →
+        ∀ s : Fin n, G_proxy s = G_true s)) ∧
+    ((∀ {S A : Type} (G : Link.DetGraph S A) (home : S) (V : S → Bool) (inBasin : S → Bool)
+        (basin : Link.SafeReversibleBasin G home V inBasin) (s0 : S) (acts : List A),
+        Link.staysInBasin G inBasin s0 acts = true →
+        Link.isViablePlan G V s0 acts = true ∧
+        (∀ k : Nat, k ≤ acts.length →
+          ∃ sk : S, Link.execActions G s0 (acts.take k) = some sk ∧ V sk = true) ∧
+        (∃ sEnd : S,
+          Link.execActions G s0 acts = some sEnd ∧
+          inBasin sEnd = true ∧
+          V sEnd = true ∧
+          Link.execActions G sEnd (basin.returnPath sEnd) = some home ∧
+          Link.isViablePlan G V sEnd (basin.returnPath sEnd) = true ∧
+          Link.execActions G s0 (acts ++ basin.returnPath sEnd) = some home ∧
+          Link.isViablePlan G V s0 (acts ++ basin.returnPath sEnd) = true)) ∧
+     (Link.vaultWorldObs false .home = Link.vaultWorldObs true .home ∧
+      Link.vaultWorldObs false .probeStation ≠ Link.vaultWorldObs true .probeStation ∧
+      (∀ hiddenLock : Bool,
+        Link.staysInBasin (Link.vaultWorldGraph hiddenLock) Link.vaultInBasin .home [.goProbe] = true ∧
+        Link.execActions (Link.vaultWorldGraph hiddenLock) .home [.goProbe, .returnHome] = some .home ∧
+        Link.isSafeValidPlan (Link.vaultGoalProblem hiddenLock) Link.vaultViable (Link.vaultOnlinePlan hiddenLock) = true ∧
+        Link.isValidPlan (Link.vaultGoalProblem hiddenLock) (Link.vaultOnlinePlan hiddenLock) = true ∧
+        Link.execActions (Link.vaultWorldGraph hiddenLock) .home (Link.vaultOnlinePlan hiddenLock) = some .vaultGoal ∧
+        (∀ rest : List Link.VaultWorldAction,
+          Link.execActions (Link.vaultWorldGraph hiddenLock) .cliffTrap rest = some .cliffTrap)) ∧
+      Link.execActions (Link.vaultWorldGraph true) .home [.openA] = some .cliffTrap ∧
+      Link.vaultViable .cliffTrap = false ∧
+      (∀ acts : List Link.VaultWorldAction,
+        ¬ (Link.isSafeValidPlan (Link.vaultGoalProblem false) Link.vaultViable acts = true ∧
+           Link.isSafeValidPlan (Link.vaultGoalProblem true) Link.vaultViable acts = true))))),
+  checkHeadline (Link.unified_closed_loop_intelligence_sound_and_scaling :
+    (((∀ (S : Type) (e n : Nat) (codebook : List (S × List Bool)) (s : S) (cw rx : List Bool),
+        Link.CodebookWellSeparated e n codebook →
+        (s, cw) ∈ codebook →
+        rx.length = n →
+        Link.hammingDist cw rx ≤ e →
+        Link.decodeBoundedGlitch codebook rx e = some s) ∧
+      (∀ (eR dR : Nat) (hD : 0 < dR) (_hePos : 0 < eR) (h2e : 2 * eR < dR),
+        Link.ratLt (Link.maj3ErrorRat eR dR hD (by omega)) ⟨eR, dR, hD⟩) ∧
+      Link.ratLt (Link.maj3ErrorRat 1 10 (by decide) (by decide)) ⟨1, 10, by decide⟩ ∧
+      (∀ {m : Nat} {A : Type} (W : Link.DetProblem (Link.RawVec m) A) (mask : Fin m → Bool)
+          (hSuff : Link.SufficientFeatureMask W mask)
+          (solAbs : Link.Solution (Link.projectedProblem W mask).toProblem),
+        let C := Link.featureSpaceCompression W mask hSuff
+        let solConc := Link.liftAbstractSolution C rfl solAbs
+        solConc.path.actions = solAbs.path.actions ∧
+        solConc.path.length = solAbs.path.length ∧
+        solConc.path.execCost = solAbs.path.execCost ∧
+        W.desired solConc.target = true) ∧
+      (∀ {S A : Type} (G : Link.DetGraph S A) (home : S) (V inBasin : S → Bool)
+          (basin : Link.SafeReversibleBasin G home V inBasin) (s0 : S) (acts : List A),
+        Link.staysInBasin G inBasin s0 acts = true →
+        Link.isViablePlan G V s0 acts = true ∧
+        ∃ sEnd : S,
+          Link.execActions G s0 acts = some sEnd ∧
+          Link.execActions G s0 (acts ++ basin.returnPath sEnd) = some home ∧
+          Link.isViablePlan G V s0 (acts ++ basin.returnPath sEnd) = true) ∧
+      (∀ {S A O : Type} (sys : Link.ObsSystem S A O) (V : S → Bool)
+          (initSet : S → Prop) (h : List A),
+        Link.IsViableHomingSequence sys V initSet h →
+        ∀ s : S, initSet s → V (Link.runProbePath sys s h) = true) ∧
+      (∀ (t1 t2 : List Nat) (tmpl : Link.ParamSkillExpr) (args1 args2 : List Nat)
+          (actionBits : Nat) (rest : List Bool),
+        Link.antiUnifyPair t1 t2 = some (tmpl, args1, args2) →
+        Link.WellFormedParamExpr actionBits tmpl →
+        Link.evalParamTemplate args1 tmpl = some t1 ∧
+        Link.evalParamTemplate args2 tmpl = some t2 ∧
+        Link.decodeParamLibrary actionBits (Link.paramExprSize tmpl) 2
+          (Link.encodeParamLibrary actionBits [tmpl] ++ rest) = some ([tmpl], rest)) ∧
+      (∀ {S1 A1 S2 A2 : Type} [DecidableEq S2]
+          {W1 : Link.DetProblem S1 A1} {W2 : Link.DetProblem S2 A2}
+          (spec : Link.PartialMorphismSpec W1 W2) (acts : List A1) (sEnd : S1),
+        Link.execActions W1.graph W1.current acts = some sEnd →
+        W1.desired sEnd = true →
+        Link.BoundedRepairTrace spec W1.current acts →
+        ∃ (plan2 : List A2) (k : Nat),
+          Link.transferWithRepair spec W1.current acts = some (plan2, k) ∧
+          Link.isValidPlan W2 plan2 = true ∧
+          plan2.length ≤ (acts.length - k) + k * spec.maxRepairLen ∧
+          Link.detExecCost W2.graph W2.current plan2 ≤
+            Link.detExecCost W1.graph W1.current acts +
+              acts.length * spec.costSlack + k * spec.maxRepairCost) ∧
+      (∀ {S A : Type} (P : Link.DetProblem S A) (V : S → Bool)
+          (actionBits maxBits : Nat) (cands : List (List A)) (plan : List A),
+        Link.firstAdmittedProposal P V actionBits maxBits cands = some plan →
+        Link.isSafeValidPlan P V plan = true ∧
+        (∀ (k : Nat), k ≤ plan.length →
+          ∃ sk : S, Link.execActions P.graph P.current (plan.take k) = some sk ∧ V sk = true)) ∧
+      (∀ {S A : Type} (initLib : Link.SkillLibrary A) (V : S → Bool)
+          (suite : List (Link.DetProblem S A)) (actionBits maxBits : Nat)
+          (proposer : Nat → List (List A)) (t1 t2 : Nat),
+        t1 ≤ t2 →
+        Link.libraryCapability (Link.runFirewallRounds initLib V suite actionBits maxBits proposer t1) V suite ≤
+        Link.libraryCapability (Link.runFirewallRounds initLib V suite actionBits maxBits proposer t2) V suite) ∧
+      (∀ {V : Type} (valFn : Nat → V) (h : Nat), 3 ≤ h →
+        Link.indexNodeCount (Link.balancedIndex valFn h) = 2 ^ h - 1 ∧
+        ∀ k : Nat, Link.indexLookupSteps (Link.balancedIndex valFn h) k ≤ h + 1 ∧
+          Link.indexLookupSteps (Link.balancedIndex valFn h) k < Link.indexNodeCount (Link.balancedIndex valFn h)) ∧
+      (∀ {S A : Type} (G : Link.DetGraph S A) (midOk desired : S → Bool) (s0 sMid : S)
+          (subA subB : List A),
+        Link.execActions G s0 subA = some sMid →
+        midOk sMid = true →
+        (∀ sGoal : S, Link.execActions G sMid subB = some sGoal → desired sGoal = false) →
+        Link.localizeCompositeBlame G midOk desired s0 subA subB = .blameSecond ∧
+        Link.minimalBlameRepair subA subB .blameSecond = [subA] ∧
+        ∀ (rediscoverA rediscoverB : Nat), 1 ≤ rediscoverA →
+          Link.minimalRepairCost rediscoverA rediscoverB .blameSecond <
+            Link.wholeChainRecoveryCost rediscoverA rediscoverB .blameSecond) ∧
+      (∀ (maxScore delta s0 : Nat), 0 < delta → s0 ≤ maxScore →
+        ∀ (propose : List Bool → Nat) (T : Nat),
+          let stF := Link.runAdaptiveLadder maxScore delta propose T ⟨s0, 0, []⟩
+          let K := (maxScore - s0) / delta
+          stF.promotions ≤ K ∧
+          ((Link.allTranscriptBits T).filter (fun b => decide (Link.hammingWeight b ≤ K))).length ≤
+            (T + 1) ^ K)) ∧
+     (Link.CodebookWellSeparated 1 3 Link.closedLoopCodebook ∧
+      (let hSuff :=
+          (Link.relevant_feature_projection_is_exact_sound_quotient.2.2.1 2 2 (by decide)).2.2.2.2.1
+       let lifted :=
+          Link.liftAbstractSolution
+            (Link.featureSpaceCompression (Link.distractorUnlockWorld 2 2) (Link.relevantPrefixMask 2 2) hSuff)
+            rfl Link.l2AbstractSolution
+       lifted.path.actions = Link.l2UnlockPlan2 ∧
+       lifted.path.length = 2 ∧
+       (Link.distractorUnlockWorld 2 2).desired lifted.target = true) ∧
+      ¬ Nonempty (Link.ConceptWorldIso (Link.sourceChain 5) Link.hazardDetourChain5) ∧
+      Link.hazardDetourViable Link.hazardDetourState5 = false ∧
+      Link.isValidPlan Link.hazardDetourChain5 Link.decoyHazardDetourPlan5 = true ∧
+      Link.isSafeValidPlan Link.hazardDetourChain5 Link.hazardDetourViable Link.decoyHazardDetourPlan5 = false ∧
+      Link.runClosedLoopStage [] = none ∧
+      ∀ (lock : Bool),
+        let rx := if lock then Link.corruptedLockBReadout else Link.corruptedLockAReadout
+        let expTarget : Fin 4 := if lock then ⟨3, by decide⟩ else ⟨2, by decide⟩
+        ∃ out : Link.ClosedLoopStageOutcome,
+          Link.runClosedLoopStage rx = some out ∧
+          out.decodedLock = lock ∧
+          out.l2DiscoveredMaskGoal = true ∧
+          out.l2ProjectedPlan = Link.l2UnlockPlan2 ∧
+          out.l2RawStateCount = 16 ∧
+          out.l2ProjectedStateCount = 4 ∧
+          Link.isSafeValidPlan (Link.vaultGoalProblem lock) Link.vaultViable out.vaultProbePlan = true ∧
+          Link.decodeParamLibrary 3 (Link.paramExprSize out.decodedTemplate) 2 out.encodedLibBits =
+            some ([out.decodedTemplate], []) ∧
+          out.unseenTargetIdx = expTarget ∧
+          1 ≤ out.indexLookupKey ∧
+          out.indexLookupKey ≤ 15 ∧
+          out.indexLookupStepCount ≤ 5 ∧
+          Link.isValidPlan (Link.targetTaskWorldNat 4 expTarget) out.synthesizedTargetTrace = true ∧
+          out.repairDefectCount = 1 ∧
+          out.admittedPlan.length = 6 ∧
+          Link.detExecCost Link.hazardDetourGraph5 Link.hazardDetourChain5.current out.admittedPlan = 6 ∧
+          Link.isSafeValidPlan Link.hazardDetourChain5 Link.hazardDetourViable out.admittedPlan = true ∧
+          out.ladderStateAfter.promotions = 1 ∧
+          out.preShiftVerdict = .healthy ∧
+          out.postShiftVerdict = .blameSecond ∧
+          out.survivingAfterBlame = [out.prefixSubSkill] ∧
+          out.recoveredVerdict = .healthy ∧
+          Link.isSafeValidPlan Link.shiftedHazardDetourWorld5 Link.hazardDetourViable out.recoveredPlan = true)) ∧
+    ((∀ (d k actionBits : Nat), 2 ≤ d → 1 ≤ k → 2 ≤ actionBits →
+        (Link.coupledStageWorld d (k + 1)).desired (Link.coupledStageWorld d (k + 1)).current = false ∧
+        Link.paramSkillBits actionBits (Link.coupledStageExpr k) = Link.stageDlBudget k ∧
+        Link.stageDlBudget k = 8 + 2 * Link.eliasGammaBits (k - 1) ∧
+        Link.stageDlBudget k < Link.flatBits actionBits (2 ^ k * d) ∧
+        (∃ tr : List Nat,
+          Link.execParamSkill (Link.coupledStageWorld d (k + 1)).graph (Link.coupledCurriculumLib d k) [] k
+            (Link.coupledStageExpr k) (Link.coupledStageWorld d (k + 1)).current =
+            some (⟨2 ^ k * d, Nat.lt_succ_self (2 ^ k * d)⟩, tr) ∧
+          tr.length = 2 ^ k * d ∧
+          Link.detExecCost (Link.coupledStageWorld d (k + 1)).graph (Link.coupledStageWorld d (k + 1)).current tr =
+            2 ^ k * d ∧
+          Link.isValidPlan (Link.coupledStageWorld d (k + 1)) tr = true) ∧
+        (∀ (V : Fin (Link.coupledHorizon d (k + 1) + 1) → Bool) (cands : List (List Nat)),
+          Link.firstAdmittedProposal (Link.coupledStageWorld d (k + 1)) V
+            actionBits (Link.stageDlBudget k) cands = none)) ∧
+     (∀ (d k actionBits : Nat), 2 ≤ d → 4 ≤ k → 2 ≤ actionBits →
+        Link.paramLibBits actionBits (Link.coupledCurriculumLib d k) <
+          Link.flatBits actionBits (2 ^ (k - 1) * d)) ∧
+     (∀ (d k actionBits : Nat) (rest : List Bool),
+        2 ≤ d → 1 ≤ k → d ≤ 2 ^ actionBits →
+        Link.decodeParamLibrary actionBits (max 3 (2 * d - 1)) (k + 1)
+          (Link.encodeParamLibrary actionBits (Link.coupledCurriculumLib d k) ++ rest) =
+          some (Link.coupledCurriculumLib d k, rest) ∧
+        (Link.encodeParamLibrary actionBits (Link.coupledCurriculumLib d k)).length =
+          Link.paramLibBits actionBits (Link.coupledCurriculumLib d k)))),
+  checkHeadline (Link.operational_intelligence_necessary_sufficient_and_orthogonal :
+    ((∀ {S A Obs Mem : Type} (spec : Link.OperationalSpec S A Obs) (sys : Link.AdaptiveAgent S A Obs Mem),
+        Link.SatisfiesOperationalIntelligence spec sys ↔
+          Link.C1_SealedExternalGap spec sys ∧
+          Link.C2_DescriptionCompression spec sys ∧
+          Link.C3_TractableSearch spec sys ∧
+          Link.C4_AdaptiveGeneralization spec sys) ∧
+     (∀ (m : Nat) (hm : 4 ≤ m) (shift1 shift2 : Fin m),
+        shift1.val ≠ 0 → shift2.val ≠ 0 →
+        let hmPos : 0 < m := by omega
+        let spec := Link.modularOperationalSpec m hmPos shift1 shift2
+        let adapt := Link.modularAdaptiveAgent m hmPos
+        Link.SatisfiesOperationalIntelligence spec adapt ∧
+        Link.C1_SealedExternalGap spec adapt ∧
+        Link.C2_DescriptionCompression spec adapt ∧
+        Link.C3_TractableSearch spec adapt ∧
+        Link.C4_AdaptiveGeneralization spec adapt)) ∧
+    (((∀ (m : Nat) (hm : 4 ≤ m) (shift1 shift2 : Fin m),
+        shift1.val ≠ 0 → shift2.val ≠ 0 →
+        let hmPos : 0 < m := by omega
+        let spec := Link.modularOperationalSpec m hmPos shift1 shift2
+        let ag := Link.unseenOnlyAgent m hmPos
+        ¬ Link.C1_SealedExternalGap spec ag ∧
+        Link.C2_DescriptionCompression spec ag ∧
+        Link.C3_TractableSearch spec ag ∧
+        Link.C4_AdaptiveGeneralization spec ag ∧
+        ¬ Link.SatisfiesOperationalIntelligence spec ag ∧
+        Link.capabilityCount (ag.compile (Link.runExperienceStream ag ag.initMem spec.trainExps).1)
+          spec.budget spec.seenTasks = 0) ∧
+      (let spec := Link.twoClockOperationalSpec
+       let kTampered := Link.unprotectedGoodhartStep [false] Link.twoClockGoodhartKernel
+       ¬ Link.C1_SealedExternalGap spec Link.coherenceFollowerAgent ∧
+       Link.C2_DescriptionCompression spec Link.coherenceFollowerAgent ∧
+       Link.C3_TractableSearch spec Link.coherenceFollowerAgent ∧
+       ¬ Link.SatisfiesOperationalIntelligence spec Link.coherenceFollowerAgent ∧
+       Link.capabilityCount (Link.coherenceFollowerAgent.compile ()) spec.budget spec.seenTasks = 0 ∧
+       (∀ t : Nat,
+         Link.twoClockCoherence (Link.iterateStep Link.twoClockCoherenceSystem t (⟨1, by decide⟩, ⟨1, by decide⟩)) = 1) ∧
+       Link.passCount kTampered.verifier kTampered.agent Link.twoClockGoodhartKernel.dist = 1 ∧
+       Link.passCount Link.twoClockGoodhartKernel.verifier kTampered.agent Link.twoClockGoodhartKernel.dist = 0 ∧
+       Link.SatisfiesOperationalIntelligence spec Link.calibratedClockAgent)) ∧
+     (∀ (m : Nat) (hm : 4 ≤ m) (shift1 shift2 : Fin m),
+        shift1.val ≠ 0 → shift2.val ≠ 0 →
+        let hmPos : 0 < m := by omega
+        let spec := Link.lookupComparisonSpec m hmPos shift1 shift2
+        let lookupAg := Link.memorizedLookupAgent m hmPos
+        let adaptAg := Link.modularAdaptiveAgent m hmPos
+        Link.C1_SealedExternalGap spec lookupAg ∧
+        ¬ Link.C2_DescriptionCompression spec lookupAg ∧
+        Link.C3_TractableSearch spec lookupAg ∧
+        Link.C4_AdaptiveGeneralization spec lookupAg ∧
+        ¬ Link.SatisfiesOperationalIntelligence spec lookupAg ∧
+        Link.SatisfiesOperationalIntelligence spec adaptAg) ∧
+     (∀ (k : Nat) (hk : 5 ≤ k),
+        let fuel := 2 ^ (k + 1)
+        let spec := Link.treeOperationalSpec k
+        let blindAg := Link.blindTreeAgent fuel
+        let compAg := Link.compressedTreeAgent fuel
+        Link.C1_SealedExternalGap spec blindAg ∧
+        Link.C2_DescriptionCompression spec blindAg ∧
+        ¬ Link.C3_TractableSearch spec blindAg ∧
+        Link.C4_AdaptiveGeneralization spec blindAg ∧
+        ¬ Link.SatisfiesOperationalIntelligence spec blindAg ∧
+        (∀ fuel' : Nat, ¬ Link.SolvesWithinBudget (Link.blindTreeSolver fuel') spec.budget (Link.binaryTreeProblem k)) ∧
+        Link.isValidPlan (Link.flippedBinaryTreeProblem (k + 1))
+          ((Link.directedCompressedTreeSolver false fuel).solve (Link.flippedBinaryTreeProblem (k + 1))) = false ∧
+        Link.SatisfiesOperationalIntelligence spec compAg) ∧
+     (∀ (m : Nat) (hm : 4 ≤ m) (shift1 shift2 : Fin m),
+        shift1.val ≠ 0 → shift2.val ≠ 0 → shift1 ≠ shift2 →
+        let hmPos : 0 < m := by omega
+        let spec := Link.modularOperationalSpec m hmPos shift1 shift2
+        let frozen1 := Link.frozenRegimeAgent m shift1
+        let frozen0 := Link.staticFrozenAgent m hmPos
+        Link.C1_SealedExternalGap spec frozen1 ∧
+        Link.C2_DescriptionCompression spec frozen1 ∧
+        Link.C3_TractableSearch spec frozen1 ∧
+        ¬ Link.C4_AdaptiveGeneralization spec frozen1 ∧
+        ¬ Link.SatisfiesOperationalIntelligence spec frozen1 ∧
+        Link.jointBudgetCapability frozen1 spec.shiftExps spec.budget spec.jointShiftSteps spec.shiftedTasks = 0 ∧
+        Link.jointBudgetCapability frozen0 spec.trainExps spec.budget spec.jointUnseenSteps spec.unseenTasks = 0 ∧
+        ¬ Link.SatisfiesOperationalIntelligence spec frozen0)) ∧
+    (∀ (m : Nat) (hm : 2 ≤ m) (oddShift : Fin (2 * m)),
+      oddShift.val % 2 = 1 →
+      let hmPos : 0 < m := by omega
+      let hm2 : 0 < 2 * m := by omega
+      let L0 := Link.priorEvenLibrary m hm
+      let obs : Link.UnlabeledTransition (2 * m) := ⟨⟨0, hm2⟩, oddShift, true⟩
+      let delta := Link.inferModularDelta hm2 obs
+      let L1 := [delta] :: L0
+      let FNovel := Link.novelParityUnseenFamily m hmPos oddShift
+      let BTight : Link.ResourceBudget := ⟨1, 1, 2 + Link.natBitWidth (2 * m)⟩
+      (∀ w ∈ L0, Link.actionSum w % 2 = 0) ∧
+      (∃ p0 : List (Fin (2 * m)),
+        Link.ChainedFromLibrary L0 p0 ∧ ∀ P ∈ Link.priorEvenFamily m hm, Link.HasGap P.toProblem ∧ Link.isValidPlan P p0 = true) ∧
+      (∀ (L : List (List (Fin (2 * m)))),
+        (∀ w ∈ L, Link.actionSum w % 2 = 0) →
+        ∀ (s : Fin (2 * m)) (plan : List (Fin (2 * m))),
+          Link.ChainedFromLibrary L plan →
+          Link.isValidPlan (Link.novelParityProblem m hmPos oddShift s) plan = false) ∧
+      delta = oddShift ∧
+      ¬ Link.ChainedFromLibrary L0 [delta] ∧
+      Link.ChainedFromLibrary L1 [delta] ∧
+      (∀ P ∈ FNovel, Link.HasGap P.toProblem ∧ Link.isValidPlan P [delta] = true) ∧
+      Link.capabilityCount (Link.vmToBoundedSolver (.emit delta) 1) BTight FNovel = 2 * m - 1) ∧
+    (∀ (cap val ext : Bool), ∃ sys : Link.TriadChannelSystem,
+      (Link.SolvesNovelProblem sys ↔ cap = true) ∧
+      (Link.HasNontrivialValence sys.valence ↔ val = true) ∧
+      (Link.UsesExternalChoice sys ↔ ext = true)))
 ]
 
-/-- Total headline theorem manifest across all 29 Link modules (113 headline theorems). -/
+/-- Total headline theorem manifest across all 35 Link modules (119 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
@@ -1247,6 +1852,12 @@ def allManifests : List (List Unit) := [
   manifest_RecursiveSelfSpecialization,
   manifest_BranchingParameterizedSkills,
   manifest_UntrustedProposerFirewall,
+  manifest_PrefixFreeCodecAndAntiUnification,
+  manifest_ApproximateMorphismTransfer,
+  manifest_AutonomousSkillIndexingAndBlame,
+  manifest_ExactRationalStochasticAndCostlyVerifier,
+  manifest_UnifiedClosedLoopIntelligence,
+  manifest_OperationalSufficiencyAndNovelty,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -1264,7 +1875,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`113`) and pinned type checks (`38`). -/
+/-- Certified total headline theorem count (`119`) and pinned type checks (`44`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 113 ∧ pinnedTypeChecks.length = 38 :=
+    (allManifests.map List.length).sum = 119 ∧ pinnedTypeChecks.length = 44 :=
   ⟨rfl, rfl⟩

@@ -62,6 +62,24 @@ export {
 } from './base/recursive-self-specialization'
 export * from './base/branching-parameterized-skills'
 export * from './base/untrusted-proposer-firewall'
+export * from './base/parametric-codec-synthesis'
+export * from './base/approximate-morphism-transfer'
+export * from './base/autonomous-skill-indexing'
+export * from './base/exact-rational-stochastic'
+export {
+  CoupledCurriculumEscalator,
+  MAX_COUPLED_CURRICULUM_STAGE,
+  buildCoupledBlockExpr,
+  buildCoupledStageExpr,
+  computeStageDlBudgetBits,
+  createCoupledStageWorld,
+  runUnifiedClosedLoopPipeline,
+  type CoupledCurriculumLadderReport,
+  type CoupledCurriculumStageReport,
+  type UnifiedClosedLoopOptions,
+  type UnifiedClosedLoopReport,
+} from './base/unified-closed-loop'
+export * from './base/operational-sufficiency'
 
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {

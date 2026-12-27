@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 113 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 119 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -74,6 +74,24 @@ set_option autoImplicit false
 
 -- Link.UntrustedProposerFirewall (1)
 #print axioms Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free
+
+-- Link.PrefixFreeCodecAndAntiUnification (1)
+#print axioms Link.prefix_free_codec_call_args_and_anti_unification
+
+-- Link.ApproximateMorphismTransfer (1)
+#print axioms Link.approximate_morphism_transfer_bounded_repair
+
+-- Link.AutonomousSkillIndexingAndBlame (1)
+#print axioms Link.autonomous_skill_indexing_multislot_and_blame_sound
+
+-- Link.ExactRationalStochasticAndCostlyVerifier (1)
+#print axioms Link.exact_rational_stochastic_verifier_and_safe_basin
+
+-- Link.UnifiedClosedLoopIntelligence (1)
+#print axioms Link.unified_closed_loop_intelligence_sound_and_scaling
+
+-- Link.OperationalSufficiencyAndNovelty (1)
+#print axioms Link.operational_intelligence_necessary_sufficient_and_orthogonal
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -224,6 +242,12 @@ open Lean in
     ``Link.recursive_self_specialization_curriculum_scaling,
     ``Link.branching_parameterized_skills_sound_and_compress,
     ``Link.untrusted_proposer_firewall_sound_monotone_and_oracle_free,
+    ``Link.prefix_free_codec_call_args_and_anti_unification,
+    ``Link.approximate_morphism_transfer_bounded_repair,
+    ``Link.autonomous_skill_indexing_multislot_and_blame_sound,
+    ``Link.exact_rational_stochastic_verifier_and_safe_basin,
+    ``Link.unified_closed_loop_intelligence_sound_and_scaling,
+    ``Link.operational_intelligence_necessary_sufficient_and_orthogonal,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,
