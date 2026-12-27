@@ -187,6 +187,84 @@
       "rust_module": "code/rust/src/lib.rs"
     },
     {
+      "id": "prefix_free_codec_and_anti_unification",
+      "name": "Executable Prefix-Free Bitstream Codec, Call-Site Argument Passing, and Structural Anti-Unification",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.PrefixFreeCodecAndAntiUnification",
+      "lean_theorems": [
+        "Link.prefix_free_codec_call_args_and_anti_unification"
+      ],
+      "ts_module": "code/base/parametric-codec-synthesis.ts",
+      "verify_suite": "test/verify/parametric-codec-synthesis.ts",
+      "rust_module": "code/rust/src/specializer.rs"
+    },
+    {
+      "id": "approximate_morphism_transfer",
+      "name": "Approximate Morphism Transfer with Bounded Local Repair, Symmetric Cost Slack, and Unbridgeable Cut Impossibility",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.ApproximateMorphismTransfer",
+      "lean_theorems": [
+        "Link.approximate_morphism_transfer_bounded_repair"
+      ],
+      "ts_module": "code/base/approximate-morphism-transfer.ts",
+      "verify_suite": "test/verify/approximate-morphism-transfer.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "autonomous_skill_indexing_and_blame",
+      "name": "Zero-familyId Structural Signature BST Indexing, Multi-Slot Parameter Binding, and Minimal Sub-Skill Blame Localization",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.AutonomousSkillIndexingAndBlame",
+      "lean_theorems": [
+        "Link.autonomous_skill_indexing_multislot_and_blame_sound"
+      ],
+      "ts_module": "code/base/autonomous-skill-indexing.ts",
+      "verify_suite": "test/verify/autonomous-skill-indexing.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "exact_rational_stochastic_and_costly_verifier",
+      "name": "Exact Rational Majority Amplification, Costly and Imperfect Proxy Verifier Screening, and Safe Reversible-Basin Exploration",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.ExactRationalStochasticAndCostlyVerifier",
+      "lean_theorems": [
+        "Link.exact_rational_stochastic_verifier_and_safe_basin"
+      ],
+      "ts_module": "code/base/exact-rational-stochastic.ts",
+      "verify_suite": "test/verify/exact-rational-stochastic.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "unified_closed_loop_intelligence",
+      "name": "End-to-End Closed-Loop Intelligence Composition and Constructive Non-Stagnating Coupled Curriculum Ladder",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.UnifiedClosedLoopIntelligence",
+      "lean_theorems": [
+        "Link.unified_closed_loop_intelligence_sound_and_scaling"
+      ],
+      "ts_module": "code/base/unified-closed-loop.ts",
+      "verify_suite": "test/verify/unified-closed-loop.ts",
+      "rust_module": "code/rust/src/specializer.rs"
+    },
+    {
+      "id": "operational_sufficiency_and_novelty",
+      "name": "Non-Circular Necessary-and-Sufficient Operational Intelligence, Strict 4-Pillar Minimality, Novelty Beyond Library Chaining, and 8-Cell Orthogonal Independence",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.OperationalSufficiencyAndNovelty",
+      "lean_theorems": [
+        "Link.operational_intelligence_necessary_sufficient_and_orthogonal"
+      ],
+      "ts_module": "code/base/operational-sufficiency.ts",
+      "verify_suite": "test/verify/operational-sufficiency.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
       "id": "problem_space_ontology",
       "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",

@@ -85,6 +85,20 @@ base proof and verifier uses zero randomness, zero floating-point
 rounding, and zero wall-clock timers so every score is exact and
 reproducible on any machine.
 
+It is also important to separate **formalizing a concept** from
+**proving correspondence with an informal word**. Like Shannon's
+formalization of information in bits (independent of semantic meaning)
+or Turing's formalization of computation (whose match to informal
+effective procedures remains the Church-Turing thesis rather than a
+theorem), Link Theory defines a precise, non-circular mathematical
+object: graded resource-bounded problem-solving capability
+$I_B \in \mathbb{Q} \cap [0, 1]$. Inside this formalization, every
+theorem proves exact necessary-and-sufficient conditions and hard
+limits. Whether that mathematical object exhausts every informal
+association a person attaches to the English word "intelligence" is a
+separate modeling question, not something a formal proof can settle by
+definition.
+
 ## Five-Stage Mental Ladder
 
 You can build the complete mental picture of Link Theory in five clean
@@ -313,6 +327,39 @@ Each open-frontier theorem states its exact boundary explicitly:
 - **`Link.BranchingParameterizedSkills`:** proves execution soundness, branching separation, and fixed-$m$ two-part family MDL compression for parameterized `BranchSkillExpr` templates in Lean (automatic structural anti-unification and observation-conditioned `if_obs` synthesis live in the verified TypeScript runtime, internal `.call` forwards the ambient argument frame unchanged, and loops/calls remain strictly fuel- and depth-bounded).
 - **`Link.UntrustedProposerFirewall`:** proves deterministic safety, all-prefix viability, monotone capability, joint oracle/token collapse (single-skill reuse model), polynomial checksum tamper detection, and regime-shift eviction in Lean, while the TypeScript runtime adds pure-integer FIPS-180-4 SHA-256 content-addressed persistence, explicit local step billing, holdout safety gating, and alias predicate refinement (real host execution still requires OS/container sandboxing and faithful `isActionSafe`/`isViable` environment guards).
 
+### Theory Hardening and Formal Closure
+
+Six further constructive theorems across
+[`Link.PrefixFreeCodecAndAntiUnification`](code/proof/Link/PrefixFreeCodecAndAntiUnification.lean),
+[`Link.ApproximateMorphismTransfer`](code/proof/Link/ApproximateMorphismTransfer.lean),
+[`Link.AutonomousSkillIndexingAndBlame`](code/proof/Link/AutonomousSkillIndexingAndBlame.lean),
+[`Link.ExactRationalStochasticAndCostlyVerifier`](code/proof/Link/ExactRationalStochasticAndCostlyVerifier.lean),
+[`Link.UnifiedClosedLoopIntelligence`](code/proof/Link/UnifiedClosedLoopIntelligence.lean),
+and
+[`Link.OperationalSufficiencyAndNovelty`](code/proof/Link/OperationalSufficiencyAndNovelty.lean)
+(full specification in
+[`note/math/00-theory-hardening-and-closure.md`](note/math/00-theory-hardening-and-closure.md))
+close the remaining theoretical, Lean-vs-runtime, and philosophical
+boundaries of Link Theory:
+
+| Theorem                                                           | What It Proves                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix_free_codec_call_args_and_anti_unification`                | **Executable Prefix-Free Bitstream Codec and Anti-Unification.** Replaces symbolic bit formulas with executable prefix-free encoders and left-inverse decoders (`encodeNatFixed`, `encodeEliasGamma`, `encodeParamSkill`, `encodeParamLibrary`) round-tripping against arbitrary trailing bits `++ rest`. Adds true call-site argument passing (`call idx argActions`) with a 2-level nested dual-call witness and proves Plotkin structural anti-unification (extracting the least general shared template from solved traces) plus strict actual encoded bitstream MDL compression on `targetTaskWorldNat` for every $m \ge 3$ and injective action width. |
+| `approximate_morphism_transfer_bounded_repair`                    | **Approximate Morphism Transfer with Bounded Local Repair.** Generalizes exact isomorphism transfer so skills still transfer when a target world adds detours or shifts step costs. Formalizes partial world morphisms with bounded local repair (`maxRepairLen`, `maxRepairCost`) and symmetric per-step `costSlack`, proves unconditional validity and exact length/cost bounds (collapsing to exact isomorphism parity at `k = 0, costSlack = 0`), proves separation on non-isomorphic drifted-detour and cost-drifted chains for all $n \ge 2$ (with tight-slack rejection), and proves universal fail-closed rejection on unbridgeable cuts. |
+| `autonomous_skill_indexing_multislot_and_blame_sound`             | **Label-Free BST Skill Indexing and Minimal Blame.** Removes caller-supplied task-family tags (`zero-familyId`) by deriving deterministic structural signatures directly from initial observations and legal actions, proves $O(\log K)$ lookup in balanced binary search trees (`h + 1 < 2^h - 1` for $h \ge 3$), establishes honest three-way batch cost separation (`indexed < raw < linearScan`), proves zero-hint two-slot parameter discovery (`m1 * m2` grid compression), and proves minimal sub-skill blame localization on shifted composite pipelines preserving verified prefix skills intact. |
+| `exact_rational_stochastic_verifier_and_safe_basin`               | **Exact Rational Majority and Safe Reversible-Basin Exploration.** Proves the exact rational ($\mathbb{Q}_{\ge 0}$, zero floats) 3-way i.i.d. majority error trichotomy ($p < 1/2$ reduces error, $p = 1/2$ is fixed, $p > 1/2$ amplifies error) and `FiniteDist` expectation monotonicity, proves the exact costly-verifier pre-filter break-even iff $M \cdot c_{\mathrm{filter}} < (M - K) \cdot c_{\mathrm{verify}}$, proves zero-recall-loss monotone proxy verifier refinement, and proves online `SafeReversibleBasin` probing solves an unknown 4-state cliff-and-vault world with $100\%$ viability while open-loop plans fail. |
+| `unified_closed_loop_intelligence_sound_and_scaling`              | **Five-Layer Closed-Loop Composition and Coupled Curriculum Ladder.** Isolated layer proofs can still fail at layer handoffs or stall as horizons double. Chains universal bridges and an executable five-layer witness (`L1` perception: glitch decoding and rational majority, `L2` abstraction: raw-stream `16 -> 4` quotient lift, `L3` exploration: reversible-basin probing, `L4` skill synthesis and transfer: anti-unification, prefix-free codec, distractor-populated structural BST, and hazard-detour local repair, `L5` safety and governance: non-trivial hazard-viability firewall, 1-bit sealed Blum-Hardt holdout ladder, and post-shift blame recovery). Proves a constructive doubling-horizon coupled curriculum ladder where calling stage $k - 1$ twice doubles the horizon ($2^k \cdot d$) inside logarithmic per-stage budget $8 + 2 \cdot \mathrm{eliasGammaBits}(k - 1)$ across all $k \ge 1$ while blind flat search is rejected for every viability predicate and candidate list. |
+| `operational_intelligence_necessary_sufficient_and_orthogonal`    | **Non-Circular Necessary-and-Sufficient Operational Intelligence and Orthogonality.** Defines `SatisfiesOperationalIntelligence` purely from primitive discrete graph, bounded/metered-VM solver, gap, and integer budget evaluators (zero circular mention of mind, consciousness, or free will) as an exact `↔` equivalence for attaining full capability across four pillars (`C1` primary sealed external gap, `C2` $B_{\mathrm{dl}}$ compression, `C3` $B_{\mathrm{steps}}/B_{\mathrm{mem}}$ tractability, `C4` unseen generalization and shift adaptation) inside Link's graded capability spectrum $I_B$. Proves strict $4 \times 4$ drop-one minimality across four concrete counterfeits (an unseen-only solver skipping primary sealed tasks paired with a coherence-only clock, a memorized lookup table, exponential blind search, and a brittle frozen solver), proves constructive novelty beyond arbitrary finite chaining $L_0^{\ast}$ of prior known techniques (any finite sum of even shifts modulo $2m$ stays even forever, so inferring an odd shift from one transition creates a genuinely new rule outside $L_0^{\ast}$), and proves all 8 Boolean cells of `(SolvesNovelProblem, HasNontrivialValence, UsesExternalChoice)` exist simultaneously with genuinely consulted choice branching (showing that inside the discrete model, novel problem-solving capability is logically independent of both a formal valence register and an external choice stream). |
+
+Each hardening theorem states its exact boundary explicitly:
+
+- **`Link.PrefixFreeCodecAndAntiUnification`:** proves exact prefix-free bitstream coding, call-site argument passing, and pair anti-unification over flat action sequences (does not prove general higher-order or branching AST anti-unification inside Lean).
+- **`Link.ApproximateMorphismTransfer`:** proves localized bounded-repair partial morphism transfer and symmetric cost slack across finite deterministic worlds (does not establish global directed Gromov-Hausdorff transfer inequalities in Open Problem 9).
+- **`Link.AutonomousSkillIndexingAndBlame`:** proves balanced BST lookup, fixed-$m_1 m_2$ two-part family MDL on a trivial single-observation full-state grid (`O = Unit`), single-candidate indexed lookup cost, and verified prefix survival on `.blameSecond` (on `.blameFirst`, unreached downstream stages are provisionally retained pending re-verification after Stage 1 repair).
+- **`Link.ExactRationalStochasticAndCostlyVerifier`:** proves exact rational 3-way i.i.d. majority, finite expectation laws, pre-filter break-even, monotone over-approximating proxy refinement, and `SafeReversibleBasin` probing given a finite hypothesis family (does not prove arbitrary correlated noise bounds or online black-box basin discovery from zero prior hypotheses).
+- **`Link.UnifiedClosedLoopIntelligence`:** proves five-layer closed-loop composition and constructive non-stagnation by exhibiting `coupledStageExpr k` on the doubling-horizon hierarchy (does not resolve general non-stagnation conditions for arbitrary uncoupled infinite curricula in Open Problem 3).
+- **`Link.OperationalSufficiencyAndNovelty`:** proves a non-circular necessary-and-sufficient (`↔`) characterization of full capability inside Link's graded operational model, strict four-pillar minimality, novelty outside a fixed even-shift repertoire $L_0^{\ast}$, and eight-cell model-internal independence against a formal valence register and external choice stream. Following the Shannon and Church-Turing distinction, correspondence between this formal object and every informal association of the English word "intelligence" is a modeling thesis rather than a theorem. The 8-cell independence proof makes no metaphysical claim about physical consciousness or libertarian free will, and deterministic computation remains bound by Lawvere diagonalization, Rice/Gödel incompleteness, Levin search complexity, and Turing computability (including Martin-Löf randomness).
+
 ## Discretizing Real-World Domains
 
 Link Theory's base engine never needs floating-point numbers, pixels, or
@@ -404,8 +451,8 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span thirteen
-focused modules:
+Built directly on this minimal base, the runtime engines span fourteen
+focused areas:
 
 - **Branching Parameterized Skills and Untrusted-Proposer Firewall
   (`code/base/branching-parameterized-skills.ts`,
@@ -470,6 +517,22 @@ focused modules:
   topological sorting, Hasse reduction, and Tarjan SCC cycle isolation,
   and disambiguates aliased concepts via metered active probes with zero
   hidden `encodeState` oracle access.
+- **Theory Hardening and Operational Closure
+  (`code/base/parametric-codec-synthesis.ts`,
+  `code/base/approximate-morphism-transfer.ts`,
+  `code/base/autonomous-skill-indexing.ts`,
+  `code/base/exact-rational-stochastic.ts`,
+  `code/base/unified-closed-loop.ts`,
+  `code/base/operational-sufficiency.ts`):** Implements bit-exact
+  prefix-free codecs with call-site arguments and Plotkin
+  anti-unification, partial-morphism bounded local repair, label-free
+  (zero-`familyId`) balanced AVL skill indexing with multi-slot binding
+  and minimal sub-skill blame, exact rational ($\mathbb{Q}_{\ge 0}$)
+  majority amplification with costly/proxy verifiers and safe
+  reversible-basin exploration, the live five-layer closed-loop pipeline
+  and coupled curriculum escalator (`pnpm demo:hardened`), and the
+  non-circular four-pillar minimality, $L_0^{\ast}$ novelty, and eight-cell
+  orthogonal triad verifiers.
 - **Interactive Discovery (`code/agent/`, `code/search/`,
   `code/abstract/`):** Branching feedback planning under partial sight,
   deciding when a recurring move chain is used often enough to save as a
@@ -545,28 +608,29 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`29` Lean modules, `113` headline theorems, `38` kernel-pinned
+proofs (`35` Lean modules, `119` headline theorems, `44` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms),
-`35` deterministic TypeScript verification suites, and `92` zero-dependency
+`41` deterministic TypeScript verification suites, and `92` zero-dependency
 Rust and WebGPU WGSL tests. Full theorem ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 113 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 119 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 35 deterministic TypeScript verification suites and negative-control mutants
+# Run all 41 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
 # Run all 92 zero-dependency Rust and 6-shader WebGPU WGSL release tests
 pnpm check:rust
 
-# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, Six-Scale Frontier, Scaling Lab, and Untrusted-Proposer Firewall demos
+# Run the live programmatic AdaptiveGeneralAgent, Autonomous Concept Intelligence, Six-Scale Frontier, Scaling Lab, Untrusted-Proposer Firewall, and Hardened Theory demos
 pnpm demo:intelligence
 pnpm demo:autonomous
 pnpm demo:frontiers
 pnpm demo:scaling-lab
 pnpm demo:proposer-firewall
+pnpm demo:hardened
 
 # Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:math

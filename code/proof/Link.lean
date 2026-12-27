@@ -12,6 +12,12 @@ import Link.UniversalProblemSolver
 import Link.RecursiveSelfSpecialization
 import Link.BranchingParameterizedSkills
 import Link.UntrustedProposerFirewall
+import Link.PrefixFreeCodecAndAntiUnification
+import Link.ApproximateMorphismTransfer
+import Link.AutonomousSkillIndexingAndBlame
+import Link.ExactRationalStochasticAndCostlyVerifier
+import Link.UnifiedClosedLoopIntelligence
+import Link.OperationalSufficiencyAndNovelty
 import Link.ReversibleAssociative
 import Link.CegarRefinement
 import Link.MacroComposition

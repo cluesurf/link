@@ -24,8 +24,8 @@ $$\rho(P \mid A_t) := \frac{\Delta I_B(A_t, F \mid P)}{C(P)}$$
 
 Theorem `4.3` guarantees finite stabilization of protected self-improvement, yet allows premature plateauing at a strict local optimum `I_∞ < I^*`.
 
-- **Known status.** Monotone promotion prevents regression and Bitmask Pareto frontiers (`W ≥ 2`) escape deceptive stepping-stone traps, while Theorem `4.4` proves no computable proof gate can verify universal `∀ B` improvement across Turing-complete solvers.
-- **What is open.** For structured infinite problem families parameterized by scale `n`, what necessary and sufficient conditions on deterministic meta-morphisms `Mor_meta`, 2-competitive Ski-Rental promotion thresholds, and distinguishing problem generators guarantee a strictly positive capability phase `lim inf_{n → ∞} I_{B(n)}(A_{t(n)}, F_n) > 0` without plateauing?
+- **Known status.** Monotone promotion prevents regression and Bitmask Pareto frontiers (`W ≥ 2`) escape deceptive stepping-stone traps, while Theorem `4.4` proves no computable proof gate can verify universal `∀ B` improvement across Turing-complete solvers. Theorem 33 (`Link.UnifiedClosedLoopIntelligence`) adds a constructive positive witness on the doubling-horizon coupled hierarchy (`coupledStageWorld d (k + 1)`), proving that reusing previously promoted skills keeps per-stage description length logarithmic (`8 + 2 · eliasGammaBits(k − 1)`) and maintains capability `1` at every stage `k ≥ 1` while blind flat search hits the `B_dl` wall for every viability predicate and candidate list.
+- **What is open.** Beyond constructively exhibited doubling hierarchies, for arbitrary structured infinite problem families parameterized by scale `n`, what necessary and sufficient conditions on deterministic meta-morphisms `Mor_meta`, 2-competitive Ski-Rental promotion thresholds, and distinguishing problem generators guarantee a strictly positive capability phase `lim inf_{n → ∞} I_{B(n)}(A_{t(n)}, F_n) > 0` without plateauing?
 - **Falsification target.** A sharp percolation or branching-process threshold separating stagnating regimes from unboundedly scaling regimes on a concrete infinite benchmark hierarchy.
 
 ## 4. Optimal Online Library Eviction Under Distribution Shift
@@ -40,8 +40,8 @@ Proposition `2.2` establishes the exact integer Kraft bloat tax and full corpus 
 
 Theorem `1.5` upgrades unweighted `Pow(S)` to Spohn/Tropical cost-ranked beliefs `β ∈ [S_disc, Cost]` with guarded `Cost.monus` normalization, preventing empty-set collapse under finite sensor discrepancies `λ(s', a, o') < ∞`, while Theorem `3.2` characterizes exact weighted bisimulation `∼_bisim`.
 
-- **Known status.** Under bounded cumulative fault rate, rank-`0` states track minimum-fault trajectories and `r`-plausible contingent policy trees preserve soundness over unnormalized `B_r(β̃'_o) ≠ ∅`.
-- **What is open.** When a factored quotient `q_G` is learned online from noisy `Event` streams carrying rate-`η` discrete sensor bit flips, what is the sharpest quantitative stability theorem relating sensor fault rate `η`, plausibility radius `r`, planning horizon `H`, and contingent policy suboptimality without exponential blowup in quotient size `|Z|`?
+- **Known status.** Under bounded cumulative fault rate, rank-`0` states track minimum-fault trajectories and `r`-plausible contingent policy trees preserve soundness over unnormalized `B_r(β̃'_o) ≠ ∅`. Theorem 21 (`Link.NoisySensorRecovery`) adds deterministic Hamming-margin decoding (`d_H ≥ 2 e + 1`) with stateful Spohn glitch shielding, and Theorem 32 (`Link.ExactRationalStochasticAndCostlyVerifier`) adds exact rational `ℚ_≥0` i.i.d. 3-way majority amplification (`p < 1/2`), fixed-point (`p = 1/2`), and anti-amplification (`p > 1/2`) bounds alongside certified `SafeReversibleBasin` online exploration.
+- **What is open.** When a factored quotient `q_G` is learned online from noisy `Event` streams carrying rate-`η` discrete sensor bit flips (including correlated or adversarial noise beyond i.i.d. majority), what is the sharpest quantitative stability theorem relating sensor fault rate `η`, plausibility radius `r`, planning horizon `H`, and contingent policy suboptimality without exponential blowup in quotient size `|Z|`?
 - **Falsification target.** Tight upper and lower bounds linking `(η, r, H)` to worst-case minimax planning gap and `P_DSL` split false-positive rate.
 
 ## 6. Minimal Compositional Quasimetric Dimension Beyond Flat Tropical Tables
@@ -72,8 +72,8 @@ Theorem `2.1` proves that genuine primitive execution shortcuts (`C_exec(γ') < 
 
 Given two discrete Lawvere action spaces `(S_1, d_1)` and `(S_2, d_2)` with minimal weighted bisimulation quotients `Q_1` and `Q_2`, an agent trained on `F_1` transfers its `P_DSL` quotient and combinator library `L_1` to `F_2` via Plotkin anti-unification (`g ∘ φ = φ ∘ f`).
 
-- **Known status.** Exact equivariant isomorphism `φ : Q_1 ≅ Q_2` transports verified paths and combinators with zero loss.
-- **What is open.** Can cross-domain transfer capability gain `I_B(A(L_1), F_2) − I_B(A(∅), F_2)` be tightly bounded from below and above by a discrete directed Gromov-Hausdorff distortion `δ_GH(Q_1, Q_2)`?
+- **Known status.** Exact equivariant isomorphism `φ : Q_1 ≅ Q_2` transports verified paths and combinators with zero loss. Theorem 30 (`Link.ApproximateMorphismTransfer`) extends this constructively to partial world morphisms with bounded local repair (`maxRepairLen`, `maxRepairCost`) and symmetric per-step `costSlack`, solving non-isomorphic drifted-detour and cost-drifted families while failing closed on unbridgeable cuts.
+- **What is open.** Beyond localized bounded-repair partial morphisms, can cross-domain transfer capability gain `I_B(A(L_1), F_2) − I_B(A(∅), F_2)` be tightly bounded from below and above by a global discrete directed Gromov-Hausdorff distortion `δ_GH(Q_1, Q_2)`?
 - **Falsification target.** A constructive transfer bound showing graceful degradation with `δ_GH(Q_1, Q_2)`, or sharp counterexamples where unit distortion breaks algebraic combinator transfer.
 
 ## 10. Adaptive Holdout Capacity Under Unbounded Deterministic Self-Modification

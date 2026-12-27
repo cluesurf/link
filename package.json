@@ -80,6 +80,30 @@
       "types": "./host/code/base/untrusted-proposer-firewall.d.ts",
       "import": "./host/code/base/untrusted-proposer-firewall.js"
     },
+    "./parametric-codec-synthesis": {
+      "types": "./host/code/base/parametric-codec-synthesis.d.ts",
+      "import": "./host/code/base/parametric-codec-synthesis.js"
+    },
+    "./approximate-morphism-transfer": {
+      "types": "./host/code/base/approximate-morphism-transfer.d.ts",
+      "import": "./host/code/base/approximate-morphism-transfer.js"
+    },
+    "./autonomous-skill-indexing": {
+      "types": "./host/code/base/autonomous-skill-indexing.d.ts",
+      "import": "./host/code/base/autonomous-skill-indexing.js"
+    },
+    "./exact-rational-stochastic": {
+      "types": "./host/code/base/exact-rational-stochastic.d.ts",
+      "import": "./host/code/base/exact-rational-stochastic.js"
+    },
+    "./unified-closed-loop": {
+      "types": "./host/code/base/unified-closed-loop.d.ts",
+      "import": "./host/code/base/unified-closed-loop.js"
+    },
+    "./operational-sufficiency": {
+      "types": "./host/code/base/operational-sufficiency.d.ts",
+      "import": "./host/code/base/operational-sufficiency.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -196,6 +220,7 @@
     "demo:frontiers": "tsx --no-warnings=ExperimentalWarning task/demo-open-frontiers.ts",
     "demo:scaling-lab": "tsx --no-warnings=ExperimentalWarning task/demo-self-specialization-lab.ts",
     "demo:proposer-firewall": "tsx --no-warnings=ExperimentalWarning task/demo-proposer-firewall.ts",
+    "demo:hardened": "tsx --no-warnings=ExperimentalWarning task/demo-hardened-theory.ts",
     "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",
