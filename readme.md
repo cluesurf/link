@@ -361,6 +361,41 @@ Each hardening theorem states its exact boundary explicitly:
 - **`Link.UnifiedClosedLoopIntelligence`:** proves five-layer closed-loop composition and constructive non-stagnation by exhibiting `coupledStageExpr k` on the doubling-horizon hierarchy (does not resolve general non-stagnation conditions for arbitrary uncoupled infinite curricula in Open Problem 3).
 - **`Link.OperationalSufficiencyAndNovelty`:** proves a non-circular necessary-and-sufficient (`↔`) characterization of full capability inside Link's graded operational model, strict four-pillar minimality, novelty outside a fixed even-shift repertoire $L_0^{\ast}$, and eight-cell model-internal independence against a formal valence register and external choice stream. Following the Shannon and Church-Turing distinction, correspondence between this formal object and every informal association of the English word "intelligence" is a modeling thesis rather than a theorem. The 8-cell independence proof makes no metaphysical claim about physical consciousness or libertarian free will, and deterministic computation remains bound by Lawvere diagonalization, Rice/Gödel incompleteness, Levin search complexity, and Turing computability (including Martin-Löf randomness).
 
+### Open-Problem Closures and Real-World Realizability
+
+Five further constructive theorems across
+[`Link.HigherOrderAntiUnificationAndEquate`](code/proof/Link/HigherOrderAntiUnificationAndEquate.lean),
+[`Link.DirectedGromovHausdorffTransfer`](code/proof/Link/DirectedGromovHausdorffTransfer.lean),
+[`Link.CurriculumComplexityAndDynamicPaging`](code/proof/Link/CurriculumComplexityAndDynamicPaging.lean),
+[`Link.NoisyJointRepresentationStability`](code/proof/Link/NoisyJointRepresentationStability.lean),
+and
+[`Link.BoundedAdversaryAndHoldoutSecurity`](code/proof/Link/BoundedAdversaryAndHoldoutSecurity.lean)
+(full specification in
+[`note/math/00-open-problems-and-realizability.md`](note/math/00-open-problems-and-realizability.md))
+advance eight of the ten open mathematical problems (`1`, `2`, `3`, `4`,
+`5`, `8`, `9`, and `10` in
+[`note/math/05-open-mathematical-problems.md`](note/math/05-open-mathematical-problems.md))
+and pair directly with a native Rust stdio bridge, an out-of-process
+macOS Seatbelt and `node:vm` sandbox, a grounded raw-pixel and
+asynchronous telemetry perception runtime, and a three-domain
+sealed-holdout benchmark:
+
+| Theorem                                                               | What It Proves                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `higher_order_anti_unification_and_valley_equate_sound`               | **Higher-Order Anti-Unification and Valley-Crossing `Equate`.** Real workflows branch and loop, and discovering shorter equivalent programs often requires crossing temporarily costlier intermediate rewrites. Extends the executable prefix-free codec to full branching and looping `HoSkillExpr` (`atom`, `seq`, `param`, `call`, `ifObs`, `whileFuel`), proving universal structural anti-unification and strict bitstream compression across an infinite loop-and-fast-mode family ($m \ge 3$). On a 6-state cyclic monoid (3 bidirectional rules, 6 directed rules), proves greedy monotone rewrites stall at cost `6`, while bounded-peak search (for `rounds >= 2`) crosses a peak of `10` to reach the globally optimal shortcut (`cost = 2`) iff `peakBound >= 10`, and proves saturation cost $c_{\mathrm{sat}}$ pays off over $n$ tasks (saving $c_{\mathrm{raw}} - c_{\mathrm{short}}$ per task) iff $c_{\mathrm{sat}} < n \cdot (c_{\mathrm{raw}} - c_{\mathrm{short}})$ (Open Problem 8). |
+| `directed_gromov_hausdorff_transfer_bounds_and_cliff`                 | **Directed Gromov-Hausdorff Transfer Bounds and Unit-Distortion Cliff.** Measures how much cross-domain skill transfer degrades when two directed shortest-path distance spaces (Lawvere quasimetrics) differ by distortion $\delta_{\mathrm{GH}} \le \varepsilon$. Proves additive correspondence composition and admissible deflated heuristic transport $d_1 \mathbin{\dot{-}} \varepsilon \le d_2 \le d_1 + \varepsilon$ (using truncated subtraction $a \mathbin{\dot{-}} b = \max(0, a - b)$), linking closed-form metrics directly to transition-graph shortest paths. On non-isomorphic $\delta_{\mathrm{GH}} = 1$ witnesses (with zero-distortion ruled out across every correspondence, proving distortion `1` is tight), proves positive A* expansion gain on a drifted grid alongside a sharp cliff where naive open-loop replay fails on every valid source plan while bounded local repair restores $100\%$ validity, plus infinite-distortion unreachability separation (Open Problem 9). |
+| `curriculum_complexity_unguided_nonstagnation_and_dynamic_paging`     | **Coupled Curriculum Scheduling and Dynamic Skill Paging.** Proves task order matters exponentially on coupled DAGs (`m` vs. $2^{m + 1} - 3$) and gives a polynomial-size `SetCover` reduction to disjunctive-unlocker curriculum selection where any single prerequisite unlocks a stage (Open Problem 2). Replaces stage hints with an unguided $O(k^2)$ two-call enumerator bootstrapping every stage $k \ge 1$ at exact bit budget `stageDlBudget k`, while proving a sharp percolation plateau below that budget where every `ParamSkillExpr` stalls before stage $k + 1$ (Open Problem 3). For fixed skill-cache capacity $K$ under non-stationary resurfacing tasks, proves matching deterministic $K$-competitive lower bounds across all stateful `OnlinePagingPolicy K` (inhabited by `lruOnlinePolicy`) and Sleator-Tarjan LRU upper bounds (Open Problem 4). |
+| `noisy_joint_representation_and_relational_quotient_sound`            | **Relational `GF(2)` Concept Discovery and Noisy Quotient Stability.** Axis-aligned feature masks break when causal concepts depend on parity combinations of raw channels. Lifts raw-stream abstraction to `GF(2)` linear-parity projections (XOR combinations of binary channels), proves concrete-graph `1`-Lipschitzness (distance estimates never overestimate true step costs) and goal admissibility from quotient potentials, and collapses an entangled $2^m$-state parity world to `2` states where every axis-aligned mask needs at least `8` (Open Problem 1). Under codebook separation $d_H \ge 2 e + 1$ and $\le e$ adversarial bit flips per step over $M$ true classes, proves `0` false splits, `0` false shift resets, learned quotient size $\lvert Z \rvert \le M$, `0` execution-cost discrepancy, and exact global optimality under full edge coverage, paired with an $e + 1$ breakdown converse (Open Problem 5). |
+| `bounded_adversary_escape_and_generator_holdout_security`             | **Bounded-Adversary De Bruijn Escape and Holdout Generator Security.** Sharpens the omniscient-adversary wall: against opponents with limited memory, deterministic binary de Bruijn cycles achieve exact `0` per-period payoff (`50%` Nash win rate) against every $1$-history and $2$-history opponent, with matching capacity-asymmetry exploit converses, finite-state pigeonhole collisions, and observation-only co-adaptive linear win surplus (`payoff >= H - 6 > 0` for horizon $H \ge 7$). Couples the 1-bit Blum-Hardt Ladder to procedural holdout generators, proving unconditional integer pigeonhole inversion resistance whenever $(T_{\mathrm{lad}} + 1)^K \cdot b_{\mathrm{inv}} < 2^{\mathrm{keyBits}}$ (over $T_{\mathrm{lad}}$ ladder rounds, up to $K$ promotions, per-transcript guess budget $b_{\mathrm{inv}}$, and seed length $\mathrm{keyBits}$), matched by a small-seed inversion overfitting converse (Open Problem 10). |
+
+Each open-problem closure states its exact boundary explicitly:
+
+- **`Link.HigherOrderAntiUnificationAndEquate`:** proves fixed-$m$ compression and finite-peak rewrite discovery on the exhibited 6-state monoid (does not align mismatched control-flow topologies, abstract inside `.call` argument lists, or decide general monoid word equivalence).
+- **`Link.DirectedGromovHausdorffTransfer`:** proves universal distortion algebra, shortest-path graph-to-metric bridges, and sharp positive-gain vs. unit-distortion-cliff separations (does not prove universal heuristic speedup across arbitrary graph classes or polynomial-time correspondence discovery on unlabeled graphs).
+- **`Link.CurriculumComplexityAndDynamicPaging`:** proves Set Cover reduction for disjunctive-unlocker selection, binary two-call unguided bootstrapping on `coupledStageWorld`, and fixed-slot uniform-cost deterministic paging bounds (does not cover arbitrary-arity AST enumeration on uncoupled infinite hierarchies or variable-size weighted caching with Kraft/Levin re-synthesis weights).
+- **`Link.NoisyJointRepresentationStability`:** proves `GF(2)` quotient lifting, concrete `1`-Lipschitz transport, and bounded adversarial $\le e$ flip stability for known decoded class costs and goals (autonomous `GF(2)` nullspace discovery and Bellman-Ford induction are verified in the TypeScript lab, and unbounded stochastic error-rate channels remain outside the bounded-fault guarantee).
+- **`Link.BoundedAdversaryAndHoldoutSecurity`:** proves exact finite-history de Bruijn escape and unconditional pigeonhole keyspace resistance under bounded inversion budgets (does not assume cryptographic one-way functions or protect against unbounded-history opponents or leaked generator seeds).
+
 ## Discretizing Real-World Domains
 
 Link Theory's base engine never needs floating-point numbers, pixels, or
@@ -452,7 +487,7 @@ loop** (full formal definitions live in
   applies the exact same compression loop to upgrade its own map and
   search strategy.
 
-Built directly on this minimal base, the runtime engines span fifteen
+Built directly on this minimal base, the runtime engines span sixteen
 focused areas:
 
 - **Usable Recursive Self-Improving Runtime (`code/runtime/`):**
@@ -544,6 +579,29 @@ focused areas:
   and coupled curriculum escalator (`pnpm demo:hardened`), and the
   non-circular four-pillar minimality, $L_0^{\ast}$ novelty, and eight-cell
   orthogonal triad verifiers.
+- **Open-Problem Closures and Real-World Realizability
+  (`code/base/higher-order-anti-unification.ts`,
+  `code/base/directed-gromov-hausdorff.ts`,
+  `code/base/curriculum-and-dynamic-paging.ts`,
+  `code/base/noisy-joint-representation.ts`,
+  `code/base/bounded-adversary-and-holdout.ts`,
+  `code/rust/src/bin/link-bridge.rs`,
+  `code/runtime/rust-engine-bridge.ts`,
+  `code/runtime/real-code-sandbox.ts`,
+  `code/runtime/grounded-perception-runtime.ts`,
+  `code/runtime/self-improvement-benchmark.ts`):** Implements
+  higher-order `if_obs`/`while_fuel` anti-unification and valley-crossing
+  `Equate`, directed Gromov-Hausdorff transfer with closed-set-reopening
+  A* and cliff repair, unguided curriculum bootstrapping and dynamic LRU
+  vs. clairvoyant offline optimal (Belady) paging, autonomous `GF(2)`
+  nullspace concept discovery and noisy quotient stability, and de Bruijn
+  bounded-adversary escape with Blum-Hardt holdout security. Connects the
+  formal engine directly to real software workflows through the native
+  Rust stdio NDJSON bridge, the macOS Seatbelt and `node:vm` code
+  sandbox, zero-prior `OnlineSafeBasinDiscoverer` (discovering safe
+  reversible states without pre-supplied hypothesis lists), the grounded
+  raw-pixel and 3-channel telemetry perception runtime, and the
+  3-domain × 3-arm sealed-holdout benchmark (`pnpm demo:benchmark`).
 - **Interactive Discovery (`code/agent/`, `code/search/`,
   `code/abstract/`):** Branching feedback planning under partial sight,
   deciding when a recurring move chain is used often enough to save as a
@@ -643,6 +701,8 @@ console.log(outcome.solved, outcome.solvedBy, outcome.actionsExecuted)
 | **Proposers** (`code/runtime/proposer-adapters.ts`) | `createOpenAiCompatibleProposer`, `createAnthropicProposer`, `createGeminiProposer`, `createTextCompletionProposer`, `createFunctionProposer`, `createFallbackProposerChain` | OpenAI, Ollama, vLLM, OpenRouter, Anthropic, Gemini, Vercel AI SDK, LangChain, RL policies, symbolic planners, or custom callbacks |
 | **Environments** (`code/runtime/system-adapters.ts`) | `createToolEnvironment`, `createMcpToolEnvironment`, `createSandboxCommitBridge`, `createWorkspaceCommandEnvironment` | Custom toolsets, MCP servers with JSON Schema validation, stateful live APIs/databases behind fresh-sandbox verification, and confined local workspace commands |
 | **Persistence** (`code/runtime/skill-persistence.ts`) | `createFileBackedSkillStore`, `createMemorySkillStore`, `SkillStorePersistence` | Atomic SHA-256 `.link-store.json` files on disk, in-memory browser/edge stores, or custom Postgres/SQLite/Redis/S3 adapters |
+| **Sandboxed Code and Perception** (`code/runtime/real-code-sandbox.ts`, `code/runtime/grounded-perception-runtime.ts`) | `createIsolatedCodeSandboxEnvironment`, `OnlineSafeBasinDiscoverer`, `createRawPixelNavigationEnvironment`, `createRawTelemetryControlEnvironment` | Out-of-process macOS Seatbelt and `node:vm` patch verification, zero-prior online safe-basin discovery, and lossless raw-pixel and asynchronous telemetry grounding |
+| **Native Acceleration and Benchmarking** (`code/runtime/rust-engine-bridge.ts`, `code/runtime/self-improvement-benchmark.ts`) | `createRustEngineBridge`, `createRustAcceleratedUniversalAdapter`, `runSelfImprovementBenchmark` | Zero-dependency Rust stdio Dijkstra, E-Graph, and MDL acceleration with pure-TypeScript fallback plus symmetric-budget sealed-holdout evaluation |
 
 For stateful external systems (APIs, databases, cloud operations, or MCP
 tool servers), pair `createSandboxCommitBridge` with
@@ -694,23 +754,25 @@ theorems:
 ## Verification and Reproduction
 
 Every claim in this repository is tied to machine-checked Lean `4.35.0`
-proofs (`35` Lean modules, `119` headline theorems, `44` kernel-pinned
+proofs (`40` Lean modules, `124` headline theorems, `49` kernel-pinned
 signatures, zero `sorry`, zero `Classical.choice`, zero custom axioms),
-`42` deterministic TypeScript verification suites, and `92` zero-dependency
-Rust and WebGPU WGSL tests. Full theorem ledger:
+`49` deterministic TypeScript verification suites, and `97`
+zero-dependency Rust and WebGPU WGSL tests (`92` library tests plus `5`
+stdio bridge tests). Full theorem ledger:
 [`note/master-closure-ledger.md`](note/master-closure-ledger.md).
 
 ```bash
-# Machine-check all 119 Lean 4.35.0 headline theorems and run the axiom audit
+# Machine-check all 124 Lean 4.35.0 headline theorems and run the axiom audit
 lake --dir code/proof build
 
-# Run all 42 deterministic TypeScript verification suites and negative-control mutants
+# Run all 49 deterministic TypeScript verification suites and negative-control mutants
 pnpm verify
 
-# Run all 92 zero-dependency Rust and 6-shader WebGPU WGSL release tests
+# Run all 97 zero-dependency Rust, stdio bridge, and 6-shader WebGPU WGSL release tests
 pnpm check:rust
 
-# Run all seven end-to-end programmatic demos
+# Run all nine end-to-end programmatic demos
+pnpm demo
 pnpm demo:intelligence
 pnpm demo:autonomous
 pnpm demo:frontiers
@@ -718,6 +780,7 @@ pnpm demo:scaling-lab
 pnpm demo:proposer-firewall
 pnpm demo:runtime
 pnpm demo:hardened
+pnpm demo:benchmark
 
 # Run MathJax, discrete-purity, model-table synchronization, and closure-ledger gates
 pnpm check:math

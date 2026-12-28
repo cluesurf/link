@@ -71,6 +71,11 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'problem-space', relPath: 'test/verify/exact-rational-stochastic.ts' },
   { group: 'problem-space', relPath: 'test/verify/unified-closed-loop.ts' },
   { group: 'problem-space', relPath: 'test/verify/operational-sufficiency.ts' },
+  { group: 'problem-space', relPath: 'test/verify/higher-order-anti-unification.ts' },
+  { group: 'problem-space', relPath: 'test/verify/directed-gromov-hausdorff.ts' },
+  { group: 'problem-space', relPath: 'test/verify/curriculum-and-dynamic-paging.ts' },
+  { group: 'problem-space', relPath: 'test/verify/noisy-joint-representation.ts' },
+  { group: 'problem-space', relPath: 'test/verify/bounded-adversary-and-holdout.ts' },
   { group: 'base-math', relPath: 'test/verify/base-math-theorems.ts' },
   { group: 'problem-space', relPath: 'test/verify/problem-space-three-distances.ts' },
   { group: 'associative-memory', relPath: 'test/verify/reversible-ternary-associative.ts' },
@@ -93,6 +98,8 @@ export const SUITE_REGISTRY: readonly SuiteSpec[] = [
   { group: 'discrete-jepa', relPath: 'test/verify/discrete-tropical-jepa.ts' },
   { group: 'world-map-physics', relPath: 'test/verify/world-map-and-physics.ts' },
   { group: 'runtime', relPath: 'test/verify/self-improving-runtime.ts' },
+  { group: 'runtime', relPath: 'test/verify/real-world-runtime-closure.ts' },
+  { group: 'runtime', relPath: 'test/verify/self-improvement-benchmark.ts' },
 ]
 
 function findTsxBinary(pkgRoot: string): string {

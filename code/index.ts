@@ -80,6 +80,48 @@ export {
   type UnifiedClosedLoopReport,
 } from './base/unified-closed-loop'
 export * from './base/operational-sufficiency'
+export * from './base/higher-order-anti-unification'
+export * from './base/directed-gromov-hausdorff'
+export * from './base/curriculum-and-dynamic-paging'
+export * from './base/noisy-joint-representation'
+export {
+  buildDeBruijnExploitOpponent,
+  computeBlumHardtTranscriptBound,
+  createCoAdaptiveMetaAgent,
+  createPeriodicStrategy,
+  createTruthTableWindowOpponent,
+  encodeRecentAgentWindow,
+  evaluateCoAdaptiveMetaAgentAgainstAllWindow1Opponents,
+  evaluateGeneratorInversionSecurityBound,
+  evaluatePeriodicStrategyAgainstAllWindowOpponents,
+  exactPowBigInt as boundedAdversaryExactPowBigInt,
+  findFiniteStatePigeonholeCollision,
+  freshIndependentKey,
+  generateBinaryDeBruijnCycle,
+  generateSmallSeedLadderTranscript,
+  invertSmallSeedGenerator,
+  matchingPenniesPayoff,
+  runBlumHardtLadder,
+  runSmallSeedInversionAttack,
+  scoreSmallSeedHoldoutBatch,
+  simulateRepeatedMatchingPennies,
+  smallSeedHoldoutLabel,
+  smallestPowerOfTwoStrictlyAbove,
+  verifyBinaryDeBruijnCycle,
+  verifyInversionResistanceExhaustively,
+  type AdaptiveBoolStrategy,
+  type BlumHardtLadderState,
+  type CoAdaptiveSweepResult,
+  type DeBruijnCycleVerification,
+  type ExhaustiveInversionResistanceWitness,
+  type FiniteStateCollisionWitness,
+  type FiniteStateOpponentMachine,
+  type GeneratorInversionSecurityReport,
+  type MatchingPenniesRoundRecord,
+  type RepeatedMatchingPenniesResult,
+  type SmallSeedAttackReport,
+  type WindowOpponentSweepResult,
+} from './base/bounded-adversary-and-holdout'
 
 // Pure-Discrete Problem Space, Three Distances & Macro Edges
 export {
@@ -182,3 +224,7 @@ export * from './runtime/proposer-adapters'
 export * from './runtime/skill-persistence'
 export * from './runtime/system-adapters'
 export * from './runtime/self-improving-intelligence'
+export * from './runtime/rust-engine-bridge'
+export * from './runtime/real-code-sandbox'
+export * from './runtime/grounded-perception-runtime'
+export * from './runtime/self-improvement-benchmark'

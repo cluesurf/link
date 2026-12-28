@@ -117,6 +117,16 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'End-to-end closed-loop intelligence pipeline (`runUnifiedClosedLoopPipeline`) chaining noisy sensor decoding, exact rational amplification, Layer L2 raw-stream distractor collapse, safe reversible-basin probing, anti-unification + prefix-free bitstream round-trip, balanced AVL structural indexing, approximate morphism local-repair transfer, hazard-guarded firewall verification, and post-shift minimal blame recovery, plus constructive non-stagnating `CoupledCurriculumEscalator` mirroring Theorem 33.',
   'code/base/operational-sufficiency.ts':
     'Non-circular necessary-and-sufficient operational intelligence evaluator (`evaluateOperationalIntelligenceCriterion`), strict 4-pillar drop-one counterfeit minimality matrix (`evaluateFourPillarMinimalityMatrix`, `evaluateCoherenceAndGoodhartTampering`), constructive novelty verification beyond prior-library chaining `L0*` (`isChainedFromLibrary`, `verifyNoveltyBeyondLibraryChaining`), and executable 8-cell orthogonal triad verification (`constructOrthogonalTriadSystem`, `verifyAllEightOrthogonalTriadCells`) mirroring Theorem 34.',
+  'code/base/higher-order-anti-unification.ts':
+    'Higher-order branching/looping AST (`HoSkillExpr`) prefix-free codec (`encodeHoSkillBits`/`decodeHoSkillBits`, `encodeHoLibraryBits`/`decodeHoLibraryBits`), stack-safe `executeHoSkill` with pre-admissibility and non-progressing loop guards, structural anti-unification across `ifObs`/`whileFuel` (`antiUnifyHoExprs`), valley-crossing certified `Equate` search (`runBoundedPeakValleySearch`) vs greedy monotone trap, and exact compute-split break-even (`evaluateComputeSplitTradeoff`) mirroring Theorem 35.',
+  'code/base/directed-gromov-hausdorff.ts':
+    'Exact integer directed Lawvere correspondence distortion (`computeDirectedCorrespondenceDistortion`), `Map`-indexed composition (`composeDirectedCorrespondences`), deflated admissible heuristic transport (`transportDeflatedHeuristic`), binary-min-heap closed-set-reopening A* (`solveWithGhTransferredHeuristic`), graceful positive-gain drift pair, sharp unit-distortion cliff + local repair (`evaluateUnitDistortionCliff`), and infinite-distortion unreachability separation mirroring Theorem 36.',
+  'code/base/curriculum-and-dynamic-paging.ts':
+    'Coupled curriculum DAG topological scheduling separation and exact Karp-style `SetCover` reduction (`reduceSetCoverToCurriculum`), genuinely unguided `O(k^2)` prefix-free enumerator (`unguidedFindStageSolver`, `UnguidedCurriculumEscalator`) with universal percolation plateau verification, and non-stationary dynamic library paging (`LruSkillCache`, `beladyOptimalPaging`, `generateCruelAdversarialStream`, strict trace validator `runOnlinePagingPolicy`) mirroring Theorem 37.',
+  'code/base/noisy-joint-representation.ts':
+    'Non-axis-aligned `GF(2)` linear-parity relational concept discovery (`discoverRelationalParityQuotient`), concrete `1`-Lipschitz admissible Lawvere potential induction (`induceQuotientLawverePotential`), exact `spohnShieldStep`-aligned `NoisyShieldedQuotientLearner` surviving bounded `<= e` adversarial bit flips (`0` false splits, `|Z| <= M`), exact Dijkstra `evaluateMinimaxPlanningGap`, and `e + 1` breakdown converse mirroring Theorem 38.',
+  'code/base/bounded-adversary-and-holdout.ts':
+    'Deterministic binary de Bruijn sequence generator and verifier (`generateBinaryDeBruijnCycle`, `verifyBinaryDeBruijnCycle`) escaping bounded-history adversaries (exact `0` per-period payoff, `50%` Nash win rate), capacity-asymmetry exploit converse, finite-state pigeonhole collision detector, observation-only `createCoAdaptiveMetaAgent` linear win surplus, and exact integer Blum-Hardt Ladder procedural holdout generator-inversion resistance (`evaluateGeneratorInversionSecurityBound`, `verifyInversionResistanceExhaustively`) plus small-seed inversion overfitting attack mirroring Theorem 39.',
   'code/base/problem-space.ts':
     'Pure-discrete transition graphs (`ProblemGraph`), BFS, Dijkstra, A*, bidirectional search with missing-gap extraction, three-distance separation (`d_S < d_T < d_C`), and bi-cost-honest macro-edge crystallization.',
   'code/base/associative-memory.ts':
@@ -173,6 +183,14 @@ const TS_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'System-agnostic environment adapters connecting standard AI toolsets and external systems into `VerifiedTaskEnvironment`: declarative `createToolEnvironment`, recursive JSON-Schema-validated `createMcpToolEnvironment`, deep-frozen TOCTOU-immune `createSandboxCommitBridge`, and hardened `createWorkspaceCommandEnvironment` (`shell: false`, segment-wise symlink confinement, fail-closed flag/interpreter guards, and sanitized child environment).',
   'code/runtime/self-improving-intelligence.ts':
     'Flagship unified `SelfImprovingIntelligence` runtime (`createSelfImprovingIntelligence`) combining FIFO-serialized Tier 0 cached branching/parameterized skills (`0` oracle calls), Tier 1 optional bounded exact local search (`solveUniversalProblem`, `0` oracle calls), and Tier 2 untrusted-proposer firewall with holdout safety gating, async alias predicate refinement, and automatic anti-unification, backed by cross-session SHA-256 persistence and exact `bigint` self-improvement telemetry.',
+  'code/runtime/rust-engine-bridge.ts':
+    'Zero-dependency Node stdio NDJSON bridge (`createRustEngineBridge`, `createRustAcceleratedUniversalAdapter`, `RustEngineBridge.solveUniversalProblemAccelerated`) connecting TypeScript `SelfImprovingIntelligence` directly to the compiled pure-integer Rust `link-bridge` binary for exact budget-enforcing Dijkstra, E-Graph congruence extraction, and parallel specialist MDL scoring with fail-closed validation and bit-identical pure-TS fallback.',
+  'code/runtime/real-code-sandbox.ts':
+    'Out-of-process macOS Seatbelt (`sandbox-exec`, read-only no-network no-fork) + isolated `node:vm` null-prototype code-patch verification sandbox (`executeCandidateInOsSandbox`, `createIsolatedCodeSandboxEnvironment`, `probeOsSandboxFileWriteDenied`) paired with zero-prior-hypothesis `OnlineSafeBasinDiscoverer` for live reversible-basin exploration and shift contraction.',
+  'code/runtime/grounded-perception-runtime.ts':
+    'Modality-agnostic lossless raw-pixel (2D CDF 5/3 integer lifting + monotone-invariant Census) and multi-channel asynchronous telemetry (`CausalStreamBus` + `discoverCausalChannelDelays`) perception runtime (`createRawPixelNavigationEnvironment`, `createRawTelemetryControlEnvironment`) feeding observation-conditioned `branch_skill` workflows directly into `SelfImprovingIntelligence`.',
+  'code/runtime/self-improvement-benchmark.ts':
+    'Reproducible 3-domain (`code_debugging`, `arc_grid_reasoning`, `symbolic_workflow`) x 3-arm (`raw_proposer`, `static_retrieval`, `link_self_improving`) sealed-holdout benchmark (`runSelfImprovementBenchmark`) measuring holdout pass rate, oracle/token collapse, exact description bits, and safety blocks under symmetric integer budgets using an offline calibrated deterministic proposer (with optional live provider adapters via `LINK_LLM_PROVIDER`).',
 })
 
 const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
@@ -216,6 +234,16 @@ const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Verifies `code/base/unified-closed-loop.ts` across Theorem 33: live 5-layer closed-loop pipeline (`L1` glitch decoding + rational amplification -> `L2` raw-stream distractor collapse -> `L3` reversible-basin probing -> `L4` anti-unification + codec + AVL index + drifted-detour repair -> `L5` hazard decoy interception + post-shift blame recovery) across both lock regimes, `k = 1..10` constructive coupled curriculum escalation (horizon up to `1,536`, cumulative `O(k log k)` bits vs exponential flat bits), anti-amplification and monotonic-stage negative controls, and bit-identical dual-pass replay.',
   'test/verify/operational-sufficiency.ts':
     'Verifies `code/base/operational-sufficiency.ts` across Theorem 34: exact non-circular `<->` operational intelligence criterion with budget-forwarding symmetry, exact `4 x 4` diagonal drop-one counterfeit minimality matrix (`unseenOnly`, `lookupTable`, `blindBfs`, `frozenStatic`) plus coherence-clock/Goodhart collapse and real polarity-flip tree shift, constructive novelty beyond arbitrary finite chaining `L0*` (algebraic parity invariant + exhaustive bounded check), all 8 executable orthogonal `(cap, val, ext)` triad cells with consulted-oracle and `L0*`-reachability negative controls, and bit-identical dual-pass replay.',
+  'test/verify/higher-order-anti-unification.ts':
+    'Verifies `code/base/higher-order-anti-unification.ts` across Theorem 35: bit-for-bit Lean-vs-TS prefix-free `HoSkillExpr` codec parity and self-delimiting multi-object stream decode, deep AST stack safety, structural anti-unification across `ifObs`/`whileFuel` (`m = 3..16` compression vs `m = 1` boundary), valley-crossing `Equate` vs greedy monotone trap (`peakBound < 10` blocked vs `>= 10` shortcut), compute-split break-even iff, forged-header DoS and `non_progressing_loop` negative controls, and bit-identical dual-pass replay.',
+  'test/verify/directed-gromov-hausdorff.ts':
+    'Verifies `code/base/directed-gromov-hausdorff.ts` across Theorem 36: exact Lawvere correspondence distortion algebra and composition triangle inequality, cell-by-cell Floyd-Warshall vs Lean closed-form formula parity (`depth = 2..9`), graceful deflated-heuristic A* positive transfer gain, `eps = 2` admissible-but-inconsistent closed-set re-opening optimality (`13` vs `14`), sharp unit-distortion cliff (`0/8` naive vs `8/8` repaired), multi-valued correspondence transport, infinite-distortion unreachability rejection, `RangeError` guards, and bit-identical dual-pass replay.',
+  'test/verify/curriculum-and-dynamic-paging.ts':
+    'Verifies `code/base/curriculum-and-dynamic-paging.ts` across Theorem 37: coupled DAG topological unlock separation (`m` vs `2^(m+1) - 3`), exact `SetCover` reduction (`u = 4, 6`, optimal vs greedy), unguided `O(k^2)` bootstrapping up to horizon `1,536` with sharp sub-threshold plateau vs exact-threshold unlock, Sleator-Tarjan `K`-competitive LRU upper and adversarial `K+1` lower bounds across capacities `1..6` and resurfacing distribution shifts, strict hit-time/duplicate trace validator negative controls, and bit-identical dual-pass replay.',
+  'test/verify/noisy-joint-representation.ts':
+    'Verifies `code/base/noisy-joint-representation.ts` across Theorem 38: `GF(2)` relational parity concept discovery (`m = 3..12`, up to `2048x` collapse including Rank-2 conjunctive `m = 12` `1024x` span verification) vs axis-aligned impossibility, concrete `1`-Lipschitz Lawvere potential induction, adversarial `<= e` bit-flip survival (`0` false splits, `|Z| <= M`, `0` Dijkstra minimax optimality gap) with missing-shortcut positive-gap control, exact post-shift Spohn shield parity (including `e = 0`), `e + 1` breakdown converse, and bit-identical dual-pass replay.',
+  'test/verify/bounded-adversary-and-holdout.ts':
+    'Verifies `code/base/bounded-adversary-and-holdout.ts` across Theorem 39: binary de Bruijn cycles (`orders 1..6`) achieving exact `0` per-period payoff (`50%` Nash win rate) and tight `-windowSize` warmup bounds against all `w = 1, 2, 3` opponents, capacity-asymmetry exploit converse (`0/64`), non-degenerate autonomous and reactive FSM pigeonhole collisions, observation-only co-adaptive linear win surplus, non-degenerate multi-transcript Blum-Hardt Ladder generator-inversion resistance fibers (`k = 6, 8, 10`), small-seed inversion overfitting converse (`992/992` vs `0/992`), and bit-identical dual-pass replay.',
   'test/verify/base-math-theorems.ts':
     'Tests canonical production exports from `code/base/minimal-kernel.ts` over exact `BigInt` and `ExactRatio`: Lawvere-Yoneda `costMonus`, `L_1` zero-curl, `C_n` `k * floor(D) >= n` vs `k = 1` modular escape, discrete Gronwall + rational cross-multiplication, 2-competitive Ski-Rental, and adaptive holdout bounds.',
   'test/verify/problem-space-three-distances.ts':
@@ -260,6 +288,10 @@ const SUITE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
     'Verifies modality-agnostic `GenericWorldMapEngine` (`Σ₀` static/dynamic consensus separation, `Σ₁` occlusion re-identification, cross-channel active-sensing probe, `Σ₂` `TropicalSkillIndex` 3-place loop closure snapping drift to `0n`), `HybridPhysicsDiscoverer` exact zero-error held-out replay, `ThreeTierAnytimeController` `O(1)` Tier-1 safety overrides across both `Physical3DAudiovisualWorld` and `AsynchronousTelemetryWorld`, and negative-control mutants.',
   'test/verify/self-improving-runtime.ts':
     'Verifies the usable model- and system-agnostic recursive self-improving runtime (`code/runtime/`): all proposer adapters (`Function`, `TextCompletion`, `OpenAI`-compatible, `Anthropic`, `Gemini`, `FallbackChain`), atomic SHA-256 disk and memory persistence with tamper refusal, `ToolEnvironment`, `McpToolEnvironment`, deep-frozen `SandboxCommitBridge`, hardened `WorkspaceCommandEnvironment` (confinement, shells/interpreters, flags), and `SelfImprovingIntelligence` (concurrency FIFO lock, Tier 0->1->2 unified budget, cross-session 0-oracle-call reload, alias refinement, shift eviction, and dual-pass bit-identical replay).',
+  'test/verify/real-world-runtime-closure.ts':
+    'Verifies real-world runtime closures (`code/runtime/rust-engine-bridge.ts`, `real-code-sandbox.ts`, `grounded-perception-runtime.ts`, `code/rust/src/bin/link-bridge.rs`): live Rust NDJSON bridge parity (`5/5` Dijkstra, tight-budget exhaustion, E-Graph `11 -> 2`, `u64` MDL bounds), macOS Seatbelt + `node:vm` sandbox blocking live kernel writes and 3/3 realm-escape/poisoning exploits, zero-prior-hypothesis `OnlineSafeBasinDiscoverer` with live shift contraction, and observation-conditioned `branch_skill` raw-pixel & 3-channel telemetry transfer (`0` oracle calls under affine/cubic shifts, rejecting non-monotonic inversion).',
+  'test/verify/self-improvement-benchmark.ts':
+    'Verifies the 3-domain (`code_debugging`, `arc_grid_reasoning`, `symbolic_workflow`) x 3-arm (`raw_proposer`, `static_retrieval`, `link_self_improving`) sealed-holdout benchmark (`code/runtime/self-improvement-benchmark.ts`) under symmetric integer budgets with the offline calibrated deterministic proposer, confirming `24/24` holdout pass rate, `87%` oracle/token reduction (`24 -> 3` calls), `0` unsafe executions, anti-contamination invariance, live-LLM prompt forwarding, and bit-identical dual-pass replay.',
 })
 
 function sanitizeProse(text: string): string {
@@ -579,6 +611,7 @@ function inspectRustModules(pkgRoot: string): {
     'code/rust/src/tropical_rrtn.rs',
     'code/rust/src/sense.rs',
     'code/rust/src/specializer.rs',
+    'code/rust/src/bin/link-bridge.rs',
   ]
   const summaries: RustModuleSummary[] = []
 
@@ -696,6 +729,13 @@ function inspectRustModules(pkgRoot: string): {
         summary:
           'Pure-discrete zero-dependency Rust compositional specialist synthesizer and WGSL emulator: `SpecialistAst` with Kraft-McMillan prefix-free Elias-gamma two-part MDL (`library_bits` + `specialist_bits`), deterministic min-heap Dijkstra `ProceduralBlockWorld::solve_object_level`, live candidate-batch scoring through `emulate_specialist_eval_mdl_wgsl` mirroring `SPECIALIST_EVAL_MDL_WGSL` bit-for-bit with full overflow-safe bounds checks, and unbounded curriculum scaling benchmarks.',
         highlights,
+      })
+    } else if (relPath === 'code/rust/src/bin/link-bridge.rs') {
+      summaries.push({
+        relPath,
+        summary:
+          'Pure-discrete zero-dependency Rust stdio NDJSON bridge binary exposing exact `u128` budget-enforcing Dijkstra (`problem_graph` and `universal`), `IntEGraph` congruence extraction, and overflow-guarded `u64` specialist MDL scoring (`emulate_specialist_eval_mdl_wgsl`) directly to TypeScript `SelfImprovingIntelligence` with single-pass linear-time (`O(1)` per character) UTF-8 string decoding and zero external crates.',
+        highlights: ['solve_universal_dijkstra_exact', 'handle_request_line'],
       })
     } else {
       const targetSymbols = [
@@ -830,7 +870,7 @@ function renderLedger(
   lines.push('')
 
   // Tier 2: Verified in Code
-  lines.push('## Tier 2: Verified in Code (\`code/\`, \`test/verify/\`, \`view/\`)')
+  lines.push('## Tier 2: Verified in Code')
   lines.push('')
   lines.push(
     'All TypeScript modules exported from `code/index.ts` and all Rust/WGSL modules under `code/rust/src/` are 100% pure-discrete integer/`BigInt` deterministic code (enforced fail-closed by `task/check-layers.ts`: zero random or pseudo-random generators, zero floating-point arrays or transcendentals, and zero wall-clock budget gating).',
@@ -855,7 +895,7 @@ function renderLedger(
     '- **Reference TypeScript Runtime (`ImmutableBoundary` and `ProtectedKernel`):** cooperative same-realm isolation using ECMAScript `#private` verifier fields, `deepImmutableSnapshot` cloning, `createFuelMeteredStep` transition metering, forbidden tamper-key rejection, and 1-bit Blum-Hardt Ladder readout (`proposeLadderPromotion`).',
   )
   lines.push(
-    '- **Deployment Boundary for Untrusted Closures (Tier 4 Planned):** isolating arbitrary hostile JavaScript or native code against infinite local loops or host-realm side channels requires an out-of-process WASM or OS/VM sandbox outside the library core.',
+    '- **Out-of-Process OS + `node:vm` Isolation (`code/runtime/real-code-sandbox.ts`):** executes untrusted candidate JavaScript patches as data literals inside a spawned child process confined by macOS Seatbelt (`sandbox-exec`, read-only, zero network, zero process-fork) and an isolated `node:vm` null-prototype context with pre-captured outer-realm intrinsics and per-call/process timeouts (full Linux seccomp/container or WASM isolation on non-macOS hosts remains deployment-layer configuration).',
   )
   lines.push('')
   lines.push('### Rust and WebGPU Systems Modules (`code/rust/src/` and `view/`)')
@@ -916,6 +956,9 @@ function renderLedger(
   lines.push(
     '- **Modality-Agnostic Sensory Grounding & Dual-Domain Showdown (`task/demo-discovery.ts --scene sense`, `code/sense/signal-and-lifting.ts`, `code/sense/discrete-tropical-jepa.ts`, `code/sense/world-map-and-physics.ts`):** lossless 2D CDF 5/3 lifting, monotone Census invariance, multi-rate causal transport-delay calibration, Discrete Tropical H-JEPA + Spohn `k = 1` lazy unpack vs naive patch-average JEPA on a 1-site lever in 99% noisy texture, and identical core validation across both `Physical3DAudiovisualWorld` and `AsynchronousTelemetryWorld`.',
   )
+  lines.push(
+    '- **Sealed-Holdout Multi-Domain Self-Improvement Benchmark (`task/demo-real-world-benchmark.ts`, `code/runtime/self-improvement-benchmark.ts`, `test/verify/self-improvement-benchmark.ts`):** symmetric-budget 3-domain (`code_debugging`, `arc_grid_reasoning`, `symbolic_workflow`) x 3-arm (`raw_proposer`, `static_retrieval`, `link_self_improving`) sealed-holdout benchmark verifying `24/24` holdout pass rate, `87%` oracle/token reduction (`24 -> 3` calls), and `0` unsafe executions using the offline calibrated deterministic proposer (with optional live provider adapters via `LINK_LLM_PROVIDER`).',
+  )
   lines.push('')
 
   // Tier 4: Planned Extensions and Open Obligations
@@ -927,7 +970,7 @@ function renderLedger(
     '- **Full Turing-Expressive `Expr` Levin Enumeration:** extending the implemented phase-resumed `LevinProgramAst` searcher in `code/search/portfolio.ts` to enumerate full `Expr` programs from `code/abstract/egraph-and-library.ts`.',
   )
   lines.push(
-    '- **Out-of-Process WASM/VM Adversarial Isolation:** deployment-level OS/WASM sandboxing for arbitrary untrusted candidate code beyond cooperative same-realm TypeScript closures and the in-process pure-data `VmProgram` interpreter.',
+    '- **Cross-Platform Linux/Container and WASM Adversarial Isolation:** deployment-level Linux seccomp, container, or WASM sandboxing for arbitrary untrusted candidate code on non-macOS hosts beyond the implemented macOS Seatbelt (`sandbox-exec`) and isolated `node:vm` runner in `code/runtime/real-code-sandbox.ts`.',
   )
   lines.push(
     '- **Asymptotically Faster Hopcroft / Paige-Tarjan Refinement:** `O(|M||S| log |S|)` splitter queue optimization preserving the exact same greatest fixed point currently computed by `O(|M||S|^2)` top-down coinductive Moore refinement.',
