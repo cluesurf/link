@@ -104,6 +104,26 @@
       "types": "./host/code/base/operational-sufficiency.d.ts",
       "import": "./host/code/base/operational-sufficiency.js"
     },
+    "./higher-order-anti-unification": {
+      "types": "./host/code/base/higher-order-anti-unification.d.ts",
+      "import": "./host/code/base/higher-order-anti-unification.js"
+    },
+    "./directed-gromov-hausdorff": {
+      "types": "./host/code/base/directed-gromov-hausdorff.d.ts",
+      "import": "./host/code/base/directed-gromov-hausdorff.js"
+    },
+    "./curriculum-and-dynamic-paging": {
+      "types": "./host/code/base/curriculum-and-dynamic-paging.d.ts",
+      "import": "./host/code/base/curriculum-and-dynamic-paging.js"
+    },
+    "./noisy-joint-representation": {
+      "types": "./host/code/base/noisy-joint-representation.d.ts",
+      "import": "./host/code/base/noisy-joint-representation.js"
+    },
+    "./bounded-adversary-and-holdout": {
+      "types": "./host/code/base/bounded-adversary-and-holdout.d.ts",
+      "import": "./host/code/base/bounded-adversary-and-holdout.js"
+    },
     "./problem-space": {
       "types": "./host/code/base/problem-space.d.ts",
       "import": "./host/code/base/problem-space.js"
@@ -215,6 +235,22 @@
     "./self-improving-intelligence": {
       "types": "./host/code/runtime/self-improving-intelligence.d.ts",
       "import": "./host/code/runtime/self-improving-intelligence.js"
+    },
+    "./rust-engine-bridge": {
+      "types": "./host/code/runtime/rust-engine-bridge.d.ts",
+      "import": "./host/code/runtime/rust-engine-bridge.js"
+    },
+    "./real-code-sandbox": {
+      "types": "./host/code/runtime/real-code-sandbox.d.ts",
+      "import": "./host/code/runtime/real-code-sandbox.js"
+    },
+    "./grounded-perception-runtime": {
+      "types": "./host/code/runtime/grounded-perception-runtime.d.ts",
+      "import": "./host/code/runtime/grounded-perception-runtime.js"
+    },
+    "./self-improvement-benchmark": {
+      "types": "./host/code/runtime/self-improvement-benchmark.d.ts",
+      "import": "./host/code/runtime/self-improvement-benchmark.js"
     }
   },
   "files": [
@@ -238,6 +274,7 @@
     "demo:proposer-firewall": "tsx --no-warnings=ExperimentalWarning task/demo-proposer-firewall.ts",
     "demo:runtime": "tsx --no-warnings=ExperimentalWarning task/demo-self-improving-runtime.ts",
     "demo:hardened": "tsx --no-warnings=ExperimentalWarning task/demo-hardened-theory.ts",
+    "demo:benchmark": "tsx --no-warnings=ExperimentalWarning task/demo-real-world-benchmark.ts",
     "check:math": "tsx --no-warnings=ExperimentalWarning task/check-markdown-math.ts",
     "check:layers": "tsx --no-warnings=ExperimentalWarning task/check-layers.ts",
     "check:model-table": "tsx --no-warnings=ExperimentalWarning task/check-model-table.ts",

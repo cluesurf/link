@@ -265,6 +265,71 @@
       "rust_module": "code/rust/src/lib.rs"
     },
     {
+      "id": "higher_order_anti_unification_and_equate",
+      "name": "Higher-Order Control-Flow Anti-Unification, Valley-Crossing Certified Equate, and Compute-Split Break-Even",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.HigherOrderAntiUnificationAndEquate",
+      "lean_theorems": [
+        "Link.higher_order_anti_unification_and_valley_equate_sound"
+      ],
+      "ts_module": "code/base/higher-order-anti-unification.ts",
+      "verify_suite": "test/verify/higher-order-anti-unification.ts",
+      "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "directed_gromov_hausdorff_transfer",
+      "name": "Directed Gromov-Hausdorff Distortion Bounds, Graceful Deflated-Heuristic Transfer Gain, Unit-Distortion Cliff, and Infinite Separation",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.DirectedGromovHausdorffTransfer",
+      "lean_theorems": [
+        "Link.directed_gromov_hausdorff_transfer_bounds_and_cliff"
+      ],
+      "ts_module": "code/base/directed-gromov-hausdorff.ts",
+      "verify_suite": "test/verify/directed-gromov-hausdorff.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
+      "id": "curriculum_complexity_and_dynamic_paging",
+      "name": "Coupled Curriculum DAG Scheduling Reduction, Unguided Non-Stagnation Percolation Threshold, and Dynamic Library Paging Bounds",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.CurriculumComplexityAndDynamicPaging",
+      "lean_theorems": [
+        "Link.curriculum_complexity_unguided_nonstagnation_and_dynamic_paging"
+      ],
+      "ts_module": "code/base/curriculum-and-dynamic-paging.ts",
+      "verify_suite": "test/verify/curriculum-and-dynamic-paging.ts",
+      "rust_module": "code/rust/src/specializer.rs"
+    },
+    {
+      "id": "noisy_joint_representation_stability",
+      "name": "Relational GF(2) Parity Concept Discovery, Concrete 1-Lipschitz Lawvere Potentials, and Noisy-Stream Quotient Stability",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.NoisyJointRepresentationStability",
+      "lean_theorems": [
+        "Link.noisy_joint_representation_and_relational_quotient_sound"
+      ],
+      "ts_module": "code/base/noisy-joint-representation.ts",
+      "verify_suite": "test/verify/noisy-joint-representation.ts",
+      "rust_module": "code/rust/src/engine.rs"
+    },
+    {
+      "id": "bounded_adversary_and_holdout_security",
+      "name": "Deterministic De Bruijn Escape Against Memory-Bounded Adversaries, Co-Adaptive Separation, and Procedural Holdout Generator-Inversion Resistance",
+      "group": "problem-space",
+      "verdict": "proved",
+      "lean_module": "Link.BoundedAdversaryAndHoldoutSecurity",
+      "lean_theorems": [
+        "Link.bounded_adversary_escape_and_generator_holdout_security"
+      ],
+      "ts_module": "code/base/bounded-adversary-and-holdout.ts",
+      "verify_suite": "test/verify/bounded-adversary-and-holdout.ts",
+      "rust_module": "code/rust/src/lib.rs"
+    },
+    {
       "id": "problem_space_ontology",
       "name": "Problem Space Ontology, Three Distances, and Consistent A* Optimality",
       "group": "problem-space",

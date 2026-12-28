@@ -18,6 +18,11 @@ import Link.AutonomousSkillIndexingAndBlame
 import Link.ExactRationalStochasticAndCostlyVerifier
 import Link.UnifiedClosedLoopIntelligence
 import Link.OperationalSufficiencyAndNovelty
+import Link.HigherOrderAntiUnificationAndEquate
+import Link.DirectedGromovHausdorffTransfer
+import Link.CurriculumComplexityAndDynamicPaging
+import Link.NoisyJointRepresentationStability
+import Link.BoundedAdversaryAndHoldoutSecurity
 import Link.ReversibleAssociative
 import Link.CegarRefinement
 import Link.MacroComposition

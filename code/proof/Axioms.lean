@@ -5,7 +5,7 @@ import Statements
 /-!
 # Link: Committed Kernel Axiom Audit (`Axioms.lean`)
 
-Prints `#print axioms` for EVERY single one of the 119 public headline theorems in `Link.*`
+Prints `#print axioms` for EVERY single one of the 124 public headline theorems in `Link.*`
 plus `manifest_total_count`, and executes a fail-closed `MetaM` kernel check asserting that
 every headline theorem depends strictly on a subset of `{propext, Quot.sound}`
 (zero `Classical.choice`, zero `sorryAx`, zero `Lean.ofReduceBool`, zero custom axioms).
@@ -92,6 +92,21 @@ set_option autoImplicit false
 
 -- Link.OperationalSufficiencyAndNovelty (1)
 #print axioms Link.operational_intelligence_necessary_sufficient_and_orthogonal
+
+-- Link.HigherOrderAntiUnificationAndEquate (1)
+#print axioms Link.higher_order_anti_unification_and_valley_equate_sound
+
+-- Link.DirectedGromovHausdorffTransfer (1)
+#print axioms Link.directed_gromov_hausdorff_transfer_bounds_and_cliff
+
+-- Link.CurriculumComplexityAndDynamicPaging (1)
+#print axioms Link.curriculum_complexity_unguided_nonstagnation_and_dynamic_paging
+
+-- Link.NoisyJointRepresentationStability (1)
+#print axioms Link.noisy_joint_representation_and_relational_quotient_sound
+
+-- Link.BoundedAdversaryAndHoldoutSecurity (1)
+#print axioms Link.bounded_adversary_escape_and_generator_holdout_security
 
 -- Link.ReversibleAssociative (7)
 #print axioms Link.reversibleEmbed_left_inverse
@@ -248,6 +263,11 @@ open Lean in
     ``Link.exact_rational_stochastic_verifier_and_safe_basin,
     ``Link.unified_closed_loop_intelligence_sound_and_scaling,
     ``Link.operational_intelligence_necessary_sufficient_and_orthogonal,
+    ``Link.higher_order_anti_unification_and_valley_equate_sound,
+    ``Link.directed_gromov_hausdorff_transfer_bounds_and_cliff,
+    ``Link.curriculum_complexity_unguided_nonstagnation_and_dynamic_paging,
+    ``Link.noisy_joint_representation_and_relational_quotient_sound,
+    ``Link.bounded_adversary_escape_and_generator_holdout_security,
     ``Link.reversibleEmbed_left_inverse,
     ``Link.reversibleEmbed_right_inverse,
     ``Link.reversibleEmbed_order_three,

@@ -6,3 +6,7 @@ license = "MIT"
 description = "Deterministic Rust primitives for Link: problem-space search, order-3 reversible ternary associative embeddings, and CEGAR abstraction splitting"
 
 [dependencies]
+
+[[bin]]
+name = "link-bridge"
+path = "src/bin/link-bridge.rs"

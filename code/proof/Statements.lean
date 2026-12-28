@@ -3,8 +3,8 @@ import Link
 /-!
 # Link: Frozen Headline Theorem Manifest (`Statements.lean`)
 
-Referee-auditable manifest referencing all 119 public headline theorems exported by the
-`Link` Lean `4.35.0` formal proof suite across all 35 theorem-bearing library modules.
+Referee-auditable manifest referencing all 124 public headline theorems exported by the
+`Link` Lean `4.35.0` formal proof suite across all 40 theorem-bearing library modules.
 
 Compiling this file (`lake build Statements`) verifies inside the Lean `4.35.0` kernel that
 every listed headline theorem identifier is publicly exported by `Link`, inhabits `Prop`,
@@ -133,6 +133,31 @@ private def manifest_UnifiedClosedLoopIntelligence : List Unit := [
 /-- `Link.OperationalSufficiencyAndNovelty` (1 headline theorem). -/
 private def manifest_OperationalSufficiencyAndNovelty : List Unit := [
   checkHeadline (@Link.operational_intelligence_necessary_sufficient_and_orthogonal)
+]
+
+/-- `Link.HigherOrderAntiUnificationAndEquate` (1 headline theorem). -/
+private def manifest_HigherOrderAntiUnificationAndEquate : List Unit := [
+  checkHeadline (@Link.higher_order_anti_unification_and_valley_equate_sound)
+]
+
+/-- `Link.DirectedGromovHausdorffTransfer` (1 headline theorem). -/
+private def manifest_DirectedGromovHausdorffTransfer : List Unit := [
+  checkHeadline (@Link.directed_gromov_hausdorff_transfer_bounds_and_cliff)
+]
+
+/-- `Link.CurriculumComplexityAndDynamicPaging` (1 headline theorem). -/
+private def manifest_CurriculumComplexityAndDynamicPaging : List Unit := [
+  checkHeadline (@Link.curriculum_complexity_unguided_nonstagnation_and_dynamic_paging)
+]
+
+/-- `Link.NoisyJointRepresentationStability` (1 headline theorem). -/
+private def manifest_NoisyJointRepresentationStability : List Unit := [
+  checkHeadline (@Link.noisy_joint_representation_and_relational_quotient_sound)
+]
+
+/-- `Link.BoundedAdversaryAndHoldoutSecurity` (1 headline theorem). -/
+private def manifest_BoundedAdversaryAndHoldoutSecurity : List Unit := [
+  checkHeadline (@Link.bounded_adversary_escape_and_generator_holdout_security)
 ]
 
 /-- `Link.ReversibleAssociative` (7 headline theorems). -/
@@ -1833,10 +1858,471 @@ private def pinnedTypeChecks : List Unit := [
     (∀ (cap val ext : Bool), ∃ sys : Link.TriadChannelSystem,
       (Link.SolvesNovelProblem sys ↔ cap = true) ∧
       (Link.HasNontrivialValence sys.valence ↔ val = true) ∧
-      (Link.UsesExternalChoice sys ↔ ext = true)))
+      (Link.UsesExternalChoice sys ↔ ext = true))),
+  checkHeadline (open Link in (Link.higher_order_anti_unification_and_valley_equate_sound :
+    ((∀ (actionBits fuel : Nat) (e : HoSkillExpr) (rest : List Bool),
+        WellFormedHoExpr actionBits e →
+        hoExprSize e ≤ fuel →
+        decodeHoSkill actionBits fuel (encodeHoSkill actionBits e ++ rest) = some (e, rest) ∧
+        (encodeHoSkill actionBits e).length = hoSkillBits actionBits e) ∧
+     (∀ (actionBits exprFuel libFuel : Nat) (lib : List HoSkillExpr) (rest : List Bool),
+        (∀ e, e ∈ lib → WellFormedHoExpr actionBits e ∧ hoExprSize e ≤ exprFuel) →
+        lib.length + 1 ≤ libFuel →
+        decodeHoLibrary actionBits exprFuel libFuel
+          (encodeHoLibrary actionBits lib ++ rest) = some (lib, rest) ∧
+        (encodeHoLibrary actionBits lib).length = hoLibBits actionBits lib) ∧
+     (∀ {S : Type} (G : DetGraph S Nat) (obs : S → Bool) (lib : List HoSkillExpr)
+        (args : List Nat) (depth : Nat) (e : HoSkillExpr) (s0 sFinal : S) (trace : List Nat),
+        execHoSkill G obs lib args depth e s0 = some (sFinal, trace) →
+        execActions G s0 trace = some sFinal) ∧
+     (∀ {S : Type} (P : DetProblem S Nat) (obs : S → Bool) (lib : List HoSkillExpr)
+        (args : List Nat) (depth : Nat) (e : HoSkillExpr) (sFinal : S) (trace : List Nat),
+        execHoSkill P.graph obs lib args depth e P.current = some (sFinal, trace) →
+        P.desired sFinal = true →
+        isValidPlan P trace = true) ∧
+     (∀ (e1 e2 tmpl : HoSkillExpr) (args1 args2 : List Nat),
+        antiUnifyHoExpr e1 e2 = some (tmpl, args1, args2) →
+        instantiateHoExpr args1 tmpl = some e1 ∧
+        instantiateHoExpr args2 tmpl = some e2 ∧
+        (∀ {S : Type} (G : DetGraph S Nat) (obs : S → Bool) (lib : List HoSkillExpr)
+          (ambientArgs : List Nat) (depth : Nat) (s : S),
+          execHoSkill G obs lib args1 depth tmpl s = execHoSkill G obs lib ambientArgs depth e1 s ∧
+          execHoSkill G obs lib args2 depth tmpl s = execHoSkill G obs lib ambientArgs depth e2 s)) ∧
+     (∀ (m : Nat), 3 ≤ m →
+        ∀ (t0 t1 : Fin m), t0 ≠ t1 →
+          ∃ tmpl,
+            antiUnifyHoExpr (hoFamilyProgram m t0) (hoFamilyProgram m t1) =
+              some (tmpl, [t0.val], [t1.val]) ∧
+            (∀ (target : Fin m) (ambientArgs : List Nat),
+              instantiateHoExpr [target.val] tmpl = some (hoFamilyProgram m target) ∧
+              execHoSkill (hoFamilyGraph m target) hoFamilyObs [tmpl] ambientArgs 1
+                (.call 0 [target.val]) ⟨0, by decide⟩ =
+                some (⟨5, by decide⟩, hoFamilyTraceLoop m target) ∧
+              isValidPlan (hoFamilyWorld m target ⟨0, by decide⟩)
+                (hoFamilyTraceLoop m target) = true ∧
+              execHoSkill (hoFamilyGraph m target) hoFamilyObs [tmpl] ambientArgs 1
+                (.call 0 [target.val]) ⟨6, by decide⟩ =
+                some (⟨5, by decide⟩, hoFamilyTraceFast m target) ∧
+              isValidPlan (hoFamilyWorld m target ⟨6, by decide⟩)
+                (hoFamilyTraceFast m target) = true) ∧
+            (∀ (u v : Fin m), u ≠ v →
+              execHoSkill (hoFamilyGraph m v) hoFamilyObs [] [] 0
+                (hoFamilyProgram m u) ⟨0, by decide⟩ = none) ∧
+            (∀ (actionBits : Nat) (target : Fin m) (rest : List Bool),
+              natBitWidth (m + 3) ≤ actionBits →
+              decodeHoLibrary actionBits (hoExprSize tmpl) 2
+                (encodeHoLibrary actionBits [tmpl] ++ rest) = some ([tmpl], rest) ∧
+              decodeHoSkill actionBits 1
+                (encodeHoSkill actionBits (.call 0 [target.val]) ++ rest) =
+                some (.call 0 [target.val], rest) ∧
+              (encodeHoLibrary actionBits [tmpl]).length +
+                  m * (encodeHoSkill actionBits (.call 0 [target.val])).length <
+                m * (encodeHoSkill actionBits (hoFamilyProgram m target)).length))) ∧
+    ((valleyWordCost valleyStartWord = 6 ∧
+      valleyWordCost valleyPeakWord = 10 ∧
+      valleyWordCost valleyShortcutWord = 2 ∧
+      (∀ (w : ValleyWord) (st : Fin 6), detExecCost valleyGraph st w = valleyWordCost w) ∧
+      (∀ (st : Fin 6),
+        execActions valleyGraph st valleyShortcutWord = execActions valleyGraph st valleyStartWord ∧
+        execActions valleyGraph st valleyPeakWord = execActions valleyGraph st valleyStartWord) ∧
+      (∀ (w : ValleyWord),
+        (∀ st : Fin 6, execActions valleyGraph st w = execActions valleyGraph st valleyStartWord) →
+        2 ≤ valleyWordCost w)) ∧
+     (∀ (w : ValleyWord),
+        valleyMonotoneReachable valleyStartWord w →
+        w ≠ valleyShortcutWord ∧ 6 ≤ valleyWordCost w) ∧
+     (∀ (path : List ValleyWord),
+        valleyRewritePath valleyStartWord valleyShortcutWord path →
+        ∃ wPeak, wPeak ∈ path ∧ 10 ≤ valleyWordCost wPeak) ∧
+     (∀ (peakBound rounds : Nat) (start : ValleyWord),
+        valleyWordCost start ≤ peakBound →
+        valleyReachableWithinPeak peakBound start (valleyPeakSearch peakBound rounds start) ∧
+        valleyWordCost (valleyPeakSearch peakBound rounds start) ≤ valleyWordCost start ∧
+        (∀ st : Fin 6,
+          execActions valleyGraph st (valleyPeakSearch peakBound rounds start) =
+            execActions valleyGraph st start)) ∧
+     (∀ (peakBound rounds : Nat),
+        10 ≤ peakBound → 2 ≤ rounds →
+        valleyPeakSearch peakBound rounds valleyStartWord = valleyShortcutWord ∧
+        valleyWordCost (valleyPeakSearch peakBound rounds valleyStartWord) <
+          valleyWordCost valleyStartWord)) ∧
+    ((∀ (cSat n cRaw cShort : Nat),
+        cShort < cRaw →
+        (egraphSplitCost cSat n cShort < directOnlyCost n cRaw ↔
+          cSat < n * (cRaw - cShort))) ∧
+     (∀ (cSat n cRaw cShort : Nat),
+        cShort < cRaw → cSat < n * (cRaw - cShort) →
+        ∃ bEgraph bDirect,
+          cSat ≤ bEgraph ∧ n * cShort ≤ bDirect ∧
+          bEgraph + bDirect < directOnlyCost n cRaw) ∧
+     (∀ (cSat n cRaw cShort : Nat),
+        cShort < cRaw → n * (cRaw - cShort) < cSat →
+        ∀ bEgraph bDirect,
+          bEgraph + bDirect = directOnlyCost n cRaw →
+          ¬ (cSat ≤ bEgraph ∧ n * cShort ≤ bDirect)) ∧
+     (egraphSplitCost 12 4 2 < directOnlyCost 4 6 ∧
+      directOnlyCost 2 6 < egraphSplitCost 12 2 2)) ∧
+    ((∀ (a : Nat) (p q : HoSkillExpr), antiUnifyHoExpr (.atom a) (.seq p q) = none) ∧
+     (∀ (w1 w2 : Bool) (t1 e1 t2 e2 : HoSkillExpr),
+        w1 ≠ w2 → antiUnifyHoExpr (.ifObs w1 t1 e1) (.ifObs w2 t2 e2) = none) ∧
+     (∀ (g1 g2 : Bool) (f1 f2 : Nat) (b1 b2 : HoSkillExpr),
+        (g1 ≠ g2 ∨ f1 ≠ f2) →
+        antiUnifyHoExpr (.whileFuel g1 f1 b1) (.whileFuel g2 f2 b2) = none) ∧
+     (∀ (i1 i2 : Nat) (a1 a2 : List Nat),
+        (i1 ≠ i2 ∨ a1.length ≠ a2.length) →
+        antiUnifyHoExpr (.call i1 a1) (.call i2 a2) = none) ∧
+     (∀ (slot : Nat) (e : HoSkillExpr), antiUnifyHoExpr (.param slot) e = none) ∧
+     (∀ (peakBound rounds : Nat),
+        peakBound < 10 →
+        ¬ valleyReachableWithinPeak peakBound valleyStartWord valleyShortcutWord ∧
+        valleyPeakSearch peakBound rounds valleyStartWord ≠ valleyShortcutWord ∧
+        valleyWordCost (valleyPeakSearch peakBound rounds valleyStartWord) = 6) ∧
+     (∀ {S : Type} (G : DetGraph S Nat) (obs : S → Bool) (lib : List HoSkillExpr)
+        (args : List Nat) (depth slot : Nat) (s : S),
+        args.length ≤ slot → execHoSkill G obs lib args depth (.param slot) s = none) ∧
+     (∀ {S : Type} (G : DetGraph S Nat) (obs : S → Bool) (lib : List HoSkillExpr)
+        (args callArgs : List Nat) (depth idx : Nat) (s : S),
+        lib.length ≤ idx → execHoSkill G obs lib args depth (.call idx callArgs) s = none) ∧
+     (∀ {S : Type} (G : DetGraph S Nat) (obs : S → Bool) (lib : List HoSkillExpr)
+        (args callArgs : List Nat) (idx : Nat) (s : S),
+        execHoSkill G obs lib args 0 (.call idx callArgs) s = none) ∧
+     (∀ (actionBits fuel exprFuel libFuel : Nat),
+        decodeHoSkill actionBits fuel [] = none ∧
+        decodeHoSkill actionBits fuel [false] = none ∧
+        decodeHoLibrary actionBits exprFuel libFuel [] = none)))),
+  checkHeadline (open Link in (Link.directed_gromov_hausdorff_transfer_bounds_and_cliff :
+    (∀ {S1 S2 : Type} (M1 : LawvereSpace S1) (M2 : LawvereSpace S2)
+      (R : DirectedCorrespondence S1 S2),
+      (ghDistortionBound M1 M2 R 0 →
+        ∀ (x x' : S1) (y y' : S2), R.rel x y → R.rel x' y' → M1.dist x x' = M2.dist y y') ∧
+      (∀ (eps : Nat), ghDistortionBound M1 M2 R eps →
+        ∀ (x g1 : S1) (y g2 : S2), R.rel x y → R.rel g1 g2 →
+          Cost.le (Cost.monus (M1.dist x g1) (Cost.finite eps)) (M2.dist y g2) ∧
+          Cost.le (M2.dist y g2) (Cost.add (M1.dist x g1) (Cost.finite eps)) ∧
+          (∀ h1 : S1 → Cost, Cost.le (h1 x) (M1.dist x g1) →
+            Cost.le (Cost.monus (h1 x) (Cost.finite eps)) (M2.dist y g2)))) ∧
+    (∀ {S1 S2 S3 : Type} (M1 : LawvereSpace S1) (M2 : LawvereSpace S2) (M3 : LawvereSpace S3)
+      (R12 : DirectedCorrespondence S1 S2) (R23 : DirectedCorrespondence S2 S3)
+      (eps1 eps2 : Nat),
+      ghDistortionBound M1 M2 R12 eps1 →
+      ghDistortionBound M2 M3 R23 eps2 →
+      ghDistortionBound M1 M3 (composeCorrespondence R12 R23) (eps1 + eps2)) ∧
+    (∀ (n : Nat), 2 ≤ n →
+      let start : GridState n := .spine ⟨0, Nat.zero_lt_succ n⟩
+      let goal : GridState n := .spine ⟨n, Nat.lt_succ_self n⟩
+      ghDistortionBound (sourceGrid n) (driftedGrid n) (idCorrespondence (GridState n)) 1 ∧
+      (∀ R : DirectedCorrespondence (GridState n) (GridState n),
+        ¬ ghDistortionBound (sourceGrid n) (driftedGrid n) R 0) ∧
+      ¬ IsDirectedLawvereIsometry (sourceGrid n) (driftedGrid n) ∧
+      (∀ (u v : GridState n) (p : AdmissiblePath (gridSystem n) u v),
+        Cost.le ((sourceGrid n).dist u v) (Cost.finite (p.cost (sourceGridWeight n)))) ∧
+      (∀ (u v : GridState n) (k : Nat),
+        (sourceGrid n).dist u v = Cost.finite k →
+        Nonempty { p : AdmissiblePath (gridSystem n) u v // p.cost (sourceGridWeight n) = k }) ∧
+      (∀ (u v : GridState n) (p : AdmissiblePath (gridSystem n) u v),
+        Cost.le ((driftedGrid n).dist u v) (Cost.finite (p.cost (driftedGridWeight n)))) ∧
+      (∀ (u v : GridState n) (k : Nat),
+        (driftedGrid n).dist u v = Cost.finite k →
+        Nonempty { p : AdmissiblePath (gridSystem n) u v // p.cost (driftedGridWeight n) = k }) ∧
+      (∀ p : AdmissiblePath (gridSystem n) start goal, 2 * n + 1 ≤ p.cost (driftedGridWeight n)) ∧
+      (∀ x y : GridState n,
+        Cost.le (Cost.monus ((sourceGrid n).dist x y) (Cost.finite 1)) ((driftedGrid n).dist x y) ∧
+        Cost.le ((driftedGrid n).dist x y) (Cost.add ((sourceGrid n).dist x y) (Cost.finite 1))) ∧
+      (∀ x : GridState n,
+        Cost.finite (deflatedGridHeuristic n x) =
+          Cost.monus ((sourceGrid n).dist x goal) (Cost.finite 1)) ∧
+      astarRun (driftedGridWeight n) (deflatedGridHeuristic n) (gridIsGoal n)
+        (gridNeighbors n) start (n + 1) = .found goal (2 * n + 1) n ∧
+      astarRun (driftedGridWeight n) (zeroGridHeuristic n) (gridIsGoal n)
+        (gridNeighbors n) start (n + 1) = .outOfFuel (n + 1) ∧
+      astarRun (driftedGridWeight n) (deflatedGridHeuristic n) (gridIsGoal n)
+        (gridNeighbors n) start (2 * n + 1) = .found goal (2 * n + 1) n ∧
+      astarRun (driftedGridWeight n) (zeroGridHeuristic n) (gridIsGoal n)
+        (gridNeighbors n) start (2 * n + 1) = .found goal (2 * n + 1) (2 * n) ∧
+      n < 2 * n) ∧
+    (∀ (n : Nat) (hn : 2 ≤ n),
+      ghDistortionBound (cliffSourceMetric n) (cliffTargetMetric n) (cliffCorrespondence n hn) 1 ∧
+      (∀ R : DirectedCorrespondence (Fin (n + 1)) (Fin (n + 2)),
+        ¬ ghDistortionBound (cliffSourceMetric n) (cliffTargetMetric n) R 0) ∧
+      (∀ (s t : Fin (n + 1)) (acts : List (Fin (n + 3))),
+        execActions (cliffSourceGraph n) s acts = some t →
+        Cost.le ((cliffSourceMetric n).dist s t) (Cost.finite (detExecCost (cliffSourceGraph n) s acts))) ∧
+      (∀ (s t : Fin (n + 1)) (k : Nat),
+        (cliffSourceMetric n).dist s t = Cost.finite k →
+        ∃ acts : List (Fin (n + 3)),
+          execActions (cliffSourceGraph n) s acts = some t ∧
+          detExecCost (cliffSourceGraph n) s acts = k) ∧
+      (∀ (s t : Fin (n + 2)) (acts : List (Fin (n + 3))),
+        execActions (cliffTargetGraph n) s acts = some t →
+        Cost.le ((cliffTargetMetric n).dist s t) (Cost.finite (detExecCost (cliffTargetGraph n) s acts))) ∧
+      (∀ (s t : Fin (n + 2)) (k : Nat),
+        (cliffTargetMetric n).dist s t = Cost.finite k →
+        ∃ acts : List (Fin (n + 3)),
+          execActions (cliffTargetGraph n) s acts = some t ∧
+          detExecCost (cliffTargetGraph n) s acts = k) ∧
+      isValidPlan (cliffSource n) (cliffSourcePlan n) = true ∧
+      (∀ acts : List (Fin (n + 3)),
+        isValidPlan (cliffSource n) acts = true →
+        isValidPlan (cliffTarget n) acts = false) ∧
+      (∃ plan2 : List (Fin (n + 3)),
+        transferWithRepair (cliffRepairSpec n) (cliffSource n).current (cliffSourcePlan n) =
+          some (plan2, 1) ∧
+        isValidPlan (cliffTarget n) plan2 = true ∧
+        plan2.length = n + 1 ∧
+        detExecCost (cliffTarget n).graph (cliffTarget n).current plan2 = n + 1)) ∧
+    ((∀ {S1 S2 : Type} (M1 : LawvereSpace S1) (M2 : LawvereSpace S2)
+      (R : DirectedCorrespondence S1 S2) (x x' : S1) (y y' : S2) (k : Nat),
+      R.rel x y → R.rel x' y' →
+      M1.dist x x' = Cost.finite k → M2.dist y y' = Cost.inf →
+      ∀ eps : Nat, ¬ ghDistortionBound M1 M2 R eps) ∧
+     (∀ (n : Nat), 2 ≤ n →
+      ∀ (R : DirectedCorrespondence (Fin (n + 1)) (Fin (n + 1))),
+        R.rel ⟨0, Nat.zero_lt_succ n⟩ ⟨0, Nat.zero_lt_succ n⟩ →
+        R.rel ⟨n, Nat.lt_succ_self n⟩ ⟨n, Nat.lt_succ_self n⟩ →
+        ∀ eps : Nat, ¬ ghDistortionBound (cliffSourceMetric n) (severedTargetMetric n) R eps)))),
+  checkHeadline (open Link in (Link.curriculum_complexity_unguided_nonstagnation_and_dynamic_paging :
+    ((∀ (m : Nat), 2 ≤ m →
+        coupledDagCost (coupledChainDag m) (topoChainOrder m) = m ∧
+        coupledDagCost (coupledChainDag m) (reverseChainOrder m) = 2 ^ (m + 1) - 3 ∧
+        m < 2 ^ m ∧
+        2 ^ m < coupledDagCost (coupledChainDag m) (reverseChainOrder m)) ∧
+      (∀ (u : Nat) (inst : SetCoverInstance u) (chosen : List Nat) (k : Nat),
+        (CurriculumUnlocksAll (setCoverToCurriculum inst) chosen k ↔
+          IsValidSetCover inst chosen k) ∧
+        ((∀ i, i ∈ chosen → i < inst.sets.length) →
+          (selectionTotalCost (setCoverToCurriculum inst) chosen (k + 2) ≤ k + u ↔
+            IsValidSetCover inst chosen k))) ∧
+      (∀ (u : Nat) (inst : SetCoverInstance u) (k : Nat),
+        (∃ chosen : List Nat, CurriculumUnlocksAll (setCoverToCurriculum inst) chosen k) ↔
+        (∃ chosen : List Nat, IsValidSetCover inst chosen k)) ∧
+      (CurriculumUnlocksAll (setCoverToCurriculum witnessSetCover4) [1, 2] 2 ∧
+       selectionTotalCost (setCoverToCurriculum witnessSetCover4) [1, 2] 4 = 6 ∧
+       ∀ chosen : List Nat, ¬ CurriculumUnlocksAll (setCoverToCurriculum witnessSetCover4) chosen 1)) ∧
+    (∀ (d k actionBits : Nat), 2 ≤ d → 1 ≤ k → 2 ≤ actionBits →
+      (enumerateStageCandidateExprs (coupledCurriculumLib d k).length).length = k * k ∧
+      unguidedFindStageSolver d k actionBits (stageDlBudget k) (coupledCurriculumLib d k) =
+        some (coupledStageExpr k) ∧
+      paramSkillBits actionBits (coupledStageExpr k) = stageDlBudget k ∧
+      unguidedCurriculumLib d actionBits k = coupledCurriculumLib d k ∧
+      (∃ tr : List Nat,
+        execParamSkill (coupledStageWorld d (k + 1)).graph (coupledCurriculumLib d k) [] k
+          (coupledStageExpr k) (coupledStageWorld d (k + 1)).current =
+          some (⟨2 ^ k * d, Nat.lt_succ_self (2 ^ k * d)⟩, tr) ∧
+        tr.length = 2 ^ k * d ∧
+        isValidPlan (coupledStageWorld d (k + 1)) tr = true) ∧
+      (∀ (maxBits : Nat), maxBits < stageDlBudget k →
+        unguidedFindStageSolver d k actionBits maxBits (coupledCurriculumLib d k) = none) ∧
+      (∀ (m depth : Nat) (e : ParamSkillExpr) (sEnd : Fin (coupledHorizon d m + 1)) (tr : List Nat),
+        k + 1 ≤ m →
+        paramSkillBits actionBits e < stageDlBudget k →
+        execParamSkill (coupledStageWorld d m).graph (coupledCurriculumLib d k) [] depth e
+          (coupledStageWorld d m).current = some (sEnd, tr) →
+        (coupledStageWorld d m).desired sEnd = false ∧ tr.length < 2 ^ k * d)) ∧
+    ((∀ (K P : Nat) (pol : OnlinePagingPolicy K), 1 ≤ K → 1 ≤ P →
+        let seq := adversarialSeq pol (P * K) (List.range K)
+        seq.length = P * K ∧
+        (∀ x, x ∈ seq → x < K + 1) ∧
+        (runOnlinePolicy pol (List.range K) seq).1 = P * K ∧
+        ∃ optMisses : Nat,
+          ValidPagingTrace K (List.range K) seq optMisses ∧
+          optMisses ≤ P ∧
+          K * optMisses ≤ (runOnlinePolicy pol (List.range K) seq).1) ∧
+      (∀ (K : Nat) (hK : 1 ≤ K) (c0 seq : List Nat),
+        (runOnlinePolicy (lruOnlinePolicy K hK) c0 seq).1 = lruMisses K c0 seq) ∧
+      (∀ (K : Nat) (cLru0 cOpt0 seq : List Nat) (optMisses : Nat),
+        1 ≤ K →
+        cLru0.Nodup →
+        cLru0.length ≤ K →
+        cOpt0.length ≤ K →
+        ValidPagingTrace K cOpt0 seq optMisses →
+        ValidPagingTrace K cLru0 seq (lruMisses K cLru0 seq) ∧
+        lruMisses K cLru0 seq ≤ K * optMisses + K) ∧
+      (∀ (K : Nat) (seq : List Nat) (optMisses : Nat),
+        1 ≤ K →
+        ValidPagingTrace K [] seq optMisses →
+        lruMisses K [] seq ≤ K * optMisses)))),
+  checkHeadline (open Link in (Link.noisy_joint_representation_and_relational_quotient_sound :
+    (∀ {m r : Nat} {A : Type}
+        (W : DetProblem (RawVec m) A)
+        (P : LinearParityProj m r)
+        (rep : RawBoolVec r → RawVec m)
+        (hSuff : SufficientRelationalQuotient W P rep),
+      (∀ (solAbs : Solution (relationalQuotientProblem W P rep).toProblem),
+        let C := relationalSpaceCompression W P rep hSuff
+        let solConc := liftAbstractSolution C rfl solAbs
+        solConc.path.actions = solAbs.path.actions ∧
+        solConc.path.length = solAbs.path.length ∧
+        solConc.path.execCost = solAbs.path.execCost ∧
+        detExecCost W.graph W.current solConc.path.actions =
+          detExecCost (relationalQuotientProblem W P rep).graph
+            (relationalQuotientProblem W P rep).current solAbs.path.actions ∧
+        execActions W.graph W.current solConc.path.actions = some solConc.target ∧
+        W.desired solConc.target = true) ∧
+      (∀ (Φ : RawBoolVec r → Nat),
+        IsOneLipschitzQuotientPotential (relationalQuotientProblem W P rep) Φ →
+        (∀ (u v : RawVec m) (a : A),
+          W.graph.next u a = some v →
+          Cost.le
+            ((potentialLawvereSpace Φ).dist (projectLinearParity P u) (projectLinearParity P v))
+            (Cost.finite (W.graph.cost u a))) ∧
+        (∀ {u v : RawVec m} (p : ActionPath W.toProblem.graph u v),
+          Cost.le
+            ((potentialLawvereSpace Φ).dist (projectLinearParity P u) (projectLinearParity P v))
+            (Cost.finite p.execCost)) ∧
+        (∀ {s t : RawVec m} (p : ActionPath W.toProblem.graph s t),
+          W.desired t = true →
+          Φ (projectLinearParity P s) ≤ p.execCost))) ∧
+    (∀ (m : Nat) (hm : 3 ≤ m),
+      (∀ (mask : Fin m → Bool) (k : Fin m), k.val < 3 → mask k = false →
+        ¬ SufficientFeatureMask (entangledParityWorld m hm) mask) ∧
+      (∀ (mask : Fin m → Bool), SufficientFeatureMask (entangledParityWorld m hm) mask →
+        (∀ u ∈ entangledCube8 m hm, IsBoolVec u) ∧
+        ((entangledCube8 m hm).map (projectMask mask)).Nodup ∧
+        ((entangledCube8 m hm).map (projectMask mask)).length = 8) ∧
+      SufficientRelationalQuotient (entangledParityWorld m hm)
+        (entangledParityProj m hm) (entangledParityRep m hm) ∧
+      IsOneLipschitzQuotientPotential
+        (relationalQuotientProblem (entangledParityWorld m hm)
+          (entangledParityProj m hm) (entangledParityRep m hm))
+        entangledQuotientPotential ∧
+      (allBoolVec1.Nodup ∧ allBoolVec1.length = 2 ∧
+        (∀ z : RawBoolVec 1, z ∈ allBoolVec1) ∧
+        allBoolVec1.length < 8 ∧ 8 ≤ 2 ^ m) ∧
+      (∃ solAbs : Solution (relationalQuotientProblem (entangledParityWorld m hm)
+          (entangledParityProj m hm) (entangledParityRep m hm)).toProblem,
+        solAbs.path.actions = [true] ∧
+        solAbs.path.length = 1 ∧
+        solAbs.path.execCost = 1)) ∧
+    (∀ (M e n : Nat) (A : Type) [DecidableEq A]
+        (codebook : List (Fin M × List Bool))
+        (sys : QuotientSystem M A)
+        (trace : List (NoisyStreamStep M A)),
+      CodebookWellSeparated e n codebook →
+      ValidAdversarialTrace e n codebook sys trace →
+      (∀ step ∈ trace,
+        (∃ cwB, spohnPlausibleSet codebook step.rxBefore e = [(step.trueClass, cwB)]) ∧
+        (∃ cwA, spohnPlausibleSet codebook step.rxAfter e = [(step.nextTrueClass, cwA)])) ∧
+      (let stEnd := runShieldedLearner e codebook (initShieldedLearner M A) trace
+       stEnd.learnedClasses.Nodup ∧
+       stEnd.learnedClasses.length ≤ M ∧
+       stEnd.falseSplits = 0 ∧
+       stEnd.spohnShield.shiftsTriggered = 0 ∧
+       (∀ entry ∈ stEnd.learnedTable, entry.2.2 = sys.trans entry.1 entry.2.1) ∧
+       (∀ (z0 : Fin M) (solLearned : Solution (learnedQuotientProblem sys stEnd z0).toProblem),
+         ∃ solTrue : Solution (sys.toDetProblem z0).toProblem,
+           solTrue.target = solLearned.target ∧
+           solTrue.path.actions = solLearned.path.actions ∧
+           solTrue.path.length = solLearned.path.length ∧
+           solTrue.path.execCost = solLearned.path.execCost ∧
+           executionCostDiscrepancy (detExecCost sys.toDetGraph z0 solLearned.path.actions)
+             solLearned.path.execCost = 0 ∧
+           execActions sys.toDetGraph z0 solLearned.path.actions = some solLearned.target ∧
+           sys.desired solLearned.target = true) ∧
+       (TraceCoversAllEdges trace →
+         (∀ (z : Fin M) (a : A),
+           (learnedQuotientGraph sys stEnd).next z a = sys.toDetGraph.next z a) ∧
+         (∀ (z0 : Fin M) (solTrue : Solution (sys.toDetProblem z0).toProblem),
+           ∃ solLearned : Solution (learnedQuotientProblem sys stEnd z0).toProblem,
+             solLearned.target = solTrue.target ∧
+             solLearned.path.actions = solTrue.path.actions ∧
+             solLearned.path.length = solTrue.path.length ∧
+             solLearned.path.execCost = solTrue.path.execCost) ∧
+         (∀ (z0 : Fin M) (solLearned : Solution (learnedQuotientProblem sys stEnd z0).toProblem),
+           (∀ s : Solution (learnedQuotientProblem sys stEnd z0).toProblem,
+             solLearned.path.execCost ≤ s.path.execCost) →
+           ∀ solTrue : Solution (sys.toDetProblem z0).toProblem,
+             solLearned.path.execCost ≤ solTrue.path.execCost)))) ∧
+    (CodebookWellSeparated 1 3 fin2RepCodebook ∧
+     hammingDist repCodewordOne repCorruptedFromOne = 2 ∧
+     decodeBoundedGlitch fin2RepCodebook repCorruptedFromOne 1 = some ⟨0, by decide⟩ ∧
+     (let stBad := runShieldedLearner 1 fin2RepCodebook (initShieldedLearner 2 Bool) exceededMarginTrace
+      stBad.falseSplits = 1 ∧
+      2 < unshieldedQuotientSize 2 stBad) ∧
+     (decodeBoundedGlitch fin2RepCodebook repCorruptedReadout 1 = some ⟨1, by decide⟩ ∧
+      parityQuotientSystem.desired ⟨1, by decide⟩ = true ∧
+      0 < trueGoalPlanningError parityQuotientSystem ⟨0, by decide⟩ []) ∧
+     (¬ CodebookWellSeparated 1 2 underSeparatedCodebook ∧
+      decodeBoundedGlitch underSeparatedCodebook [true, false] 1 = none) ∧
+     (∀ (m : Nat) (hm : 3 ≤ m) (rep : RawBoolVec 1 → RawVec m),
+      ¬ SufficientRelationalQuotient (entangledParityWorld m hm)
+          (insufficientParityProj m hm) rep)))),
+  checkHeadline (open Link in (Link.bounded_adversary_escape_and_generator_holdout_security :
+    ((∀ (init0 : Bool) (opp : Bool → Bool) (t0 m : Nat),
+        1 ≤ t0 →
+        windowPayoff deBruijn1Strategy (window1Adversary init0 opp) t0 (4 * m) = 0 ∧
+        windowWins deBruijn1Strategy (window1Adversary init0 opp) t0 (4 * m) = 2 * m ∧
+        (-1 : Int) ≤ adaptiveCumulativePayoff matchingPenniesPayoff deBruijn1Strategy
+          (window1Adversary init0 opp) (1 + 4 * m) ∧
+        2 * m ≤ adaptiveMatchingPenniesWins deBruijn1Strategy
+          (window1Adversary init0 opp) (1 + 4 * m)) ∧
+     (∀ (init0 init1 : Bool) (opp : Bool × Bool → Bool) (t0 m : Nat),
+        2 ≤ t0 →
+        windowPayoff deBruijn2Strategy (window2Adversary init0 init1 opp) t0 (8 * m) = 0 ∧
+        windowWins deBruijn2Strategy (window2Adversary init0 init1 opp) t0 (8 * m) = 4 * m ∧
+        (-2 : Int) ≤ adaptiveCumulativePayoff matchingPenniesPayoff deBruijn2Strategy
+          (window2Adversary init0 init1 opp) (2 + 8 * m) ∧
+        4 * m ≤ adaptiveMatchingPenniesWins deBruijn2Strategy
+          (window2Adversary init0 init1 opp) (2 + 8 * m))) ∧
+    ((∀ T : Nat,
+        adaptiveMatchingPenniesWins deBruijn1Strategy exploitDeBruijn1 T = 0 ∧
+        adaptiveCumulativePayoff matchingPenniesPayoff deBruijn1Strategy exploitDeBruijn1 T = -(T : Int)) ∧
+     (∀ T : Nat,
+        adaptiveMatchingPenniesWins deBruijn2Strategy exploitDeBruijn2 T = 0 ∧
+        adaptiveCumulativePayoff matchingPenniesPayoff deBruijn2Strategy exploitDeBruijn2 T = -(T : Int))) ∧
+    ((∀ {M : Nat} (adv : FiniteStateOpponent M) (seq : Nat → Bool),
+        ∃ i j : Nat, i < j ∧ j ≤ M ∧
+          fsmRunState adv seq i = fsmRunState adv seq j ∧
+          adv.act (fsmRunState adv seq i) = adv.act (fsmRunState adv seq j)) ∧
+     (∀ {M : Nat} (adv : FiniteStateOpponent M) (seq : Nat → Bool),
+        (∀ q b1 b2, adv.trans q b1 = adv.trans q b2) →
+        ∃ i j : Nat, i < j ∧ j ≤ M ∧
+          ∀ k : Nat,
+            fsmRunState adv seq (i + k) = fsmRunState adv seq (j + k) ∧
+            adv.act (fsmRunState adv seq (i + k)) = adv.act (fsmRunState adv seq (j + k))) ∧
+     (∀ (init0 : Bool) (opp : Bool → Bool) (T : Nat),
+        7 ≤ T →
+        (T : Int) - 6 ≤ adaptiveCumulativePayoff matchingPenniesPayoff coAdaptiveMetaAgent
+          (window1Adversary init0 opp) T ∧
+        (0 : Int) < adaptiveCumulativePayoff matchingPenniesPayoff coAdaptiveMetaAgent
+          (window1Adversary init0 opp) T ∧
+        T - 3 ≤ adaptiveMatchingPenniesWins coAdaptiveMetaAgent
+          (window1Adversary init0 opp) T)) ∧
+    ((∀ (keyBits maxScore delta s0 T bInv : Nat)
+        (_hDelta : 0 < delta) (_hs0 : s0 ≤ maxScore)
+        (proposeForKey : Fin (2 ^ keyBits) → List Bool → Nat)
+        (solver : InversionSolver keyBits bInv),
+        let K := (maxScore - s0) / delta
+        let transcriptOf : Fin (2 ^ keyBits) → List Bool :=
+          fun k => (runAdaptiveLadder maxScore delta (proposeForKey k) T ⟨s0, 0, []⟩).transcript
+        (T + 1) ^ K * bInv < 2 ^ keyBits →
+        2 ^ keyBits - (T + 1) ^ K * bInv ≤ (strictlyUninvertedKeys T K solver).length ∧
+        1 ≤ (strictlyUninvertedKeys T K solver).length ∧
+        (∃ kSurv : Fin (2 ^ keyBits),
+          kSurv ∈ strictlyUninvertedKeys T K solver ∧
+          kSurv ∉ solver.guesses (transcriptOf kSurv)) ∧
+        (∃ trStar : List Bool,
+          trStar ∈ validLadderTranscripts T K ∧
+          bInv < (consistentKeyFiber keyBits transcriptOf trStar).length ∧
+          ∃ kCons : Fin (2 ^ keyBits),
+            kCons ∈ consistentKeyFiber keyBits transcriptOf trStar ∧
+            transcriptOf kCons = trStar ∧
+            kCons ∉ solver.guesses trStar) ∧
+        (1 ≤ bInv →
+          ∃ k1 k2 : Fin (2 ^ keyBits), k1 ≠ k2 ∧ transcriptOf k1 = transcriptOf k2)) ∧
+     (∀ (keyBits bInv : Nat),
+        1 ≤ keyBits →
+        2 ^ keyBits ≤ bInv →
+        ∀ (kStar : Fin (2 ^ keyBits)) (round batchSize : Nat),
+          keyBits ≤ round →
+          let obs := smallSeedLadderTranscript keyBits kStar
+          let kFresh := freshIndependentKey keyBits kStar
+          invertSmallSeedGenerator keyBits bInv obs = some kStar ∧
+          kFresh ≠ kStar ∧
+          holdoutBatchScore keyBits kStar (recoveredKeySolver keyBits kStar) round batchSize = batchSize ∧
+          holdoutBatchScore keyBits kFresh (recoveredKeySolver keyBits kStar) round batchSize = 0))))
 ]
 
-/-- Total headline theorem manifest across all 35 Link modules (119 headline theorems). -/
+/-- Total headline theorem manifest across all 40 Link modules (124 headline theorems). -/
 def allManifests : List (List Unit) := [
   manifest_ProblemSpace,
   manifest_IntelligenceFoundation,
@@ -1858,6 +2344,11 @@ def allManifests : List (List Unit) := [
   manifest_ExactRationalStochasticAndCostlyVerifier,
   manifest_UnifiedClosedLoopIntelligence,
   manifest_OperationalSufficiencyAndNovelty,
+  manifest_HigherOrderAntiUnificationAndEquate,
+  manifest_DirectedGromovHausdorffTransfer,
+  manifest_CurriculumComplexityAndDynamicPaging,
+  manifest_NoisyJointRepresentationStability,
+  manifest_BoundedAdversaryAndHoldoutSecurity,
   manifest_ReversibleAssociative,
   manifest_CegarRefinement,
   manifest_MacroComposition,
@@ -1875,7 +2366,7 @@ def allManifests : List (List Unit) := [
   manifest_DiscreteJepaAndSignals
 ]
 
-/-- Certified total headline theorem count (`119`) and pinned type checks (`44`). -/
+/-- Certified total headline theorem count (`124`) and pinned type checks (`49`). -/
 theorem manifest_total_count :
-    (allManifests.map List.length).sum = 119 ∧ pinnedTypeChecks.length = 44 :=
+    (allManifests.map List.length).sum = 124 ∧ pinnedTypeChecks.length = 49 :=
   ⟨rfl, rfl⟩
